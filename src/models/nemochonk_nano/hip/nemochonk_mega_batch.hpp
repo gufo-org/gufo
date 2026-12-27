@@ -61,6 +61,7 @@ struct GdpBatchArgs {
   /// GdpBatchSyncBytes() of zeroed device memory; the launch leaves it
   /// zeroed.
   unsigned* sync{};
+  WaitBound waits{};
 };
 
 /// The GDP mixer of every lane through the gated norm in one launch: the

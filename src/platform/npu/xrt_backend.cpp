@@ -1,6 +1,7 @@
-// The only code that calls XRT (see xrt_backend.hpp). Nothing here names a
-// Gufo symbol: on Linux this is a module beside an executable that exports
-// Gufo's symbols to extensions, and its own code must not bind to them.
+// The only code that calls XRT (see xrt_backend.hpp). Nothing here links to a
+// Gufo symbol (interrupted.hpp is header-only): on Linux this is a module
+// beside an executable that exports Gufo's symbols to extensions, and its own
+// code must not bind to them.
 
 #include "src/platform/npu/xrt_backend.hpp"
 
@@ -14,6 +15,8 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+
+#include "src/platform/npu/interrupted.hpp"
 
 #if defined(_WIN32)
 #define GUFO_NPU_XRT_EXPORT
@@ -72,7 +75,8 @@ const char* DeviceCount(unsigned* count) {
 
 const char* DeviceOpen(unsigned index, void** device) {
   return Guard([&] {
-    auto opened = std::make_shared<Device>(Device{xrt::device(index), {}});
+    auto opened = std::make_shared<Device>();
+    gufo::npu::RetryInterrupted([&] { opened->device = xrt::device(index); });
     *device = new std::shared_ptr<Device>(std::move(opened));
   });
 }
@@ -86,6 +90,13 @@ const char* DeviceName(void* device, const char** name) {
   });
 }
 
+const char* DeviceWake(void* device) {
+  // A query that the driver has to ask the device for each time.
+  return Guard([&] {
+    (void)DeviceOf(device)->device.get_info<xrt::info::device::platform>();
+  });
+}
+
 void DeviceClose(void* device) {
   delete static_cast<std::shared_ptr<Device>*>(device);
 }
@@ -95,15 +106,18 @@ const char* ProgramLoad(void* device, const char* path, const char* prefix,
   return Guard([&] {
     const std::shared_ptr<Device>& d = DeviceOf(device);
     xrt::xclbin file{std::string(path)};
-    d->device.register_xclbin(file);
     auto out = std::make_unique<Program>();
     out->device = d;
-    out->context = xrt::hw_context(d->device, file.get_uuid());
+    gufo::npu::RetryInterrupted([&] {
+      d->device.register_xclbin(file);
+      out->context = xrt::hw_context(d->device, file.get_uuid());
+    });
     const std::string wanted(prefix);
     for (const auto& k : file.get_kernels()) {
       if (k.get_name().rfind(wanted, 0) == 0) {
         out->kernel_name = k.get_name();
-        out->kernel = xrt::kernel(out->context, out->kernel_name);
+        gufo::npu::RetryInterrupted(
+            [&] { out->kernel = xrt::kernel(out->context, out->kernel_name); });
         *kernel_name = out->kernel_name.c_str();
         *program = out.release();
         return;
@@ -202,6 +216,7 @@ constexpr GufoNpuXrt kApi{
     DeviceCount,
     DeviceOpen,
     DeviceName,
+    DeviceWake,
     DeviceClose,
     ProgramLoad,
     ProgramClose,

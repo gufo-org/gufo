@@ -24,12 +24,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
 #include <string>
 #include <vector>
 
 #include "src/runtime/hip/copy_engine.hpp"
 #include "src/runtime/mem/remap_barrier.hpp"
+#include "tests/support/self_command.hpp"
 
 extern char** environ;
 
@@ -214,23 +214,6 @@ struct Pages {
   }
 };
 
-// The command that started this process up to its program, without the
-// program's arguments. A bundled test runs as `ld.so --library-path ...
-// <test>` (tools/ci/linux_artifact.py), where /proc/self/exe is the loader;
-// /proc/self/cmdline still holds the loader's own arguments ahead of argv.
-std::vector<std::string> SelfCommand(int argc) {
-  std::ifstream input("/proc/self/cmdline", std::ios::binary);
-  std::vector<std::string> words;
-  for (std::string word; std::getline(input, word, '\0');)
-    words.push_back(word);
-  if (argc < 1 || words.size() < static_cast<std::size_t>(argc)) {
-    std::fprintf(stderr, "cannot read /proc/self/cmdline\n");
-    std::exit(1);
-  }
-  words.resize(words.size() - static_cast<std::size_t>(argc) + 1);
-  return words;
-}
-
 // Starts this binary with --busy and waits until its kernels run.
 pid_t StartBusy(std::vector<std::string> command) {
   int ready[2];
@@ -292,7 +275,12 @@ int main(int argc, char** argv) {
   const auto before = RemapBarrier::Stats();
   // The flush alone, with no idle time before it.
   const Old quiet = pages.Remaps(kBatches, set);
-  const pid_t busy = StartBusy(SelfCommand(argc));
+  const std::vector<std::string> self = gufo::testing::SelfCommand(argc);
+  if (self.empty()) {
+    std::fprintf(stderr, "cannot read /proc/self/cmdline\n");
+    return 1;
+  }
+  const pid_t busy = StartBusy(self);
   // Without the flush the idle time decides; on a driver with the gap most
   // batches stay old beside the busy process. Reported, not checked: a
   // fixed driver settles them as well.

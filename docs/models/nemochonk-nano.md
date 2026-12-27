@@ -58,8 +58,21 @@ streams when the model exceeds the limit, because some kernels count GPU memory
 towards it. If yours does not, `--stream-experts=false` loads the whole model. If
 yours does, the kernel may stop Gufo: raise the limit instead.
 
-While experts stream, prompts are processed at most 4,096 tokens at a time, and the
-first requests run slower until the cache holds the experts they use.
+On Windows, set
+[Variable Graphics Memory](../install/windows.md#memory-settings) to its largest
+value: the GPU can use only part of the system's memory, so a small reservation
+leaves a small cache.
+
+While experts stream, the first requests run slower until the cache holds the
+experts they use.
+
+A 64 GB system holds nearly every expert if the context is smaller than the default
+1M tokens, whose 11 GiB are kept free of the cache:
+
+```sh
+gufo serve llm --model NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf \
+  --stream-experts --context 131072
+```
 
 Measured speeds and the design are in
 [the internal notes](../internal/models/nemochonk-nano/README.md#streamed-experts).
@@ -73,9 +86,9 @@ per row: a 1,540 × 1,000 image takes 2,016 tokens. `detail` is ignored.
 Transparent PNG pixels are read over white. Images in system or assistant
 messages are refused.
 
-Encoding an image takes about 0.3 s for 540 tokens and 1.4 s for the largest
-size, once per image: a conversation that repeats an image reuses its cached
-prompt.
+As of December 2026, encoding an image takes about 0.14 s for 640 × 480 pixels
+and 1.8 s for the largest size, once per image: a conversation that repeats an
+image reuses its cached prompt.
 
 ## Thinking
 

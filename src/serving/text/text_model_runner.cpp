@@ -12,16 +12,14 @@
 #include <stdexcept>
 #include <utility>
 
+#include "gufo/text_scheduler.h"
 #include "src/formats/json/cpp/json.hpp"
 #include "src/runtime/cache/ledger.hpp"
+#include "src/runtime/diagnostics/machine_inventory.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/mem/account.hpp"
 #include "src/runtime/mem/ledger.hpp"
 #include "src/serving/text/component_text_cache.hpp"
-#include "src/serving/text/generation_metrics.hpp"
-#if defined(ENGINE_ENABLE_HIP)
-#include "src/runtime/hip/expert_stream/store.hpp"
-#endif
 
 namespace gufo::server {
 
@@ -291,7 +289,13 @@ ValidatedRunner ValidateRunner(std::shared_ptr<TextModelRunner> runner,
               << state_count << " sessions at " << descriptor.max_context
               << "-token context need " << describe(per_request)
               << " each, but only " << describe(capacity)
-              << " of device memory is available; ";
+              << " of GPU memory is available";
+      // The kernel charges GPU memory to two budgets. Weights in managed memory
+      // count only against the RAM one, so either can be the one that is short.
+      if (const auto gtt = diagnostics::QueryGtt())
+        message << "; GTT limit " << describe(gtt->total_bytes);
+      message << "; available RAM " << describe(ext::HostAvailableBytes())
+              << "; ";
       if (fitting == 0) {
         message << "no session fits at this context, reduce --context";
       } else {
@@ -475,12 +479,9 @@ struct TextRunnerPool::Impl {
   // reserve applies.
   std::optional<std::uint64_t> ExpertReserve(
       const ext::HostMemorySample& sample) const {
-#if defined(ENGINE_ENABLE_HIP)
     if (const auto* store = validated.resources.expert_cache.store;
         store && !store->InDeviceMemory())
       return std::max<std::uint64_t>(sample.cma_free, store->FloorBytes());
-#endif
-    (void)sample;
     return std::nullopt;
   }
 
@@ -491,15 +492,11 @@ struct TextRunnerPool::Impl {
   // restore. The cgroup has no CMA pages: it is held to the floor itself.
   ext::HostMemorySample ExpertSample(ext::HostMemorySample sample,
                                      std::uint64_t reserve) const {
-#if defined(ENGINE_ENABLE_HIP)
     const auto floor = validated.resources.expert_cache.store->FloorBytes();
     const auto extra = reserve - std::min(reserve, floor);
     if (sample.cgroup_available <
         sample.available - std::min(sample.available, extra))
       sample.available = sample.cgroup_available + extra;
-#else
-    (void)reserve;
-#endif
     return sample;
   }
 
@@ -509,7 +506,6 @@ struct TextRunnerPool::Impl {
   // free again: more than the floor, the released bytes and a margin are
   // available. Updates `sample` after a release.
   void RelieveExperts(ext::HostMemorySample& sample, std::uint64_t reserve) {
-#if defined(ENGINE_ENABLE_HIP)
     auto* store = validated.resources.expert_cache.store;
     const std::uint64_t relief = ComponentTextCache::kHostPressureReliefBytes;
     if (sample.available < reserve) {
@@ -521,9 +517,9 @@ struct TextRunnerPool::Impl {
             "cache",
             "schema=component-cache-v1 event=expert_cache_release "
             "shortfall_bytes=" +
-                std::to_string(shortfall) + " released_bytes=" +
-                std::to_string(released) + " cache_bytes=" +
-                std::to_string(store->GetStats().cache_bytes) + " ms=" +
+                std::to_string(shortfall) +
+                " released_bytes=" + std::to_string(released) +
+                " cache_bytes=" + std::to_string(store->CacheBytes()) + " ms=" +
                 std::to_string(std::chrono::duration<double, std::milli>(
                                    std::chrono::steady_clock::now() - start)
                                    .count()) +
@@ -545,10 +541,6 @@ struct TextRunnerPool::Impl {
                      "raised_bytes=" +
                          std::to_string(raised) + " " +
                          ext::DescribeHostMemory(sample));
-#else
-    (void)sample;
-    (void)reserve;
-#endif
   }
   bool expert_pressure_reported{};
   static constexpr std::uint64_t kExpertRestoreMarginBytes = std::uint64_t{256}
@@ -1644,7 +1636,7 @@ void TextRunnerPool::Request::Advance() {
   impl_->CapturePromptSnapshot();
   impl_->state_reusable = false;
   auto& state = dynamic_cast<TextRunnerState&>(impl_->lease->state());
-  Metrics().decode_submission_rows.Observe(1);
+  gufo_text_metrics_decode_rows(1);
   impl_->runner->Advance(state, impl_->pending_selection->token);
   impl_->pending_selection.reset();
   impl_->state_reusable = true;
@@ -1677,7 +1669,7 @@ TextDecodeStep TextRunnerPool::Request::DecodeStep(std::size_t max_tokens) {
   impl_->CapturePromptSnapshot();
   impl_->state_reusable = false;
   auto& state = dynamic_cast<TextRunnerState&>(impl_->lease->state());
-  Metrics().decode_submission_rows.Observe(1);
+  gufo_text_metrics_decode_rows(1);
   auto step = impl_->runner->DecodeStep(state, max_tokens, impl_->sampler);
   if (step.selections.size() > max_tokens ||
       (step.selections.empty() && !step.stop)) {
@@ -1989,8 +1981,7 @@ std::vector<std::exception_ptr> TextRunnerPool::AdvanceBatch(
     request->CapturePromptSnapshot();
     request->impl_->state_reusable = false;
   }
-  Metrics().decode_submission_rows.Observe(
-      static_cast<double>(advances.size()));
+  gufo_text_metrics_decode_rows(static_cast<double>(advances.size()));
   impl_->validated.runner->AdvanceBatch(advances);
   for (std::size_t i = 0; i < requests.size(); ++i) {
     if (!failures[i]) {
@@ -2043,7 +2034,7 @@ std::vector<TextDecodeStep> TextRunnerPool::DecodeBatch(
     request->CapturePromptSnapshot();
     request->impl_->state_reusable = false;
   }
-  Metrics().decode_submission_rows.Observe(static_cast<double>(decodes.size()));
+  gufo_text_metrics_decode_rows(static_cast<double>(decodes.size()));
   auto steps = impl_->validated.runner->DecodeBatch(decodes);
   if (steps.size() != requests.size()) {
     throw std::runtime_error(

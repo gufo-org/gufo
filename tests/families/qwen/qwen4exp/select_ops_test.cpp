@@ -80,7 +80,8 @@ enum class TiedBlocks { kPrefix, kSuffix };
 bool Run(std::uint32_t n_tokens, std::uint32_t start_pos, std::uint32_t seed,
          bool zero_queries = false, std::uint32_t tied_high_blocks = 0,
          bool sample_scores = false, ScoreLayout layout = ScoreLayout::kTight,
-         TiedBlocks tied_blocks = TiedBlocks::kPrefix) {
+         TiedBlocks tied_blocks = TiedBlocks::kPrefix,
+         bool narrow_error = false) {
   // Prompt passes (more than 8 rows) score on the matrix cores from one f16
   // query product, within about 5e-3 of the F32 sums, so their scores are held
   // to a looser F64 tolerance. Blocks near the top-k boundary are rescored
@@ -110,6 +111,12 @@ bool Run(std::uint32_t n_tokens, std::uint32_t start_pos, std::uint32_t seed,
           tied_blocks == TiedBlocks::kPrefix ? b : max_blocks - 1 - b;
       blocks[static_cast<std::size_t>(row) * kDim] = 1.0F;
     }
+  }
+  // Few query dimensions, all exact in F16: the matrix cores' error bound is
+  // then far below the width of a threshold histogram bin.
+  if (narrow_error) {
+    for (std::size_t i = 0; i < qv.size(); ++i)
+      qv[i] = i % 32 == 0 ? __half2float(__float2half_rn(qv[i])) : 0.0F;
   }
   std::vector<__half> blocks_half(blocks.size());
   const auto half = [](float value) { return __float2half_rn(value); };
@@ -589,6 +596,11 @@ int main() {
     ok = Run(1, 20000, 0, false, 256) && ok;
     ok = Run(1, 20000, 0, false, kBudget + 128, false, ScoreLayout::kAligned,
              TiedBlocks::kSuffix) &&
+         ok;
+    // Prompt rows whose threshold bin is wider than their score error: the
+    // blocks of the bin must be ranked, not only those near its edge.
+    ok = Run(64, 20000, 0xB19B1A5EU, false, 0, false, ScoreLayout::kAligned,
+             TiedBlocks::kPrefix, true) &&
          ok;
     CheckDeep(100, 70000, 0x0DEE0001U);
     CheckDeep(97, 65480, 0x0DEE0002U);  // the shallow rows are handed back

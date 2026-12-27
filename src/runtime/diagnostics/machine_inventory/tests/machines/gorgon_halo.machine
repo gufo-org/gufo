@@ -1,0 +1,276 @@
+# Recorded on a Gorgon Halo desktop, kernel 7.3.7.
+os Linux
+release 7.3.7
+hip 0000:95:00.0|AMD Radeon 8065S Graphics|gfx1151|193810399232|20
+== proc/cpuinfo
+processor	: 0
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 1
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 2
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 3
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 4
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 5
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 6
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 7
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 8
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 9
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 10
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 11
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 12
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 13
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 14
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 15
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 16
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 17
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 18
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 19
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 20
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 21
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 22
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 23
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 24
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 25
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 26
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 27
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 28
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 29
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 30
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 31
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+== proc/meminfo
+MemTotal:       197002760 kB
+MemFree:        66113700 kB
+MemAvailable:   125661160 kB
+Buffers:              24 kB
+Cached:         60679184 kB
+== sys/devices/system/node/node0/meminfo
+Node 0 MemTotal:       197002760 kB
+Node 0 MemFree:        66110172 kB
+Node 0 MemUsed:        130892588 kB
+== sys/class/drm/card0/device/vendor
+0x1002
+== sys/class/drm/card0/device/device
+0x1586
+== sys/class/drm/card0/device/mem_info_gtt_total
+193273528320
+== sys/class/drm/card0/device/mem_info_gtt_used
+64283148288
+== sys/class/drm/card0/device/mem_info_vram_total
+536870912
+== sys/class/drm/card0/device/power_dpm_force_performance_level
+auto
+== sys/class/drm/card0/device/uevent
+DRIVER=amdgpu
+PCI_CLASS=38000
+PCI_ID=1002:1586
+PCI_SLOT_NAME=0000:95:00.0
+== sys/class/drm/card0/device/hwmon/hwmon1/temp1_input
+45000
+== sys/class/kfd/kfd/topology/nodes/0/properties
+cpu_cores_count 32
+simd_count 0
+simd_per_cu 0
+gfx_target_version 0
+vendor_id 0
+device_id 0
+location_id 0
+domain 0
+== sys/class/kfd/kfd/topology/nodes/1/properties
+cpu_cores_count 0
+simd_count 80
+simd_per_cu 2
+gfx_target_version 110501
+vendor_id 4098
+device_id 5510
+location_id 38144
+domain 0

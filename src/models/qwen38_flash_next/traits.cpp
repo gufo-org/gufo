@@ -1,5 +1,7 @@
 #include "src/models/qwen38_flash_next/traits.hpp"
 
+#include <cstdint>
+#include <optional>
 #include <string_view>
 
 namespace gufo::models::qwen38_flash_next {

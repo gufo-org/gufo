@@ -244,7 +244,7 @@ A runner declares its expert cache in `TextRunnerResourceClaim::expert_cache`:
 
 ```cpp
 struct TextRunnerExpertCacheClaim {
-  expert_stream::Store* store;
+  ExpertCache* store;          // expert_stream::Store implements it
   std::size_t headroom_bytes;  // left free after the expert cache
   std::optional<std::size_t> prompt_cache_share_per_session_bytes;
 };
@@ -257,6 +257,20 @@ sessions), then grants the store what it holds plus `Store::AvailableBytes()`
 there), less the headroom and, where both take host memory, the prompt-cache
 budget its backing has not committed yet. It calls `Store::Fit(grant)` and
 logs both budgets (`expert_cache_grant`).
+
+On Windows, the GPU may use only half of the RAM the system sees. A cache in
+managed memory therefore gets at most what is left of that half after the prompt
+cache's backing, and leaves the host 5.5 GiB (`hip::SharedFreeBytes`): one granted
+more lost the device while it filled (gufo-org/gufo#2609). If that still happens,
+serving stops at startup and says which settings to change.
+
+Serving sees only `ExpertCache` (`src/runtime/cache/expert_cache.hpp`): `Fit`,
+`Release`, `Restore` and the sizes they need. An extension that streams
+experts its own way implements it and gets the same budget and host-pressure
+handling. If it maps device pages by hand, it reserves its addresses, flushes
+translations and counts what it can give back (`mem::ReleasableMemory`)
+through `<gufo/ext/experimental/state_memory.hpp>`, since all three are
+process-wide.
 
 - **A fixed share per session, not a ratio.** What the prompt cache needs
   follows the workload (sessions, context, prefix reuse), not the machine's

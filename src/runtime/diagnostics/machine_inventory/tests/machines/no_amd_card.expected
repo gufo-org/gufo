@@ -1,0 +1,203 @@
+=== gtt
+none
+=== inventory text
+=== Hardware and Software Inventory ===
+
+CPU Model           : AMD RYZEN AI MAX+ 395 w/ Radeon 8060S (32 threads, x86_64)
+System Memory       : 123 GiB (Unified)
+GPU Model           :  [, 0 CUs] (unavailable (hipSuccess))
+Linux Kernel        : 7.3.7
+ROCm Version        : 10.1.0
+=== inventory json
+{
+  "cpu": {
+    "modelName": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "vendor": "AuthenticAMD",
+    "architecture": "x86_64",
+    "logicalCores": 32,
+    "physicalCores": 16,
+    "numaNodes": 1,
+    "source": "/proc/cpuinfo"
+  },
+  "memory": {
+    "totalBytes": 132566831104,
+    "availableBytes": 81640239104,
+    "freeBytes": 27002093568,
+    "memoryType": "Unified",
+    "isUnified": true,
+    "source": "/proc/meminfo"
+  },
+  "gpu": {
+    "name": "",
+    "architecture": "",
+    "rawArchName": "",
+    "computeUnits": 0,
+    "totalMemoryBytes": 0,
+    "driverName": "i915",
+    "pciId": "",
+    "pciSlot": "",
+    "powerMode": "unavailable (unreadable or not exposed)",
+    "clockState": "unavailable (sysfs unreadable or power-managed)",
+    "availability": "unavailable (hipSuccess)",
+    "temperatures": {},
+    "source": "HIP + /sys/class/drm"
+  },
+  "toolchain": {
+    "kernelRelease": "7.3.7",
+    "amdgpuStatus": "loaded",
+    "rocmVersion": "10.1.0",
+    "cxxCompiler": "GCC 16.2.0",
+    "cppStandard": "C++20",
+    "source": "Nix Toolchain Pins + Linux UAPI"
+  }
+}
+=== fingerprint text
+=== Machine Fingerprint ===
+Fingerprint ID      : 222da3f3090098af8bbbc33bcd0317ef01a58ee24854b37bab01caca5cf1601f
+Target Platform     : x86_64-linux (Linux 7.3.7)
+CPU Model           : AMD RYZEN AI MAX+ 395 w/ Radeon 8060S (32 threads)
+GPU Architecture    :  [, 0 CUs]
+Pinned Toolchain    : ROCm 10.1.0
+=== fingerprint json
+{
+  "schemaVersion": "1.0.0",
+  "fingerprintId": "222da3f3090098af8bbbc33bcd0317ef01a58ee24854b37bab01caca5cf1601f",
+  "canonical": {
+  "cppStandard": "C++20",
+  "cpuArchitecture": "x86_64",
+  "cpuLogicalCores": 32,
+  "cpuModel": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+  "cpuPhysicalCores": 16,
+  "cxxCompiler": "GCC 16.2.0",
+  "gpuArchitecture": "",
+  "gpuComputeUnits": 0,
+  "gpuDriver": "i915",
+  "gpuName": "",
+  "gpuPciId": "",
+  "kernelRelease": "7.3.7",
+  "memoryTotalBytes": 132566831104,
+  "memoryType": "Unified",
+  "rocmVersion": "10.1.0",
+  "schemaVersion": "1.0.0"
+}
+}
+=== facts
+fingerprint_id 222da3f3090098af8bbbc33bcd0317ef01a58ee24854b37bab01caca5cf1601f
+os_name Linux
+target_platform x86_64-linux
+kernel_release 7.3.7
+amdgpu_status loaded
+rocm_version 10.1.0
+engine_revision abc1234
+cpu_model AMD RYZEN AI MAX+ 395 w/ Radeon 8060S
+logical_cores 32
+physical_cores 16
+memory_total_bytes 132566831104
+memory_available_bytes 81640239104
+cgroup_limit_bytes 0
+memory_type Unified
+gpu_name 
+gpu_architecture 
+compute_units 0
+gpu_driver i915
+gpu_pci_id 
+gpu_power_mode unavailable (unreadable or not exposed)
+gpu_availability unavailable (hipSuccess)
+hip_device_index -1
+gpu_supported 0
+gpu_product 
+=== gtt advice
+none
+=== compatibility all supported=false text
+=== Compatibility Verdict: [unsupported] ===
+
+  - platform [supported]
+      Detected   : x86_64-linux
+      Required   : x86_64-linux or x86_64-windows
+  - gpu [unsupported]
+      Detected   : 
+      Required   : gfx1151 or gfx1150
+      Remediation: gufo requires an AMD RDNA 3.5 integrated GPU: gfx1151 (Strix Halo, Radeon 8060S/8050S; Gorgon Halo, Radeon 8065S) or gfx1150 (Strix Point or Gorgon Point, Radeon 890M/880M). Detected: 
+  - kernel_driver [supported]
+      Detected   : amdgpu: loaded
+      Required   : amdgpu: loaded
+=== compatibility all supported=false json
+{
+  "overallVerdict": "unsupported",
+  "items": [
+    {
+      "component": "platform",
+      "verdict": "supported",
+      "detectedValue": "x86_64-linux",
+      "requiredValue": "x86_64-linux or x86_64-windows",
+      "evidence": "CPU architecture / host OS",
+      "remediationHint": "None"
+    },
+    {
+      "component": "gpu",
+      "verdict": "unsupported",
+      "detectedValue": "",
+      "requiredValue": "gfx1151 or gfx1150",
+      "evidence": "HIP + /sys/class/drm",
+      "remediationHint": "gufo requires an AMD RDNA 3.5 integrated GPU: gfx1151 (Strix Halo, Radeon 8060S/8050S; Gorgon Halo, Radeon 8065S) or gfx1150 (Strix Point or Gorgon Point, Radeon 890M/880M). Detected: "
+    },
+    {
+      "component": "kernel_driver",
+      "verdict": "supported",
+      "detectedValue": "amdgpu: loaded",
+      "requiredValue": "amdgpu: loaded",
+      "evidence": "/sys/class/drm",
+      "remediationHint": "None"
+    }
+  ]
+}
+=== compatibility platform supported=true text
+=== Compatibility Verdict: [supported] ===
+
+  - platform [supported]
+      Detected   : x86_64-linux
+      Required   : x86_64-linux or x86_64-windows
+=== compatibility platform supported=true json
+{
+  "overallVerdict": "supported",
+  "items": [
+    {
+      "component": "platform",
+      "verdict": "supported",
+      "detectedValue": "x86_64-linux",
+      "requiredValue": "x86_64-linux or x86_64-windows",
+      "evidence": "CPU architecture / host OS",
+      "remediationHint": "None"
+    }
+  ]
+}
+=== compatibility gpu supported=false text
+=== Compatibility Verdict: [unsupported] ===
+
+  - gpu [unsupported]
+      Detected   : 
+      Required   : gfx1151 or gfx1150
+      Remediation: gufo requires an AMD RDNA 3.5 integrated GPU: gfx1151 (Strix Halo, Radeon 8060S/8050S; Gorgon Halo, Radeon 8065S) or gfx1150 (Strix Point or Gorgon Point, Radeon 890M/880M). Detected: 
+=== compatibility gpu supported=false json
+{
+  "overallVerdict": "unsupported",
+  "items": [
+    {
+      "component": "gpu",
+      "verdict": "unsupported",
+      "detectedValue": "",
+      "requiredValue": "gfx1151 or gfx1150",
+      "evidence": "HIP + /sys/class/drm",
+      "remediationHint": "gufo requires an AMD RDNA 3.5 integrated GPU: gfx1151 (Strix Halo, Radeon 8060S/8050S; Gorgon Halo, Radeon 8065S) or gfx1150 (Strix Point or Gorgon Point, Radeon 890M/880M). Detected: "
+    }
+  ]
+}
+=== compatibility npu supported=true text
+=== Compatibility Verdict: [supported] ===
+
+=== compatibility npu supported=true json
+{
+  "overallVerdict": "supported",
+  "items": [
+  ]
+}

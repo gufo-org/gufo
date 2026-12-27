@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <gufo/ext/experimental/buffer_sink.hpp>
 #include <gufo/ext/experimental/weight_upload.hpp>
 #include <gufo/ext/mapped_prefetch.hpp>
 #include <iterator>
@@ -78,7 +79,10 @@ class DeviceBuffer {
 public:
   DeviceBuffer() = default;
 
-  explicit DeviceBuffer(std::size_t count) { Reset(count); }
+  explicit DeviceBuffer(std::size_t count,
+                        gufo::hip::BufferSink* counting = nullptr) {
+    Reset(count, counting);
+  }
 
   ~DeviceBuffer() {
     if (data_ != nullptr) {
@@ -104,7 +108,8 @@ public:
     return *this;
   }
 
-  void Reset(std::size_t count) {
+  /// With `counting` the request is only added up and there is no memory.
+  void Reset(std::size_t count, gufo::hip::BufferSink* counting = nullptr) {
     if (data_ != nullptr) {
       RequireHip(hipFree(data_), "hipFree");
       data_ = nullptr;
@@ -115,6 +120,11 @@ public:
     }
     if (count > std::numeric_limits<std::size_t>::max() / sizeof(Element)) {
       throw std::overflow_error("Qwen3-TTS HIP buffer size overflow");
+    }
+    if (counting != nullptr) {
+      (void)counting->Loose(&data_, count * sizeof(Element), "buffer");
+      count_ = count;
+      return;
     }
     RequireHip(
         hipMalloc(reinterpret_cast<void**>(&data_), count * sizeof(Element)),
@@ -149,8 +159,10 @@ public:
   /// fallback): its host pages must then stay resident.
   [[nodiscard]] bool host_mapped() const noexcept { return registered_; }
 
+  /// With `counting` there is no device memory, and Resolve() gives the
+  /// addresses in the file for those on the device, to tell the tensors apart.
   bool Initialize(MappedRegion region, const LoadResult& model,
-                  std::string* error) {
+                  std::string* error, gufo::hip::BufferSink* counting) {
     host_ = region.data;
     size_ = region.size;
     payload_offset_ = region.payload_offset;
@@ -158,7 +170,7 @@ public:
     // device-resident weights still use coarse-grained pages the GPU caches and
     // streams far faster than host-registered pages, so decode prefers the
     // copy.
-    if (TryCopy(model) || TryMap())
+    if (TryCopy(model, counting) || TryMap())
       return true;
     SetError(error, "cannot make Qwen3-TTS safetensors GPU-visible");
     return false;
@@ -193,7 +205,7 @@ private:
     return false;
   }
 
-  bool TryCopy(const LoadResult& model) {
+  bool TryCopy(const LoadResult& model, gufo::hip::BufferSink* counting) {
     // Safetensors headers are an arbitrary length, so the payload rarely starts
     // on a 16-byte boundary. Padding the copy by that much lets every tensor
     // land where the widest packed loads are legal.
@@ -201,6 +213,11 @@ private:
     const std::size_t shift =
         (kLoadAlignment - (payload_offset_ % kLoadAlignment)) % kLoadAlignment;
     void* allocation = nullptr;
+    if (counting != nullptr) {
+      (void)counting->Loose(&allocation, size_ + shift, "weights");
+      device_ = const_cast<std::byte*>(host_);
+      return true;
+    }
     if (hipMalloc(&allocation, size_ + shift) != hipSuccess) {
       return false;
     }
@@ -266,11 +283,14 @@ struct DeviceNorm {
 };
 
 DeviceNorm UploadNorm(const TensorStore& store, std::string_view name,
-                      std::size_t size) {
+                      std::size_t size, gufo::hip::BufferSink* counting) {
   const std::array<std::uint64_t, 1> shape{static_cast<std::uint64_t>(size)};
   const Tensor& tensor = RequireTensor(store, name, shape);
+  DeviceNorm result{DeviceBuffer<float>(size, counting)};
+  if (counting != nullptr) {
+    return result;
+  }
   const std::vector<float> host = DecodeBfloat16(tensor);
-  DeviceNorm result{DeviceBuffer<float>(host.size())};
   RequireHip(hipMemcpy(result.values.get(), host.data(),
                        host.size() * sizeof(float), hipMemcpyHostToDevice),
              "hipMemcpy norm");
@@ -380,33 +400,50 @@ std::uint32_t SelectMainCode(
 }  // namespace
 
 struct TalkerHipRuntime::Impl {
-  Impl(LoadResult loaded, std::size_t token_capacity)
-      : model(std::move(loaded)),
+  /// With `load_count` it goes through the load without a device and adds up
+  /// what the load would take. Such an object serves nothing else.
+  Impl(LoadResult loaded, std::size_t token_capacity,
+       gufo::hip::LoadCount* load_count = nullptr)
+      : count(load_count),
+        model(std::move(loaded)),
         maximum_tokens(token_capacity),
         logits(TalkerHipRuntime::kMaxBatchSlots *
-               std::max(model.config.talker.vocab_size,
-                        model.config.code_predictor.vocab_size)),
+                   std::max(model.config.talker.vocab_size,
+                            model.config.code_predictor.vocab_size),
+               BufferCount()),
         predictor_head_inputs(TalkerHipRuntime::kMaxBatchSlots *
-                              model.config.code_predictor.hidden_size),
-        batch_token_ids(TalkerHipRuntime::kMaxBatchSlots),
-        prompt_ids(token_capacity),
-        reference_code_ids(token_capacity *
-                           model.config.talker.num_code_groups),
-        codec_embedding_tables(model.config.talker.num_code_groups),
-        predictor_token(1),
+                                  model.config.code_predictor.hidden_size,
+                              BufferCount()),
+        batch_token_ids(TalkerHipRuntime::kMaxBatchSlots, BufferCount()),
+        prompt_ids(token_capacity, BufferCount()),
+        reference_code_ids(token_capacity * model.config.talker.num_code_groups,
+                           BufferCount()),
+        codec_embedding_tables(model.config.talker.num_code_groups,
+                               BufferCount()),
+        predictor_token(1, BufferCount()),
         predictor_frame_codes(TalkerHipRuntime::kMaxBatchSlots *
-                              model.config.talker.num_code_groups),
+                                  model.config.talker.num_code_groups,
+                              BufferCount()),
         predictor_uniforms(TalkerHipRuntime::kMaxBatchSlots *
-                           (model.config.talker.num_code_groups > 1
-                                ? model.config.talker.num_code_groups - 1
-                                : 1)),
-        predictor_sample_params(TalkerHipRuntime::kMaxBatchSlots),
-        predictor_nonfinite(1) {
+                               (model.config.talker.num_code_groups > 1
+                                    ? model.config.talker.num_code_groups - 1
+                                    : 1),
+                           BufferCount()),
+        predictor_sample_params(TalkerHipRuntime::kMaxBatchSlots,
+                                BufferCount()),
+        predictor_nonfinite(1, BufferCount()) {
     const auto talker_regions = model.RegionsFor("talker.");
     if (talker_regions.size() != 1 ||
-        !main_weights.Initialize(talker_regions.front(), model, nullptr)) {
+        !main_weights.Initialize(talker_regions.front(), model, nullptr,
+                                 WeightCount())) {
       throw std::runtime_error(
           "cannot initialize Qwen3-TTS GPU weight mapping");
+    }
+    if (count != nullptr) {
+      ReserveRows(1);
+      (void)EnsureSlot(0, 0);
+      LoadWeights();
+      return;
     }
     RequireHip(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking),
                "hipStreamCreateWithFlags");
@@ -434,6 +471,16 @@ struct TalkerHipRuntime::Impl {
     if (stream != nullptr) {
       (void)hipStreamDestroy(stream);
     }
+  }
+
+  [[nodiscard]] gufo::hip::BufferSink* WeightCount() const noexcept {
+    return count != nullptr ? &count->weights : nullptr;
+  }
+  [[nodiscard]] gufo::hip::BufferSink* BufferCount() const noexcept {
+    return count != nullptr ? &count->buffers : nullptr;
+  }
+  [[nodiscard]] gufo::hip::BufferSink* StateCount() const noexcept {
+    return count != nullptr ? &count->state : nullptr;
   }
 
   void LoadWeights() {
@@ -465,18 +512,20 @@ struct TalkerHipRuntime::Impl {
           config.hidden_size, config.intermediate_size);
       weights.input_norm =
           UploadNorm(store, LayerName(layer, "input_layernorm.weight"),
-                     config.hidden_size);
-      weights.q_norm = UploadNorm(
-          store, LayerName(layer, "self_attn.q_norm.weight"), config.head_dim);
-      weights.k_norm = UploadNorm(
-          store, LayerName(layer, "self_attn.k_norm.weight"), config.head_dim);
+                     config.hidden_size, WeightCount());
+      weights.q_norm =
+          UploadNorm(store, LayerName(layer, "self_attn.q_norm.weight"),
+                     config.head_dim, WeightCount());
+      weights.k_norm =
+          UploadNorm(store, LayerName(layer, "self_attn.k_norm.weight"),
+                     config.head_dim, WeightCount());
       weights.post_norm =
           UploadNorm(store, LayerName(layer, "post_attention_layernorm.weight"),
-                     config.hidden_size);
+                     config.hidden_size, WeightCount());
       layers.push_back(std::move(weights));
     }
-    final_norm =
-        UploadNorm(store, "talker.model.norm.weight", config.hidden_size);
+    final_norm = UploadNorm(store, "talker.model.norm.weight",
+                            config.hidden_size, WeightCount());
     codec_head = ResolveMatrix(store, main_weights, "talker.codec_head.weight",
                                config.vocab_size, config.hidden_size);
     codec_embedding = ResolveMatrix(store, main_weights,
@@ -535,21 +584,21 @@ struct TalkerHipRuntime::Impl {
                         predictor.hidden_size, predictor.intermediate_size);
       weights.input_norm =
           UploadNorm(store, PredictorLayerName(layer, "input_layernorm.weight"),
-                     predictor.hidden_size);
+                     predictor.hidden_size, WeightCount());
       weights.q_norm = UploadNorm(
           store, PredictorLayerName(layer, "self_attn.q_norm.weight"),
-          predictor.head_dim);
+          predictor.head_dim, WeightCount());
       weights.k_norm = UploadNorm(
           store, PredictorLayerName(layer, "self_attn.k_norm.weight"),
-          predictor.head_dim);
+          predictor.head_dim, WeightCount());
       weights.post_norm = UploadNorm(
           store, PredictorLayerName(layer, "post_attention_layernorm.weight"),
-          predictor.hidden_size);
+          predictor.hidden_size, WeightCount());
       predictor_layers.push_back(std::move(weights));
     }
     predictor_norm =
         UploadNorm(store, "talker.code_predictor.model.norm.weight",
-                   predictor.hidden_size);
+                   predictor.hidden_size, WeightCount());
     predictor_projection =
         ResolveMatrix(store, main_weights,
                       "talker.code_predictor.small_to_mtp_projection.weight",
@@ -578,10 +627,13 @@ struct TalkerHipRuntime::Impl {
     embedding_tables.insert(embedding_tables.end(),
                             predictor_embeddings.begin(),
                             predictor_embeddings.end());
-    RequireHip(hipMemcpy(codec_embedding_tables.get(), embedding_tables.data(),
-                         embedding_tables.size() * sizeof(const void*),
-                         hipMemcpyHostToDevice),
-               "hipMemcpy codec embedding table pointers");
+    if (count == nullptr) {
+      RequireHip(
+          hipMemcpy(codec_embedding_tables.get(), embedding_tables.data(),
+                    embedding_tables.size() * sizeof(const void*),
+                    hipMemcpyHostToDevice),
+          "hipMemcpy codec embedding table pointers");
+    }
     PrecomputeProjectedEmbeddings();
     PrepareWeightLayouts();
     CreateTalkerPrograms();
@@ -625,7 +677,9 @@ struct TalkerHipRuntime::Impl {
     for (const void* head : predictor_heads) {
       sources.push_back({head, predictor.vocab_size, predictor.hidden_size});
     }
-    if (packed_weights.Pack(sources, stream) && !main_weights.host_mapped()) {
+    // Tiling happens in place.
+    if (packed_weights.Pack(sources, stream, WeightCount()) &&
+        count == nullptr && !main_weights.host_mapped()) {
       (void)tiled_weights.Tile(std::span(sources).first(prompt_matrices),
                                stream);
     }
@@ -741,8 +795,8 @@ struct TalkerHipRuntime::Impl {
         .positions = static_cast<std::uint32_t>(maximum_tokens),
         .rope_theta = config.rope_theta,
         .epsilon = config.rms_norm_eps};
-    (void)talker_program.Create(source, stream);
-    (void)prompt_program.Create(source, stream);
+    (void)talker_program.Create(source, stream, BufferCount());
+    (void)prompt_program.Create(source, stream, BufferCount());
   }
 
   void CreatePredictorProgram() {
@@ -781,7 +835,7 @@ struct TalkerHipRuntime::Impl {
          .uniforms = predictor_uniforms.get(),
          .codes = predictor_frame_codes.get(),
          .nonfinite = predictor_nonfinite.get()},
-        stream);
+        stream, BufferCount());
   }
 
   void PrecomputeProjectedEmbeddings() {
@@ -795,7 +849,10 @@ struct TalkerHipRuntime::Impl {
     const auto project_table = [&](const void* src_table,
                                    std::size_t vocab_size,
                                    DeviceBuffer<hip_bfloat16>* dst_table) {
-      dst_table->Reset(vocab_size * predictor.hidden_size);
+      dst_table->Reset(vocab_size * predictor.hidden_size, WeightCount());
+      if (count != nullptr) {
+        return;
+      }
       if (LaunchPrecomputeProjectedEmbeddings(
               predictor_projection, predictor_projection_bias, src_table,
               dst_table->get(), vocab_size, predictor.hidden_size,
@@ -824,6 +881,9 @@ struct TalkerHipRuntime::Impl {
     for (std::size_t group = 0; group < feedback_tables; ++group) {
       project_table(predictor_embeddings[group], predictor.vocab_size,
                     &projected_predictor_embeddings[group]);
+    }
+    if (count != nullptr) {
+      return;
     }
     RequireHip(hipStreamSynchronize(stream),
                "hipStreamSynchronize precomputed predictor embeddings");
@@ -1040,8 +1100,8 @@ struct TalkerHipRuntime::Impl {
           static_cast<std::size_t>(predictor.num_hidden_layers) *
           predictor.num_key_value_heads * talker.num_code_groups *
           predictor.head_dim;
-      DeviceBuffer<float> pred_k(pred_elems);
-      DeviceBuffer<float> pred_v(pred_elems);
+      DeviceBuffer<float> pred_k(pred_elems, StateCount());
+      DeviceBuffer<float> pred_v(pred_elems, StateCount());
       s.predictor_key_cache = std::move(pred_k);
       s.predictor_value_cache = std::move(pred_v);
     }
@@ -1055,8 +1115,8 @@ struct TalkerHipRuntime::Impl {
       const std::size_t kv_elems =
           static_cast<std::size_t>(talker.num_hidden_layers) *
           talker.num_key_value_heads * required * talker.head_dim;
-      DeviceBuffer<float> new_key(kv_elems);
-      DeviceBuffer<float> new_value(kv_elems);
+      DeviceBuffer<float> new_key(kv_elems, StateCount());
+      DeviceBuffer<float> new_value(kv_elems, StateCount());
       s.key_cache = std::move(new_key);
       s.value_cache = std::move(new_value);
       s.capacity = required;
@@ -1182,24 +1242,27 @@ struct TalkerHipRuntime::Impl {
       capacity <<= 1U;
     }
     capacity = std::min(capacity, maximum_tokens);
-    RequireHip(hipStreamSynchronize(stream), "hipStreamSynchronize scratch");
+    if (count == nullptr) {
+      RequireHip(hipStreamSynchronize(stream), "hipStreamSynchronize scratch");
+    }
     scratch_rows = 0;
     const auto& config = model.config.talker;
     const std::size_t kv_width =
         static_cast<std::size_t>(config.num_key_value_heads) * config.head_dim;
     for (auto* const buffer :
          {&hidden, &normalized, &q, &attention_output, &feed_forward_output}) {
-      buffer->Reset(capacity * config.hidden_size);
+      buffer->Reset(capacity * config.hidden_size, BufferCount());
     }
     for (auto* const buffer : {&k, &v}) {
-      buffer->Reset(capacity * kv_width);
+      buffer->Reset(capacity * kv_width, BufferCount());
     }
     for (auto* const buffer : {&gate, &up}) {
-      buffer->Reset(capacity * config.intermediate_size);
+      buffer->Reset(capacity * config.intermediate_size, BufferCount());
     }
     bfloat16_scratch.Reset(
         TiledGemmTokenCapacity(capacity) *
-        std::max(config.hidden_size, config.intermediate_size));
+            std::max(config.hidden_size, config.intermediate_size),
+        BufferCount());
     scratch_rows = capacity;
   }
 
@@ -1350,7 +1413,8 @@ struct TalkerHipRuntime::Impl {
     }
   }
 
-  void LaunchPredictorFastBody() {
+  /// Returns whether the predictor program runs the frame.
+  bool LaunchPredictorFastBody() {
     const auto& talker = model.config.talker;
     const auto& predictor = model.config.code_predictor;
     if (predictor_program && projected_codec_embedding.size() != 0) {
@@ -1363,7 +1427,7 @@ struct TalkerHipRuntime::Impl {
               (PredictorProgram::Rows(1) * predictor.hidden_size),
           predictor.hidden_size, stream);
       predictor_program.Launch(1, stream);
-      return;
+      return true;
     }
     ProjectPredictorInput(attention_output.get(), 1);
     LaunchProjectedPredictorLookupIndirect(
@@ -1393,6 +1457,7 @@ struct TalkerHipRuntime::Impl {
         throw std::runtime_error("Qwen3-TTS GPU predictor sampler failed");
       }
     }
+    return false;
   }
 
   void RunPredictorFastFrame(std::span<const float> talker_hidden,
@@ -1440,20 +1505,23 @@ struct TalkerHipRuntime::Impl {
                               sizeof(std::uint32_t), stream),
                "hipMemsetAsync predictor nonfinite");
 
-    LaunchPredictorFastBody();
+    const bool programmed = LaunchPredictorFastBody();
 
     out_codes->resize(talker.num_code_groups);
     std::uint32_t nonfinite = 0;
-    RequireHip(hipMemcpyAsync(out_codes->data(), predictor_frame_codes.get(),
-                              talker.num_code_groups * sizeof(std::uint32_t),
-                              hipMemcpyDeviceToHost, stream),
-               "hipMemcpyAsync predictor frame codes");
-    RequireHip(hipMemcpyAsync(&nonfinite, predictor_nonfinite.get(),
-                              sizeof(nonfinite), hipMemcpyDeviceToHost, stream),
-               "hipMemcpyAsync predictor nonfinite");
-    RequireHip(hipStreamSynchronize(stream),
-               "hipStreamSynchronize predictor frame");
-    RequireHip(hipGetLastError(), "Qwen3-TTS code predictor frame");
+    do {
+      RequireHip(hipMemcpyAsync(out_codes->data(), predictor_frame_codes.get(),
+                                talker.num_code_groups * sizeof(std::uint32_t),
+                                hipMemcpyDeviceToHost, stream),
+                 "hipMemcpyAsync predictor frame codes");
+      RequireHip(
+          hipMemcpyAsync(&nonfinite, predictor_nonfinite.get(),
+                         sizeof(nonfinite), hipMemcpyDeviceToHost, stream),
+          "hipMemcpyAsync predictor nonfinite");
+      RequireHip(hipStreamSynchronize(stream),
+                 "hipStreamSynchronize predictor frame");
+      RequireHip(hipGetLastError(), "Qwen3-TTS code predictor frame");
+    } while (programmed && predictor_program.Continue(stream));
     if (nonfinite != 0U) {
       throw std::runtime_error("Qwen3-TTS sampler received nonfinite logits");
     }
@@ -1534,10 +1602,9 @@ struct TalkerHipRuntime::Impl {
                         .values = slot.value_cache,
                         .capacity = static_cast<std::uint32_t>(slot.capacity),
                         .position = static_cast<std::uint32_t>(position)};
-    if (talker_program.Launch(hidden.get(), std::span(&row, 1), stream)) {
-      LaunchTalkerHead(
-          static_cast<const hip_bfloat16*>(talker_program.normalized()), 1);
-    } else {
+    const bool programmed =
+        talker_program.Launch(hidden.get(), std::span(&row, 1), stream);
+    if (!programmed) {
       constexpr std::size_t tokens = 1;
       RmsNormToBfloat16(hidden.get(), layers.front().input_norm.values.get(),
                         tokens, config.hidden_size, config.rms_norm_eps);
@@ -1600,21 +1667,26 @@ struct TalkerHipRuntime::Impl {
                             config.hidden_size, stream);
     }
 
-    if (copy_hidden) {
-      output->last_hidden.resize(config.hidden_size);
-      RequireHip(
-          hipMemcpyAsync(output->last_hidden.data(), attention_output.get(),
-                         config.hidden_size * sizeof(float),
-                         hipMemcpyDeviceToHost, stream),
-          "hipMemcpyAsync talker hidden");
-    }
-    output->logits.resize(config.vocab_size);
-    RequireHip(hipMemcpyAsync(output->logits.data(), logits.get(),
-                              config.vocab_size * sizeof(float),
-                              hipMemcpyDeviceToHost, stream),
-               "hipMemcpyAsync talker logits");
-    RequireHip(hipStreamSynchronize(stream), "hipStreamSynchronize talker");
-    RequireHip(hipGetLastError(), "Qwen3-TTS cached talker step");
+    do {
+      if (programmed)
+        LaunchTalkerHead(
+            static_cast<const hip_bfloat16*>(talker_program.normalized()), 1);
+      if (copy_hidden) {
+        output->last_hidden.resize(config.hidden_size);
+        RequireHip(
+            hipMemcpyAsync(output->last_hidden.data(), attention_output.get(),
+                           config.hidden_size * sizeof(float),
+                           hipMemcpyDeviceToHost, stream),
+            "hipMemcpyAsync talker hidden");
+      }
+      output->logits.resize(config.vocab_size);
+      RequireHip(hipMemcpyAsync(output->logits.data(), logits.get(),
+                                config.vocab_size * sizeof(float),
+                                hipMemcpyDeviceToHost, stream),
+                 "hipMemcpyAsync talker logits");
+      RequireHip(hipStreamSynchronize(stream), "hipStreamSynchronize talker");
+      RequireHip(hipGetLastError(), "Qwen3-TTS cached talker step");
+    } while (programmed && talker_program.Continue(stream));
     *slot.cache_tokens = position + 1;
   }
 
@@ -2001,7 +2073,7 @@ struct TalkerHipRuntime::Impl {
 
   /// Runs all layers for short prompts at once, if there is a program for them.
   [[nodiscard]] bool LaunchPromptProgram(
-      std::span<const PackedPrompt> prompts) const {
+      std::span<const PackedPrompt> prompts) {
     std::array<PromptSpan, kPromptProgramMaxSpans> spans{};
     if (prompts.size() > spans.size()) {
       return false;
@@ -2160,43 +2232,46 @@ struct TalkerHipRuntime::Impl {
             ? static_cast<const hip_bfloat16*>(prompt_program.normalized())
             : bfloat16_scratch.get();
     PendingKvSnapshot pending_snapshot;
-    for (std::size_t i = 0; i < prompts.size(); ++i) {
-      if (!prompts[i].Finishes()) {
-        continue;
-      }
-      const TalkerPrefillRequest& request = *prompts[i].request;
-      const hip_bfloat16* last_hidden =
-          normalized +
-          ((prompts[i].first_row + prompts[i].rows - 1) * hidden_size);
-      float* const prompt_logits = logits.get() + (i * config.vocab_size);
-      float* const prompt_hidden = attention_output.get() + (i * hidden_size);
-      Gemm(codec_head, last_hidden, prompt_logits, 1, config.vocab_size,
-           hidden_size);
-      LaunchRoundBfloat16InPlace(prompt_logits, config.vocab_size, stream);
-      LaunchBfloat16ToFloat(last_hidden, prompt_hidden, hidden_size, stream);
-      request.output->last_hidden.resize(hidden_size);
-      request.output->logits.resize(config.vocab_size);
-      RequireHip(hipMemcpyAsync(request.output->last_hidden.data(),
-                                prompt_hidden, hidden_size * sizeof(float),
-                                hipMemcpyDeviceToHost, stream),
-                 "hipMemcpyAsync final hidden");
-      RequireHip(hipMemcpyAsync(request.output->logits.data(), prompt_logits,
-                                config.vocab_size * sizeof(float),
-                                hipMemcpyDeviceToHost, stream),
-                 "hipMemcpyAsync logits");
-      if (keep_snapshot && request.slot == 0) {
-        // The snapshot is an optimization: when it cannot be stored (for
-        // example the allocation fails), the request still succeeds uncached.
-        try {
-          pending_snapshot =
-              QueueKvSnapshot(request.input_embeddings, request.tokens);
-        } catch (const std::exception&) {
-          pending_snapshot = {};
+    do {
+      for (std::size_t i = 0; i < prompts.size(); ++i) {
+        if (!prompts[i].Finishes()) {
+          continue;
+        }
+        const TalkerPrefillRequest& request = *prompts[i].request;
+        const hip_bfloat16* last_hidden =
+            normalized +
+            ((prompts[i].first_row + prompts[i].rows - 1) * hidden_size);
+        float* const prompt_logits = logits.get() + (i * config.vocab_size);
+        float* const prompt_hidden = attention_output.get() + (i * hidden_size);
+        Gemm(codec_head, last_hidden, prompt_logits, 1, config.vocab_size,
+             hidden_size);
+        LaunchRoundBfloat16InPlace(prompt_logits, config.vocab_size, stream);
+        LaunchBfloat16ToFloat(last_hidden, prompt_hidden, hidden_size, stream);
+        request.output->last_hidden.resize(hidden_size);
+        request.output->logits.resize(config.vocab_size);
+        RequireHip(hipMemcpyAsync(request.output->last_hidden.data(),
+                                  prompt_hidden, hidden_size * sizeof(float),
+                                  hipMemcpyDeviceToHost, stream),
+                   "hipMemcpyAsync final hidden");
+        RequireHip(hipMemcpyAsync(request.output->logits.data(), prompt_logits,
+                                  config.vocab_size * sizeof(float),
+                                  hipMemcpyDeviceToHost, stream),
+                   "hipMemcpyAsync logits");
+        if (keep_snapshot && request.slot == 0) {
+          // A program that continues replaces the snapshot of its first launch.
+          // The snapshot is an optimization: when it cannot be stored (for
+          // example the allocation fails), the request still succeeds uncached.
+          try {
+            pending_snapshot =
+                QueueKvSnapshot(request.input_embeddings, request.tokens);
+          } catch (const std::exception&) {
+            pending_snapshot = {};
+          }
         }
       }
-    }
-    RequireHip(hipStreamSynchronize(stream), "hipStreamSynchronize");
-    RequireHip(hipGetLastError(), "Qwen3-TTS HIP prefill");
+      RequireHip(hipStreamSynchronize(stream), "hipStreamSynchronize");
+      RequireHip(hipGetLastError(), "Qwen3-TTS HIP prefill");
+    } while (programmed && prompt_program.Continue(stream));
     for (const PackedPrompt& prompt : prompts) {
       const TalkerPrefillRequest& request = *prompt.request;
       *prompt.slot.cache_tokens = prompt.PrefilledTokens();
@@ -2222,6 +2297,7 @@ struct TalkerHipRuntime::Impl {
            predictor.vocab_size != 0 && predictor.vocab_size <= 2048;
   }
 
+  gufo::hip::LoadCount* count{nullptr};
   LoadResult model;
   std::size_t maximum_tokens;
   std::vector<float> cached_prompt_embeddings;
@@ -2324,6 +2400,17 @@ std::unique_ptr<TalkerHipRuntime> TalkerHipRuntime::Create(
     SetError(error, exception.what());
     return nullptr;
   }
+}
+
+bool TalkerHipRuntime::Count(const std::string& model_root,
+                             std::size_t maximum_tokens,
+                             gufo::hip::LoadCount& count) {
+  LoadResult loaded = LoadModelDirectory(model_root);
+  if (!loaded.ok) {
+    return false;
+  }
+  const Impl planned(std::move(loaded), maximum_tokens, &count);
+  return true;
 }
 
 bool TalkerHipRuntime::Prefill(std::span<const float> input_embeddings,
@@ -3414,19 +3501,21 @@ bool TalkerHipRuntime::PredictCodeFramesBatch(
       }
 
       std::uint32_t nonfinite = 0;
-      RequireHip(hipMemcpyAsync(
-                     impl_->batch_code_scratch.data(),
-                     impl_->predictor_frame_codes.get(),
-                     impl_->batch_code_scratch.size() * sizeof(std::uint32_t),
-                     hipMemcpyDeviceToHost, impl_->stream),
-                 "hipMemcpyAsync batched predictor codes out");
-      RequireHip(hipMemcpyAsync(&nonfinite, impl_->predictor_nonfinite.get(),
-                                sizeof(nonfinite), hipMemcpyDeviceToHost,
-                                impl_->stream),
-                 "hipMemcpyAsync batched predictor nonfinite");
-      RequireHip(hipStreamSynchronize(impl_->stream),
-                 "hipStreamSynchronize batched fast predictor");
-      RequireHip(hipGetLastError(), "Qwen3-TTS batched fast code predictor");
+      do {
+        RequireHip(hipMemcpyAsync(
+                       impl_->batch_code_scratch.data(),
+                       impl_->predictor_frame_codes.get(),
+                       impl_->batch_code_scratch.size() * sizeof(std::uint32_t),
+                       hipMemcpyDeviceToHost, impl_->stream),
+                   "hipMemcpyAsync batched predictor codes out");
+        RequireHip(hipMemcpyAsync(&nonfinite, impl_->predictor_nonfinite.get(),
+                                  sizeof(nonfinite), hipMemcpyDeviceToHost,
+                                  impl_->stream),
+                   "hipMemcpyAsync batched predictor nonfinite");
+        RequireHip(hipStreamSynchronize(impl_->stream),
+                   "hipStreamSynchronize batched fast predictor");
+        RequireHip(hipGetLastError(), "Qwen3-TTS batched fast code predictor");
+      } while (programmed && impl_->predictor_program.Continue(impl_->stream));
       if (nonfinite != 0) {
         throw std::runtime_error(
             "Qwen3-TTS batched predictor produced non-finite logit");
@@ -3522,7 +3611,11 @@ bool TalkerHipRuntime::DecodeCodeFramesBatch(
     std::span<const std::size_t> slots,
     std::span<const std::span<const std::uint32_t>> frames,
     std::span<const std::span<const float>> text_embeddings,
-    std::vector<TalkerPrefillOutput>* outputs, std::string* error) {
+    std::vector<TalkerPrefillOutput>* outputs, std::string* error,
+    const std::function<void()>& meanwhile) {
+  if (meanwhile) {
+    meanwhile();
+  }
   if (outputs == nullptr || slots.empty() || slots.size() > kMaxBatchSlots ||
       frames.size() != slots.size() || text_embeddings.size() != slots.size()) {
     SetError(error, "Qwen3-TTS batched decode arguments are invalid");
@@ -3678,26 +3771,29 @@ bool TalkerHipRuntime::DecodeCodeFramesBatch(
           batch, config.hidden_size, config.rms_norm_eps);
     }
 
-    impl_->LaunchTalkerHead(programmed ? static_cast<const hip_bfloat16*>(
-                                             impl_->talker_program.normalized())
-                                       : impl_->bfloat16_scratch.get(),
-                            batch);
+    do {
+      impl_->LaunchTalkerHead(programmed
+                                  ? static_cast<const hip_bfloat16*>(
+                                        impl_->talker_program.normalized())
+                                  : impl_->bfloat16_scratch.get(),
+                              batch);
 
-    impl_->batch_host_scratch.resize(batch * config.hidden_size);
-    impl_->predictor_logit_scratch.resize(batch * config.vocab_size);
-    RequireHip(hipMemcpyAsync(impl_->batch_host_scratch.data(),
-                              impl_->attention_output.get(),
-                              batch * config.hidden_size * sizeof(float),
-                              hipMemcpyDeviceToHost, impl_->stream),
-               "hipMemcpyAsync batched talker hidden");
-    RequireHip(hipMemcpyAsync(impl_->predictor_logit_scratch.data(),
-                              impl_->logits.get(),
-                              batch * config.vocab_size * sizeof(float),
-                              hipMemcpyDeviceToHost, impl_->stream),
-               "hipMemcpyAsync batched talker logits");
-    RequireHip(hipStreamSynchronize(impl_->stream),
-               "hipStreamSynchronize batched talker");
-    RequireHip(hipGetLastError(), "Qwen3-TTS batched talker step");
+      impl_->batch_host_scratch.resize(batch * config.hidden_size);
+      impl_->predictor_logit_scratch.resize(batch * config.vocab_size);
+      RequireHip(hipMemcpyAsync(impl_->batch_host_scratch.data(),
+                                impl_->attention_output.get(),
+                                batch * config.hidden_size * sizeof(float),
+                                hipMemcpyDeviceToHost, impl_->stream),
+                 "hipMemcpyAsync batched talker hidden");
+      RequireHip(hipMemcpyAsync(impl_->predictor_logit_scratch.data(),
+                                impl_->logits.get(),
+                                batch * config.vocab_size * sizeof(float),
+                                hipMemcpyDeviceToHost, impl_->stream),
+                 "hipMemcpyAsync batched talker logits");
+      RequireHip(hipStreamSynchronize(impl_->stream),
+                 "hipStreamSynchronize batched talker");
+      RequireHip(hipGetLastError(), "Qwen3-TTS batched talker step");
+    } while (programmed && impl_->talker_program.Continue(impl_->stream));
 
     outputs->resize(batch);
     for (std::size_t b = 0; b < batch; ++b) {
@@ -3910,7 +4006,7 @@ bool TalkerHipRuntime::DecodeCodeFramesBatch(
     std::span<const std::size_t>,
     std::span<const std::span<const std::uint32_t>>,
     std::span<const std::span<const float>>, std::vector<TalkerPrefillOutput>*,
-    std::string* error) {
+    std::string* error, const std::function<void()>&) {
   if (error != nullptr) {
     *error = "Qwen3-TTS HIP support is not enabled";
   }

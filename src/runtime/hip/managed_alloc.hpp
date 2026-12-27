@@ -12,12 +12,14 @@
 
 namespace gufo::hip {
 
-/// Managed memory is fine-grain by default, so the GPU keeps it coherent
-/// with the CPU during a kernel. Weights and state are filled with hipMemcpy
-/// or by kernels, so coarse-grain is enough and lets the GPU cache the pages
-/// the way hipMalloc memory is cached.
-[[nodiscard]] inline hipError_t AllocateManaged(void** pointer,
-                                                std::size_t bytes) {
+/// Managed memory that no memory need counts, such as the cache of streamed
+/// experts: ManagedBytes() leaves it out. Managed memory is fine-grain by
+/// default, so the GPU keeps it coherent with the CPU during a kernel. Weights,
+/// state and cached experts are filled with hipMemcpy or by kernels, so
+/// coarse-grain is enough and lets the GPU cache the pages the way hipMalloc
+/// memory is cached.
+[[nodiscard]] inline hipError_t AllocateUncountedManaged(void** pointer,
+                                                         std::size_t bytes) {
   const hipError_t status =
       hipMallocManaged(pointer, bytes, hipMemAttachGlobal);
   if (status != hipSuccess || pointer == nullptr || *pointer == nullptr ||
@@ -30,6 +32,15 @@ namespace gufo::hip {
     (void)hipGetLastError();
   }
   return hipSuccess;
+}
+
+/// Managed memory for a part of the memory need, counted in ManagedBytes().
+[[nodiscard]] inline hipError_t AllocateManaged(void** pointer,
+                                                std::size_t bytes) {
+  const hipError_t status = AllocateUncountedManaged(pointer, bytes);
+  if (status == hipSuccess && pointer != nullptr && *pointer != nullptr)
+    CountManaged(bytes);
+  return status;
 }
 
 [[nodiscard]] inline hipError_t AllocateDeviceOrManaged(void** pointer,

@@ -55,6 +55,10 @@ unsafe extern "C" fn new_id(
     true
 }
 
+unsafe extern "C" fn device_lost(_: *mut c_void) -> bool {
+    false
+}
+
 unsafe extern "C" fn parameters_json(
     _: *mut c_void,
     _: *mut c_void,
@@ -273,6 +277,7 @@ impl Store {
             new_id: Some(new_id),
             parameters_json: Some(parameters_json),
             generate: Some(generate),
+            device_lost: Some(device_lost),
             release: Some(release),
             log: Some(log),
         };

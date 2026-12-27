@@ -1086,6 +1086,8 @@ int main() {
   Starved();
   const auto stats =
       PagePool::ForDevice(0)->Stats();  // after Stop: counters only
+  // Every page that left the pool has arrived at the driver or the cache.
+  assert(StateLedger::Process().Totals().releasing_bytes == 0);
   std::printf(
       "mem_region_test: ok (pool free=%zu in_use=%zu ahead=%zu "
       "on_demand=%zu)\n",

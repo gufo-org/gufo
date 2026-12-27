@@ -131,8 +131,8 @@ per-slot KV, sampling, RNG, and streaming decoder history strictly isolated and
 byte-identical to `C = 1`). Extra slots (`1..7`) start compact from prompt
 length, grow on demand via device-to-device copy during decode, and are freed
 when the worker returns to idle. Queued requests beyond the 8 active slots remain
-capped at 16 and cancellable immediately while queued. NPU execution remains
-serialized.
+capped at 16 and cancellable immediately while queued. The NPU runs the same
+batches.
 
 Streamed concurrently over PCM HTTP, C identical 64-frame requests per burst
 (one warm-up burst, three timed), medians over every request. First audio is
@@ -171,35 +171,40 @@ Git. Retained and rejected optimizations are listed in
 
 ## NPU
 
-Measured on November 13, 2026 with `gufo serve tts --npu`
+Measured on December 25, 2026 with `gufo serve tts --npu`
 (`HIP_VISIBLE_DEVICES=-1`), buffered WAV, against the GPU on the same build, on
-Linux. The GPU has become faster since; the NPU path is unchanged.
-Qwen3-ASR transcribes the NPU audio for CustomVoice and VoiceDesign word for
-word as it does the GPU audio; `tests/functional/model_services.py tts --npu`
-passes for every variant.
+Linux. `tests/functional/model_services.py tts --npu` passes for every variant,
+and Qwen3-ASR hears 14 word errors in 886 words of four readings of 71 to 109 s,
+as in those of the GPU, and 9 in 443 words of one of 186 s.
 
 <!-- bench:devices -->
 | Variant | GPU Real-time factor (x) | NPU Real-time factor (x) | NPU speed / GPU |
 | --- | ---: | ---: | ---: |
-| CustomVoice | 0.396 | 0.72 | 55% |
+| CustomVoice | 0.248 | 0.437 | 57% |
 <!-- /bench -->
 
-The talker decodes on the fused Qwen3 decoder (about 31 ms per 80 ms frame),
-the code predictor on four CPU threads (`CpuPredictor`, about 10 ms), and the
-prompt and the speech decoder's matrix products on `BfpGemm`. The predictor
-moved there from the NPU (38 ms per frame) on December 8, 2026, measured with
-the 1.7B Base model and a cloned voice, streamed PCM, six requests (two
-English texts and one Korean, two seeds each) over three alternating rounds:
+Streamed PCM, CustomVoice and voice cloning (Base), against the version before
+on the same day and machine:
 
-| `--npu` | Real time | First audio | CPU seconds per audio second |
-| --- | ---: | ---: | ---: |
-| Predictor on the NPU | 1.02x | 511 ms | 0.56 |
-| Predictor on four CPU threads | 1.53x | 459 ms | 1.01 |
+| `--npu` | Before | After |
+| --- | ---: | ---: |
+| Real-time speed, one request | 1.77x | 2.29x |
+| Real-time speed, 4 different texts at once | 1.77x, one after the other | 3.50x |
+| Real-time speed, 8 different texts at once | 1.77x, one after the other | 7.7x |
+| First audio of a new text | 126 ms | 58 ms |
+| First audio of a repeated text | 38 ms | 13 ms |
+| First audio after a pause of 8 s | 249 ms | 43 ms |
+| First audio of a new voice from a recording | 1,120 ms | 87 ms |
+| CPU seconds per audio second, one request | 0.64 | 0.74 |
+| Largest memory of the server | 11.4 GiB | 7.9 GiB |
 
-The four predictor threads spin while a frame's predictor runs (about 9 ms of
-each 80 ms frame) and sleep between frames; that is the added CPU time. With
-32 busy processes beside the server, the NPU predictor ran at 0.47x real time
-and the CPU predictor at 0.58x, using 1.65 CPU seconds per audio second.
-When the CPU predictor cannot start its threads, the talker logs why and
-decodes the predictor on the NPU instead.
-See [the NPU notes](../../npu.md).
+A frame of 80 ms takes 28 ms in the talker, one NPU pass for up to 8 requests,
+and 6 ms (one request) to 11 ms (eight) in the code predictor, on the CPU. The
+CPU decodes the waveform beside the pass. Requests get the same samples alone
+and together. With eight at once the last starts to sound after 0.3 s, and no
+stream runs dry. See [the NPU notes](../../npu.md).
+
+The encoders of a voice's recording moved to the CPU in the GPU's formats: their
+codes now agree with the GPU's in 82% of the places (30 recordings) instead of
+26% (304 recordings), and in the first codebook in 99.5% instead of 96.5%. Without AVX-512 (Windows) the predictor
+uses AVX2 and the rest `BfpGemm`: with those paths off, speech was 1.6x real time.

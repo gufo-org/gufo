@@ -9,7 +9,7 @@ extern "C" {
 #endif
 
 /* The C interface of the Rust `gufo extension` and `gufo model` commands,
-   which `gufo-cli` (src/cli/dispatch) runs. The crate runs the registry
+   which `gufo-cli` (src/cli) runs. The crate runs the registry
    download and metadata, SHA-256 and the Hugging Face transfers itself;
    src/ext/extension_host/extension_host.cpp implements the host table for
    what stays C++: console output, the platform facilities, module checks,

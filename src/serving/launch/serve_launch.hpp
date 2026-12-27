@@ -2,11 +2,11 @@
 #define GUFO_SERVING_LAUNCH_SERVE_LAUNCH_HPP_
 
 // `gufo serve` after its command line is parsed: one plain configuration in,
-// a loaded model out. The CLI (src/cli/dispatch/src/serve, through
-// src/cli/serve/serve_request.cpp) parses options, prints help and runs the
-// HTTP server; validating the parsed values and loading the model happen here.
-// The configuration holds only strings, numbers, enums and lists, so a front
-// end in another language can fill it.
+// a loaded model out. The CLI (src/cli/src/serve, through
+// src/serving/program/model/cpp/serve_request.cpp) parses options, prints help
+// and runs the HTTP server; validating the parsed values and loading the model
+// happen here. The configuration holds only strings, numbers, enums and lists,
+// so a front end in another language can fill it.
 #include <optional>
 #include <variant>
 

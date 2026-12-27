@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <gufo/ext/experimental/arch.hpp>
+#include <gufo/ext/experimental/buffer_sink.hpp>
 #include <gufo/ext/experimental/weight_upload.hpp>
 #include <initializer_list>
 #include <iterator>
@@ -87,7 +88,8 @@ public:
     return *this;
   }
 
-  void Reset(std::size_t count = 0) {
+  /// With `counting` the request is only added up and there is no memory.
+  void Reset(std::size_t count = 0, gufo::hip::BufferSink* counting = nullptr) {
     if (data_ != nullptr) {
       (void)hipFree(data_);
       data_ = nullptr;
@@ -98,6 +100,11 @@ public:
     }
     if (count > std::numeric_limits<std::size_t>::max() / sizeof(Element)) {
       throw std::overflow_error("Qwen3-TTS speech decoder buffer overflow");
+    }
+    if (counting != nullptr) {
+      (void)counting->Loose(&data_, count * sizeof(Element), "buffer");
+      count_ = count;
+      return;
     }
     RequireHip(
         hipMalloc(reinterpret_cast<void**>(&data_), count * sizeof(Element)),
@@ -327,9 +334,12 @@ public:
     size_ += TiledWeightsSize(taps, channels, columns);
   }
 
-  void Tile(WindowedLoad& load, DeviceBuffer<float>& tiled,
-            hipStream_t stream) const {
-    tiled.Reset(size_ + kTiledWeightsMargin);
+  void Tile(WindowedLoad& load, DeviceBuffer<float>& tiled, hipStream_t stream,
+            gufo::hip::BufferSink* counting) const {
+    tiled.Reset(size_ + kTiledWeightsMargin, counting);
+    if (counting != nullptr) {
+      return;
+    }
     for (const Product& product : products_) {
       float* const target = tiled.get() + product.begin;
       load.Add({product.weights}, [=](std::span<const float* const> weights) {
@@ -359,7 +369,16 @@ private:
 }  // namespace
 
 struct SpeechDecoderHipRuntime::Impl {
-  explicit Impl(LoadResult loaded) : model(std::move(loaded)) {
+  /// With `load_count` it goes through the load without a device and adds up
+  /// what the load would take. Such an object serves nothing else.
+  explicit Impl(LoadResult loaded, gufo::hip::LoadCount* load_count = nullptr)
+      : count(load_count), model(std::move(loaded)) {
+    WindowedLoad load;
+    if (count != nullptr) {
+      AddWeights(load);
+      PlacePlanes();
+      return;
+    }
     int device = 0;
     RequireHip(hipGetDevice(&device), "hipGetDevice");
     hipDeviceProp_t properties{};
@@ -373,7 +392,6 @@ struct SpeechDecoderHipRuntime::Impl {
     }
     RequireHip(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking),
                "hipStreamCreateWithFlags");
-    WindowedLoad load;
     AddWeights(load);
     PlacePlanes();
     load.Run(model, {workspace.get(), workspace.size()}, stream);
@@ -384,6 +402,13 @@ struct SpeechDecoderHipRuntime::Impl {
     if (stream != nullptr) {
       (void)hipStreamDestroy(stream);
     }
+  }
+
+  [[nodiscard]] gufo::hip::BufferSink* WeightCount() const noexcept {
+    return count != nullptr ? &count->weights : nullptr;
+  }
+  [[nodiscard]] gufo::hip::BufferSink* BufferCount() const noexcept {
+    return count != nullptr ? &count->buffers : nullptr;
   }
 
   void AddWeights(WindowedLoad& load) {
@@ -407,10 +432,11 @@ struct SpeechDecoderHipRuntime::Impl {
     };
 
     constexpr std::size_t kVectorFloats = std::size_t{1} << 17U;
-    vectors.Reset(kVectorFloats);
+    vectors.Reset(kVectorFloats, WeightCount());
     std::size_t used = 0;
     const auto reserve = [&](std::size_t count) {
-      float* const target = vectors.get() + used;
+      float* const target =
+          WeightCount() != nullptr ? nullptr : vectors.get() + used;
       used += AlignUp(count, 16);
       if (used > kVectorFloats) {
         throw std::length_error("Qwen3-TTS speech decoder vectors overflow");
@@ -484,7 +510,7 @@ struct SpeechDecoderHipRuntime::Impl {
     };
 
     constexpr std::size_t kCodebookFloats = kCodebookSize * kCodebookDimension;
-    codebooks.Reset(kCodeGroups * kCodebookFloats);
+    codebooks.Reset(kCodeGroups * kCodebookFloats, WeightCount());
     for (std::size_t group = 0; group < kCodeGroups; ++group) {
       const std::string prefix =
           group == 0 ? "decoder.quantizer.rvq_first.vq.layers.0._codebook."
@@ -539,7 +565,9 @@ struct SpeechDecoderHipRuntime::Impl {
     transformer_norm = vector(transformer + "norm.weight", {512});
     transformer_output = affine(transformer + "output_proj", 512, 1024);
     float* const rotary = reserve(kBlockPositions * kHeadWidth);
-    LaunchRotaryAngles(rotary, kBlockPositions, config.rope_theta, stream);
+    if (count == nullptr) {
+      LaunchRotaryAngles(rotary, kBlockPositions, config.rope_theta, stream);
+    }
     angles = rotary;
 
     for (std::size_t index = 0; index < upsample_stages.size(); ++index) {
@@ -584,7 +612,7 @@ struct SpeechDecoderHipRuntime::Impl {
     output_activation = snake("decoder.decoder.5.", channels);
     output_weights = vector("decoder.decoder.6.conv.weight", {1, channels, 7});
     output_bias = vector("decoder.decoder.6.conv.bias", {1});
-    layout.Tile(load, tiled, stream);
+    layout.Tile(load, tiled, stream, WeightCount());
   }
 
   /// Assigns the workspace of the longest pass and the places of the kept
@@ -652,13 +680,20 @@ struct SpeechDecoderHipRuntime::Impl {
       block.residual.begin = residuals;
       block.branch.begin = branches;
     }
-    workspace.Reset(size);
+    workspace.Reset(size, BufferCount());
+    constexpr std::size_t kCodeBytes =
+        kBlockPositions * kCodeGroups * sizeof(std::uint32_t);
+    constexpr std::size_t kWaveformBytes =
+        kPassFrames * kSamplesPerCode * sizeof(float);
+    if (count != nullptr) {
+      (void)count->buffers.Pinned(&codes.data, kCodeBytes, "codec frames");
+      (void)count->buffers.Pinned(&waveform.data, kWaveformBytes, "waveform");
+      return;
+    }
 
-    RequireHip(hipHostMalloc(&codes.data, kBlockPositions * kCodeGroups *
-                                              sizeof(std::uint32_t)),
+    RequireHip(hipHostMalloc(&codes.data, kCodeBytes),
                "allocate Qwen3-TTS codec frames");
-    RequireHip(hipHostMalloc(&waveform.data,
-                             kPassFrames * kSamplesPerCode * sizeof(float)),
+    RequireHip(hipHostMalloc(&waveform.data, kWaveformBytes),
                "allocate Qwen3-TTS waveform");
   }
 
@@ -1141,6 +1176,7 @@ struct SpeechDecoderHipRuntime::Impl {
     void* data{nullptr};
   };
 
+  gufo::hip::LoadCount* count{nullptr};
   LoadResult model;
   hipStream_t stream{nullptr};
   static constexpr std::size_t kMaxCachedReferenceHistories = 4;
@@ -1205,6 +1241,16 @@ std::unique_ptr<SpeechDecoderHipRuntime> SpeechDecoderHipRuntime::Create(
     SetError(error, exception.what());
     return nullptr;
   }
+}
+
+bool SpeechDecoderHipRuntime::Count(const std::string& model_root,
+                                    gufo::hip::LoadCount& count) {
+  LoadResult loaded = LoadModelDirectory(model_root);
+  if (!loaded.ok) {
+    return false;
+  }
+  const Impl planned(std::move(loaded), &count);
+  return true;
 }
 
 bool SpeechDecoderHipRuntime::DecodeIncremental(

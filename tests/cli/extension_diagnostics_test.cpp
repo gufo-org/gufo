@@ -1,4 +1,4 @@
-#include "src/cli/extension_diagnostics.hpp"
+#include "src/serving/program/model/cpp/extension_diagnostics.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -95,33 +95,39 @@ void Check(void* context, const GufoCliExtensionListing* listing) {
             "an excluded extension reports its reason and keys");
   }
   struct Expected {
-    std::string_view id, extension, capability;
+    std::string_view id, extension;
+    GufoCliCapability capability;
     bool available, unsized;
     std::vector<std::string_view> keys;
   };
   const std::vector<Expected> expected = {
       {"first-text",
        "first",
-       "text_generation",
+       GUFO_CLI_TEXT_GENERATION_CAPABILITY,
        true,
        false,
        {"gguf:shared", "gguf:first-only"}},
       {"first-embedding",
        "first",
-       "embeddings",
+       GUFO_CLI_EMBEDDINGS_CAPABILITY,
        true,
        false,
        {"gguf:shared", "safetensors:pair"}},
-      {"second-text", "second", "text_generation", true, true, {"gguf:shared"}},
+      {"second-text",
+       "second",
+       GUFO_CLI_TEXT_GENERATION_CAPABILITY,
+       true,
+       true,
+       {"gguf:shared"}},
       {"second-gpu-text",
        "second",
-       "text_generation",
+       GUFO_CLI_TEXT_GENERATION_CAPABILITY,
        false,
        false,
        {"gguf:shared"}},
       {"second-embedding",
        "second",
-       "embeddings",
+       GUFO_CLI_EMBEDDINGS_CAPABILITY,
        true,
        false,
        {"safetensors:pair"}},
@@ -135,7 +141,7 @@ void Check(void* context, const GufoCliExtensionListing* listing) {
       keys.push_back(View(provider.keys[k]));
     Require(View(provider.id) == expected[i].id &&
                 View(provider.extension) == expected[i].extension &&
-                View(provider.capability) == expected[i].capability &&
+                provider.capability == expected[i].capability &&
                 provider.available == expected[i].available &&
                 provider.accepts_unsized_tensors == expected[i].unsized &&
                 View(provider.unavailable_reason) ==

@@ -495,6 +495,69 @@ TEST_CASE("HostPressureReleasesRamCache") {
   pool.Idle();
   assert(calls == 1);
 }
+// A runner that streams experts through its own cache: serving grants it what
+// it holds plus what it may grow into, less the headroom and the prompt-cache
+// budget still to commit, then asks it for memory before the prompt cache.
+TEST_CASE("ExpertCacheIsFittedAndRelievedFirst") {
+  constexpr std::uint64_t gib = std::uint64_t{1} << 30;
+  constexpr std::uint64_t relief = ComponentTextCache::kHostPressureReliefBytes;
+  struct StreamingRunner final : Runner {
+    mutable FakeExpertCache experts;
+    TextRunnerResourceClaim ResourceClaim() const override {
+      auto claim = Runner::ResourceClaim();
+      claim.expert_cache = {.store = &experts, .headroom_bytes = 2 * gib};
+      return claim;
+    }
+  };
+  for (const bool in_device_memory : {false, true}) {
+    auto runner = std::make_shared<StreamingRunner>();
+    auto& experts = runner->experts;
+    experts.cached = 10 * gib;
+    experts.available = 50 * gib;
+    experts.floor = gib;
+    experts.in_device_memory = in_device_memory;
+    std::size_t prompt_cache_asks = 0;
+    runner->release_host = [&](std::size_t) {
+      ++prompt_cache_asks;
+      return std::size_t{0};
+    };
+    TextRunnerPool pool(runner, 1);
+    // This runner's 4 MiB prompt-cache budget commits nothing up front, and
+    // takes nothing from a cache in the device's own memory.
+    const std::uint64_t pending = in_device_memory ? 0 : 1ULL << 22;
+    assert((experts.grants == std::vector<std::uint64_t>{58 * gib - pending}));
+
+    std::uint64_t available = 2 * gib;
+    pool.SetHostSampler([&] {
+      return ext::HostMemorySample{.available = available + experts.released};
+    });
+    // Below the 4 GiB host reserve but above the cache's floor: the steady
+    // state of a cache that fills the host. In device memory the host reserve
+    // applies, and the experts free none of it.
+    pool.Idle();
+    assert(experts.releases.empty());
+    assert((prompt_cache_asks == 0) == !in_device_memory);
+    if (in_device_memory)
+      continue;
+    assert(!pool.AdmissionShortfall());
+
+    // Another process takes the memory: the experts cover it on their own.
+    available = gib / 4;
+    assert(pool.AdmissionShortfall() == 3 * gib / 4);
+    pool.Idle();
+    assert(
+        (experts.releases == std::vector<std::uint64_t>{3 * gib / 4 + relief}));
+    assert(prompt_cache_asks == 0);
+    // What went is not free beyond the floor yet: the cache stays held.
+    pool.Idle();
+    assert(experts.releases.size() == 1 && experts.restores == 0);
+    // Free again: it regrows to its grant.
+    available = 8 * gib;
+    pool.Idle();
+    assert(experts.restores == 1 && experts.released == 0);
+    assert(experts.cached == experts.grants.front());
+  }
+}
 // A second question about a long document diverges inside the first
 // question, below its persisted prompt checkpoint. The deepest grid far enough
 // below that checkpoint is persisted too, so the document prefix survives a

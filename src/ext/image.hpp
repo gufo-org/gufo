@@ -51,6 +51,16 @@ struct ImageLora {
   bool operator==(const ImageLora&) const = default;
 };
 
+/// Noise schedule a few-step distilled adapter was trained for.
+struct ImageLoraSchedule {
+  /// 2 to 100 noise levels, strictly decreasing from exactly 1, all above 0;
+  /// one denoising step each. The host checks them.
+  std::vector<float> sigmas;
+  /// Apply the model's resolution-dependent time shift to `sigmas`; otherwise
+  /// they are used as given.
+  bool shift{false};
+};
+
 struct ImageLoraInfo {
   std::string format;
   std::size_t targets{0};  // Base weights the adapter patches.
@@ -162,6 +172,15 @@ public:
         "this image model does not support LoRA "
         "adapters: " +
         name);
+  }
+  /// Give the registered adapter `name` its own noise schedule, before
+  /// serving. Requests that apply the adapter then run this schedule instead
+  /// of the checkpoint's. Runners without support reject it.
+  virtual void SetLoraSchedule(const std::string& name,
+                               const ImageLoraSchedule& schedule) {
+    (void)schedule;
+    throw std::invalid_argument(
+        "this image model does not support LoRA schedules: " + name);
   }
   /// Adapters applied to the weights now; empty while a switch is unfinished.
   [[nodiscard]] virtual std::vector<ImageLora> ActiveLoras() const {

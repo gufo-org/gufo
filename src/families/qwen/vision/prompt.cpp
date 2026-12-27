@@ -5,6 +5,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 
 #include "src/families/qwen/control_tokens/control_tokens.hpp"
 #include "src/families/qwen/vision/image_cache.hpp"
@@ -90,9 +91,87 @@ FilterBank Filters(std::uint32_t input, std::uint32_t output) {
   return filters;
 }
 
-std::uint8_t Pixel(std::int64_t value, unsigned precision) {
-  return static_cast<std::uint8_t>(
-      std::clamp<std::int64_t>(value >> precision, 0, 255));
+// Rounds the sums of one output row. The weights of a pixel add up to
+// 1 << precision, at most 1 << 22, so that its sums fit 32 bits.
+void StorePixels(std::span<const std::int32_t> sums, unsigned precision,
+                 std::uint8_t* output) {
+  for (std::size_t i = 0; i < sums.size(); ++i)
+    output[i] =
+        static_cast<std::uint8_t>(std::clamp(sums[i] >> precision, 0, 255));
+}
+
+// Runs `resize(begin, end)` over all output rows, on several threads if they
+// take more than about a millisecond.
+template<typename Function>
+void ForRows(std::uint32_t rows, std::size_t products, const Function& resize) {
+  constexpr std::size_t kProductsPerThread = 4'000'000;
+  const auto threads = static_cast<std::uint32_t>(std::clamp<std::size_t>(
+      products / kProductsPerThread, 1,
+      std::clamp(std::thread::hardware_concurrency(), 1U, 8U)));
+  const auto row = [&](std::uint32_t thread) {
+    return static_cast<std::uint32_t>(std::uint64_t{rows} * thread / threads);
+  };
+  std::vector<std::jthread> workers;
+  workers.reserve(threads - 1);
+  for (std::uint32_t i = 1; i < threads; ++i)
+    workers.emplace_back([&, i] { resize(row(i), row(i + 1)); });
+  resize(0, row(1));
+}
+
+core::Image ResizeWidth(const core::Image& image, std::uint32_t width) {
+  const auto filters = Filters(image.width, width);
+  core::Image resized{width, image.height, {}};
+  resized.pixels.resize(std::size_t{width} * image.height * 3);
+  const auto taps = filters.rows[width / 2].weights.size();
+  ForRows(image.height, resized.pixels.size() * taps,
+          [&](std::uint32_t begin, std::uint32_t end) {
+            std::vector<std::int32_t> sums(std::size_t{width} * 3);
+            for (std::uint32_t y = begin; y < end; ++y) {
+              const auto* row = &image.pixels[std::size_t{y} * image.width * 3];
+              for (std::uint32_t x = 0; x < width; ++x) {
+                const auto& filter = filters.rows[x];
+                const auto* pixel = row + std::size_t{filter.begin} * 3;
+                std::int32_t red = 1 << (filters.precision - 1);
+                std::int32_t green = red, blue = red;
+                for (const std::int32_t weight : filter.weights) {
+                  red += pixel[0] * weight;
+                  green += pixel[1] * weight;
+                  blue += pixel[2] * weight;
+                  pixel += 3;
+                }
+                sums[x * 3] = red;
+                sums[x * 3 + 1] = green;
+                sums[x * 3 + 2] = blue;
+              }
+              StorePixels(sums, filters.precision,
+                          &resized.pixels[y * sums.size()]);
+            }
+          });
+  return resized;
+}
+
+core::Image ResizeHeight(const core::Image& image, std::uint32_t height) {
+  const auto filters = Filters(image.height, height);
+  core::Image resized{image.width, height, {}};
+  resized.pixels.resize(std::size_t{image.width} * height * 3);
+  const auto taps = filters.rows[height / 2].weights.size();
+  ForRows(height, resized.pixels.size() * taps,
+          [&](std::uint32_t begin, std::uint32_t end) {
+            std::vector<std::int32_t> sums(std::size_t{image.width} * 3);
+            for (std::uint32_t y = begin; y < end; ++y) {
+              const auto& filter = filters.rows[y];
+              const auto* row = &image.pixels[filter.begin * sums.size()];
+              std::ranges::fill(sums, 1 << (filters.precision - 1));
+              for (const std::int32_t weight : filter.weights) {
+                for (std::size_t i = 0; i < sums.size(); ++i)
+                  sums[i] += row[i] * weight;
+                row += sums.size();
+              }
+              StorePixels(sums, filters.precision,
+                          &resized.pixels[y * sums.size()]);
+            }
+          });
+  return resized;
 }
 
 void HashU32(crypto::Sha256Hasher& hash, std::uint32_t value) {
@@ -236,7 +315,7 @@ void RopeLayout::Validate(std::uint32_t max_context) const {
   }
 }
 
-core::Image ResizeImage(const core::Image& image,
+core::Image ResizeImage(core::Image image,
                         tokenization::ChatMessage::ImageDetail detail) {
   if (image.width == 0 || image.height == 0 ||
       std::uint64_t{image.width} * image.height > core::kMaxImagePixels ||
@@ -303,44 +382,11 @@ core::Image ResizeImage(const core::Image& image,
   }
   if (width == image.width && height == image.height)
     return image;
-  const auto horizontal = Filters(image.width, width);
-  const auto vertical = Filters(image.height, height);
-  std::vector<std::uint8_t> intermediate(std::size_t{width} * image.height * 3);
-  for (std::uint32_t y = 0; y < image.height; ++y) {
-    for (std::uint32_t x = 0; x < width; ++x) {
-      for (std::size_t c = 0; c < 3; ++c) {
-        std::int64_t value = std::int64_t{1} << (horizontal.precision - 1);
-        const auto& filter = horizontal.rows[x];
-        for (std::size_t j = 0; j < filter.weights.size(); ++j) {
-          value +=
-              image.pixels[(std::size_t{y} * image.width + filter.begin + j) *
-                               3 +
-                           c] *
-              filter.weights[j];
-        }
-        intermediate[(std::size_t{y} * width + x) * 3 + c] =
-            Pixel(value, horizontal.precision);
-      }
-    }
-  }
-  core::Image resized{
-      width, height,
-      std::vector<std::uint8_t>(std::size_t{width} * height * 3)};
-  for (std::uint32_t y = 0; y < height; ++y) {
-    const auto& filter = vertical.rows[y];
-    for (std::uint32_t x = 0; x < width; ++x) {
-      for (std::size_t c = 0; c < 3; ++c) {
-        std::int64_t value = std::int64_t{1} << (vertical.precision - 1);
-        for (std::size_t j = 0; j < filter.weights.size(); ++j) {
-          value += intermediate[((filter.begin + j) * width + x) * 3 + c] *
-                   filter.weights[j];
-        }
-        resized.pixels[(std::size_t{y} * width + x) * 3 + c] =
-            Pixel(value, vertical.precision);
-      }
-    }
-  }
-  return resized;
+  // A filter between equal sizes keeps every pixel.
+  if (width == image.width)
+    return ResizeHeight(image, height);
+  auto resized = ResizeWidth(image, width);
+  return height == image.height ? resized : ResizeHeight(resized, height);
 }
 
 Prompt Prepare(const tokenization::QwenTokenizer& tokenizer,

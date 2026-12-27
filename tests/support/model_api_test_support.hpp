@@ -6,8 +6,7 @@
 // headers under src/cli/. Excluded from the public extension API and production
 // builds.
 
-#include "src/serving/audio/cpp/asr_service.hpp"
-#include "src/serving/audio/cpp/tts_service.hpp"
+#include "tests/support/audio_services.hpp"
 #include "tests/support/audio_stream.hpp"
 #include "tests/support/http_server.hpp"
 #include "tests/support/model_services.hpp"

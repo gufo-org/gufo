@@ -1,10 +1,10 @@
 //! The images of one request.
 
+use crate::Failure;
 use crate::numbers::{general, shortest};
 use crate::pixels::{Pixels, encode_png, flatten};
 use crate::request::{Background, Request};
 use crate::service::Service;
-use crate::{Failure, failed};
 use std::fmt::Write as _;
 
 /// Seeds are exact in a JSON double: they stay below 2^53.
@@ -82,7 +82,7 @@ impl Service {
     ) -> Result<Rendered<'a>, Failure> {
         let waiter = self.gate.arrive();
         let Some(_turn) = waiter.enter(|| job.cancelled())? else {
-            return failed("image request cancelled");
+            return Err(Failure::Cancelled);
         };
         // A runner that declares no capabilities expects this framing.
         let framed = (self.capabilities().is_none()

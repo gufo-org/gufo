@@ -1,0 +1,250 @@
+=== json
+{
+  "schemaVersion": "1.0.0",
+  "artifactType": "hipAllocation",
+  "fingerprintId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "engineRevision": "development",
+  "timestamp": "2026-01-02T03:04:05Z",
+  "summary": {
+    "allRequestedPathsReported": true,
+    "checksumsVerified": true,
+    "phasesSeparated": true,
+    "status": "completed"
+  },
+  "options": {
+    "warmup": 1,
+    "repetitions": 5,
+    "transferChunkBytes": 67108864,
+    "workingSetBytes": [1048576, 2097152]
+  },
+  "machine": {
+    "kernelRelease": "7.3.7",
+    "rocmVersion": "10.1.0",
+    "gpuArchitecture": "gfx1151",
+    "gpuComputeUnits": 40,
+    "gpuPowerMode": "auto",
+    "gpuClockState": "un\"known",
+    "memoryTotalBytes": 132566831104,
+    "memoryAvailableBytes": 125070118912,
+    "memoryType": "LPDDR5X (Unified)",
+    "pageSizeBytes": 0,
+    "hugePagesTotal": 0,
+    "hugePageSizeBytes": 0
+  },
+  "fingerprint": {
+  "schemaVersion": "1.0.0"
+}
+,
+  "paths": [
+    {
+      "pathName": "hip_malloc",
+      "allocationApi": "HIP unavailable",
+      "flags": "",
+      "workingSetBytes": 1048576,
+      "status": "unsupported",
+      "reason": "uncompiled (ENGINE_ENABLE_HIP=OFF)",
+      "pointerMemoryType": "",
+      "managed": false,
+      "residencyEvidence": "",
+      "placementInference": "No HIP placement evidence is available.",
+      "expectedChecksum": 0,
+      "cpuChecksum": 0,
+      "gpuChecksum": 0,
+      "checksumVerified": false,
+      "phases": [
+      ]
+    },
+    {
+      "pathName": "hip_malloc_managed",
+      "allocationApi": "HIP unavailable",
+      "flags": "",
+      "workingSetBytes": 1048576,
+      "status": "unsupported",
+      "reason": "uncompiled (ENGINE_ENABLE_HIP=OFF)",
+      "pointerMemoryType": "",
+      "managed": false,
+      "residencyEvidence": "",
+      "placementInference": "No HIP placement evidence is available.",
+      "expectedChecksum": 0,
+      "cpuChecksum": 0,
+      "gpuChecksum": 0,
+      "checksumVerified": false,
+      "phases": [
+      ]
+    },
+    {
+      "pathName": "hip_host_malloc_mapped",
+      "allocationApi": "HIP unavailable",
+      "flags": "",
+      "workingSetBytes": 1048576,
+      "status": "unsupported",
+      "reason": "uncompiled (ENGINE_ENABLE_HIP=OFF)",
+      "pointerMemoryType": "",
+      "managed": false,
+      "residencyEvidence": "",
+      "placementInference": "No HIP placement evidence is available.",
+      "expectedChecksum": 0,
+      "cpuChecksum": 0,
+      "gpuChecksum": 0,
+      "checksumVerified": false,
+      "phases": [
+      ]
+    },
+    {
+      "pathName": "file_mmap_host_register",
+      "allocationApi": "HIP unavailable",
+      "flags": "",
+      "workingSetBytes": 1048576,
+      "status": "unsupported",
+      "reason": "uncompiled (ENGINE_ENABLE_HIP=OFF)",
+      "pointerMemoryType": "",
+      "managed": false,
+      "residencyEvidence": "",
+      "placementInference": "No HIP placement evidence is available.",
+      "expectedChecksum": 0,
+      "cpuChecksum": 0,
+      "gpuChecksum": 0,
+      "checksumVerified": false,
+      "phases": [
+      ]
+    },
+    {
+      "pathName": "hip_malloc_async",
+      "allocationApi": "HIP unavailable",
+      "flags": "",
+      "workingSetBytes": 1048576,
+      "status": "unsupported",
+      "reason": "uncompiled (ENGINE_ENABLE_HIP=OFF)",
+      "pointerMemoryType": "",
+      "managed": false,
+      "residencyEvidence": "",
+      "placementInference": "No HIP placement evidence is available.",
+      "expectedChecksum": 0,
+      "cpuChecksum": 0,
+      "gpuChecksum": 0,
+      "checksumVerified": false,
+      "phases": [
+      ]
+    },
+    {
+      "pathName": "hip_malloc",
+      "allocationApi": "HIP unavailable",
+      "flags": "",
+      "workingSetBytes": 2097152,
+      "status": "unsupported",
+      "reason": "uncompiled (ENGINE_ENABLE_HIP=OFF)",
+      "pointerMemoryType": "",
+      "managed": false,
+      "residencyEvidence": "",
+      "placementInference": "No HIP placement evidence is available.",
+      "expectedChecksum": 0,
+      "cpuChecksum": 0,
+      "gpuChecksum": 0,
+      "checksumVerified": false,
+      "phases": [
+      ]
+    },
+    {
+      "pathName": "hip_malloc_managed",
+      "allocationApi": "HIP unavailable",
+      "flags": "",
+      "workingSetBytes": 2097152,
+      "status": "unsupported",
+      "reason": "uncompiled (ENGINE_ENABLE_HIP=OFF)",
+      "pointerMemoryType": "",
+      "managed": false,
+      "residencyEvidence": "",
+      "placementInference": "No HIP placement evidence is available.",
+      "expectedChecksum": 0,
+      "cpuChecksum": 0,
+      "gpuChecksum": 0,
+      "checksumVerified": false,
+      "phases": [
+      ]
+    },
+    {
+      "pathName": "hip_host_malloc_mapped",
+      "allocationApi": "HIP unavailable",
+      "flags": "",
+      "workingSetBytes": 2097152,
+      "status": "unsupported",
+      "reason": "uncompiled (ENGINE_ENABLE_HIP=OFF)",
+      "pointerMemoryType": "",
+      "managed": false,
+      "residencyEvidence": "",
+      "placementInference": "No HIP placement evidence is available.",
+      "expectedChecksum": 0,
+      "cpuChecksum": 0,
+      "gpuChecksum": 0,
+      "checksumVerified": false,
+      "phases": [
+      ]
+    },
+    {
+      "pathName": "file_mmap_host_register",
+      "allocationApi": "HIP unavailable",
+      "flags": "",
+      "workingSetBytes": 2097152,
+      "status": "unsupported",
+      "reason": "uncompiled (ENGINE_ENABLE_HIP=OFF)",
+      "pointerMemoryType": "",
+      "managed": false,
+      "residencyEvidence": "",
+      "placementInference": "No HIP placement evidence is available.",
+      "expectedChecksum": 0,
+      "cpuChecksum": 0,
+      "gpuChecksum": 0,
+      "checksumVerified": false,
+      "phases": [
+      ]
+    },
+    {
+      "pathName": "hip_malloc_async",
+      "allocationApi": "HIP unavailable",
+      "flags": "",
+      "workingSetBytes": 2097152,
+      "status": "unsupported",
+      "reason": "uncompiled (ENGINE_ENABLE_HIP=OFF)",
+      "pointerMemoryType": "",
+      "managed": false,
+      "residencyEvidence": "",
+      "placementInference": "No HIP placement evidence is available.",
+      "expectedChecksum": 0,
+      "cpuChecksum": 0,
+      "gpuChecksum": 0,
+      "checksumVerified": false,
+      "phases": [
+      ]
+    }
+  ],
+  "limitations": []
+}
+=== text
+=== HIP Allocation and Placement Diagnostic ===
+Status          : completed
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+Engine Revision : development
+ROCm / Kernel   : 10.1.0 / 7.3.7
+GPU / Power     : gfx1151 / auto
+Pages           : 0 B base, 0 huge pages @ 0 B
+
+hip_malloc @ 1 MiB: unsupported (uncompiled (ENGINE_ENABLE_HIP=OFF))
+  api=HIP unavailable flags= pointer= checksum=n/a
+hip_malloc_managed @ 1 MiB: unsupported (uncompiled (ENGINE_ENABLE_HIP=OFF))
+  api=HIP unavailable flags= pointer= checksum=n/a
+hip_host_malloc_mapped @ 1 MiB: unsupported (uncompiled (ENGINE_ENABLE_HIP=OFF))
+  api=HIP unavailable flags= pointer= checksum=n/a
+file_mmap_host_register @ 1 MiB: unsupported (uncompiled (ENGINE_ENABLE_HIP=OFF))
+  api=HIP unavailable flags= pointer= checksum=n/a
+hip_malloc_async @ 1 MiB: unsupported (uncompiled (ENGINE_ENABLE_HIP=OFF))
+  api=HIP unavailable flags= pointer= checksum=n/a
+hip_malloc @ 2 MiB: unsupported (uncompiled (ENGINE_ENABLE_HIP=OFF))
+  api=HIP unavailable flags= pointer= checksum=n/a
+hip_malloc_managed @ 2 MiB: unsupported (uncompiled (ENGINE_ENABLE_HIP=OFF))
+  api=HIP unavailable flags= pointer= checksum=n/a
+hip_host_malloc_mapped @ 2 MiB: unsupported (uncompiled (ENGINE_ENABLE_HIP=OFF))
+  api=HIP unavailable flags= pointer= checksum=n/a
+file_mmap_host_register @ 2 MiB: unsupported (uncompiled (ENGINE_ENABLE_HIP=OFF))
+  api=HIP unavailable flags= pointer= checksum=n/a
+hip_malloc_async @ 2 MiB: unsupported (uncompiled (ENGINE_ENABLE_HIP=OFF))
+  api=HIP unavailable flags= pointer= checksum=n/a

@@ -1,0 +1,12 @@
+{
+  "root": "src/models/embedding_gemma2",
+  "counted_by": "EncoderRuntime through DeviceBuffer",
+  "allowed": {
+    "hip/audio_runtime.hip": {
+      "": [1, "the audio encoder, loaded by the first request with audio"]
+    },
+    "hip/encoder_runtime.cpp": {
+      "": [1, "the counted path itself: it adds up instead when asked to count"]
+    }
+  }
+}

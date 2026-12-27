@@ -3,6 +3,23 @@ gufo_add_test(heap_placement_test
   LIBS gufo_core
   LABELS cpu core)
 
+gufo_add_test(managed_alloc_test
+  SOURCES managed_alloc_test.cpp
+  LIBS gufo_ext_runtime gufo_mem
+  LABELS cpu core)
+target_compile_definitions(managed_alloc_test PRIVATE ENGINE_ENABLE_HIP=1)
+target_include_directories(managed_alloc_test BEFORE PRIVATE
+  ${PROJECT_SOURCE_DIR}/tests/runtime/cache/fake_hip)
+
+gufo_add_test(buffer_sink_test
+  SOURCES buffer_sink_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/runtime/hip/buffer_sink.cpp
+  LIBS gufo_ext_runtime gufo_mem
+  LABELS cpu core)
+target_compile_definitions(buffer_sink_test PRIVATE ENGINE_ENABLE_HIP=1)
+target_include_directories(buffer_sink_test BEFORE PRIVATE
+  ${PROJECT_SOURCE_DIR}/tests/runtime/cache/fake_hip)
+
 gufo_add_test(admission_memory_test
   SOURCES admission_memory_test.cpp
   LIBS gufo_core
@@ -43,6 +60,16 @@ set_tests_properties(hip_memory_visibility_test hip_memory_visibility_restricted
 set_tests_properties(hip_memory_visibility_driver_test PROPERTIES
   LABELS "gpu;hip;rdna35;core-gpu"
   ENVIRONMENT "HSA_USERPTR_FOR_PAGED_MEM=0")
+
+# Two hardware queues, as "serve llm" sets, and more streams than that.
+add_executable(transfer_pool_queue_test transfer_pool_queue_test.hip)
+target_include_directories(transfer_pool_queue_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(transfer_pool_queue_test PRIVATE gufo_cache_hip hip::host)
+add_test(NAME transfer_pool_queue_test COMMAND transfer_pool_queue_test
+  WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
+set_tests_properties(transfer_pool_queue_test PROPERTIES
+  LABELS "gpu;hip;rdna35;core-gpu" TIMEOUT 60
+  ENVIRONMENT "GPU_MAX_HW_QUEUES=2")
 
 gufo_add_test(hip_weight_upload_test
   SOURCES hip_weight_upload_test.cpp
@@ -90,3 +117,12 @@ gufo_add_test(rdna35_acceptance_test
   SOURCES rdna35_acceptance_test.cpp
   LIBS gufo_core hip::host roc::hipblas roc::rocblas
   LABELS hip gpu benchmarks core-gpu)
+
+# Every load-time buffer is counted by the announced memory need.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME dflash2_uncounted_allocations_test
+  COMMAND ${Python3_EXECUTABLE}
+    ${PROJECT_SOURCE_DIR}/tests/runtime/hip/uncounted_allocations_test.py
+    ${CMAKE_CURRENT_LIST_DIR}/dflash2_uncounted_allocations.json)
+set_tests_properties(dflash2_uncounted_allocations_test PROPERTIES
+  LABELS "cpu;repository" TIMEOUT 30)

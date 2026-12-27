@@ -3079,7 +3079,7 @@ def main():
                 args.server_log),
             "cache-rotation": lambda: check_cache_rotation(client, args.model, checks, chat_result),
             "cache-concurrency": lambda: check_cache_concurrency(
-                client, args.model, checks, chat_result, args.concurrency),
+                client, args.model, checks, chat_result, args.concurrency, args.server_log),
             "cache-shared-prefix": lambda: check_cache_shared_prefix(
                 client, args.model, checks, chat_result),
             "cache-bridge": lambda: check_cache_bridge(

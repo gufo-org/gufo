@@ -20,6 +20,7 @@ use gufo_http_server::{
     Application, Exchange, GufoHttpResponder, HandlerRequest, Reply, ReplyFuture, SentCallback,
     gufo_http_cancel_is_cancelled, gufo_http_cancel_release, gufo_http_cancel_retain,
 };
+use gufo_text_backend::GufoTextModelCancel;
 use http::header::{AsHeaderName, CONTENT_TYPE};
 use http::request::Parts;
 use http::{HeaderMap, HeaderValue, Method};
@@ -306,6 +307,19 @@ fn request_cancel(request: &HandlerRequest) -> GufoApiCancel {
     }
 }
 
+/// The same check as the text model takes it.
+pub fn text_cancel(cancel: &GufoApiCancel) -> GufoTextModelCancel {
+    type Check = unsafe extern "C" fn(*const c_void) -> c_int;
+    type Retain = unsafe extern "C" fn(*const c_void) -> *const c_void;
+    type Release = unsafe extern "C" fn(*const c_void);
+    GufoTextModelCancel {
+        check: cancel.cancelled.map(|check| check as Check),
+        context: cancel.context,
+        retain: cancel.retain.map(|retain| retain as Retain),
+        release: cancel.release.map(|release| release as Release),
+    }
+}
+
 /// Runs a route: logs, answers and logs again.
 fn answer(
     host: &Host,
@@ -375,11 +389,11 @@ fn answer(
         let _ = host.device_lost();
         let mut details = std::mem::take(&mut answer.details);
         if let Some(code) = answer.error_code.take() {
-            details.extend_from_slice(format!(" error_code={code}").as_bytes());
+            add_error_code(&mut details, &code);
         }
         // The model gave up: logged as an exception, before the reply.
         if answer.failed {
-            log_request(status, details.trim_ascii_start(), "failed", GUFO_API_LOG_INFO);
+            log_request(status, &details, "failed", GUFO_API_LOG_INFO);
             if traced {
                 host.trace_response(&id, status, "failed", false, &answer.body);
             }
@@ -436,7 +450,7 @@ fn answer(
                 let mut outcome = if connected { "completed" } else { "disconnected" };
                 if let Some(code) = error_code {
                     outcome = "stream_error";
-                    details.extend_from_slice(format!(" error_code={code}").as_bytes());
+                    add_error_code(&mut details, &code);
                 }
                 if !connected || host.log_enabled(level) {
                     log_request(status, &details, outcome, level);
@@ -482,7 +496,13 @@ fn answer(
             }
         }
     };
-    match route(host, &call) {
+    let routed = route(host, &call).map(|mut answer| {
+        if let Some(delivered) = answer.delivered.take() {
+            responder.on_delivered(delivered);
+        }
+        answer
+    });
+    match routed {
         Ok(mut answer) if answer.socket.is_some() => {
             let headers = wire::header_list(&answer, &id);
             if let Some(socket) = answer.socket.take() {
@@ -499,6 +519,14 @@ fn answer(
         Err(raised) => failed(responder, raised),
     }
     let _ = host.device_lost();
+}
+
+/// Adds an error's code to the details that a request's log line ends with.
+fn add_error_code(details: &mut Vec<u8>, code: &str) {
+    if !details.is_empty() {
+        details.push(b' ');
+    }
+    details.extend_from_slice(format!("error_code={code}").as_bytes());
 }
 
 /// Adds what the client was sent to the trace, or drops it without memory.

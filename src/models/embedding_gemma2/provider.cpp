@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <exception>
 #include <functional>
+#include <future>
 #include <gufo/ext/embeddings.hpp>
 #include <gufo/ext/generated/embedding_gemma2_constants.hpp>
 #include <gufo/ext/image.hpp>
@@ -103,6 +104,9 @@ public:
         if (is_cancelled && is_cancelled()) {
           return ext::EmbeddingStatus::kCancelled;
         }
+        if (npu_ && part.type != ext::EmbeddingPart::Type::kText) {
+          npu_->Wake();  // while the CPU decodes
+        }
         if (part.type == ext::EmbeddingPart::Type::kText) {
           text += part.value;
         } else if (part.type == ext::EmbeddingPart::Type::kVideo) {
@@ -174,6 +178,9 @@ public:
           try {
             const auto bytes = core::ReadAudioUrl(part.value, budget);
             const auto waveform = DecodeAudio(bytes, is_cancelled);
+            if (npu_) {
+              npu_->ExpectMedia(waveform.size() / 640);  // 4 frames a row
+            }
             auto features = ProcessAudio(waveform, 0, is_cancelled);
             if (!features.soft_tokens()) {
               if (error) {
@@ -217,8 +224,11 @@ public:
           }
           try {
             const auto bytes = core::ReadImageUrl(part.value, budget);
-            auto patches = ProcessImage(core::DecodeImage(bytes),
-                                        request.image_soft_tokens);
+            const auto decoded = core::DecodeImage(bytes);
+            if (npu_) {
+              npu_->ExpectMedia(9 * std::size_t{request.image_soft_tokens});
+            }
+            auto patches = ProcessImage(decoded, request.image_soft_tokens);
             text += kBeginImageToken;
             for (std::size_t j = 0; j < patches.soft_tokens(); ++j) {
               text += kImageToken;
@@ -389,14 +399,20 @@ std::unique_ptr<ext::EmbeddingRunner> CreateRunner(
     }
     return nullptr;
   }
-  std::string load_err;
-  std::optional<Tokenizer> loaded = Tokenizer::Load(model_root, &load_err);
-  if (!loaded.has_value()) {
-    if (error) {
-      *error = "embedding tokenizer failed to load: " + load_err;
+  // As long as the encoder takes, and beside it.
+  std::string tokenizer_error;
+  auto tokenizer = std::async(std::launch::async, [&] {
+    return Tokenizer::Load(model_root, &tokenizer_error);
+  });
+  std::optional<Tokenizer> loaded;
+  const auto tokenizer_loaded = [&] {
+    loaded = tokenizer.get();
+    if (!loaded.has_value() && error) {
+      *error = "embedding tokenizer failed to load: " + tokenizer_error;
     }
-    return nullptr;
-  }
+    return loaded.has_value();
+  };
+  std::string load_err;
   std::string image_processor_error;
   std::string audio_processor_error;
   std::string video_processor_error;
@@ -406,6 +422,9 @@ std::unique_ptr<ext::EmbeddingRunner> CreateRunner(
 
   if (use_npu) {
     auto npu_encoder = npu::Encoder::Create(model_root, &load_err);
+    if (!tokenizer_loaded()) {
+      return nullptr;
+    }
     if (!npu_encoder) {
       if (error) {
         *error = "embedding encoder failed to load: " + load_err;
@@ -418,6 +437,9 @@ std::unique_ptr<ext::EmbeddingRunner> CreateRunner(
         std::move(video_processor_error));
   }
   auto encoder = hip::EncoderRuntime::Create(model_root, &load_err);
+  if (!tokenizer_loaded()) {
+    return nullptr;
+  }
   if (!encoder) {
     if (error) {
       *error = "embedding encoder failed to load: " + load_err;

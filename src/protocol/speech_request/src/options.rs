@@ -1,7 +1,7 @@
 //! The members after the voice: output format, speed, token budget, seed and
 //! sampling.
 
-use crate::{GufoSpeechOptions, MAX_NEW_TOKENS, Outcome, bad_request};
+use crate::{MAX_NEW_TOKENS, Options, Outcome, bad_request};
 use gufo_json::Value;
 use gufo_json::access::number;
 
@@ -35,7 +35,7 @@ fn read_float(root: &Value, name: &str, output: &mut f32) -> bool {
     output.is_finite()
 }
 
-fn valid_sampling(options: &GufoSpeechOptions) -> bool {
+fn valid_sampling(options: &Options) -> bool {
     let temperature = |value: f32| value.is_finite() && value > 0.0;
     let top_p = |value: f32| value.is_finite() && value > 0.0 && value <= 1.0;
     temperature(options.temperature)
@@ -49,7 +49,7 @@ fn boolean(root: &Value, name: &str) -> Result<Option<bool>, ()> {
     root.get(name).map(|value| value.as_bool().ok_or(())).transpose()
 }
 
-pub fn read(root: &Value, options: &mut GufoSpeechOptions) -> Outcome<'static, ()> {
+pub fn read(root: &Value, options: &mut Options) -> Outcome<()> {
     let stream = root.get("stream_format");
     if stream.is_some_and(|stream| !matches!(stream.as_str(), Some("audio" | "sse"))) {
         let message = "'stream_format' must be 'audio' or 'sse'";
@@ -66,7 +66,7 @@ pub fn read(root: &Value, options: &mut GufoSpeechOptions) -> Outcome<'static, (
         let message = "SSE audio requires response_format 'pcm'";
         return bad_request("invalid_response_format", message);
     }
-    (options.sse, options.pcm) = (u8::from(sse), u8::from(pcm));
+    (options.sse, options.pcm) = (sse, pcm);
     let speed = root.get("speed");
     if speed.is_some_and(|speed| number(speed) != Some(1.0)) {
         let message = "Qwen3-TTS currently supports speed 1.0 only";
@@ -90,8 +90,8 @@ pub fn read(root: &Value, options: &mut GufoSpeechOptions) -> Outcome<'static, (
     let Ok(predictor_sample) = boolean(root, "subtalker_dosample") else {
         return bad_request("invalid_sampling", "'subtalker_dosample' must be boolean");
     };
-    options.sample = u8::from(sample);
-    options.predictor_sample = u8::from(predictor_sample.unwrap_or(sample));
+    options.sample = sample;
+    options.predictor_sample = predictor_sample.unwrap_or(sample);
     let unsigned = |name, output: &mut usize| read_unsigned(root, name, uint32, output);
     let float = |name, output: &mut f32| read_float(root, name, output);
     let valid = unsigned("top_k", &mut options.top_k)

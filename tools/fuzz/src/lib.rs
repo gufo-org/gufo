@@ -82,14 +82,13 @@ pub fn requests(data: &[u8]) {
         }
         9 => {
             let conditioning = speech::Conditioning {
-                // SAFETY: there are no entries to be valid.
-                voices: unsafe { speech::Voices::new(&[]) }.expect("no voices"),
+                voices: &[],
                 default_voice: b"alloy",
                 unconditioned: true,
                 require_voice: false,
                 reference_presets: true,
-                reference_audio: 1,
-                instructions: 1,
+                reference_audio: speech::Mode::Optional,
+                instructions: speech::Mode::Optional,
             };
             let _ = speech::decode(body, &conditioning, Default::default(), host);
             return;

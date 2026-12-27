@@ -1,9 +1,6 @@
-#ifndef PREFILL_NORM_EPS
-#define PREFILL_NORM_EPS 1e-5f  // RMSNorm epsilon (Qwen3: 1e-6)
-#endif
-#ifndef PREFILL_ROUNDS
-#define PREFILL_ROUNDS 16  // attention rounds per column of the prefill: M / 64
-#endif
+// Kernels of the Qwen3 prefill (qwen3pre.py): the matrix product of mlir-aie,
+// and the phases between the products (see plan.py for the data layouts).
+
 //===- mm_bfp_mixed.cc ------------------------------------------*- C++ -*-===//
 //
 // Copyright (C) 2026 Advanced Micro Devices, Inc.
@@ -54,7 +51,7 @@ extern "C" {
 
 static int g_counter = 0;
 
-void matmul_vectorized_different_datatypes(bfloat16 *__restrict pA_in,
+void matmul_vectorized_different_datatypes(const bfp16ebs8 *__restrict pA_in,
                                            bfp16ebs8 *__restrict pB_in,
                                            bfloat16 *__restrict pC_curtile) {
   event0();
@@ -63,33 +60,12 @@ void matmul_vectorized_different_datatypes(bfloat16 *__restrict pA_in,
   bfloat16 *__restrict pC_tile = pC_curtile + g_counter * (m_a * n);
   g_counter = (g_counter == rho - 1) ? 0 : g_counter + 1;
 
-  uint8_t converted_A[m_a * k / 8 * 9] __attribute__((aligned(64)));
-
-  OutBufStream<bfp16ebs8, r * s, aie_dm_resource::a> a_out(
-      (bfp16ebs8 *)converted_A);
-  const bfloat16 __aie_dm_resource_d *__restrict pA =
-      (const bfloat16 __aie_dm_resource_d *)pA_in;
-
-  for (int rp = 0; rp < m_a / (2 * r); rp++) {
-    const bfloat16 __aie_dm_resource_d *__restrict q = pA + rp * (2 * r * k);
-    AIE_PREPARE_FOR_POSTPIPELINING
-    for (int cb = 0; cb < k / s; cb++) {
-      aie::vector<bfloat16, r * s> v0 = aie::load_v<r * s>(q);
-      aie::vector<bfloat16, r * s> v1 = aie::load_v<r * s>(q + r * k);
-      a_out.push(
-          aie::accum<accfloat, r * s>(v0).template to_vector<bfp16ebs8>());
-      a_out.push(
-          aie::accum<accfloat, r * s>(v1).template to_vector<bfp16ebs8>());
-      q += r * s;
-    }
-  }
-
   using AStream = InBufStream<bfp16ebs8, r * s, aie_dm_resource::a>;
   using BStream = InBufStream<bfp16ebs8, s * t, aie_dm_resource::b>;
   using CPtr = bfloat16 __aie_dm_resource_c *__restrict;
   using MMUL = aie::mmul<r, s, t, bfp16ebs8>;
 
-  const bfp16ebs8 *pA_base = (const bfp16ebs8 *)converted_A;
+  const bfp16ebs8 *pA_base = pA_in;
   CPtr const pC_base = (CPtr)pC_tile;
 
   for (int br = 0; br < m_a / (2 * r); br++) {
@@ -166,600 +142,480 @@ void matmul_vectorized_different_datatypes(bfloat16 *__restrict pA_in,
 }
 }
 
-// ---- LFM3 prefill epilogues (Gufo).
+// ---- The other phases. Program memory is 16 KB a core: what runs rarely is
+// compiled for size.
+#define SMALL __attribute__((noinline, minsize))
+#define FAST __attribute__((noinline))
 
 namespace {
-}  // namespace
-#include "common/exp2_bf16.h"
-namespace {
-#ifdef SIGMOID_EXP2
-// sigmoid(x) = 1 / (1 + 2^(-x log2 e)) with the native exp2 and invsqrt
-__attribute__((noinline)) aie::vector<bfloat16, 16> Sigmoid(aie::vector<bfloat16, 16> x) {
-  aie::accum<accfloat, 16> t = aie::mul(x, aie::broadcast<bfloat16, 16>(-1.4426950408889634f));
-  aie::accum<accfloat, 16> d;
-  d.from_vector(aie::exp2<bfloat16>(t.to_vector<float>()));
-  d = aie::add(d, aie::broadcast<float, 16>(1.0f));
-  aie::accum<accfloat, 16> r;
-  r.from_vector(aie::invsqrt(d.to_vector<float>()));  // 1 / d = invsqrt(d)^2: no emulated divide
-  const aie::vector<bfloat16, 16> rb = r.to_vector<bfloat16>();
-  return aie::mul(rb, rb).to_vector<bfloat16>();
-}
-#else
-// sigmoid(x) = (1 + tanh(x / 2)) / 2, with bf16 multiplies (native) only.
-inline aie::vector<bfloat16, 16> Sigmoid(aie::vector<bfloat16, 16> x) {
-  const aie::vector<bfloat16, 16> half = aie::broadcast<bfloat16, 16>(0.5f);
-  aie::accum<accfloat, 16> h = aie::mul(x, half);
-  aie::accum<accfloat, 16> s;
-  s.from_vector(aie::broadcast<float, 16>(0.5f));
-  return aie::mac(s, aie::tanh<bfloat16>(h.to_vector<float>()), half).to_vector<bfloat16>();
-}
-#endif
-}  // namespace
-// Program memory is 16 KB per core: everything below the matmul is optimized for size.
-#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
 
-extern "C" {
+using Acc = aie::accum<accfloat, 64>;
+using Bf = aie::vector<bfloat16, 64>;
+using Block = aie::block_vector<bfp16ebs8, 64>;
+using Bank = aie_dm_resource;
+using InA = InBufStream<bfp16ebs8, 64, Bank::a>;
+using InB = InBufStream<bfp16ebs8, 64, Bank::b>;
+using Out = OutBufStream<bfp16ebs8, 64, Bank::a>;
+using Mm = aie::mmul<8, 8, 8, bfp16ebs8, bfp16ebs8>;
+constexpr int kH = 2048, kD = 128;
+constexpr float kEps = 1e-6f;
+constexpr int kChunk = 576;     // elements of 16 rows x 64 columns in bfp16
 
-// In place on an m x n = 128 x 128 C tile held as 8x8 row-major blocks,
-// block (bi, bj) at (bi * 16 + bj) * 64: columns 0..63 are gate, 64..127 up
-// of the same 64 channels. Writes SiLU(gate) * up into the gate blocks:
-// g * u * (1 + tanh(g / 2)) / 2.
-void prefill_swiglu(bfloat16 *__restrict c) {
-  const aie::vector<bfloat16, 16> half = aie::broadcast<bfloat16, 16>(0.5f);
-  for (int bi = 0; bi < 16; ++bi)
-    for (int bj = 0; bj < 8; ++bj)
-      for (int e = 0; e < 64; e += 16) {
-        bfloat16 *g = c + (bi * 16 + bj) * 64 + e;
-        const aie::vector<bfloat16, 16> gv = aie::load_v<16>(g), uv = aie::load_v<16>(c + (bi * 16 + bj + 8) * 64 + e);
-        aie::store_v(g, aie::mul(aie::mul(gv, uv).to_vector<bfloat16>(), Sigmoid(gv)).to_vector<bfloat16>());
-      }
-}
+int row_slot;  // of the 16 rows of a C object
+int phase_at, activate, busy;
+int attn_part, attn_round, attn_b, attn_object;
+// Per 32 rows the first K/V object (32 positions) of their sequence.
+int16 sequence_start[PREFILL_ROWS / 32];
+alignas(64) bfloat16 qk_norm[2 * kD];  // the q norm times log2(e) / sqrt(128), the k norm
+alignas(64) bfloat16 chunk[kChunk];
 
-}  // extern "C"
-
-// ---- Prefill residual/norm phase. A token row's DDR record is
-// [xn bf16 2048 | x bf16 2048 | o bf16 2048 | pad] (16 KB). The phase gets
-// w_post (bf16) once as an A object, then each row's [x | o] as one B object
-// broadcast to the four cores of a column. With x1 = x + rmsnorm(o) * w_post
-// and xn = rmsnorm(x1), core q writes elements [1024 q, 1024 q + 1024) of
-// [xn | x1] for 16 rows into its C tile (matmul 8x8-tiled layout). The
-// pre-norm weight is folded into the next GEMM's weights.
-
-namespace {
-inline aie::vector<float, 16> Wide(const bfloat16 *p) {
-  aie::accum<accfloat, 16> a;
-  a.from_vector(aie::load_v<16>(p));
-  return a.to_vector<float>();
-}
-// 1 / sqrt(sum / 2^log2n + eps); the division is an exact exponent shift (sum > 0
-// and normal, or 0).
-__attribute__((noinline)) aie::vector<float, 16> RsqrtMean(aie::vector<float, 16> sum, int log2n) {
-  const aie::vector<int32_t, 16> bits = sum.cast_to<int32_t>();
-  const aie::vector<int32_t, 16> shifted = aie::sub(bits, aie::broadcast<int32_t, 16>(log2n << 23));
-  const aie::vector<float, 16> mean = aie::select(shifted.cast_to<float>(), aie::zeros<float, 16>(),
-                                                  aie::lt(bits, aie::broadcast<int32_t, 16>((log2n + 1) << 23)));
-  return aie::invsqrt(aie::add(mean, aie::broadcast<float, 16>(PREFILL_NORM_EPS)));
-}
-inline aie::vector<float, 16> Rsqrt(aie::vector<float, 16> sum) { return RsqrtMean(sum, 11); }
-inline aie::vector<float, 16> Total(aie::accum<accfloat, 16> a) {
-  return aie::broadcast<float, 16>(aie::reduce_add(a.to_vector<float>()));
-}
-inline aie::vector<bfloat16, 16> Bf(aie::vector<float, 16> v) {
-  aie::accum<accfloat, 16> a;
+inline Acc Wide(Bf v) {
+  Acc a;
   a.from_vector(v);
-  return a.to_vector<bfloat16>();
+  return a;
 }
-inline aie::vector<float, 16> Wide16(aie::vector<bfloat16, 16> v) {
-  aie::accum<accfloat, 16> a;
-  a.from_vector(v);
-  return a.to_vector<float>();
+inline Acc Wide(const float* p) {
+  Acc a;
+  a.from_vector(aie::load_v<64>(p));
+  return a;
 }
-// Tile rows of the C object in the matmul layout [m/r][n/t][r][t] with r = t = 8:
-// element (R, c) sits at ((R >> 3) * 16 + (c >> 3)) * 64 + (R & 7) * 8 + (c & 7).
-inline bfloat16 *TileRow(bfloat16 *tile, int R) { return tile + ((R >> 3) << 10) + ((R & 7) << 3); }
-// Stores 16 consecutive columns starting at column block cb (8 columns each).
-inline void Store16(bfloat16 *d, int cb, aie::vector<bfloat16, 16> v) {
-  aie::store_v(d + (cb << 6), v.extract<8>(0));
-  aie::store_v(d + (cb << 6) + 64, v.extract<8>(1));
+inline Bf ToBf(Acc a) { return a.template to_vector<bfloat16>(); }
+inline Block ToBlock(Acc a) { return a.template to_vector<bfp16ebs8>(); }
+inline Bf Splat(float v) { return aie::broadcast<bfloat16, 64>(v); }
+
+// Powers of two in two steps, as the processor's own exp2 is off by up to 8%
+// (its tanh as well). Fixed: a number with 7 bits for the fraction, which are
+// then a bf16's exponent and mantissa.
+using Fixed = aie::vector<int16, 64>;
+inline Fixed Every(int v) { return aie::broadcast<int16, 64>(int16(v)); }
+inline Acc Every(float v) {
+  Acc a;
+  a.from_vector(aie::broadcast<float, 64>(v));
+  return a;
 }
-}  // namespace
+// Of v + Magic<Bits>(), v with `Bits` bits for the fraction, or the end of the range.
+template<int Bits>
+constexpr float Magic() { return float(3 << (22 - Bits)); }
+template<int Bits>
+inline __attribute__((always_inline)) Fixed ToFixed(Acc v) {
+  aie::accum<acc32, 64> zero;
+  zero.from_vector(aie::broadcast<int32, 64>(std::bit_cast<int32>(Magic<Bits>())));
+  return aie::sub(v.template cast_to<acc32>(), zero).template to_vector<int16>(0);
+}
+// 3 * 2^e to about 0.3% of it: 2^(m - 1) = (m * m + 2) / 3 for m from 1 to 2.
+inline __attribute__((always_inline)) Bf Exp2(Fixed e) {
+  const Fixed fraction = aie::bit_and(e, Every(0x7F));
+  const Bf m = aie::add(fraction, Every(0x3F80)).template cast_to<bfloat16>();
+  const Bf p = ToBf(aie::mac(Wide(Splat(2.0f)), m, m));
+  return aie::add(p.template cast_to<int16>(), aie::sub(e, fraction)).template cast_to<bfloat16>();
+}
 
-extern "C" {
+// 64 values to linear elements p on, within a row: where the C object's
+// untiling to rows of 128 in DDR reads them from.
+FAST void Put(bfloat16* __restrict tile, int p, const bfloat16* __restrict v) {
+  tile += ((p >> 10) << 10) + ((p & 64) << 3) + ((p >> 4) & 56);
+#pragma clang loop min_iteration_count(8)
+  for (int i = 0; i < 8; ++i, tile += 64, v += 8)
+    aie::store_v(tile, aie::load_v<8>(v));
+}
+// The chunk to linear elements p on.
+SMALL void PutChunk(bfloat16* tile, int p) {
+  for (int i = 0; i < kChunk; i += 64)
+    Put(tile, p + i, chunk + i);
+}
 
-// Row slot within the current C object: rows of a phase come in multiples of 16.
-int row_slot;
-
-// wp: post-norm weight (2048, one A object); row: [x | o]; part q = 0..3.
-void prefill_norm_row(const bfloat16 *__restrict wp, const bfloat16 *__restrict row, bfloat16 *__restrict tile,
-                      int32_t part) {
-  const int slot = row_slot;
-  row_slot = (slot + 1) & 15;
-#ifdef NORM_STUB
-  return;
-#endif
-  const bfloat16 *x = row;
-  const bfloat16 *o = row + 2048;
-  // One pass: sum(o^2), sum(x^2), sum(x wo), sum(wo^2) with wo = w o; then
-  // sum(x1^2) = sum(x^2) + 2 so sum(x wo) + so^2 sum(wo^2).
-  aie::accum<accfloat, 16> oo = aie::zeros<accfloat, 16>(), xx = oo, xw = oo, ww = oo;
-  for (int i = 0; i < 2048; i += 16) {
-    const aie::vector<bfloat16, 16> xv = aie::load_v<16>(x + i), ov = aie::load_v<16>(o + i);
-    const aie::vector<bfloat16, 16> wo = aie::mul(aie::load_v<16>(wp + i), ov).to_vector<bfloat16>();
-    oo = aie::mac(oo, ov, ov);
-    xx = aie::mac(xx, xv, xv);
-    xw = aie::mac(xw, xv, wo);
-    ww = aie::mac(ww, wo, wo);
-  }
-#ifdef PREFILL_PLAIN_RESIDUAL
-  // Plain residual (x1 = x + o): the host passes w_post = 1.
-  (void)oo;
-  const aie::vector<float, 16> so = aie::broadcast<float, 16>(1.0f);
-#else
-  const aie::vector<float, 16> so = Rsqrt(Total(oo));
-#endif
-  // bf16 products into an f32 accumulator: the cross terms keep bf16 precision
-  const aie::vector<bfloat16, 16> so_b = Bf(so);
-  const aie::vector<bfloat16, 16> two_so = aie::mul(so_b, aie::broadcast<bfloat16, 16>(2.0f)).to_vector<bfloat16>();
-  const aie::vector<bfloat16, 16> s2 = aie::mul(so_b, so_b).to_vector<bfloat16>();
-  aie::accum<accfloat, 16> sum1;
-  sum1.from_vector(Total(xx));
-  sum1 = aie::mac(sum1, Bf(Total(xw)), two_so);
-  sum1 = aie::mac(sum1, Bf(Total(ww)), s2);
-  const aie::vector<float, 16> sh = Rsqrt(sum1.to_vector<float>());
-  const int at = (part & 1) * 1024;   // element offset within xn or x1
-  const bool norm = part < 2;
-  // bf16 multipliers are native; the per-row scales round to bf16.
-  const aie::vector<bfloat16, 16> sob = Bf(so), shb = Bf(sh);
-  for (int j = 0; j < 8; ++j) {
-    bfloat16 *d = TileRow(tile, slot * 8 + j);
-    for (int c = 0; c < 128; c += 16) {
-      const int i = at + j * 128 + c;
-      aie::accum<accfloat, 16> acc;
-      acc.from_vector(aie::load_v<16>(x + i));
-      acc = aie::mac(acc, aie::mul(aie::load_v<16>(wp + i), sob).to_vector<bfloat16>(), aie::load_v<16>(o + i));
-      aie::vector<bfloat16, 16> x1 = acc.to_vector<bfloat16>();
-      if (norm) x1 = aie::mul(x1, shb).to_vector<bfloat16>();
-      Store16(d, c >> 3, x1);
-    }
+// chunk: 16 rows x 64 columns in bfp16, as the products read it: its blocks
+// [8 blocks of columns][2 halves of the rows][8][8], from 8 x 8 blocks
+// `column` and `half` elements apart.
+FAST void Pack(const bfloat16* __restrict v, int column, int half) {
+  Out out(reinterpret_cast<bfp16ebs8*>(chunk));
+#pragma clang loop min_iteration_count(8)
+  for (int i = 0; i < 8; ++i, v += column) {
+    out.push(ToBlock(Wide(aie::load_v<64>(v))));
+    out.push(ToBlock(Wide(aie::load_v<64>(v + half))));
   }
 }
-
-#ifndef PREFILL_NO_CONV
-// In place on a C tile whose columns 0..63 are the conv B gate and 64..127
-// the conv input of the same 64 channels: writes B * x into columns 0..63.
-void prefill_bx(bfloat16 *__restrict c) {
-  for (int bi = 0; bi < 16; ++bi)
-    for (int bj = 0; bj < 8; ++bj)
-      for (int e = 0; e < 64; e += 16) {
-        bfloat16 *g = c + (bi * 16 + bj) * 64 + e;
-        const aie::vector<bfloat16, 16> u = aie::load_v<16>(c + (bi * 16 + bj + 8) * 64 + e);
-        aie::store_v(g, aie::mul(aie::load_v<16>(g), u).to_vector<bfloat16>());
-      }
-}
-
-#endif  // PREFILL_NO_CONV
-}  // extern "C"
-#ifndef PREFILL_NO_CONV
-
-// ---- Prefill short convolution phase. The scratch row of token t is
-// [bx_j 64 | C_j 64] for the 32 channel blocks j; core q owns blocks
-// 8q..8q+7 (512 channels). Its 7 x 512 taps (tap k of channel e at k * 512 + e)
-// and a ring of the last 6 bx rows live in the half of its C tile that the
-// drain discards: within each 8x8 block, elements 32..63. The other half
-// holds y = conv(bx) * C for 16 tokens: token s, channel e at linear
-// s * 1024 + e of the tile.
-
-namespace {
-inline bfloat16 *Spare(bfloat16 *tile, int u) { return tile + ((u >> 5) << 6) + 32 + (u & 31); }
-constexpr int kHist = 7 * 512;
-int conv_ring;
-}  // namespace
-
-extern "C" {
-
-// Copies taps [which * 2048, which * 2048 + 2048) (only 1536 for which = 1)
-// from an A object into the tile and restarts the history ring; which
-// alternates 0, 1 per call.
-int taps_which, conv_rows, conv_group;
-// cnt[7]: A objects of this C object (the whole taps block with the first), cnt[6]: rows
-// (the 6 state rows, then 16 tokens, with the first; 16 after).
-void prefill_conv_group(int32_t *__restrict cnt) {
-  cnt[7] = conv_group == 0 ? 32 : 0;
-  cnt[6] = conv_group == 0 ? 22 : 16;
-  ++conv_group;
-}
-// Copies taps from the first two A objects of the block; the others are skipped.
-void prefill_conv_taps(const bfloat16 *__restrict a, bfloat16 *__restrict tile) {
-  const int which = taps_which++;
-  if (which >= 2) return;
-  conv_ring = 0;
-  const int n = which ? 1536 : 2048;
-  for (int i = 0; i < n; i += 16) aie::store_v(Spare(tile, which * 2048 + i), aie::load_v<16>(a + i));
-}
-
-// One token row for core part q. With out = 0 it only enters the history.
-void prefill_conv_row(const bfloat16 *__restrict row, bfloat16 *__restrict tile, int32_t part) {
-  const int out = conv_rows++ >= 6;  // the first 6 rows of a phase are state
-  const int ring = conv_ring;
-  const int slot = row_slot;
-  if (out) row_slot = (slot + 1) & 15;
-#ifdef CONV_STUB
-  return;
-#endif
-  for (int jb = 0; jb < 8; ++jb) {
-    const bfloat16 *bx = row + (part * 8 + jb) * 128;
-    for (int e = 0; e < 64; e += 16) {
-      const int ch = jb * 64 + e;
-      const aie::vector<bfloat16, 16> cur = aie::load_v<16>(bx + e);
-      if (out) {
-        aie::accum<accfloat, 16> acc = aie::mul(aie::load_v<16>(Spare(tile, 6 * 512 + ch)), cur);
-        for (int k = 0; k < 6; ++k) {
-          int h = ring + k;
-          if (h >= 6) h -= 6;
-          acc = aie::mac(acc, aie::load_v<16>(Spare(tile, k * 512 + ch)), aie::load_v<16>(Spare(tile, kHist + h * 512 + ch)));
-        }
-        const aie::vector<bfloat16, 16> y = aie::mul(acc.to_vector<bfloat16>(), aie::load_v<16>(bx + 64 + e)).to_vector<bfloat16>();
-        // linear slot * 1024 + ch: tile row slot * 8 + (ch >> 7), column ch & 127
-        bfloat16 *d = tile + slot * 1024 + (((ch & 127) >> 3) << 6) + ((ch >> 7) << 3);
-        aie::store_v(d, y.extract<8>(0));
-        aie::store_v(d + 64, y.extract<8>(1));
-      }
-      aie::store_v(Spare(tile, kHist + ring * 512 + ch), cur);
-    }
+// The same from 16 rows of 64; or each block transposed.
+FAST void PackRows(const bfloat16* __restrict rows, bool transpose) {
+  alignas(64) bfloat16 blocks[1024];
+  for (int i = 0; i < 8; ++i) {  // [4 times 4 rows][2 halves of the columns]
+    const bfloat16* __restrict v = rows + (i >> 1) * 256 + (i & 1) * 32;
+    const auto [ac0, ac1] = aie::interleave_zip(aie::load_v<32>(v), aie::load_v<32>(v + 128), 8);
+    const auto [bd0, bd1] = aie::interleave_zip(aie::load_v<32>(v + 64), aie::load_v<32>(v + 192), 8);
+    const auto [b0, b1] = aie::interleave_zip(ac0, bd0, 8);
+    const auto [b2, b3] = aie::interleave_zip(ac1, bd1, 8);
+    bfloat16* __restrict out = blocks + (i >> 2) * 512 + (i & 1) * 256 + (i & 2) * 16;
+    aie::store_v(out, b0);
+    aie::store_v(out + 64, b1);
+    aie::store_v(out + 128, b2);
+    aie::store_v(out + 192, b3);
   }
-  conv_ring = ring == 5 ? 0 : ring + 1;
+  if (transpose)
+    for (int i = 0; i < 1024; i += 64)
+      aie::store_v(blocks + i, aie::transpose(aie::load_v<64>(blocks + i), 8, 8));
+  Pack(blocks, 64, 512);
 }
 
-}  // extern "C"
-
-// ---- Prefill attention. Shared helpers for the qkr and attention phases.
-
-#include "common/exp2_bf16.h"
-
-#endif  // PREFILL_NO_CONV
-
-namespace {
-// Raw tile position of linear element p (p % 8 == 0) under the C drain's 8x8 untiling.
-inline int RawPos(int p) {
-  const int R = p >> 7, c = p & 127;
-  return ((R >> 3) << 10) + ((c >> 3) << 6) + ((R & 7) << 3);
+// 1 / sqrt(squares + eps), as a sum of two bf16.
+struct Factor {
+  Bf hi, lo;
+};
+inline __attribute__((always_inline)) Factor InvRms(Acc squares, float mean) {
+  const Acc v = Every(aie::invsqrt(aie::reduce_add(squares.template to_vector<float>()) * mean + kEps));
+  const Bf hi = ToBf(v);
+  return {hi, ToBf(aie::sub(v, Wide(hi)))};
 }
-inline void Put16Linear(bfloat16 *tile, int p, aie::vector<bfloat16, 16> v) {
-  aie::store_v(tile + RawPos(p), v.extract<8>(0));
-  aie::store_v(tile + RawPos(p + 8), v.extract<8>(1));
+inline __attribute__((always_inline)) Bf Times(Bf x, const Factor& f) {
+  return ToBf(aie::mac(aie::mul(x, f.lo), x, f.hi));
 }
-inline aie::vector<float, 16> Rsqrt128(aie::vector<float, 16> sum) { return RsqrtMean(sum, 7); }
-inline aie::vector<float, 16> SumSq128(const bfloat16 *v) {
-  aie::accum<accfloat, 16> acc = aie::zeros<accfloat, 16>();
-  for (int i = 0; i < 128; i += 16) {
-    const aie::vector<bfloat16, 16> x = aie::load_v<16>(v + i);
-    acc = aie::mac(acc, x, x);
+
+// ---- Residual and RMS norm.
+
+// 64 columns of a residual and its block's output.
+inline __attribute__((always_inline)) Bf Sum(const bfloat16* x) {
+  return ToBf(aie::add(Wide(aie::load_v<64>(x)), Wide(aie::load_v<64>(x + kH))));
+}
+// Half the columns of a row's RMS norm, the half that `x` is at and not `other`.
+// `out`: [16 blocks of 64 columns][16 rows][64], here one row of it.
+FAST void NormRow(const bfloat16* __restrict x, const bfloat16* __restrict other, bfloat16* __restrict out) {
+  Acc squares = aie::zeros<accfloat, 64>(), more = aie::zeros<accfloat, 64>();
+  bfloat16* __restrict o = out;
+#pragma clang loop min_iteration_count(16)
+  for (int i = 0; i < 16; ++i, x += 64, other += 64, o += 1024) {
+    const Bf v = Sum(x), w = Sum(other);
+    aie::store_v(o, v);
+    squares = aie::mac(squares, v, v);
+    more = aie::mac(more, w, w);
   }
-  return Total(acc);
+  const Factor scale = InvRms(aie::add(squares, more), 1.0f / kH);
+#pragma clang loop min_iteration_count(16)
+  for (int i = 0; i < 16; ++i, out += 1024)
+    aie::store_v(out, Times(aie::load_v<64>(out), scale));
+}
+// Its next 64 columns to linear elements p on.
+FAST void PutResidual(const bfloat16* __restrict x, bfloat16* __restrict tile, int p) {
+  alignas(64) bfloat16 line[64];
+  aie::store_v(line, Sum(x));
+  Put(tile, p, line);
 }
 
-// The qkr piece of core q for 16 tokens, as linear tile positions:
-//   head hl (0..3): [Q 16 tokens x 128 | gates 16 tokens x 16 heads] at hl * 2304
-//   K at 9216, V at 11264: [kb8 2][dblk 16][8 keys][8 dims]
-constexpr int kQPiece = 2304, kK = 9216, kV = 11264;
-
-// RMS-normalizes one 128-wide head with weight w and applies RoPE (rotate-half)
-// with cos / sin (64 each); out gets 128 bf16.
-__attribute__((noinline)) void NormRope(const bfloat16 *x, const bfloat16 *w, const bfloat16 *cs, bfloat16 *out) {
-  const aie::vector<bfloat16, 16> inv = Bf(Rsqrt128(SumSq128(x)));
-  for (int d = 0; d < 64; d += 16) {
-    const aie::vector<bfloat16, 16> a = aie::mul(aie::mul(aie::load_v<16>(x + d), inv).to_vector<bfloat16>(), aie::load_v<16>(w + d)).to_vector<bfloat16>();
-    const aie::vector<bfloat16, 16> b =
-        aie::mul(aie::mul(aie::load_v<16>(x + 64 + d), inv).to_vector<bfloat16>(), aie::load_v<16>(w + 64 + d)).to_vector<bfloat16>();
-    const aie::vector<bfloat16, 16> c = aie::load_v<16>(cs + d), s = aie::load_v<16>(cs + 64 + d);
-    aie::store_v(out + d, aie::msc(aie::mul(a, c), b, s).to_vector<bfloat16>());
-    aie::store_v(out + 64 + d, aie::mac(aie::mul(b, c), a, s).to_vector<bfloat16>());
-  }
-}
-alignas(64) bfloat16 head_buf[128];
-inline int KvPos(int base, int slot, int d) { return base + (((slot >> 3) * 16 + (d >> 3)) << 6) + ((slot & 7) << 3); }
-
-int rope_kind, attn_swa, attn_round, attn_b, attn_kb, attn_k0, attn_head;
-// Bidirectional attention (attn_swa == 2, d1 prompts): the prompt length, each
-// row's question group (-1: state rows, which see and are seen by all rows; a
-// question row sees the state rows and its own group).
-// They live in the tile past the gates, which the output overwrites only at the
-// round's end (the meta object comes again every round).
-int attn_len, attn_grouped;
-constexpr int kGroups = 14336, kVis = 14848;  // bf16 slots: int8[M], int32[64]
-}  // namespace
-
-extern "C" {
-
-// w: [q-norm weight (pre-scaled by log2(e) / sqrt(128)) | k-norm weight] (one A object).
-// row: [q 2048 | k 512 | v 512 | gate 16 | ...] with RoPE tables at 4096: per kind [cos 64 | sin 64].
-void prefill_qkr_row(const bfloat16 *__restrict w, const bfloat16 *__restrict row, bfloat16 *__restrict tile,
-                     int32_t part) {
-  const int slot = row_slot;
-  row_slot = (slot + 1) & 15;
-  const bfloat16 *cs = row + 4096 + rope_kind * 128;
-  // sigmoid(gate), applied to the attention output later
-  const aie::vector<bfloat16, 16> gates = Sigmoid(aie::load_v<16>(row + 3072));
-  // hl 0..3: q heads 4 part + hl; hl 4: k head part; hl 5: v head part (copied)
-  for (int hl = 0; hl < 6; ++hl) {
-    const bfloat16 *src = hl < 4 ? row + (part * 4 + hl) * 128 : row + 2048 + (hl - 4) * 512 + part * 128;
-    if (hl < 5) NormRope(src, hl < 4 ? w : w + 128, cs, head_buf);
-    const bfloat16 *h = hl < 5 ? head_buf : src;
-    for (int d = 0; d < 128; d += 8) {
-      const int p = hl < 4 ? hl * kQPiece + slot * 128 + d : KvPos(hl == 4 ? kK : kV, slot, d);
-      aie::store_v(tile + RawPos(p), aie::load_v<8>(h + d));
-    }
-    if (hl < 4) Put16Linear(tile, hl * kQPiece + 2048 + slot * 16, gates);
-  }
+// out: a head's RMS norm times w, rotated by its position: rope [cos | sin];
+// its halves 1024 elements apart.
+FAST void NormRotate(const bfloat16* __restrict x, const bfloat16* __restrict w, const bfloat16* __restrict rope,
+                     bfloat16* __restrict out) {
+  const Bf x0 = aie::load_v<64>(x), x1 = aie::load_v<64>(x + 64);
+  const Factor scale = InvRms(aie::mac(aie::mul(x0, x0), x1, x1), 1.0f / kD);
+  const Bf a = ToBf(aie::mul(Times(x0, scale), aie::load_v<64>(w)));
+  const Bf b = ToBf(aie::mul(Times(x1, scale), aie::load_v<64>(w + 64)));
+  const Bf c = aie::load_v<64>(rope), s = aie::load_v<64>(rope + 64);
+  aie::store_v(out, ToBf(aie::msc(aie::mul(a, c), b, s)));
+  aie::store_v(out + 1024, ToBf(aie::mac(aie::mul(b, c), a, s)));
 }
 
-}  // extern "C"
+// A core without rows left skips the weights of a C object.
+SMALL void Idle(int32_t* cnt) {
+  if (cnt[0] > 0 && busy-- == 0)
+    cnt[6] = 1, cnt[7] = 0;
+}
 
-// ---- Flash attention. Column c serves KV group g = c % 4 and query blocks
-// b = 2 r + c / 4 (32 queries each) in rounds r; core q is head 4 g + q. A round
-// gets the four Q objects of the group (core q copies its own) and then the KV
-// objects of 16 keys each: K at 0, V at 2048, both [kb8 2][dblk 16][8 keys][8 dims].
-// Per-row state is kept in 8 x 8 broadcast form (lane row * 8 + j = value of row).
-// Tile (bf16 units): Y f32 [g 4][dblk 16][8][8] at 0, Q bf16 [g][dblk][8][8] at
-// 8192, P bf16 [g][kb8][8][8] at 12288, l f32 [g][64] at 13312, m bf16 [g][64] at
-// 13824, gate bf16 [32] at 14080. O blocks, written last, take raw 12288..16384
-// (linear 12288..: 32 tokens x 128) in the layout of Y.
+// ---- Attention. The C object holds, in bf16 elements: the sums Y in f32
+// [4 groups of 8 queries][16 blocks of 8 columns, then the sums of the weights]
+// [8][8], the queries [2 pairs of groups] in chunks, per group the offset of
+// the scores (over its row's eight lanes), the scores of 16 keys [2 pairs][2
+// groups][2 halves][8][8], both with 6 bits for the fraction, and the weights
+// of twice 16 keys in bfp16 [4 groups][2 halves][8][8]. The output takes the
+// last quarter.
+constexpr int kQ = 8704, kTop = 11008, kScores = 11264, kWeights = 11776, kOut = 12288;
+constexpr int kKeys = 288;      // elements of the weights of 16 keys
 
-namespace {
-constexpr int kQ = 8192, kP = 12288, kL = 13312, kM = 13824, kG = 14080, kO = 12288;
-using Mm = aie::mmul<8, 8, 8, bfloat16, bfloat16, accauto>;
-
-inline float *F32(bfloat16 *p) { return reinterpret_cast<float *>(p); }
-struct LaneDiff {
-  alignas(64) int32_t v[64];
-  constexpr LaneDiff() : v() {
+struct Lanes {  // of an 8 x 8 block: column - row
+  alignas(64) int16 v[64];
+  constexpr Lanes() : v() {
     for (int l = 0; l < 64; ++l) v[l] = (l & 7) - (l >> 3);
   }
 };
-alignas(64) constexpr LaneDiff kLaneDiffT{};
-struct Eye {  // bf16 bit patterns: no static constructors on the core
-  alignas(64) uint16_t v[64];
-  constexpr Eye() : v() {
-    for (int l = 0; l < 64; ++l) v[l] = (l & 7) == (l >> 3) ? 0x3F80 : 0;
+alignas(64) constexpr Lanes kLanes{};
+
+// The scores of 32 queries for 16 keys.
+FAST void Scores(const bfloat16* __restrict queries, const bfloat16* __restrict keys, int16* __restrict scores) {
+  for (int pair = 0; pair < 2; ++pair) {
+    InA q(reinterpret_cast<const bfp16ebs8*>(queries + pair * 2 * kChunk));
+    InB k(reinterpret_cast<const bfp16ebs8*>(keys));
+    Mm s00, s01, s10, s11;
+#pragma clang loop min_iteration_count(16)
+    for (int d = 0; d < 16; ++d) {
+      const Block q0 = q.pop(), q1 = q.pop(), k0 = k.pop(), k1 = k.pop();
+      s00.mac(q0, aie::op_transpose(k0));
+      s01.mac(q0, aie::op_transpose(k1));
+      s10.mac(q1, aie::op_transpose(k0));
+      s11.mac(q1, aie::op_transpose(k1));
+    }
+    const auto store = [&](int i, const Mm& sum) __attribute__((always_inline)) {
+      aie::store_v(scores + 64 * i, ToFixed<6>(aie::add(sum.to_accum(), Every(Magic<6>()))));
+    };
+    store(0, s00), store(1, s01), store(2, s10), store(3, s11);
+    scores += 256;
   }
-};
-alignas(64) constexpr Eye kEyeT{};
-const bfloat16 *const kEye = reinterpret_cast<const bfloat16 *>(kEyeT.v);
-const int32_t *const kLaneDiff = kLaneDiffT.v;
-inline aie::vector<float, 64> Wide64(aie::vector<bfloat16, 64> v) {
-  aie::accum<accfloat, 64> a;
-  a.from_vector(v);
-  return a.to_vector<float>();
 }
-inline aie::vector<bfloat16, 64> Narrow64(aie::vector<float, 64> v) {
-  aie::accum<accfloat, 64> a;
-  a.from_vector(v);
-  return a.to_vector<bfloat16>();
+
+// No weight for keys after the query: the 16 keys begin `ahead` positions
+// after the 32 queries.
+SMALL void Mask(int16* scores, int ahead) {
+  for (int i = 0; i < 8; ++i, scores += 64)  // [4 groups of queries][2 halves of the keys]
+    aie::store_v(scores, aie::select(aie::load_v<64>(scores), Every(-32768),
+                                     aie::gt(aie::load_v<64>(kLanes.v), Every(((i >> 1) - (i & 1)) * 8 - ahead))));
 }
-// 8 values per row as 16 lanes [k * 8 + row] (k = 0, 1) -> broadcast form.
-inline aie::vector<bfloat16, 64> Bcast16(aie::vector<bfloat16, 16> v) {
-  return aie::transpose(aie::concat(aie::concat(v, v), aie::concat(v, v)), 8, 8);
+
+// The largest score of each query for its sequence's first 16 keys, which every
+// query sees some of, or what Weigh can take: larger scores to come only take the weights
+// above 1.
+SMALL void Tops(const int16* scores, int16* top) {
+  alignas(64) int16 v[64];
+  for (int i = 0; i < 32; ++i) {
+    if ((i & 7) == 0) {
+      aie::store_v(v, aie::max(aie::load_v<64>(scores), aie::load_v<64>(scores + 64)));
+      scores += 128;
+    }
+    const int16 most = aie::reduce_max(aie::load_v<8>(v + 8 * (i & 7)));
+    aie::store_v(top + 8 * i, aie::broadcast<int16, 8>(std::min<int16>(std::max<int16>(most, -384 << 6), 400 << 6)));
+  }
 }
-inline aie::vector<bfloat16, 64> RowMax(aie::vector<bfloat16, 64> v) {
-  const aie::vector<bfloat16, 64> t = aie::transpose(v, 8, 8);  // [j * 8 + row]
-  const aie::vector<bfloat16, 32> a = aie::max(t.extract<32>(0), t.extract<32>(1));
-  const aie::vector<bfloat16, 16> b = aie::max(a.extract<16>(0), a.extract<16>(1));
-  return Bcast16(aie::max(b, aie::concat(b.extract<8>(1), b.extract<8>(0))));
+
+// The weights 2^(scores - top), all times 3: 0 below 2^-126.
+FAST void Weigh(const int16* __restrict scores, const int16* __restrict top, bfloat16* weights) {
+  Out out(reinterpret_cast<bfp16ebs8*>(weights));
+#pragma clang loop min_iteration_count(8)
+  for (int i = 0; i < 8; ++i, scores += 64) {
+    const Fixed base = aie::load_v<64>(top + (i >> 1) * 64);
+    const Fixed s = aie::min(aie::load_v<64>(scores), aie::add(base, Every(100 << 6)));
+    const Fixed e = aie::sub(aie::max(s, aie::sub(base, Every(127 << 6))), base);
+    out.push(ToBlock(Wide(Exp2(aie::add(e, e)))));
+  }
 }
+
+// Y += weights * values of twice 16 positions, kKeys and 4 * kChunk apart.
+FAST void AddValues(const bfloat16* __restrict weights, const bfloat16* __restrict values, float* __restrict y) {
+  InA wa(reinterpret_cast<const bfp16ebs8*>(weights)), wb(reinterpret_cast<const bfp16ebs8*>(weights + kKeys));
+  const Block ones = ToBlock(Wide(Splat(1.0f)));
+#pragma clang loop min_iteration_count(4)
+  for (int g = 0; g < 4; ++g) {
+    const Block p0 = wa.pop(), p1 = wa.pop(), p2 = wb.pop(), p3 = wb.pop();
+    InB va(reinterpret_cast<const bfp16ebs8*>(values)), vb(reinterpret_cast<const bfp16ebs8*>(values + 4 * kChunk));
+#pragma clang loop min_iteration_count(8)
+    for (int d = 0; d < 8; ++d, y += 128) {  // two blocks of columns at a time
+      const Block a0 = va.pop(), a1 = va.pop(), b0 = vb.pop(), b1 = vb.pop();
+      Mm first(aie::load_v<64>(y)), second(aie::load_v<64>(y + 64));
+      first.mac(p0, aie::op_transpose(a0));
+      second.mac(p0, aie::op_transpose(va.pop()));
+      first.mac(p1, aie::op_transpose(a1));
+      second.mac(p1, aie::op_transpose(va.pop()));
+      first.mac(p2, aie::op_transpose(b0));
+      second.mac(p2, aie::op_transpose(vb.pop()));
+      first.mac(p3, aie::op_transpose(b1));
+      second.mac(p3, aie::op_transpose(vb.pop()));
+      aie::store_v(y, first.template to_vector<float>());
+      aie::store_v(y + 64, second.template to_vector<float>());
+    }
+    Mm sum(aie::load_v<64>(y));
+    sum.mac(p0, aie::op_transpose(ones));
+    sum.mac(p1, aie::op_transpose(ones));
+    sum.mac(p2, aie::op_transpose(ones));
+    sum.mac(p3, aie::op_transpose(ones));
+    aie::store_v(y, sum.template to_vector<float>());
+    y += 64;
+  }
+}
+
+// Y over the sums of its weights, to bf16 in place [4 groups][16 blocks][8][8].
+FAST void Divide(bfloat16* tile) {
+  alignas(64) bfloat16 inverse[64];
+  const float* y = reinterpret_cast<const float*>(tile);
+  bfloat16* out = tile;
+  for (int g = 0; g < 4; ++g) {
+    for (int r = 0; r < 8; ++r)
+      aie::store_v(inverse + 8 * r, aie::broadcast<bfloat16, 8>(bfloat16(::inv(y[1024 + 8 * r]))));
+#pragma clang loop min_iteration_count(16)
+    for (int d = 0; d < 16; ++d, y += 64, out += 64)
+      aie::store_v(out, ToBf(aie::mul(ToBf(Wide(y)), aie::load_v<64>(inverse))));
+    y += 64;
+  }
+}
+
+// ---- SwiGLU of 8 rows [16 blocks of columns][8][8]: the first 8 blocks are the
+// gate g, the others the same channels' up projection u. SiLU(g) = max(g, 0) -
+// |g| 2^p(|g|), p a polynomial for -log2(1 + e^t), here less log2(3).
+FAST void SwiGlu(bfloat16* __restrict c) {
+  alignas(64) int16 power[8 * 64];
+#pragma clang loop min_iteration_count(8)
+  for (int i = 0; i < 8; ++i) {
+    const Bf t = aie::min(aie::abs(aie::load_v<64>(c + i * 64)), Splat(12.0f));
+    Bf p = ToBf(aie::mac(Wide(Splat(0.02807427f)), t, Splat(-0.00137774f)));
+    p = ToBf(aie::mac(Wide(Splat(-0.21290055f)), t, p));
+    p = ToBf(aie::mac(Wide(Splat(-0.70962541f)), t, p));
+    aie::store_v(power + i * 64, ToFixed<7>(aie::mac(Every(Magic<7>() - 2.5844588f), t, p)));
+  }
+#pragma clang loop min_iteration_count(8)
+  for (int i = 0; i < 8; ++i) {
+    const Bf g = aie::load_v<64>(c + i * 64);
+    const Bf s = ToBf(aie::msc(Wide(aie::max(g, aie::zeros<bfloat16, 64>())), aie::abs(g),
+                               Exp2(aie::load_v<64>(power + i * 64))));
+    aie::store_v(c + i * 64, ToBf(aie::mul(s, aie::load_v<64>(c + i * 64 + 512))));
+  }
+}
+
 }  // namespace
 
+#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
 extern "C" {
 
-// cnt[6] = KV objects of this round; resets the running state.
-void prefill_attn_round(int32_t *__restrict cnt, bfloat16 *__restrict tile, int32_t part, int32_t col) {
-  const int b = 2 * attn_round + (col >> 2);
-  attn_round = attn_round == PREFILL_ROUNDS - 1 ? 0 : attn_round + 1;
-  int k0 = 0;
-  if (attn_swa) {
-    k0 = (32 * b - 255) >> 4;
-    if (k0 < 0) k0 = 0;
-  }
-  cnt[6] = attn_swa == 2 ? 4 * PREFILL_ROUNDS : 2 * b + 2 - k0;  // bidirectional: every key block
-  cnt[10] = attn_swa == 2;
-  attn_b = b;
-  attn_k0 = k0;
-  attn_kb = attn_swa == 2 ? 0 : 2 * b;  // the diagonal blocks come first, then k0 .. 2 b - 1
-  attn_head = 4 * (col & 3) + part;
-  float *y = F32(tile);
-  for (int i = 0; i < 4096; i += 16) aie::store_v(y + i, aie::zeros<float, 16>());
-  for (int i = 0; i < 256; i += 16) aie::store_v(F32(tile + kL) + i, aie::zeros<float, 16>());
-}
-
-#ifndef PREFILL_NO_CONV
-// The round's meta object (bidirectional): int16 [length, grouped], then int8
-// groups[M] from byte 4 (-1 state rows, any other value a question group).
-void prefill_attn_meta(const bfloat16 *__restrict obj, bfloat16 *__restrict tile) {
-  const int16_t *m = reinterpret_cast<const int16_t *>(obj);
-  attn_len = m[0];
-  attn_grouped = m[1];
-  const int8_t *g = reinterpret_cast<const int8_t *>(obj) + 4;
-  int8_t *groups = reinterpret_cast<int8_t *>(tile + kGroups);
-  for (int i = 0; i < 64 * PREFILL_ROUNDS; ++i) groups[i] = g[i];
-}
-
-#endif  // PREFILL_NO_CONV
-
-// Q object `which` (0..3 per round, counted here) of the round: [Q 16 x 128 | gates 16 x 16] twice; core `part` keeps object part.
-int attn_which;
-void prefill_attn_q(const bfloat16 *__restrict obj, bfloat16 *__restrict tile, int32_t part) {
-  const int which = attn_which;
-  attn_which = (which + 1) & 3;
-  if (which != part) return;
-  for (int i = 0; i < 32; ++i) {
-    const bfloat16 *src = obj + (i >> 4) * 2304 + (i & 15) * 128;
-    for (int dblk = 0; dblk < 16; ++dblk)
-      aie::store_v(tile + kQ + (((i >> 3) * 16 + dblk) << 6) + ((i & 7) << 3), aie::load_v<8>(src + dblk * 8));
-    tile[kG + i] = obj[(i >> 4) * 2304 + 2048 + (i & 15) * 16 + attn_head];
-  }
-}
-
-void prefill_attn_kv(const bfloat16 *__restrict kv, bfloat16 *__restrict tile) {
-  const bfloat16 *K = kv, *V = kv + 2048;
-  const bfloat16 *Q = tile + kQ;
-  // S = Q K^T: [g][kb8] 8 x 8 blocks, one K transpose reused by the four row groups.
-  Mm s[4][2];
-  for (int kb8 = 0; kb8 < 2; ++kb8) {
-    for (int g = 0; g < 4; ++g) s[g][kb8] = Mm(aie::zeros<accfloat, 64>());
-    for (int dblk = 0; dblk < 16; ++dblk) {
-      const aie::vector<bfloat16, 64> kt = aie::transpose(aie::load_v<64>(K + ((kb8 * 16 + dblk) << 6)), 8, 8);
-      for (int g = 0; g < 4; ++g) s[g][kb8].mac(aie::load_v<64>(Q + ((g * 16 + dblk) << 6)), kt);
-    }
-  }
-  const int key0 = attn_kb * 16, q0 = attn_b * 32;
-  const bool bidi = attn_swa == 2;
-  const int8_t *attn_groups = reinterpret_cast<const int8_t *>(tile + kGroups);
-  int32_t *attn_vis = reinterpret_cast<int32_t *>(tile + kVis);
-  // bidirectional: rows past the prompt, and other questions' rows when grouped
-  const bool mask = bidi ? (key0 + 15 >= attn_len || q0 + 31 >= attn_len || attn_grouped)
-                         : key0 + 15 > q0 || (attn_swa && key0 < q0 + 31 - 255);
-
-  // No running-max rescale: the round's first block (keys 32 b .. 32 b + 15; for
-  // bidirectional rounds keys 0 .. 15, holding the first state row every row
-  // sees) has a visible key in every row, and its row maxima stay the offset.
-  // Later scores above it only make P exceed 1, far inside bf16 / f32 range.
-  const bool first = attn_kb == (bidi ? 0 : 2 * attn_b);
-  const aie::vector<bfloat16, 64> ones = aie::broadcast<bfloat16, 64>(1.0f);
-  float *y = F32(tile);
-  for (int g = 0; g < 4; ++g) {
-    aie::vector<float, 64> sv[2];
-    for (int kb8 = 0; kb8 < 2; ++kb8) sv[kb8] = s[g][kb8].to_vector<float>();
-    for (int kb8 = 0; kb8 < 2; ++kb8) {
-      if (mask && bidi) {
-        for (int lane = 0; lane < 64; ++lane) {
-          const int qi = q0 + 8 * g + (lane >> 3), ki = key0 + 8 * kb8 + (lane & 7);
-          const int gq = attn_groups[qi], gk = attn_groups[ki];
-          // rows past the prompt see every key (they stay finite; none sees them)
-          attn_vis[lane] = qi >= attn_len || (ki < attn_len && (gq == -1 || gk == -1 || gq == gk));
-        }
-        const aie::mask<64> drop = aie::eq(aie::load_v<64>(attn_vis), aie::zeros<int32_t, 64>());
-        sv[kb8] = aie::select(sv[kb8], aie::broadcast<float, 64>(-3e38f), drop);
-      } else if (mask) {
-        // key - query = base + (lane & 7) - (lane >> 3)
-        const aie::vector<int32_t, 64> diff =
-            aie::add(aie::load_v<64>(kLaneDiff), aie::broadcast<int32_t, 64>(key0 - q0 + 8 * (kb8 - g)));
-        aie::mask<64> drop = aie::gt(diff, aie::zeros<int32_t, 64>());
-        if (attn_swa) drop = drop | aie::lt(diff, aie::broadcast<int32_t, 64>(-255));
-        sv[kb8] = aie::select(sv[kb8], aie::broadcast<float, 64>(-3e38f), drop);
-      }
-    }
-    bfloat16 *m = tile + kM + g * 64;
-    if (first) aie::store_v(m, RowMax(Narrow64(aie::max(sv[0], sv[1]))));
-    const aie::vector<float, 64> mf = Wide64(aie::load_v<64>(m));
-    for (int kb8 = 0; kb8 < 2; ++kb8) aie::store_v(tile + kP + (kb8 << 6), exp2_bf16(aie::sub(sv[kb8], mf)));
-    const aie::vector<bfloat16, 64> p0 = aie::load_v<64>(tile + kP), p1 = aie::load_v<64>(tile + kP + 64);
-    float *lsum = F32(tile + kL) + g * 64;
-    Mm rs(aie::load_v<64>(lsum));
-    rs.mac(p0, ones);
-    rs.mac(p1, ones);
-    aie::store_v(lsum, rs.to_vector<float>());
-    for (int dblk = 0; dblk < 16; ++dblk) {
-      float *yb = y + ((g * 16 + dblk) << 6);
-      Mm acc(aie::load_v<64>(yb));
-      acc.mac(p0, aie::load_v<64>(V + (dblk << 6)));
-      acc.mac(p1, aie::load_v<64>(V + ((16 + dblk) << 6)));
-      aie::store_v(yb, acc.to_vector<float>());
-    }
-  }
-  // diagonal blocks, then k0 .. 2 b - 1 (bidirectional: 0, 1, ...)
-  attn_kb = attn_kb == 2 * attn_b + 1 && !bidi ? attn_k0 : attn_kb + 1;
-}
-
-// O = Y / l * sigmoid(gate) (qkr stored the sigmoid), as 8 x 8 blocks at raw 12288 + g * 1024 + dblk * 64.
-void prefill_attn_out(bfloat16 *__restrict tile) {
-  bfloat16 *f = tile + kP;  // P is dead; f[g] = diag(sigmoid(gate) / l) as an 8 x 8 bf16 block
-  for (int g = 0; g < 4; ++g) {
-    const aie::vector<bfloat16, 8> g8 = aie::load_v<8>(tile + kG + g * 8);
-    const aie::vector<bfloat16, 64> gb = Bcast16(aie::concat(g8, g8));
-    for (int i = 0; i < 64; i += 16) {
-      const aie::vector<bfloat16, 16> il = Bf(aie::inv(aie::load_v<16>(F32(tile + kL) + g * 64 + i)));
-      const aie::vector<bfloat16, 16> fv = aie::mul(gb.extract<16>(i >> 4), il).to_vector<bfloat16>();
-      aie::store_v(f + g * 64 + i, aie::mul(fv, aie::load_v<16>(kEye + i)).to_vector<bfloat16>());
-    }
-  }
-  const float *y = F32(tile);
-  for (int g = 3; g >= 0; --g) {  // O[0] overwrites f
-    const aie::vector<bfloat16, 64> d = aie::load_v<64>(f + g * 64);
-    for (int dblk = 0; dblk < 16; ++dblk) {
-      Mm o;
-      o.mul(d, Narrow64(aie::load_v<64>(y + ((g * 16 + dblk) << 6))));
-      aie::store_v(tile + kO + g * 1024 + (dblk << 6), o.to_vector<bfloat16>());
-    }
-  }
-}
-
-// ---- Phase interpreter. PREFILL_PLAN lists one code per phase:
-// kind | mode << 3 | tiles << 5 | ksteps << 12 (kind 0 GEMM, 1 norm, 2 conv,
-// 3 qkr, 4 attention; GEMM mode 0 plain, 1 SwiGLU, 2 bx; qkr mode the RoPE
-// kind; attention mode 1 for sliding-window).
-#ifndef PREFILL_PLAN
-#define PREFILL_PLAN 0
-#endif
-namespace {
-const int32_t kPlan[] = {PREFILL_PLAN};
-int phase_at, epilogue_mode, row_qkr;
-}  // namespace
-
-// cnt: [GEMM tiles or groups, k steps, row phase, conv, -, attention, round KV
-// objects / conv rows, conv A objects / B skipped before, own B objects, skipped after]
-int core_row;
-void prefill_next(int32_t *__restrict cnt, int32_t row) {
-  core_row = row;
-#ifdef PREFILL_LAYER_PHASES
-  // Identical layers: kPlan holds the first phase, then one layer's phases.
-  const int32_t code = phase_at == 0 ? kPlan[0] : kPlan[1 + (phase_at - 1) % PREFILL_LAYER_PHASES];
-  phase_at = phase_at + 1 == PREFILL_PHASES ? 0 : phase_at + 1;  // the core reruns per dispatch
-#else
-  const int32_t code = kPlan[phase_at];
-  phase_at = phase_at + 1 == int(sizeof(kPlan) / sizeof(kPlan[0])) ? 0 : phase_at + 1;  // the core reruns per dispatch
-#endif
+// PREFILL_PLAN lists one code per phase, first the initial one, then a
+// layer's: kind | activate << 3 | tiles << 5 | k steps << 12, with kind 0 a
+// matrix product, 1 the norm, 2 the queries, keys and values, 3 the attention.
+// cnt: [C objects of a product, its k steps, C objects of a norm, 1 for the
+// queries, keys and values, their C objects, rounds of attention, B objects of
+// a k step: before this core's, this core's, after; K/V objects of a round].
+void prefill_next(int32_t* __restrict cnt, int32_t part) {
+  aie::set_rounding(aie::rounding_mode::conv_even);  // the default is floor
+  aie::set_saturation(aie::saturation_mode::saturate);  // for Exp2
+  static const int32_t kPlan[] = {PREFILL_PLAN};
+  constexpr int kLayer = sizeof(kPlan) / sizeof(kPlan[0]) - 1;
+  const int32_t code = kPlan[phase_at == 0 ? 0 : 1 + (phase_at - 1) % kLayer];
+  phase_at = phase_at + 1 == PREFILL_PHASES ? 0 : phase_at + 1;  // the core loops over dispatches
   const int kind = code & 7;
-  const int mode = (code >> 3) & 3;
-  epilogue_mode = mode;
+  activate = (code >> 3) & 1;
+  attn_part = part, attn_round = -1;
   cnt[0] = kind == 0 ? (code >> 5) & 127 : 0;
   cnt[1] = (code >> 12) & 255;
-  // GEMM B objects of a K step: skipped before, this core's (0 or 1), skipped after.
-  // Wide plans: every object is this core's. Narrow: T tiles per K step, core row
-  // r < T takes tile r.
-  const int t = (code >> 20) & 7;
-  if ((code >> 23) & 1) {  // pair (M = 256): core row r takes tile r % 2 of 2
-    cnt[7] = core_row & 1;
-    cnt[8] = 1;
-    cnt[9] = 1 - (core_row & 1);
-  } else {
-    cnt[7] = t == 0 ? 0 : (core_row < t ? core_row : t);
-    cnt[8] = t == 0 ? 1 : (core_row < t ? 1 : 0);
-    cnt[9] = t == 0 ? 0 : (core_row < t ? t - 1 - core_row : 0);
-  }
-  cnt[2] = kind == 1 || kind == 3;  // row phases: norm or qkr
+  cnt[2] = kind == 1 ? PREFILL_ROWS / 128 : 0;
   cnt[3] = kind == 2;
-  cnt[4] = 0;
-  row_qkr = kind == 3;
-  cnt[5] = kind == 4;
-  rope_kind = mode;
-#ifndef PREFILL_NO_CONV
-  taps_which = conv_rows = conv_group = 0;
-#endif
-  attn_swa = mode;
-  attn_round = 0;
+  cnt[4] = kind == 2 ? PREFILL_ROWS / 128 : 0;
+  cnt[5] = kind == 3 ? PREFILL_ROWS / 64 : 0;
+  // A k step streams `tiles` column tiles: all this core's when 0, else core
+  // row r takes tile r (of two, pairs of core rows take one each).
+  const int tiles = (code >> 20) & 7, mine = code >> 23 ? part & 1 : part;
+  cnt[6] = tiles == 0 ? 0 : mine < tiles ? mine : tiles;
+  cnt[7] = tiles == 0 || mine < tiles;
+  cnt[8] = tiles == 0 || mine >= tiles ? 0 : tiles - 1 - mine;
+  // From which C object of the phase on this core idles: of 128 rows a core
+  // row, the last sweep may have fewer than four.
+  constexpr int kSweeps = (PREFILL_ROWS + 511) / 512, kLast = (PREFILL_ROWS + 127) / 128 % 4;
+  busy = kLast != 0 && tiles == 0 && part >= kLast ? cnt[0] / kSweeps * (kSweeps - 1) : cnt[0];
+  Idle(cnt);
 }
 
-void prefill_row(const bfloat16 *__restrict w, const bfloat16 *__restrict row, bfloat16 *__restrict tile, int32_t part) {
-  if (row_qkr) prefill_qkr_row(w, row, tile, part);
-  else prefill_norm_row(w, row, tile, part);
+// Columns 0..63 of the C tile are the gate, 64..127 the same channels' up
+// projection: leaves SiLU(gate) * up, as chunks, at the start of the object.
+void prefill_epilogue(int32_t* __restrict cnt, bfloat16* __restrict tile) {
+  Idle(cnt);
+  if (!activate) return;
+  for (int j = 0; j < 8; ++j) {
+    bfloat16* const c = tile + j * 2048;
+    SwiGlu(c);
+    SwiGlu(c + 1024);
+    Pack(c, 64, 1024);
+    PutChunk(tile, j * kChunk);  // no further than the rows read
+  }
 }
 
-void prefill_epilogue(bfloat16 *__restrict c) {
-  if (epilogue_mode == 1) prefill_swiglu(c);
-#ifndef PREFILL_NO_CONV
-  else if (epilogue_mode == 2) prefill_bx(c);
-#endif
+// row: [x | o], and x1 = x + o. For 16 rows cores 2 and 3 write their half of
+// x1 into a C object, cores 0 and 1 theirs of its RMS norm as 16 chunks.
+void prefill_norm_row(const bfloat16* __restrict row, bfloat16* __restrict tile, int32_t part) {
+  const int slot = row_slot;
+  row_slot = (slot + 1) & 15;
+  const bfloat16* x = row + (part & 1) * 1024;
+  if (part >= 2) {
+    for (int i = 0; i < 1024; i += 64)
+      PutResidual(x + i, tile, slot * 1024 + i);
+    return;
+  }
+  NormRow(x, row + (part ^ 1) * 1024, tile + slot * 64);
+  if (slot == 15)
+    for (int i = 0; i < 16 * 1024; i += 1024) {
+      PackRows(tile + i, false);
+      PutChunk(tile, i);
+    }
+}
+
+// The layer's q and k norm weights, the first object of a qkv phase, and after
+// them where the sequences start.
+void prefill_qk_norm(const bfloat16* __restrict w) {
+  const int16* const starts = reinterpret_cast<const int16*>(w + 2 * kD);
+  for (int i = 0; i < PREFILL_ROWS / 32; ++i) sequence_start[i] = starts[i];
+  for (int i = 0; i < 2 * kD; i += 64)
+    aie::store_v(qk_norm + i, aie::load_v<64>(w + i));
+}
+
+// row: [q 2048 | k 1024 | v 1024 | cos 64 | sin 64]. Core `part` has query
+// heads 4 part + j and K/V heads 2 part + j. For 16 rows it writes a piece of
+// 16 chunks (see plan.py).
+void prefill_qkv_row(const bfloat16* __restrict row, bfloat16* __restrict tile, int32_t part) {
+  const int slot = row_slot;
+  row_slot = (slot + 1) & 15;
+  bfloat16* out = tile + slot * 64;  // [q 4 heads, k 2, v 2][2 halves of the columns][16 rows][64]
+  for (int j = 0; j < 8; ++j, out += 2048) {
+    const bfloat16* x = j < 4 ? row + (4 * part + j) * kD : row + (j < 6 ? kH : kH + 1024) + (2 * part + (j & 1)) * kD;
+    if (j < 6) {
+      NormRotate(x, j < 4 ? qk_norm : qk_norm + kD, row + 4096, out);
+    } else {
+      aie::store_v(out, aie::load_v<64>(x));
+      aie::store_v(out + 1024, aie::load_v<64>(x + 64));
+    }
+  }
+  if (slot != 15) return;
+  // From where a chunk goes, no chunk is still to be read: k and v change
+  // places last.
+  for (int i = 0; i < 16; ++i) {
+    PackRows(tile + i * 1024, i >= 12);
+    const int j = i - 8;  // [k, v][2 heads][2 halves] to [2 heads][k, v][2 halves]
+    PutChunk(tile, (i < 8 ? i : 8 + (j >> 1 & 1) * 4 + (j >> 2) * 2 + (j & 1)) * kChunk);
+  }
+}
+
+// A round: column c takes K/V head c for 64 queries, core `part` 32 of them of
+// one of its two query heads. It gets the queries [2 objects][2 pieces][2
+// heads][2 chunks], then the keys and values up to the queries' last, 32
+// positions an object: [2 pieces][keys, values][2 chunks]. Those before the
+// queries' sequence pass by.
+void prefill_attn_round(int32_t* __restrict cnt, bfloat16* __restrict tile) {
+  ++attn_round;
+  attn_object = 0;
+  cnt[9] = 2 * attn_round + 2;
+  attn_b = 2 * attn_round + (attn_part >> 1);
+  for (int i = 0; i < kQ; i += 64)
+    aie::store_v(tile + i, aie::zeros<bfloat16, 64>());
+}
+
+void prefill_attn_q(const bfloat16* __restrict object, bfloat16* __restrict tile) {
+  const int at = attn_object++;
+  if (at == attn_part >> 1)
+    for (int i = 0; i < 4 * kChunk; i += 64)
+      aie::store_v(tile + kQ + i, aie::load_v<64>(object + (attn_part & 1) * 2 * kChunk + i + (i / (2 * kChunk)) * 2 * kChunk));
+  if (at == 1) attn_object = 0;
+}
+
+void prefill_attn_kv(const bfloat16* __restrict kv, bfloat16* __restrict tile) {
+  const int kb = attn_object++;
+  const int first = sequence_start[attn_b];
+  if (kb < first || kb > attn_b) return;
+  int16* const scores = reinterpret_cast<int16*>(tile + kScores);
+  int16* const top = reinterpret_cast<int16*>(tile + kTop);
+  for (int i = 0; i < 2; ++i) {
+    Scores(tile + kQ, kv + i * 4 * kChunk, scores);
+    if (kb == attn_b) Mask(scores, 16 * i);
+    if (kb == first && i == 0) Tops(scores, top);
+    Weigh(scores, top, tile + kWeights + i * kKeys);
+  }
+  AddValues(tile + kWeights, kv + 2 * kChunk, reinterpret_cast<float*>(tile));
+}
+
+// The output, Y over the sum of its weights, as chunks.
+void prefill_attn_out(bfloat16* __restrict tile) {
+  Divide(tile);
+  for (int i = 0; i < 4; ++i) {  // [2 x 16 rows][2 x 64 columns]
+    Pack(tile + (i >> 1) * 2048 + (i & 1) * 512, 64, 1024);
+    PutChunk(tile, kOut + i * 1024);
+  }
 }
 
 }  // extern "C"
-
 #pragma clang attribute pop

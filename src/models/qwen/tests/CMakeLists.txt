@@ -61,7 +61,7 @@ add_qwen_cpu_test(qwen_l1_ssm_module_test
   "cpu;models;qwen;module;ssm")
 
 # These four report candidate logits through the shared comparison support
-# (src/tooling/logit_compare) via tests/support/test_common.hpp.
+# (src/families/qwen/logit_compare) via tests/support/test_common.hpp.
 target_link_libraries(qwen_oracle_test PRIVATE gufo_compare)
 target_link_libraries(qwen_l1_norm_module_test PRIVATE gufo_compare)
 target_link_libraries(qwen_l1_ffn_module_test PRIVATE gufo_compare)
@@ -112,6 +112,9 @@ if (ENGINE_ENABLE_HIP)
   add_qwen_hip_test(qwen_attention_decode_ops_test
     src/models/qwen/tests/hip/attention/backend_ops_test.cpp
     "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;attention;decode;backend")
+  add_qwen_hip_test(qwen_reduction_barrier_ops_test
+    src/models/qwen/tests/hip/reduction_barrier_ops_test.hip
+    "hip;gpu;kernels;qwen;attention;sampling;qwen27b-gpu")
   add_qwen_hip_test(qwen_attention_long_context_ops_test
     src/models/qwen/tests/hip/attention/long_context_ops_test.cpp
     "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;attention;decode;long-context")
@@ -171,3 +174,12 @@ gufo_add_test(exact_token_test
   SOURCES exact_token_test.cpp
   LIBS gufo_core ${GUFO_QWEN_LIBRARIES}
   LABELS cpu quality tokens)
+
+# Every load-time buffer is counted by the announced memory need.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME qwen_uncounted_allocations_test
+  COMMAND ${Python3_EXECUTABLE}
+    ${PROJECT_SOURCE_DIR}/tests/runtime/hip/uncounted_allocations_test.py
+    ${CMAKE_CURRENT_LIST_DIR}/uncounted_allocations.json)
+set_tests_properties(qwen_uncounted_allocations_test PROPERTIES
+  LABELS "cpu;repository;qwen" TIMEOUT 30)

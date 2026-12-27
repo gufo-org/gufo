@@ -1,32 +1,26 @@
 # EmbeddingGemma 2 benchmarks
 
-The comparison with #700 was measured on 2026-10-23 on Linux with a Radeon 8060S GPU of architecture gfx1151, using BF16 safetensors, a resident model, and the production `gufo` from a Nix container image.  The baseline build is #700 at its current head, which includes the device turns.  Each build ran its rows in two passes on one node, the only GPU pod on it, with passes of builds from the sibling changes between them.  Each row is 60 requests per pass, the table shows the mean of the two passes' medians, and token counts include `<bos>` and `<eos>`.
-
-This build's first pass stopped at the 16 × 1 × 16 row with one HTTP 503 that the server never logged.  That is a race in the HTTP server's connection limit and is unrelated to this change, so the pass left one sample for the 4 × 8 × 128 and 16 × 8 × 128 rows.  Those two rows come from a second pod on the same node after a reboot, with three passes per build.  The [record](artifacts/gfx1151-2026-10-23-gemm-ab.json) holds both builds' rows, and the [earlier #700 record](artifacts/gfx1151-2026-10-23-nix.json) holds #700's own measurement.
-
-The numbers for the matrix-core attention kernel are in the [Matrix-core attention](#matrix-core-attention) section.  The table below is main with the hipBLASLt GEMMs and the vector-unit attention kernel.
-
-Model load takes **2.2 s**, against 0.53 s for the baseline build.  The baseline's time is mostly the 540 MB upload, and the other 1.7 s is the warm-up that times each hipBLASLt algorithm for every GEMM shape and row bucket.
+The tables of the current build, up to [Loading and memory](#loading-and-memory), the image and audio request tables and the [NPU](#npu) section are from December 27, 2026: Linux, Strix Halo (gfx1151, 128 GB, performance profile), BF16 safetensors, the Nix `release` build of `37447def1`. The other sections compare earlier builds and keep the numbers of their day.
 
 ## HTTP
 
-The text, loading and memory tables are from 2026-12-19, Linux gfx1151 (Strix Halo), the Nix `release` build of main `ad4b485e`, measured with `nix develop -c tools/bench/bench-model.py embeddinggemma-2` (see [benchmark methodology](../../benchmarks.md#model-benchmark-driver)).  They time `gufo serve embedding` on loopback with the inputs of [`http_bench.py`](../../../../tools/models/embedding_gemma2/http_bench.py): each input is a run of distinct `word<N>` words, the same every request.  Each row is one warm-up and 20 bursts of C concurrent requests; latency is the median and p95 over every request, throughput is the burst's tokens over its wall time, median over the bursts.  Token counts are the server's `usage.prompt_tokens` per request and include `<bos>` and `<eos>`.
+The text, loading and memory tables come from `nix develop -c tools/bench/bench-model.py embeddinggemma-2` (see [benchmark methodology](../../benchmarks.md#model-benchmark-driver)).  They time `gufo serve embedding` on loopback with the inputs of [`http_bench.py`](../../../../tools/models/embedding_gemma2/http_bench.py): each input is a run of distinct `word<N>` words, the same every request.  Each row is one warm-up and 20 bursts of C concurrent requests; latency is the median and p95 over every request, throughput is the burst's tokens over its wall time, median over the bursts.  Token counts are the server's `usage.prompt_tokens` per request and include `<bos>` and `<eos>`.
 
 <!-- bench:requests -->
 | Concurrent requests | Inputs per request | Words per input | Tokens per request | Median request (ms) | p95 request (ms) | Input throughput (tok/s) |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 1 | 16 | 40 | 6.45 | 6.60 | 5,984 |
-| 1 | 1 | 128 | 404 | 12.89 | 12.98 | 30,810 |
-| 1 | 1 | 512 | 1,940 | 57.38 | 57.99 | 33,593 |
-| 1 | 8 | 128 | 3,495 | 86.39 | 87.25 | 40,290 |
-| 1 | 32 | 128 | 15,670 | 372.95 | 374.07 | 41,962 |
-| 4 | 1 | 128 | 404 | 46.36 | 47.44 | 33,968 |
-| 4 | 8 | 128 | 3,495 | 250.85 | 336.22 | 41,604 |
-| 16 | 1 | 128 | 404 | 155.54 | 157.69 | 40,707 |
-| 16 | 8 | 128 | 3,495 | 738.15 | 1,309.42 | 42,529 |
+| 1 | 1 | 16 | 40 | 3.68 | 3.83 | 10,342 |
+| 1 | 1 | 128 | 404 | 6.34 | 6.51 | 61,812 |
+| 1 | 1 | 512 | 1,940 | 26.90 | 28.03 | 71,443 |
+| 1 | 8 | 128 | 3,495 | 40.62 | 41.09 | 85,462 |
+| 1 | 32 | 128 | 15,670 | 179.11 | 181.31 | 87,302 |
+| 4 | 1 | 128 | 404 | 20.94 | 21.99 | 72,695 |
+| 4 | 8 | 128 | 3,495 | 120.07 | 159.28 | 87,582 |
+| 16 | 1 | 128 | 404 | 77.91 | 79.74 | 79,996 |
+| 16 | 8 | 128 | 3,495 | 359.85 | 632.97 | 87,012 |
 <!-- /bench -->
 
-When #700's follow-up was measured (2026-10-23), it was 1.5 to 2.3 times faster than #700 at the median on every row, and the [record](artifacts/gfx1151-2026-10-23-gemm-ab.json) lists each speedup.  Concurrent requests share one device and take turns one batch at a time, so concurrency adds queueing time but not throughput.  A long request yields the device after each batch, so a short request queued behind it waits for one batch instead of the whole request.  The record keeps each pass's median.
+Concurrent requests share one device and take turns one batch at a time, so concurrency adds queueing time but not throughput.  A long request yields the device after each batch, so a short request queued behind it waits for one batch instead of the whole request.
 
 ## Loading and memory
 
@@ -37,29 +31,20 @@ free, every 100 ms) over three requests of 32 inputs of 128 words, minus the use
 <!-- bench:loading -->
 | Variant | Ready (s) |
 | --- | ---: |
-| BF16 | 2.23 |
+| BF16 | 0.87 |
 <!-- /bench -->
 
 <!-- bench:memory -->
 | Workload | Peak device memory (GiB) |
 | --- | ---: |
-| text | 1.12 |
+| text | 0.92 |
 <!-- /bench -->
 
-## GEMM benchmark
-
-`gemm_bench_hip_test` times each encoder GEMM shape through hipBLAS and through every hipBLASLt algorithm that needs no workspace.  These are kernel timings, not request latency.  At 1,024 rows, four of the shapes compare as follows.
-
-| Shape | hipBLAS | Best hipBLASLt |
-| --- | ---: | ---: |
-| `gate_up` | 0.88 ms, 4.86 TFLOPS | 0.16 ms, 27.01 TFLOPS |
-| `down` | 0.46 ms, 4.69 TFLOPS | 0.08 ms, 25.60 TFLOPS |
-| `ple_512` | 0.12 ms, 4.49 TFLOPS | 0.03 ms, 20.98 TFLOPS |
-| `final` | 0.17 ms, 4.72 TFLOPS | 0.05 ms, 17.41 TFLOPS |
+The audio and vision towers load on their first request. With the weights in the page cache, the first image after a start took 200 and 203 ms (main `9f6261379`: 624 and 626) and the first clip of one second, sent after the images, 259 and 284 ms (main: 159 and 162). So the first clip is slower than on main, once per server. The next one took 9 to 10 ms (main: 28 to 29), and the server is ready 0.9 s earlier.
 
 ## Matrix-core attention
 
-Measured on 2026-10-24 on the node gpuworker01 with a Radeon 8060S GPU of architecture gfx1151, using BF16 safetensors and the production `gufo` from one Nix container image that holds both builds.  Main is commit 479162ed, which has the hipBLASLt GEMMs from #751 and image inputs from #759.  This PR is commit ec21a41f, which differs from the PR head only in documentation.  The pod was the only GPU pod on the node.  The builds ran in the order main, this PR, this PR, main, with 60 requests per row in each pass, and the table shows the mean of the two passes' medians.  Speedup is main's median divided by this PR's median.  The text rows use `http_bench.py` with the labels of the HTTP table above.  The image rows send one 320 × 180 PNG followed by a newline in the typed `content` format, which is 269 tokens, at concurrency 1 and 4 after one warm-up request.
+Measured on 2026-10-24 with a Radeon 8060S GPU of architecture gfx1151, using BF16 safetensors and the production `gufo` from one Nix container image that holds both builds.  Main is commit 479162ed, which has the hipBLASLt GEMMs from #751 and image inputs from #759.  This PR is commit ec21a41f, which differs from the PR head only in documentation.  The pod was the only GPU pod on the node.  The builds ran in the order main, this PR, this PR, main, with 60 requests per row in each pass, and the table shows the mean of the two passes' medians.  Speedup is main's median divided by this PR's median.  The text rows use `http_bench.py` with the labels of the HTTP table above.  The image rows send one 320 × 180 PNG followed by a newline in the typed `content` format, which is 269 tokens, at concurrency 1 and 4 after one warm-up request.
 
 | Concurrency × inputs × words | Tokens/request | Main median | This PR median | Speedup | This PR tokens/s |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -80,7 +65,7 @@ Image requests change by about 1 percent because the vision tower, which this PR
 
 ## Cross-request batching
 
-Measured on 2026-10-24 on the node gpuworker01 with a Radeon 8060S GPU of architecture gfx1151, using BF16 safetensors and the production `gufo` from one Nix container image that holds both builds.  Main is commit 194db882, which has the hipBLASLt GEMMs from #751, image inputs from #759, and matrix-core attention from #770.  This PR is commit 9a06aa43, which differs from the PR head only in documentation, a removed include, and a rewrite of the return path of `EmbedMultimodal` that does not change behavior.  The pod was the only GPU pod on the node.  Each build ran its nine EmbeddingGemma 2 GPU test binaries, then four HTTP passes in the order main, this PR, this PR, main, main, this PR, this PR, main, each with a new server and 60 requests per row.  The table shows the mean of the four passes' medians, and speedup is main's median divided by this PR's median.  The text rows use `http_bench.py` with the labels of the HTTP table above, including the new 16 × 1 × 16 row.  The image rows send one 320 × 180 PNG followed by a newline in the typed `content` format, which is 269 tokens, at 1, 4, and 16 clients.  The earlier tables predate cross-request batching, so in them concurrent requests take turns one batch at a time.  With this change, text requests that wait for the device share batches of up to 8,192 tokens, oldest first, and a lone request runs at once.
+Measured on 2026-10-24 with a Radeon 8060S GPU of architecture gfx1151, using BF16 safetensors and the production `gufo` from one Nix container image that holds both builds.  Main is commit 194db882, which has the hipBLASLt GEMMs from #751, image inputs from #759, and matrix-core attention from #770.  This PR is commit 9a06aa43, which differs from the PR head only in documentation, a removed include, and a rewrite of the return path of `EmbedMultimodal` that does not change behavior.  The pod was the only GPU pod on the node.  Each build ran its nine EmbeddingGemma 2 GPU test binaries, then four HTTP passes in the order main, this PR, this PR, main, main, this PR, this PR, main, each with a new server and 60 requests per row.  The table shows the mean of the four passes' medians, and speedup is main's median divided by this PR's median.  The text rows use `http_bench.py` with the labels of the HTTP table above, including the new 16 × 1 × 16 row.  The image rows send one 320 × 180 PNG followed by a newline in the typed `content` format, which is 269 tokens, at 1, 4, and 16 clients.  The earlier tables predate cross-request batching, so in them concurrent requests take turns one batch at a time.  With this change, text requests that wait for the device share batches of up to 8,192 tokens, oldest first, and a lone request runs at once.
 
 | Concurrency × inputs × words | Tokens/request | Main median | This PR median | Speedup | This PR tokens/s |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -129,13 +114,14 @@ GEMMs and startup warm-up. Both the candidate and unchanged-main control use
 the production release CMake preset with the same pinned Nix compiler and
 libraries. The image request holds a 320×180 RGB PNG followed by a newline in
 the typed `content` format: 264 image soft tokens and **269 total tokens**.
-One resident warm-up precedes 60 sequential HTTP requests. Timing includes
+The table is from December 27, 2026: 60 sequential HTTP requests over four
+generated PNGs, after two warm-up requests. Timing includes
 PNG reading, preprocessing, vision/text inference and response transport.
 
 <!-- bench:image-requests -->
 | Workload | Median request (ms) | p95 request (ms) | Requests (req/s) |
 | --- | ---: | ---: | ---: |
-| One 320×180 PNG + newline | 545.31 | 548.47 | 1.84 |
+| One 320×180 PNG + newline | 46.58 | 47.32 | 21.44 |
 <!-- /bench -->
 
 This is a new workload with no supported main image path to compare. The first
@@ -163,19 +149,20 @@ their original measurements.
 
 ## Audio, October 26, 2026
 
-Production release binary `cb49012f75b4`, checkpoint and official reference pins
+The table is from December 27, 2026; the text after it is from October. Checkpoint and official reference pins
 as recorded in [quality](QUALITY.md#audio-and-interleaved-input-parity).
 Loopback HTTP C1 server durations below keep each request separately. The first
 audio request includes lazy tower/projector loading; subsequent requests reuse
-weights and bounded scratch. Text and vision were already resident.
+weights and bounded scratch. Text and vision were already resident, and the
+weights were in the page cache.
 
 <!-- bench:audio-requests -->
 | Workload | Request 1 Server time (ms) | Request 2 Server time (ms) | Request 3 Server time (ms) |
 | --- | ---: | ---: | ---: |
-| Generated one-second tone, 29 expanded tokens | 146.9 | 28.3 | 27.8 |
-| Ten-second English speech, 254 tokens | 99.8 | 99.7 | 100.4 |
-| Two clips with text, 35 tokens | 46.8 | 47.2 | 47.1 |
-| Audio/image/text, 288 tokens | 511.4 | 498.6 | 498.1 |
+| Generated one-second tone, 29 expanded tokens | 237.0 | 9.0 | 9.3 |
+| Ten-second English speech, 254 tokens | 20.9 | 20.8 | 21.3 |
+| Two clips with text, 35 tokens | 14.5 | 14.5 | 14.3 |
+| Audio/image/text, 288 tokens | 46.4 | 45.7 | 45.8 |
 <!-- /bench -->
 
 An isolated native test measured **1,410,707,456 bytes (1.31 GiB)** less free
@@ -262,26 +249,46 @@ No overall speedup is claimed and the initial flags are not discarded.
 
 ## NPU
 
-Measured on November 13, 2026 on the same Strix Halo with `gufo serve
-embedding --npu` (XDNA NPU, `HIP_VISIBLE_DEVICES=-1`) against the GPU on the
-same build, with `http_bench.py`. The rows are text. Golden-fixture cosine
-against float32 is at least 0.99931.
+`gufo serve embedding --npu` (XDNA NPU and CPU, no GPU) against the GPU on the
+same build, with the inputs of `http_bench.py`: the median of a request, or the
+tokens per second of 16 clients.
 
-| Concurrency × inputs × words | GPU | NPU | NPU / GPU |
-| --- | ---: | ---: | ---: |
-| 1 × 1 × 16 (40 tokens) | 6.4 ms | 26.8 ms | 24% |
-| 1 × 1 × 128 (404 tokens) | 12.8 ms | 85.6 ms | 15% |
-| 1 × 1 × 512 (1,940 tokens) | 56 ms | 291 ms | 19% |
-| 1 × 1 × 2100 (8,072 tokens) | 322 ms | 1,039 ms | 31% |
-| 1 × 32 × 128 (15,670 tokens) | 377 ms (41.5k tokens/s) | 1,255 ms (12.5k tokens/s) | 30% |
-| 16 × 8 × 128 (3,495 tokens) | 42.2k tokens/s | 12.5k tokens/s | 30% |
+| Concurrency × inputs × words | GPU | NPU |
+| --- | ---: | ---: |
+| 1 × 1 × 4 (10 tokens) | 3.4 ms | 4.0 ms |
+| 1 × 1 × 16 (40 tokens) | 3.6 ms | 6.1 ms |
+| 1 × 1 × 128 (404 tokens) | 6.3 ms | 20.3 ms |
+| 1 × 1 × 512 (1,940 tokens) | 27.0 ms | 84.9 ms |
+| 1 × 1 × 1000 (3,886 tokens) | 62.1 ms | 178 ms |
+| 1 × 1 × 2100 (8,072 tokens) | 170 ms | 401 ms |
+| 1 × 32 × 16 (1,880 tokens) | 27.2 ms | 89.7 ms |
+| 1 × 32 × 128 (15,670 tokens) | 186 ms (84.2k tokens/s) | 660 ms (23.7k tokens/s) |
+| 16 × 1 × 16 (40 tokens) | 59.2k tokens/s | 15.1k tokens/s |
+| 16 × 8 × 128 (3,495 tokens) | 86.8k tokens/s | 25.4k tokens/s |
 
-Matrix products run on `gufo::npu::BfpGemm`; norms, activations and the
-softmax on the CPU, which limits the NPU path: host memory traffic and about
-190 dependent NPU dispatches per request. See [the NPU notes](../../npu.md).
+Media, one request at a time, the server's decoding and preprocessing included:
+
+| Request | GPU | NPU |
+| --- | ---: | ---: |
+| 640 × 480 image | 50.1 ms | 169 ms |
+| 8 images of 640 × 480 | 376 ms | 1,108 ms |
+| Spoken clip of 10 s (254 tokens) | 21.6 ms | 60.0 ms |
+
+- A short text after nine idle seconds takes 4.9 to 5.0 ms: it does not wait
+  for the NPU to wake.
+- Twelve-word queries beside two clients that send 32 texts of 512 words each
+  take 8.1 ms, at most 9.3 in 40 queries.
+- The first embedding comes 0.7 s after the start of the process. Resident
+  memory is 2.3 GiB then, 2.4 GiB after the text table and 3.7 GiB after images
+  and clips.
+- A request of 8,072 tokens takes 0.34 s of CPU time, 32 texts of 16 words 1.4 s.
+
+Cosine to the float32 reference over the golden fixture is at least 0.99965
+(before 0.99902), and on average 0.999962 (0.999737). See
+[experiments](EXPERIMENTS.md#npu) for what decides the speed.
 
 Images, audio and video also run on the NPU. On December 15, 2026, with v0.42.0
-on gpuworker03 and the GPU off, one request for each returned 200 and the same
-token count as the GPU server on gpuworker02. The cosine of the NPU vector to
+and the GPU off, one request for each returned 200 and the same
+token count as a GPU server. The cosine of the NPU vector to
 the GPU vector was 0.9992 for a 32 × 32 JPEG with text, 0.9999 for 3 s of
 audio, and 0.9987 for a 2 s video. These are single requests, not benchmarks.

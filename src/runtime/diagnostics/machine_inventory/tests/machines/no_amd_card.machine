@@ -1,0 +1,27 @@
+# Made: a card of another maker without PCI data; HIP has no device.
+os Linux
+release 7.3.7
+== proc/cpuinfo
+processor	: 0
+vendor_id	: AuthenticAMD
+model name	: AMD RYZEN AI MAX+ 395 w/ Radeon 8060S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 1
+vendor_id	: AuthenticAMD
+model name	: AMD RYZEN AI MAX+ 395 w/ Radeon 8060S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+== proc/meminfo
+MemTotal:       129459796 kB
+MemFree:        26369232 kB
+MemAvailable:   79726796 kB
+Buffers:              56 kB
+Cached:         53389208 kB
+== sys/class/drm/card0/device/uevent
+DRIVER=i915
+== sys/class/drm/card0/device/vendor
+0x8086

@@ -12,12 +12,10 @@ namespace gufo::models::qwen3_tts {
 class Qwen3TtsRunnerImpl : public ext::TtsRunner {
 public:
   Qwen3TtsRunnerImpl(std::unique_ptr<hip::SynthesisHipRuntime> runtime,
-                     ext::TtsVariant variant, std::vector<std::string> voices,
-                     bool concurrent)
+                     ext::TtsVariant variant, std::vector<std::string> voices)
       : runtime_(std::move(runtime)),
         variant_(variant),
-        voices_(std::move(voices)),
-        concurrent_(concurrent) {}
+        voices_(std::move(voices)) {}
 
   bool Synthesize(const ext::SynthesisRequest& request,
                   const ext::CancellationCheck& is_cancelled,
@@ -25,7 +23,7 @@ public:
     return runtime_->Generate(request, is_cancelled, result, error);
   }
 
-  bool Concurrent() const override { return concurrent_; }
+  bool Concurrent() const override { return true; }
 
   std::vector<std::string> Voices() const override {
     if (!voices_.empty()) {
@@ -41,15 +39,12 @@ public:
   }
 
   ext::TtsVariant Variant() const override { return variant_; }
-  // Live text waits inside Synthesize; only the batch worker lets other
-  // requests run meanwhile, so a serialized (NPU) runner reads whole text.
-  bool SupportsTextStreaming() const override { return concurrent_; }
+  bool SupportsTextStreaming() const override { return true; }
 
 private:
   std::unique_ptr<hip::SynthesisHipRuntime> runtime_;
   ext::TtsVariant variant_;
   std::vector<std::string> voices_;
-  bool concurrent_{false};
 };
 
 std::unique_ptr<ext::TtsRunner> CreateRunner(const std::string& model_root,
@@ -79,9 +74,8 @@ std::unique_ptr<ext::TtsRunner> CreateRunner(const std::string& model_root,
                                 : config->variant == ModelVariant::kCustomVoice
                                     ? ext::TtsVariant::kCustomVoice
                                     : ext::TtsVariant::kUnsupported;
-  return std::make_unique<Qwen3TtsRunnerImpl>(
-      std::move(runtime), ext_variant, std::move(voices),
-      device == hip::SynthesisDevice::kGpu);
+  return std::make_unique<Qwen3TtsRunnerImpl>(std::move(runtime), ext_variant,
+                                              std::move(voices));
 }
 
 std::unique_ptr<ext::TtsRunner> CreateQwen3TtsRunner(

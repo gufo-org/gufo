@@ -104,12 +104,17 @@ A request for another model ID returns 404 `model_not_found`;
 
 ## Performance
 
-As of October 23, 2026, on Strix Halo, Gufo embeds up to **41.5k tokens/s**
-over HTTP and answers a 404-token request in **13.0 ms**; `--npu` embeds text,
-images, audio and video on the XDNA NPU with the GPU off, at about 30% of that
-throughput for text. The CPU decodes media and runs the norms and softmax.
-See the [benchmarks](https://gufo.blog/benchmarks/embeddinggemma-2).
+As of December 27, 2026, on Strix Halo, Gufo embeds up to **87k tokens/s** over
+HTTP and answers a 404-token request in **6.3 ms**, an image in 50 ms and ten
+seconds of speech in 22 ms ([benchmarks](https://gufo.blog/benchmarks/embeddinggemma-2)).
 
-As of October 2026, vectors match the official float32 model at cosine 0.999985
-or better for text, 0.999957 for images, 0.9999687 for audio and 0.99997998 for
-video. Gufo hasn't re-measured Google's published retrieval accuracy ([quality report](../internal/models/embeddinggemma-2/QUALITY.md)).
+`--npu` embeds text, images, audio and video on the XDNA NPU and the CPU, and
+leaves the GPU free. As of December 2026 it embeds up to **25k tokens/s** and
+answers a request of 10 tokens in **4.0 ms**, one of 404 in 20.3 ms, an image in
+169 ms and ten seconds of speech in 60 ms. Texts of up to 128 tokens run on the
+CPU. These are speeds on Linux; Windows is slower. Vectors match the official
+float32 model at cosine 0.9996 or better for text, on Windows 0.999.
+
+As of December 2026, GPU vectors match the official float32 model at cosine
+0.999984 or better for text, 0.99996 for images, 0.999968 for audio and 0.999978
+for video. Gufo hasn't re-measured Google's published retrieval accuracy ([quality report](../internal/models/embeddinggemma-2/QUALITY.md)).

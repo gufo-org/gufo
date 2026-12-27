@@ -1,16 +1,22 @@
 # EmbeddingGemma 2 quality
 
-**On ten probe texts the GPU embeddings match sentence-transformers float32 output at cosine 0.999985 or better, and every token ID matches Hugging Face.**  Qualified October 23, 2026, on gfx1151, with the original BF16 checkpoint at revision `914f7f89142e33e77833254d9c9b90c3cef7303b`.  The cosines below are from the matrix-core attention build, measured on October 24, 2026.
+**On ten probe texts the GPU embeddings match sentence-transformers float32 output at cosine 0.999984 or better, and every token ID matches Hugging Face.**  Qualified October 23, 2026, on gfx1151, with the original BF16 checkpoint at revision `914f7f89142e33e77833254d9c9b90c3cef7303b`.  The cosines below are from the matrix-core attention build, measured on October 24, 2026.
 
 | Check | Result |
 | --- | --- |
 | Token IDs versus Hugging Face `tokenizers` | 95/95 fixture cases identical, covering whitespace runs, byte fallback and special tokens |
-| GPU embedding versus sentence-transformers float32 | Cosine 0.999985 worst of 10 probes, 0.999998 best |
+| GPU embedding versus sentence-transformers float32 | Cosine 0.999984 worst of 10 probes, 0.999999 best |
 | Same probes, Hugging Face BF16 versus float32 | Cosine 0.999867 worst, which is the checkpoint's own precision noise |
-| Matryoshka 128 / 256 / 512 after renormalization | Worst cosine 0.999987 against the same truncation of the reference |
+| Matryoshka 128 / 256 / 512 after renormalization | Worst cosine 0.999984 against the same truncation of the reference |
 | GPU versus Gufo float32 CPU reference | Cosine 0.999992 or better on four sequences |
-| Packing sequences in one batch versus alone | Cosine 0.999987 or better.  The tuned GEMM can choose a different algorithm for a different batch size |
-| Windowed attention beyond the 512-token radius | A 2,349-token probe matches the reference at cosine 0.999990 |
+| Same, 600 excerpts of prose, code and data (December 27, 2026) | Cosine 0.999973 worst, 0.9999957 mean.  The hipBLASLt encoder before it had 0.999967 and 0.9999957 |
+| GPU vision tower versus the same graph in float64, 120 images of 48 to 950 pixels a side | Relative L2 error 0.0135 mean, 0.0269 worst.  The tower before December 2026 had 0.0135 and 0.0270 |
+| GPU audio tower versus the same graph in float64, 120 clips of 161 samples to 25 s | Relative L2 error 2.1e-6 mean, 21e-6 worst (near silence).  The tower before December 2026 had 3.2e-6 and 19e-6 |
+| Text in a batch, or among other requests, versus alone | Bit-identical (16 to 512 words).  Every text begins at a multiple of 16 rows, and the kernels add up in an order that does not depend on the row |
+| Windowed attention beyond the 512-token radius | A 2,349-token probe matches the reference at cosine 0.999984 |
+| NPU (`--npu`, December 25, 2026) versus sentence-transformers float32 | Cosine 0.999656 worst of the probes, 0.999962 mean.  The layers' products run in bfp16 |
+| NPU versus GPU, 40 excerpts of 2,048 to 8,192 tokens | Cosine 0.99974 worst, 0.99980 mean |
+| NPU, a text in a batch versus alone | Bit-identical |
 
 The probes are English, Spanish, and Chinese queries and passages, code, emoji, whitespace runs, literal special-token text, and one long document.  They measure agreement with the reference implementation, not retrieval quality on a benchmark, and Gufo reports no MTEB score.  Activations stay float32 between BF16 matrix products, so Gufo is closer to the float32 reference than the model's BF16 execution is.
 
@@ -27,7 +33,7 @@ The [reference model](https://huggingface.co/google/embeddinggemma-2/tree/914f7f
 ## Image and mixed-input parity
 
 Requalified October 24, 2026, on gfx1151 after rebasing onto main `1fafd5ad`,
-with the same pinned BF16 checkpoint and main's hipBLASLt text GEMMs.
+with the same pinned BF16 checkpoint and the hipBLASLt GEMMs of that time.
 Seven independent probes (eight images) cover upsampling, downsampling,
 unchanged size, landscape/portrait/extreme aspect ratios, image plus text,
 two images in one input, and Frigate's trailing newline.
@@ -35,7 +41,7 @@ two images in one input, and Frigate's trailing newline.
 | Check | Result |
 | --- | --- |
 | Resized patch RGB bytes versus official processor | SHA256 identical for every image, including the entire patch order |
-| GPU / HTTP embeddings versus official float32 model | Worst cosine **0.999957**, best **0.999995** with matrix-core attention, against 0.999961 and 0.999996 before it; all exceed the retained 0.9999 bound |
+| GPU / HTTP embeddings versus official float32 model | Worst cosine **0.999960**, best **0.999997** over the 19 image fixtures (December 27, 2026); all exceed the retained 0.9999 bound |
 | Mixed text/image batches and concurrent requests | Correct order, finite unit vectors and reference agreement |
 | Image Matryoshka 128 / 256 / 512, base64 | All exceed 0.9999 cosine against the same reference prefix |
 | Expanded context, image count, invalid destinations and malformed images | Rejected with 400; a subsequent text request succeeds |
@@ -123,7 +129,7 @@ and the official float32 model. Its decoder explicitly selects the official
 | Eight WAV/FLAC/MP3/Ogg decoder probes, mono/stereo and 8/16/24/44.1/48 kHz | 16 kHz waveforms within 2.7e-7; resampled waveforms within 5.5e-4 and -57 dB of error energy after the first sample, which differs by up to 0.012 where soxr starts a two-stage stream on an abrupt onset |
 | Fifteen frontend probes, including 1/160/161 samples, odd lengths, partial frames and longer batch padding | Maximum absolute feature error 4.77e-7; every frame mask and valid-token count exact |
 | Audio encoder and projector versus independent float32 states | Pass relative L2 < 5e-4; projector maximum observed relative L2 3.75e-6 |
-| Ten final-vector probes: short clips, tone, silence, synthetic music/environmental bursts, packaged English speech, audio/text, two clips and audio/image/text | Worst cosine 0.9999687, above the retained 0.999 threshold |
+| Ten final-vector probes: short clips, tone, silence, synthetic music/environmental bursts, packaged English speech, audio/text, two clips and audio/image/text | Worst cosine 0.999968 since December 27, 2026 (one second of silence; 0.9999687 before), above the retained 0.999 threshold |
 | Native cancellation between audio layers and valid inference afterward | Pass |
 | Real HTTP audio suite | 39 requests pass, including mixed text/audio batching, ordering, concurrency, dimensions/base64, expanded context, whole-media truncation, malformed data, refused destinations, server-observed cancellation and recovery |
 | Existing text/image HTTP suites and generated-audio family smoke | Pass |
@@ -172,7 +178,8 @@ Torch 2.15.0+cpu and PyAV 19.0.2; regenerating `short`, `portrait` and
 reference values at most 1.41e-7 from the retained ones.
 All selected frame indices, unpadded patch shapes and resized patch bytes match
 in the CPU test. HTTP expanded-token usage agrees with reference token counts;
-the worst cosine across thirteen video/mixed vectors is 0.99997998 versus the teacher, with
+the worst cosine across the 26 video/mixed vectors of the HTTP suite is 0.999978
+versus the teacher (December 27, 2026), with
 finite normalized outputs. Existing image controls exceed 0.9999 and text/image
 GPU golden tests pass with weights loaded. This establishes reference parity on
 these fixtures, not a video retrieval benchmark.

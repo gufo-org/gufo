@@ -82,8 +82,9 @@ __global__ __launch_bounds__(256) void AddNormK(
     s = fmaf(a, a, s);
   }
   s = BlockSum256(s, sh);
-  // fmaf, not a*b+c: the same rounding in every kernel that normalizes, whatever
-  // the compiler would contract (the bit-exactness guarantees depend on it).
+  // fmaf, not a*b+c: the same rounding in every kernel that normalizes,
+  // whatever the compiler would contract (the bit-exactness guarantees depend
+  // on it).
   const float inv = 1.0F / sqrtf(fmaf(s, 1.0F / kHidden, eps));
 #pragma unroll
   for (int i = 0; i < 4; ++i) {
@@ -123,8 +124,9 @@ __global__ __launch_bounds__(256) void HeadK(
     s = fmaf(a, a, s);
   }
   s = BlockSum256(s, sh);
-  // fmaf, not a*b+c: the same rounding in every kernel that normalizes, whatever
-  // the compiler would contract (the bit-exactness guarantees depend on it).
+  // fmaf, not a*b+c: the same rounding in every kernel that normalizes,
+  // whatever the compiler would contract (the bit-exactness guarantees depend
+  // on it).
   const float inv = 1.0F / sqrtf(fmaf(s, 1.0F / kHidden, eps));
   float dy = 0.0F;
   float dn = 0.0F;
@@ -148,7 +150,28 @@ __global__ __launch_bounds__(256) void HeadK(
 
 }  // namespace
 
-namespace {}  // namespace
+namespace {
+// Up to this many tokens every block of an O or down GEMM runs at once: 8
+// blocks of 128 features x 256 tokens per token tile, two per WGP (1,280 tokens
+// on 20 WGPs).
+int ShortBatchTokens() {
+  static const int tokens = [] {
+    int device = 0, wgps = 0;
+    if (hipGetDevice(&device) != hipSuccess ||
+        hipDeviceGetAttribute(&wgps, hipDeviceAttributeMultiprocessorCount,
+                              device) != hipSuccess)
+      return 0;
+    return wgps * 2 / 8 * 256;
+  }();
+  return tokens;
+}
+// A short batch that ends in the first half of a 256-token tile. Its last tile
+// takes as long as a full one, with half of the waves idle, so blocks of 128
+// tokens finish earlier (257 to 384 tokens: gate/up 27%, qkv up to 25% less).
+bool HalfTiles(int tokens) {
+  return tokens <= ShortBatchTokens() && (tokens - 1) / 128 % 2 == 0;
+}
+}  // namespace
 
 void Gemm(const std::uint16_t* w, const std::uint16_t* x, float* y, int tokens,
           int n, int k, int ldw, int ldx, int ldy, hipStream_t stream) {
@@ -166,6 +189,21 @@ void GemmResidNorm(const std::uint16_t* w, const std::uint16_t* x, float* resid,
                    int* counters, const std::uint16_t* norm_w,
                    std::uint16_t* xn_out, int ldn, float eps,
                    hipStream_t stream) {
+  // The fused norm of a token tile runs in the one block that finishes last. In
+  // a short batch no other block is left to run beside it, so a norm kernel
+  // over the whole GPU is faster, and so are smaller GEMM blocks. Same bits.
+  if (tokens <= ShortBatchTokens()) {
+    // Up to 512 tokens every 256-token block has a compute unit of its own,
+    // above 1,024 the half tiles queue.
+    if (tokens > 512 && tokens <= 1024 && HalfTiles(tokens))
+      rr::GemmResidShort<1, 2>(w, x, resid, tokens, n, k, ldw, ldx, ldr,
+                               stream);
+    else
+      rr::GemmResidShort<1, 4>(w, x, resid, tokens, n, k, ldw, ldx, ldr,
+                               stream);
+    AddNorm(resid, nullptr, nullptr, norm_w, xn_out, ldn, tokens, eps, stream);
+    return;
+  }
   rr::GemmResidNorm(w, x, resid, tokens, n, k, ldw, ldx, ldr, counters, norm_w,
                     xn_out, ldn, eps, stream);
 }
@@ -173,6 +211,18 @@ void GemmResidNorm(const std::uint16_t* w, const std::uint16_t* x, float* resid,
 void GemmGateUpSilu(const std::uint16_t* w, const std::uint16_t* x,
                     std::uint16_t* out, int tokens, int inter, int k, int ldw,
                     int ldx, int ldo, hipStream_t stream) {
+  if (k % 64 == 0 && HalfTiles(tokens)) {
+    rr::GemmGateUpSiluShort<2, 2>(w, x, out, tokens, inter, k, ldw, ldx, ldo,
+                                  stream);
+    return;
+  }
+  // One token tile (256 rows) is 48 blocks for 20 WGPs: twice as many of half
+  // the size share the work better. Same bits.
+  if (tokens <= 256 && k % 64 == 0) {
+    rr::GemmGateUpSiluShort<1, 4>(w, x, out, tokens, inter, k, ldw, ldx, ldo,
+                                  stream);
+    return;
+  }
   rr::GemmGateUpSilu(w, x, out, tokens, inter, k, ldw, ldx, ldo, stream);
 }
 
@@ -213,6 +263,10 @@ void GemmQkvPrep(const std::uint16_t* w, const std::uint16_t* x, int tokens,
       nullptr, row_slot_off, row_slots, kf,       vf,  nkt};
   epi.qf_out = qf;
   epi.q_row_slot = q_row_slot;
+  if (HalfTiles(tokens)) {
+    rr::GemmQkvPrepShort<2>(w, x, tokens, kHidden, ldw, ldx, epi, stream);
+    return;
+  }
   rr::GemmQkvPrep(w, x, tokens, kHidden, ldw, ldx, epi, stream);
 }
 

@@ -1,7 +1,13 @@
 // The NPU runtime on XRT, through the backend of xrt_load.hpp.
 
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
+#include <mutex>
 #include <string>
+#include <system_error>
+#include <thread>
 #include <vector>
 
 #include "src/platform/npu/npu.hpp"
@@ -40,6 +46,96 @@ void ReadFile(const std::filesystem::path& file, std::byte* dst,
     throw Error(file.string() + ": short read");
 }
 
+// Keeps the NPU awake between uses that follow each other. Linux suspends it
+// after five idle seconds, and the next run then waits 110 ms for it. With
+// programs loaded it takes 3 W awake, so it sleeps after half a minute.
+class Awake {
+public:
+  Awake(const GufoNpuXrt* xrt, void* device) : xrt_(xrt), device_(device) {}
+  ~Awake() { Stop(); }
+  Awake(const Awake&) = delete;
+  Awake& operator=(const Awake&) = delete;
+
+  // The NPU is in use, or will be at once if `wake`. For any thread.
+  void Use(bool wake) {
+    if (!kSuspends)
+      return;
+    used_.store(Clock::now().time_since_epoch().count(),
+                std::memory_order_relaxed);
+    if (!wake && !asleep_.load(std::memory_order_acquire))
+      return;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (stop_)
+        return;
+      if (!thread_.joinable()) {
+        try {
+          thread_ = std::thread([this] { Loop(); });
+        } catch (const std::system_error&) {
+          return;  // runs then wait for the NPU
+        }
+      }
+      asleep_.store(false, std::memory_order_release);
+      due_ |= wake;
+    }
+    changed_.notify_one();
+  }
+  // Before the device closes.
+  void Stop() {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      stop_ = true;
+    }
+    changed_.notify_one();
+    if (thread_.joinable())
+      thread_.join();
+  }
+
+private:
+  using Clock = std::chrono::steady_clock;
+#if defined(_WIN32)
+  static constexpr bool kSuspends = false;  // not known there
+#else
+  static constexpr bool kSuspends = true;
+#endif
+  static constexpr auto kInterval = std::chrono::seconds(4);
+  static constexpr auto kFor = std::chrono::seconds(30);
+
+  void Loop() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    while (!stop_) {
+      if (asleep_.load(std::memory_order_relaxed)) {
+        changed_.wait(lock, [&] {
+          return stop_ || !asleep_.load(std::memory_order_relaxed);
+        });
+      } else if (changed_.wait_for(lock, kInterval,
+                                   [&] { return stop_ || due_; })) {
+        if (stop_)
+          return;
+      }
+      due_ = false;
+      if (Clock::now().time_since_epoch().count() -
+              used_.load(std::memory_order_relaxed) >
+          Clock::duration(kFor).count()) {
+        asleep_.store(true, std::memory_order_release);
+        continue;
+      }
+      lock.unlock();
+      (void)xrt_->device_wake(device_);  // a run reports what is wrong
+      lock.lock();
+    }
+  }
+
+  const GufoNpuXrt* xrt_;
+  void* device_;
+  std::mutex mutex_;
+  std::condition_variable changed_;
+  std::thread thread_;
+  std::atomic<Clock::rep> used_{0};
+  std::atomic<bool> asleep_{true};
+  bool due_{false}, stop_{false};
+};
+
 }  // namespace
 
 // Each Impl owns one backend handle. The backend keeps the XRT device open
@@ -47,8 +143,12 @@ void ReadFile(const std::filesystem::path& file, std::byte* dst,
 struct Device::Impl {
   const GufoNpuXrt* xrt{};
   void* device{};
+  std::shared_ptr<Awake> awake;            // none when counting
+  std::unique_ptr<std::uint64_t> counted;  // only when counting
   ~Impl() {
-    if (device)
+    if (awake)
+      awake->Stop();
+    if (device && !counted)
       xrt->device_close(device);
   }
 };
@@ -78,11 +178,55 @@ struct Program::Impl {
   const GufoNpuXrt* xrt{};
   void* program{};
   std::string kernel_name;
+  std::shared_ptr<Awake> awake;
+  std::mutex enter;      // guards the two below
+  Instructions nothing;  // changes nothing, from the first Enter on
+  Run entering;          // the last one
   ~Impl() {
+    entering = {};
+    nothing = {};
     if (program)
       xrt->program_close(program);
   }
 };
+
+namespace {
+
+// The backend of Device::Counting(): every handle is the device's sum.
+const GufoNpuXrt& CountingXrt() {
+  static constexpr GufoNpuXrt kXrt{
+      .version = GUFO_NPU_XRT_VERSION,
+      .program_load = [](void* device, const char*, const char*, void** program,
+                         const char** kernel_name) -> const char* {
+        *program = device;
+        *kernel_name = "";
+        return nullptr;
+      },
+      .program_close = [](void*) {},
+      .buffer_allocate = [](void* program, std::size_t bytes, unsigned, int,
+                            void** buffer, std::byte** map) -> const char* {
+        constexpr std::size_t kPage = 4096;
+        *static_cast<std::uint64_t*>(program) +=
+            (bytes + kPage - 1) / kPage * kPage;
+        *buffer = program;
+        *map = nullptr;
+        return nullptr;
+      },
+      // Memory that the caller has already: nothing to add.
+      .buffer_import = [](void* program, std::byte*, std::size_t, unsigned,
+                          void** buffer) -> const char* {
+        *buffer = program;
+        return nullptr;
+      },
+      .buffer_sync = [](void*, int, std::size_t, std::size_t) -> const char* {
+        return "a counting device has no memory";
+      },
+      .buffer_close = [](void*) {},
+  };
+  return kXrt;
+}
+
+}  // namespace
 
 Device::Device() = default;
 Device::~Device() = default;
@@ -100,11 +244,33 @@ Device Device::Open(unsigned index) {
   out.impl_ = std::make_shared<Impl>();
   out.impl_->xrt = xrt;
   Check("cannot open the NPU", xrt->device_open(index, &out.impl_->device));
+  out.impl_->awake = std::make_shared<Awake>(xrt, out.impl_->device);
   return out;
 }
 
+Device Device::Counting() {
+  Device out;
+  out.impl_ = std::make_shared<Impl>();
+  out.impl_->xrt = &CountingXrt();
+  out.impl_->counted = std::make_unique<std::uint64_t>(0);
+  out.impl_->device = out.impl_->counted.get();
+  return out;
+}
+
+bool Device::counting() const noexcept {
+  return impl_ && impl_->counted;
+}
+std::uint64_t Device::counted_bytes() const noexcept {
+  return counting() ? *impl_->counted : 0;
+}
+
+void Device::Wake() const {
+  if (impl_ && impl_->awake)
+    impl_->awake->Use(/*wake=*/true);
+}
+
 std::string Device::name() const {
-  if (!impl_)
+  if (!impl_ || counting())
     return {};
   const char* name = nullptr;
   Check("NPU name", impl_->xrt->device_name(impl_->device, &name));
@@ -183,6 +349,7 @@ Program Program::Load(Device& device, const std::filesystem::path& xclbin,
   Program out;
   out.impl_ = std::make_unique<Impl>();
   out.impl_->xrt = xrt;
+  out.impl_->awake = device.impl_->awake;
   const std::string path = xclbin.string();  // as XRT's xclbin(std::string)
   const char* kernel_name = nullptr;
   Check("cannot load " + xclbin.string(),
@@ -190,6 +357,8 @@ Program Program::Load(Device& device, const std::filesystem::path& xclbin,
                           std::string(kernel_prefix).c_str(),
                           &out.impl_->program, &kernel_name));
   out.impl_->kernel_name = kernel_name ? kernel_name : "";
+  if (out.impl_->awake)
+    out.impl_->awake->Use(/*wake=*/false);
   return out;
 }
 
@@ -259,10 +428,32 @@ Instructions Program::LoadInstructions(
   return out;
 }
 
+void Program::Enter() const {
+  if (!impl_)
+    return;
+  const std::lock_guard<std::mutex> lock(impl_->enter);
+  try {
+    if (!impl_->nothing) {
+      // For an array of six rows and eight columns, one operation: a write to
+      // a memory tile's descriptor under an empty mask.
+      constexpr std::uint32_t kWords[] = {0x06040100, 0x108, 1, 11 * 4, 3,    0,
+                                          0x1a0204,   0,     0, 0,      7 * 4};
+      Instructions nothing = AllocateInstructions(std::size(kWords));
+      nothing.Assign(kWords);
+      impl_->nothing = std::move(nothing);
+    }
+    impl_->entering = {};  // waits for it
+    impl_->entering = Start(impl_->nothing, std::span<const Buffer* const>{});
+  } catch (const Error&) {  // as the next run will tell
+  }
+}
+
 Run Program::Start(const Instructions& instructions,
                    std::span<const Buffer* const> arguments) const {
   if (!impl_)
     throw Error("NPU program is not loaded");
+  if (!impl_->awake)
+    throw Error("a counting NPU device runs nothing");
   if (!instructions || instructions.count() == 0)
     throw Error("NPU run without instructions");
   std::vector<void*> buffers(arguments.size());
@@ -274,6 +465,7 @@ Run Program::Start(const Instructions& instructions,
                   " is empty");
     buffers[i] = arguments[i]->impl_->bo;
   }
+  impl_->awake->Use(/*wake=*/false);
   Run out;
   out.impl_ = std::make_unique<Run::Impl>();
   out.impl_->xrt = impl_->xrt;

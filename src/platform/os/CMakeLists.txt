@@ -2,6 +2,7 @@
 # (GUFO_PLATFORM_ONLY) share this list.
 add_library(gufo_platform STATIC
   env.cpp
+  gpu_runtime_defaults.cpp
   library.cpp
   module.cpp
   mapped_file.cpp

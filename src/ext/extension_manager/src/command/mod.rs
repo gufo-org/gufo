@@ -27,7 +27,7 @@ const AFTER: &str = concat!(
 );
 
 /// The command line of `gufo extension`, parsed with clap.
-fn command() -> Command {
+pub fn command() -> Command {
     let flag = |name: &'static str, help: &'static str| {
         Arg::new(name).long(name).action(ArgAction::SetTrue).help(help)
     };

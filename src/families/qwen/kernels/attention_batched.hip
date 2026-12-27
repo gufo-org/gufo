@@ -319,6 +319,9 @@ __global__ void CausalSoftmaxKernel(float* __restrict__ scores,
     __syncthreads();
   }
   const float max_score = scratch[0];
+  // Every wave must read the maximum before the first one stores its sum in
+  // the same slot.
+  __syncthreads();
 
   float local_sum = 0.0F;
   for (std::size_t key = tid; key < visible; key += blockDim.x) {

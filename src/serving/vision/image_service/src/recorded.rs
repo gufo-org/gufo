@@ -4,7 +4,7 @@
 use crate::numbers::general;
 use crate::{
     Adapter, AdapterInfo, Adapters, Background, Capabilities, Failure, Job, Label, Lora, Metrics,
-    Model, Pixels, Rendered, Request, Service, check, encode_png,
+    Model, Pixels, Rendered, Request, Schedule, Service, check, encode_png,
 };
 use gufo_crypto::sha256::Sha256;
 use gufo_serve_host::ServedNames;
@@ -45,7 +45,7 @@ impl Model for FakeModel {
     fn capabilities(&self) -> Option<Capabilities> {
         self.0
     }
-    fn add_adapter(&self, _: &Adapter) -> Result<AdapterInfo, Failure> {
+    fn add_adapter(&self, _: &Adapter, _: Option<&Schedule>) -> Result<AdapterInfo, Failure> {
         Ok(AdapterInfo { format: b"peft".to_vec(), targets: 12, min_rank: 4, max_rank: 16 })
     }
     fn log(&self, _: &[u8]) {}
@@ -112,6 +112,7 @@ fn outcome(failure: &Failure, raised: &str) -> String {
     match failure {
         Failure::Invalid(reason) => format!("invalid_argument: {}", text(reason)),
         Failure::Failed(reason) => format!("runtime_error: {}", text(reason)),
+        Failure::Cancelled => "runtime_error: image request cancelled".to_owned(),
         // Stands for whatever the runner raised.
         _ => raised.to_owned(),
     }
@@ -416,6 +417,7 @@ fn adapters() -> Adapters<'static> {
             file("solo", "c/y z.safetensors"),
         ],
         defaults: vec![Lora { name: b"style", scale: 0.8 }, Lora { name: b"solo", scale: 0.0 }],
+        schedules: Vec::new(),
     }
 }
 

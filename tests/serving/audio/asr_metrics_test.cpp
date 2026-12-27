@@ -8,9 +8,9 @@
 #include <thread>
 #include <vector>
 
-#include "src/serving/audio/cpp/asr_service.hpp"
 #include "tests/serving/api/http_server_test_support.hpp"
 #include "tests/serving/metrics/metrics_scrape.hpp"
+#include "tests/support/audio_services.hpp"
 
 namespace {
 

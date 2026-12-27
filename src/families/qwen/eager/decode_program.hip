@@ -11,6 +11,7 @@
 #include "src/families/qwen/eager/decode_program.hpp"
 #include "src/families/qwen/eager/decode_stages.hpp"
 #include "src/families/qwen/eager/eager_ops.hpp"
+#include "src/runtime/hip/buffer_sink.hpp"
 
 namespace gufo::qwen::eager {
 namespace {
@@ -109,19 +110,11 @@ struct Layer {
   const float* key_norm;
 };
 
-/// Counters the workgroups share, cleared before every launch.
-struct State {
-  std::uint32_t claimed;
-  std::uint32_t claimed_line[31];
-  /// The items of each stage that are complete.
-  std::uint32_t done[1 + kMaxLayers * kLayerKinds];
-};
-
 struct Program {
   Layer layers[kMaxLayers];
   const float* input_norm;
   const float2* rotary;
-  State* state;
+  ProgramCounters* counters;
   /// `[row][hidden]`.
   float* update;
   hip_bfloat16* normalized;
@@ -319,28 +312,27 @@ __device__ __forceinline__ void RunItem(const Program& program,
 template<std::uint32_t kOrderWaves, std::uint32_t kVectors>
 __launch_bounds__(kThreads) __global__
     void DecodeProgramKernel(const Program* __restrict__ device_program,
-                             const Pass pass) {
+                             const Pass pass, const ProgramWait wait) {
   __shared__ Local local;
   const Program& program = *device_program;
-  State* state = Constant(program.state);
+  ProgramCounters* const counters = Constant(program.counters);
   const std::uint32_t rows = pass.count;
   std::uint32_t layer_items = 0;
 #pragma unroll
   for (std::uint32_t kind = 0; kind < kLayerKinds; ++kind)
     layer_items += KindItems<kOrderWaves>(kind, rows);
   const std::uint32_t tickets = 1 + Constant(program.layer_count) * layer_items;
-  // The last stage this workgroup has seen complete.
+  // The first item of the last stage this workgroup has waited for.
   std::uint32_t known = 0;
   while (true) {
     if (threadIdx.x == 0)
       local.ticket = __hip_atomic_fetch_add(
-          &state->claimed, 1U, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+          &counters->claimed, 1U, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
     __syncthreads();
     const std::uint32_t ticket = WaveUniform(local.ticket);
     __syncthreads();
     if (ticket >= tickets)
       return;
-    std::uint32_t stage = 0;
     if (ticket == 0) {
       for (std::size_t row = 0; row < rows; ++row) {
         __syncthreads();
@@ -353,28 +345,23 @@ __launch_bounds__(kThreads) __global__
       const std::uint32_t layer = (ticket - 1) / layer_items;
       std::uint32_t item = ticket - 1 - layer * layer_items;
       std::uint32_t kind = 0;
-      std::uint32_t before = layer == 0 ? 1 : rows;
       while (kind + 1 < kLayerKinds) {
         const std::uint32_t items = KindItems<kOrderWaves>(kind, rows);
         if (item < items)
           break;
         item -= items;
-        before = items;
         ++kind;
       }
-      stage = 1 + layer * kLayerKinds + kind;
+      const std::uint32_t first = ticket - item;
       const auto ready = [&]() GUFO_INLINE {
-        if (known < stage)
-          stages::WaitFor(&state->done[stage - 1], before);
+        if (known < first)
+          stages::WaitFor(counters, first, wait);
       };
       RunItem<kOrderWaves, kVectors>(program, pass, layer, kind, item, ready,
                                      local);
-      known = stage;
+      known = first;
     }
-    __syncthreads();
-    if (threadIdx.x == 0)
-      (void)__hip_atomic_fetch_add(&state->done[stage], 1U, __ATOMIC_RELEASE,
-                                   __HIP_MEMORY_SCOPE_AGENT);
+    stages::Complete(counters);
   }
 }
 
@@ -398,7 +385,8 @@ void DecodeProgram::Free() {
 }
 
 bool DecodeProgram::Create(const DecodeProgramSource& source,
-                           hipStream_t stream) {
+                           hipStream_t stream,
+                           gufo::hip::BufferSink* counting) {
   Free();
   const std::size_t layers = source.layers.size();
   if (layers == 0 || layers > kMaxLayers || source.positions == 0 ||
@@ -414,7 +402,7 @@ bool DecodeProgram::Create(const DecodeProgramSource& source,
     return offset;
   };
   const std::size_t program_at = reserve(sizeof(Program));
-  const std::size_t state_at = reserve(sizeof(State));
+  const std::size_t counters_at = reserve(sizeof(ProgramCounters));
   const std::size_t rotary_at =
       reserve(std::size_t{source.positions} * (kHeadDim / 2) * sizeof(float2));
   const std::size_t update_at = reserve(kMaxRows * kHidden * sizeof(float));
@@ -426,6 +414,8 @@ bool DecodeProgram::Create(const DecodeProgramSource& source,
       reserve(kMaxRows * kHidden * sizeof(hip_bfloat16));
   const std::size_t activated_at =
       reserve(kMaxRows * kWide * sizeof(hip_bfloat16));
+  if (counting != nullptr)
+    return counting->Loose(&allocation_, total, "program");
   if (hipMalloc(&allocation_, total) != hipSuccess) {
     allocation_ = nullptr;
     return false;
@@ -454,7 +444,7 @@ bool DecodeProgram::Create(const DecodeProgramSource& source,
   float* rotary = nullptr;
   at(&rotary, rotary_at);
   program.rotary = reinterpret_cast<const float2*>(rotary);
-  at(&program.state, state_at);
+  at(&program.counters, counters_at);
   at(&program.update, update_at);
   at(&program.normalized, normalized_at);
   at(&program.projected, projected_at);
@@ -474,8 +464,11 @@ bool DecodeProgram::Create(const DecodeProgramSource& source,
              "upload");
   RequireHip(hipStreamSynchronize(stream), "prepare");
   RequireHip(hipGetLastError(), "prepare");
+  if (!run_.Create(program.counters)) {
+    Free();
+    return false;
+  }
   program_ = device_program;
-  state_ = program.state;
   normalized_ = program.normalized;
   positions_ = source.positions;
   order_ = source.order;
@@ -483,7 +476,7 @@ bool DecodeProgram::Create(const DecodeProgramSource& source,
 }
 
 bool DecodeProgram::Launch(float* hidden, std::span<const DecodeRow> rows,
-                           hipStream_t stream) const {
+                           hipStream_t stream) {
   if (program_ == nullptr || rows.empty() || rows.size() > kMaxRows)
     return false;
   Pass pass{};
@@ -512,37 +505,38 @@ bool DecodeProgram::Launch(float* hidden, std::span<const DecodeRow> rows,
     return false;
   pass.hidden = hidden;
   pass.count = static_cast<std::uint32_t>(rows.size());
-  RequireHip(hipMemsetAsync(state_, 0, sizeof(State), stream), "clear state");
-  const auto launch = [&]<std::uint32_t kVectors>() {
-    const auto* program = static_cast<const Program*>(program_);
-    if (order_ == PackedOrder::kEightWaves)
-      DecodeProgramKernel<8, kVectors>
-          <<<kWorkgroups, kThreads, shared, stream>>>(program, pass);
-    else
-      DecodeProgramKernel<1, kVectors>
-          <<<kWorkgroups, kThreads, shared, stream>>>(program, pass);
-  };
-  switch (rows.size()) {
-    case 1:
-      launch.template operator()<1>();
-      break;
-    case 2:
-      launch.template operator()<2>();
-      break;
-    case 3:
-      launch.template operator()<3>();
-      break;
-    case 4:
-      launch.template operator()<4>();
-      break;
-    case 5:
-    case 6:
-      launch.template operator()<6>();
-      break;
-    default:
-      launch.template operator()<8>();
-      break;
-  }
+  run_.Start([=, this](const ProgramWait& wait) {
+    const auto launch = [&]<std::uint32_t kVectors>() {
+      const auto* program = static_cast<const Program*>(program_);
+      if (order_ == PackedOrder::kEightWaves)
+        DecodeProgramKernel<8, kVectors>
+            <<<kWorkgroups, kThreads, shared, stream>>>(program, pass, wait);
+      else
+        DecodeProgramKernel<1, kVectors>
+            <<<kWorkgroups, kThreads, shared, stream>>>(program, pass, wait);
+    };
+    switch (pass.count) {
+      case 1:
+        launch.template operator()<1>();
+        break;
+      case 2:
+        launch.template operator()<2>();
+        break;
+      case 3:
+        launch.template operator()<3>();
+        break;
+      case 4:
+        launch.template operator()<4>();
+        break;
+      case 5:
+      case 6:
+        launch.template operator()<6>();
+        break;
+      default:
+        launch.template operator()<8>();
+        break;
+    }
+  }, stream);
   return true;
 }
 

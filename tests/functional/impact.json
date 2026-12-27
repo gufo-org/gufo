@@ -873,7 +873,11 @@
         "src/serving/*/continuation_*",
         "src/serving/*/component_text_cache.*",
         "src/serving/text/component_cache_metrics.hpp",
-        "src/serving/*/text_generation_scheduler.*",
+        "src/serving/text/backend/**",
+        "src/serving/text/model/cpp/generation_trace.*",
+        "src/serving/text/model/cpp/scheduler_setup.*",
+        "src/serving/text/model/cpp/text_model_lanes.*",
+        "src/serving/text/scheduler/**",
         "src/serving/*/text_model_runner.*",
         "src/models/qwen38_flash_next/**"
       ]
@@ -1024,7 +1028,11 @@
         "src/serving/*/continuation_*",
         "src/serving/*/component_text_cache.*",
         "src/serving/text/component_cache_metrics.hpp",
-        "src/serving/*/text_generation_scheduler.*",
+        "src/serving/text/backend/**",
+        "src/serving/text/model/cpp/generation_trace.*",
+        "src/serving/text/model/cpp/scheduler_setup.*",
+        "src/serving/text/model/cpp/text_model_lanes.*",
+        "src/serving/text/scheduler/**",
         "src/serving/*/text_model_runner.*",
         "tests/functional/cache_growth.py"
       ]
@@ -1052,7 +1060,11 @@
         "src/serving/*/continuation_*",
         "src/serving/*/component_text_cache.*",
         "src/serving/text/component_cache_metrics.hpp",
-        "src/serving/*/text_generation_scheduler.*",
+        "src/serving/text/backend/**",
+        "src/serving/text/model/cpp/generation_trace.*",
+        "src/serving/text/model/cpp/scheduler_setup.*",
+        "src/serving/text/model/cpp/text_model_lanes.*",
+        "src/serving/text/scheduler/**",
         "src/serving/*/text_model_runner.*",
         "src/models/qwen38_flash_next/**",
         "tests/functional/cache_depth.py"
@@ -1082,7 +1094,11 @@
         "src/serving/*/continuation_*",
         "src/serving/*/component_text_cache.*",
         "src/serving/text/component_cache_metrics.hpp",
-        "src/serving/*/text_generation_scheduler.*",
+        "src/serving/text/backend/**",
+        "src/serving/text/model/cpp/generation_trace.*",
+        "src/serving/text/model/cpp/scheduler_setup.*",
+        "src/serving/text/model/cpp/text_model_lanes.*",
+        "src/serving/text/scheduler/**",
         "src/serving/*/text_model_runner.*",
         "tests/functional/cache_stalls.py"
       ]
@@ -1110,7 +1126,11 @@
         "src/serving/*/continuation_*",
         "src/serving/*/component_text_cache.*",
         "src/serving/text/component_cache_metrics.hpp",
-        "src/serving/*/text_generation_scheduler.*",
+        "src/serving/text/backend/**",
+        "src/serving/text/model/cpp/generation_trace.*",
+        "src/serving/text/model/cpp/scheduler_setup.*",
+        "src/serving/text/model/cpp/text_model_lanes.*",
+        "src/serving/text/scheduler/**",
         "src/serving/*/text_model_runner.*",
         "tests/functional/cache_rotation.py"
       ]
@@ -1139,7 +1159,11 @@
         "src/serving/*/continuation_*",
         "src/serving/*/component_text_cache.*",
         "src/serving/text/component_cache_metrics.hpp",
-        "src/serving/*/text_generation_scheduler.*",
+        "src/serving/text/backend/**",
+        "src/serving/text/model/cpp/generation_trace.*",
+        "src/serving/text/model/cpp/scheduler_setup.*",
+        "src/serving/text/model/cpp/text_model_lanes.*",
+        "src/serving/text/scheduler/**",
         "src/serving/*/text_model_runner.*",
         "tests/functional/cache_concurrency.py"
       ]
@@ -1168,7 +1192,11 @@
         "src/serving/*/continuation_*",
         "src/serving/*/component_text_cache.*",
         "src/serving/text/component_cache_metrics.hpp",
-        "src/serving/*/text_generation_scheduler.*",
+        "src/serving/text/backend/**",
+        "src/serving/text/model/cpp/generation_trace.*",
+        "src/serving/text/model/cpp/scheduler_setup.*",
+        "src/serving/text/model/cpp/text_model_lanes.*",
+        "src/serving/text/scheduler/**",
         "src/serving/*/text_model_runner.*",
         "tests/functional/cache_shared_prefix.py"
       ]
@@ -1196,7 +1224,11 @@
         "src/serving/*/continuation_*",
         "src/serving/*/component_text_cache.*",
         "src/serving/text/component_cache_metrics.hpp",
-        "src/serving/*/text_generation_scheduler.*",
+        "src/serving/text/backend/**",
+        "src/serving/text/model/cpp/generation_trace.*",
+        "src/serving/text/model/cpp/scheduler_setup.*",
+        "src/serving/text/model/cpp/text_model_lanes.*",
+        "src/serving/text/scheduler/**",
         "src/serving/*/text_model_runner.*",
         "tests/functional/cache_bridge.py"
       ]
@@ -1654,7 +1686,7 @@
       "paths": [
         "src/runtime/sampling/sampling.*",
         "src/runtime/sampling/text_sampling_defaults.hpp",
-        "src/cli/dispatch/src/sampling.rs",
+        "src/cli/src/options/sampling.rs",
         "src/serving/text/sampling_request.*"
       ],
       "priority": 20,

@@ -25,6 +25,7 @@
 #include "gufo/ext/crypto.hpp"
 #include "gufo/ext/text.hpp"
 #include "src/families/qwen/control_tokens/control_tokens.hpp"
+#include "src/families/qwen/logit_compare/logit_comparator.hpp"
 #include "src/families/qwen/qwen4exp_engine/bench_yarn.hpp"
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
@@ -36,7 +37,6 @@
 #include "src/families/qwen/text/tokenizer.hpp"
 #include "src/families/qwen/vision/encoder.hpp"
 #include "src/families/qwen/vision/prompt.hpp"
-#include "src/tooling/logit_compare/logit_comparator.hpp"
 
 namespace gufo::models::qwen4exp {
 namespace {

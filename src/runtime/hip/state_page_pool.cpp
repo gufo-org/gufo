@@ -418,7 +418,7 @@ std::vector<hipMemGenericAllocationHandle_t> PagePool::CheckRefaults(
     auto& list = recycled_.empty() ? free_ : recycled_;
     surplus.push_back(list.back());
     list.pop_back();
-    StateLedger::Process().RemovePooled(kPageBytes);
+    StateLedger::Process().BeginRelease(kPageBytes);
   }
   window_reclaimed_ = 0;
   return surplus;
@@ -1200,9 +1200,11 @@ void PagePool::Run() {
   while (!stop_) {
     if (auto surplus = CheckRefaults(Clock::now()); !surplus.empty()) {
       lock.unlock();
-      for (const auto handle : surplus)
+      for (const auto handle : surplus) {
         if (!ReturnHome(handle))
           (void)hipMemRelease(handle);
+        StateLedger::Process().EndRelease(kPageBytes);
+      }
       lock.lock();
       continue;
     }
@@ -1309,12 +1311,13 @@ void PagePool::Run() {
       auto& list = recycled_.empty() ? free_ : recycled_;
       const auto handle = list.back();
       list.pop_back();
-      StateLedger::Process().RemovePooled(kPageBytes);
+      StateLedger::Process().BeginRelease(kPageBytes);
       lock.unlock();
       // A page the cache lent goes back to it: the cache still maps it, so
       // releasing it to the driver would free nothing.
       if (!ReturnHome(handle))
         (void)hipMemRelease(handle);
+      StateLedger::Process().EndRelease(kPageBytes);
       lock.lock();
       continue;
     }

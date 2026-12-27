@@ -61,6 +61,12 @@ inline constexpr std::uint32_t kMaxKnownHcRank = [] {
 struct Config {
   static constexpr std::uint32_t kMaxPleHeads = 16;
   static constexpr std::uint32_t kMaxPleNgram = 3;
+  /// Tokens and blocks one query selects; sparse attention sizes its list for
+  /// them.
+  static constexpr std::uint32_t kIndexerTopK = 2048;
+  static constexpr std::uint32_t kCompressRatio = 4;
+  static constexpr std::uint32_t kSelectedBlocks =
+      kIndexerTopK / kCompressRatio;
 
   std::uint32_t num_layers{0};      ///< Trunk layers (MTP block excluded).
   std::uint32_t num_layers_all{0};  ///< block_count, includes the MTP block.

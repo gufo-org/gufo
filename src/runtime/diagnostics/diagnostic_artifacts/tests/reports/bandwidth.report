@@ -1,0 +1,10 @@
+# All paths measured; the first elapsed time is printed in another form than the rest.
+options 3|10|2000
+bandwidth cpu|cpu_copy|host_pageable|268435456|3|2003.4567|1|completed|
+samples 61.234 60.005 62.5 59.995 61.005
+bandwidth cpu|cpu_read|host_pageable|268435456|3|2000.1|1|completed|
+samples 12.05 12.05
+bandwidth cpu|cpu_write|host_pageable|268435456|3|1.5|0|completed|
+samples 0.05 0.1 0.004 0.5
+bandwidth hip|hip_h2d|hip_device_memory|268435456|3|1234567.891|1|completed|
+samples 100 99.999 100.001

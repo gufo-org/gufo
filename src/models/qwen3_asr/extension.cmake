@@ -30,8 +30,10 @@ gufo_extension_target(
   NAME gufo_qwen3_asr_hip
   SOURCES
     hip/transcription_runtime.cpp
+    npu/audio_encoder.cpp
+    npu/audio_front.cpp
+    npu/drafts.cpp
     npu/runtime.cpp
-    npu/split_q8.cpp
     provider.cpp
   LINK_LIBRARIES
     gufo_qwen3_asr
@@ -59,15 +61,28 @@ if(TARGET gufo_qwen3_asr_hip)
     ${GUFO_EXTENSION_BUILD_ROOT}
     ${GUFO_EXTENSION_BUILD_ROOT}/hip
   )
+  # The NPU runtime's CPU operators. AVX-512, checked at run time, on x86-64
+  # Linux only; elsewhere AVX2 and FMA, as src/platform/npu/host_ops.
+  if(NOT WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+    set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/npu/audio_front.cpp
+      TARGET_DIRECTORY gufo_qwen3_asr_hip
+      PROPERTIES COMPILE_OPTIONS
+        "-mavx2;-mfma;-mavx512f;-mavx512bw;-mavx512dq;-mavx512vl;-mavx512bf16;-O3")
+  else()
+    set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/npu/audio_front.cpp
+      TARGET_DIRECTORY gufo_qwen3_asr_hip
+      PROPERTIES COMPILE_OPTIONS
+        "$<IF:$<CXX_COMPILER_ID:MSVC>,/arch:AVX2,-mavx2;-mfma;-O3>")
+  endif()
 endif()
 
-# The CPU share of decode-step products (npu/split_q8.cpp) needs AVX2.
-if(TARGET gufo_qwen3_asr_hip)
-  if(MSVC)
-    set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/npu/split_q8.cpp TARGET_DIRECTORY gufo_qwen3_asr_hip
-      PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
-  else()
-    set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/npu/split_q8.cpp TARGET_DIRECTORY gufo_qwen3_asr_hip
-      PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-O3")
-  endif()
+if(BUILD_TESTING)
+  # Every load-time buffer is counted by the announced memory need.
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME qwen3_asr.uncounted_allocations
+    COMMAND ${Python3_EXECUTABLE}
+      ${PROJECT_SOURCE_DIR}/tests/runtime/hip/uncounted_allocations_test.py
+      ${CMAKE_CURRENT_LIST_DIR}/tests/uncounted_allocations.json)
+  set_tests_properties(qwen3_asr.uncounted_allocations PROPERTIES
+    LABELS "cpu;repository;qwen3-asr" TIMEOUT 30)
 endif()

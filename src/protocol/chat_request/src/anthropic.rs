@@ -4,12 +4,13 @@
 //! `ReadTextMessages`), `system` and `messages`.
 
 use crate::Defaults;
-use crate::chat::{parse_body, thinking_argument};
+use crate::chat::parse_body;
+use crate::compatibility::Endpoint;
 use crate::content::{anthropic_image, read_text_content};
 use crate::draft::{Draft, Message, Role, Tools};
 use crate::error::{Failure, Outcome, bad_request, compatibility, invalid};
-use crate::fields::{append, body_view, copy, dump, member_str_or, push, string};
-use crate::host::{Host, HostField};
+use crate::fields::{append, copy, dump, member_str_or, push, string};
+use crate::host::Host;
 use crate::message::{historical, role_from};
 use crate::reasoning;
 use crate::responses::compatible;
@@ -391,9 +392,7 @@ pub fn decode(text: &[u8], defaults: &Defaults, host: &mut impl Host) -> Outcome
         reasoning::messages_thinking(&body, &mut draft.reasoning)?;
         reasoning::messages_output_config(&body, &mut draft.reasoning)?;
     }
-    let view = body_view(&body)?;
-    let thinking = thinking_argument(&draft.reasoning);
-    host.field(HostField::MessagesOptions, thinking, Some(view.as_bytes()))?;
+    draft.read_options(&body, Endpoint::Messages, defaults, host)?;
     tool_controls(&mut body, &mut draft, host)?;
 
     if let Some(system) = body.get_mut("system") {

@@ -1,0 +1,203 @@
+=== gtt
+none
+=== inventory text
+=== Hardware and Software Inventory ===
+
+CPU Model           : Second "quoted" \\ name\t tab (12 threads, x86_64)
+System Memory       : 0 GiB (LPDDR5X (Unified))
+GPU Model           :  [gfx1151, 0 CUs] (unavailable (hipSuccess))
+Linux Kernel        : unknown
+ROCm Version        : 10.1.0
+=== inventory json
+{
+  "cpu": {
+    "modelName": "Second \"quoted\" \\\\ name\\t tab",
+    "vendor": "A:B",
+    "architecture": "x86_64",
+    "logicalCores": 12,
+    "physicalCores": 1,
+    "numaNodes": 1,
+    "source": "/proc/cpuinfo"
+  },
+  "memory": {
+    "totalBytes": 2097152,
+    "availableBytes": 0,
+    "freeBytes": 18446744073709550592,
+    "memoryType": "LPDDR5X (Unified)",
+    "isUnified": true,
+    "source": "/proc/meminfo"
+  },
+  "gpu": {
+    "name": "",
+    "architecture": "gfx1151",
+    "rawArchName": "",
+    "computeUnits": 0,
+    "totalMemoryBytes": 0,
+    "driverName": "amdgpu",
+    "pciId": "1002:1586",
+    "pciSlot": "c5",
+    "powerMode": "",
+    "clockState": "unavailable (sysfs unreadable or power-managed)",
+    "availability": "unavailable (hipSuccess)",
+    "temperatures": {
+      "edge_temperature_c": "105.2"
+    },
+    "source": "HIP + /sys/class/drm"
+  },
+  "toolchain": {
+    "kernelRelease": "unknown",
+    "amdgpuStatus": "loaded",
+    "rocmVersion": "10.1.0",
+    "cxxCompiler": "GCC 16.2.0",
+    "cppStandard": "C++20",
+    "source": "Nix Toolchain Pins + Linux UAPI"
+  }
+}
+=== fingerprint text
+=== Machine Fingerprint ===
+Fingerprint ID      : 1fb21ee7c85703b361316c94e742e440041d9fa6503542146ac4359a6484cbe5
+Target Platform     : x86_64-linux (Linux unknown)
+CPU Model           : Second "quoted" \\ name\t tab (12 threads)
+GPU Architecture    :  [gfx1151, 0 CUs]
+Pinned Toolchain    : ROCm 10.1.0
+=== fingerprint json
+{
+  "schemaVersion": "1.0.0",
+  "fingerprintId": "1fb21ee7c85703b361316c94e742e440041d9fa6503542146ac4359a6484cbe5",
+  "canonical": {
+  "cppStandard": "C++20",
+  "cpuArchitecture": "x86_64",
+  "cpuLogicalCores": 12,
+  "cpuModel": "Second \"quoted\" \\\\ name\\t tab",
+  "cpuPhysicalCores": 1,
+  "cxxCompiler": "GCC 16.2.0",
+  "gpuArchitecture": "gfx1151",
+  "gpuComputeUnits": 0,
+  "gpuDriver": "amdgpu",
+  "gpuName": "",
+  "gpuPciId": "1002:1586",
+  "kernelRelease": "unknown",
+  "memoryTotalBytes": 2097152,
+  "memoryType": "LPDDR5X (Unified)",
+  "rocmVersion": "10.1.0",
+  "schemaVersion": "1.0.0"
+}
+}
+=== facts
+fingerprint_id 1fb21ee7c85703b361316c94e742e440041d9fa6503542146ac4359a6484cbe5
+os_name Linux
+target_platform x86_64-linux
+kernel_release unknown
+amdgpu_status loaded
+rocm_version 10.1.0
+engine_revision abc1234
+cpu_model Second "quoted" \\ name\t tab
+logical_cores 12
+physical_cores 1
+memory_total_bytes 2097152
+memory_available_bytes 0
+cgroup_limit_bytes 0
+memory_type LPDDR5X (Unified)
+gpu_name 
+gpu_architecture gfx1151
+compute_units 0
+gpu_driver amdgpu
+gpu_pci_id 1002:1586
+gpu_power_mode 
+gpu_availability unavailable (hipSuccess)
+hip_device_index -1
+gpu_supported 1
+gpu_product AMD RDNA 3.5 GPU (gfx1151)
+=== gtt advice
+none
+=== compatibility all supported=true text
+=== Compatibility Verdict: [supported] ===
+
+  - platform [supported]
+      Detected   : x86_64-linux
+      Required   : x86_64-linux or x86_64-windows
+  - gpu [supported]
+      Detected   : gfx1151
+      Required   : gfx1151 or gfx1150
+  - kernel_driver [supported]
+      Detected   : amdgpu: loaded
+      Required   : amdgpu: loaded
+=== compatibility all supported=true json
+{
+  "overallVerdict": "supported",
+  "items": [
+    {
+      "component": "platform",
+      "verdict": "supported",
+      "detectedValue": "x86_64-linux",
+      "requiredValue": "x86_64-linux or x86_64-windows",
+      "evidence": "CPU architecture / host OS",
+      "remediationHint": "None"
+    },
+    {
+      "component": "gpu",
+      "verdict": "supported",
+      "detectedValue": "gfx1151",
+      "requiredValue": "gfx1151 or gfx1150",
+      "evidence": "HIP + /sys/class/drm",
+      "remediationHint": "None"
+    },
+    {
+      "component": "kernel_driver",
+      "verdict": "supported",
+      "detectedValue": "amdgpu: loaded",
+      "requiredValue": "amdgpu: loaded",
+      "evidence": "/sys/class/drm",
+      "remediationHint": "None"
+    }
+  ]
+}
+=== compatibility platform supported=true text
+=== Compatibility Verdict: [supported] ===
+
+  - platform [supported]
+      Detected   : x86_64-linux
+      Required   : x86_64-linux or x86_64-windows
+=== compatibility platform supported=true json
+{
+  "overallVerdict": "supported",
+  "items": [
+    {
+      "component": "platform",
+      "verdict": "supported",
+      "detectedValue": "x86_64-linux",
+      "requiredValue": "x86_64-linux or x86_64-windows",
+      "evidence": "CPU architecture / host OS",
+      "remediationHint": "None"
+    }
+  ]
+}
+=== compatibility gpu supported=true text
+=== Compatibility Verdict: [supported] ===
+
+  - gpu [supported]
+      Detected   : gfx1151
+      Required   : gfx1151 or gfx1150
+=== compatibility gpu supported=true json
+{
+  "overallVerdict": "supported",
+  "items": [
+    {
+      "component": "gpu",
+      "verdict": "supported",
+      "detectedValue": "gfx1151",
+      "requiredValue": "gfx1151 or gfx1150",
+      "evidence": "HIP + /sys/class/drm",
+      "remediationHint": "None"
+    }
+  ]
+}
+=== compatibility npu supported=true text
+=== Compatibility Verdict: [supported] ===
+
+=== compatibility npu supported=true json
+{
+  "overallVerdict": "supported",
+  "items": [
+  ]
+}

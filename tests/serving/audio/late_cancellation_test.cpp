@@ -13,9 +13,8 @@
 #include <utility>
 #include <vector>
 
-#include "src/serving/audio/cpp/asr_service.hpp"
-#include "src/serving/audio/cpp/tts_service.hpp"
 #include "tests/serving/api/route_answer.hpp"
+#include "tests/support/audio_services.hpp"
 
 namespace {
 using namespace gufo;

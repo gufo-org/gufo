@@ -9,6 +9,8 @@
 #include <type_traits>
 
 #include "src/families/qwen/eager/packed_row_sums.hpp"
+#include "src/families/qwen/eager/program_run.hpp"
+#include "src/families/qwen/hip_common/group_wait.hpp"
 
 // What the kernels that run a whole decode pass share: workgroups of four waves
 // that take one work item after the other and wait for the stage before it.
@@ -70,19 +72,70 @@ __device__ __forceinline__ float Rounded(float value) {
   return static_cast<float>(hip_bfloat16(value));
 }
 
-/// Waits until `items` items of a stage are complete and their results visible
-/// to the workgroup.
-__device__ __forceinline__ void WaitFor(const std::uint32_t* done,
-                                        std::uint32_t items) {
-  // An acquire invalidates the caches, so only the poll that ends the wait has
-  // one.
-  if (threadIdx.x == 0) {
-    while (__hip_atomic_load(done, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT) <
-           items)
-      __builtin_amdgcn_s_sleep(1);
+/// Holds back the first workgroup at some of its items, for tests.
+__device__ __forceinline__ void Delay(const ProgramWait& wait,
+                                      std::uint32_t item) {
+  if (wait.delay == 0 || blockIdx.x != 0 || item % 4 != 0)
+    return;
+  for (std::uint32_t i = 0; i < wait.delay; ++i)
+    __builtin_amdgcn_s_sleep(127);
+}
+
+/// group_wait's access to a program's counters, for one thread.
+struct ProgramMemory {
+  ProgramCounters* counters;
+  std::uint32_t* stopped;
+
+  template<group_wait::Order kOrder>
+  __device__ __forceinline__ std::uint64_t Load() const {
+    static_assert(kOrder == group_wait::Order::kRelaxed);
+    return __hip_atomic_load(&counters->progress, __ATOMIC_RELAXED,
+                             __HIP_MEMORY_SCOPE_AGENT);
+  }
+  template<group_wait::Order kOrder>
+  __device__ __forceinline__ bool Replace(std::uint64_t& seen,
+                                          std::uint64_t next) const {
+    static_assert(kOrder == group_wait::Order::kRelaxed);
+    return __hip_atomic_compare_exchange_strong(
+        &counters->progress, &seen, next, __ATOMIC_RELAXED, __ATOMIC_RELAXED,
+        __HIP_MEMORY_SCOPE_AGENT);
+  }
+  __device__ __forceinline__ void Acquire() const {
     __scoped_atomic_thread_fence(__ATOMIC_ACQUIRE, __MEMORY_SCOPE_DEVICE);
   }
+  __device__ __forceinline__ void Rest() const { __builtin_amdgcn_s_sleep(1); }
+  __device__ __forceinline__ void TellHost() const {
+    __hip_atomic_store(stopped, 1U, __ATOMIC_RELEASE,
+                       __HIP_MEMORY_SCOPE_SYSTEM);
+  }
+};
+
+/// Waits until every item before `item`, the first of a stage, is complete and
+/// its results visible to the workgroup. Ends the workgroup if the launch stops
+/// before that (see `ProgramRun`), so nothing may be written for an item before
+/// its wait.
+__device__ __forceinline__ void WaitFor(ProgramCounters* counters,
+                                        std::uint32_t item,
+                                        const ProgramWait& wait) {
+  __shared__ std::uint32_t ready;
+  if (threadIdx.x == 0) {
+    Delay(wait, item);
+    ProgramMemory memory{counters, wait.stopped};
+    ready = group_wait::LookOrStop(memory, item, wait.polls);
+    Delay(wait, item);
+  }
+  // The next write of `ready` follows the barriers that complete this item.
   __syncthreads();
+  if (WaveUniform(ready) == 0)
+    __builtin_amdgcn_endpgm();
+}
+
+/// Counts an item of the calling workgroup as complete.
+__device__ __forceinline__ void Complete(ProgramCounters* counters) {
+  __syncthreads();
+  if (threadIdx.x == 0)
+    (void)__hip_atomic_fetch_add(&counters->progress, std::uint64_t{1},
+                                 __ATOMIC_RELEASE, __HIP_MEMORY_SCOPE_AGENT);
 }
 
 /// How a workgroup takes the rows of a matrix: the waves of `shape` hold the

@@ -61,8 +61,10 @@ struct GdpMegaArgs {
   /// Counts the head pairs whose q, k and v rows are done, kGdpMegaPairs a
   /// launch and never reset (GdpWaitPairs); null: not counted.
   unsigned* pairs_done{nullptr};
-  /// GdpMegaSyncBytes() of zeroed device memory; the launch leaves it zeroed.
+  /// GdpMegaSyncBytes() of zeroed device memory; the launch leaves it zeroed
+  /// (also after a wait gave up, though late blocks may then raise it again).
   unsigned* sync{};
+  WaitBound waits{};
 };
 
 enum class GdpMegaRan {

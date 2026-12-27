@@ -3,16 +3,16 @@
 //! the Responses branch of `ReadTextMessages`).
 
 use crate::Defaults;
-use crate::chat::{field, parse_body, thinking_argument};
+use crate::chat::{field, parse_body};
+use crate::compatibility::Endpoint;
 use crate::content::responses_parts;
 use crate::draft::{Draft, Message, Part, Role, Tools};
 use crate::error::{Failure, Outcome, Rejection, bad_request, compatibility, invalid, until_nul};
-use crate::fields::{
-    append, body_view, concat, copy, member_str_or, push, take_text, write_key, write_value,
-};
+use crate::fields::{append, concat, copy, member_str_or, push, take_text, write_key, write_value};
 use crate::host::{Host, HostField};
 use crate::message::{Content, historical, message};
 use crate::reasoning;
+use crate::sampling::Members;
 use crate::tool_choice::parse_tool_controls;
 use gufo_json::access::{member_str, non_null};
 use gufo_json::{Numbers, Object, Value};
@@ -295,9 +295,9 @@ pub fn decode(text: &[u8], defaults: &Defaults, host: &mut impl Host) -> Outcome
         draft.read_lora(value, defaults.lora_count)?;
     }
     controls(&body, &mut draft, host)?;
-    let view = body_view(&body)?;
-    let thinking = thinking_argument(&draft.reasoning);
-    host.field(HostField::ResponsesOptions, thinking, Some(view.as_bytes()))?;
+    draft.read_options(&body, Endpoint::Responses, defaults, host)?;
+    draft.logprobs =
+        Some(Members::of(&body).responses_logprobs(body.get("include")).map_err(until_nul)?);
 
     if let Some(instructions) = body.get_mut("instructions") {
         if !matches!(instructions, Value::String(_)) {

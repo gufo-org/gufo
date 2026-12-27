@@ -1,8 +1,9 @@
 """Check concurrent requests that share a prompt prefix prefill it once.
 
 Requests arriving together wait for a resident request to publish the prefix
-they share, then restore it. Each group spaces request admissions by 20 ms so its leader and arrival order
-match across builds while the long prefills remain concurrent. It checks answers
+they share, then restore it. Each request of a group is sent 20 ms after the
+server logged the one before it, so its leader and arrival order match across
+builds while the long prefills remain concurrent. It checks answers
 and prefill work, and compares answers with uncached controls.
 Groups that share too little, or nothing, must not wait at all.
 """
@@ -15,6 +16,7 @@ import sys
 import threading
 import time
 from urllib.parse import urlsplit
+from cache_growth import log_offset
 from thinking import answer_room
 
 CODES = ("ALPHA", "BETA", "GAMMA", "DELTA")
@@ -39,6 +41,19 @@ def background(label, lines):
                    for index in range(lines))
 
 
+def await_received(server_log, start, count):
+    """Wait until the server logged `count` chat requests after offset `start`."""
+    deadline = time.monotonic() + 60
+    while True:
+        with server_log.open("rb") as log:
+            log.seek(start)
+            received = log.read().count(b"event=received method=POST path=/v1/chat/completions ")
+        if received >= count:
+            return
+        assert time.monotonic() < deadline, f"the server logged {received} of {count} requests"
+        time.sleep(.002)
+
+
 def abandon_request(client, body, delay):
     """Send a request and disconnect before its response, cancelling it."""
     url = urlsplit(str(client.base_url))
@@ -52,7 +67,7 @@ def abandon_request(client, body, delay):
 
 
 def check_cache_concurrency(client, model, checks, chat_result, concurrency,
-                            abandon=abandon_request):
+                            server_log=None, abandon=abandon_request):
     failures = []
     width = max(2, min(concurrency, len(CODES)))
     request = dict(model=model, temperature=0, seed=31,
@@ -79,11 +94,17 @@ def check_cache_concurrency(client, model, checks, chat_result, concurrency,
         return result
 
     def together(label, bodies, streaming=()):
-        barrier = threading.Barrier(len(bodies))
+        start = log_offset(server_log)
+        sending = [threading.Event() for _ in bodies]
 
         def send(index):
-            barrier.wait()
-            time.sleep(index * .020)
+            if index:
+                if server_log:
+                    await_received(server_log, start, index)
+                else:  # The previous request is only known to be on its way.
+                    sending[index - 1].wait()
+                time.sleep(.020)
+            sending[index].set()
             return chat(f"{label}_{index}", bodies[index], index in streaming, record=False)
 
         with ThreadPoolExecutor(max_workers=len(bodies)) as pool:

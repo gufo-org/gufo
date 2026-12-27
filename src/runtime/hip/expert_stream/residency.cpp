@@ -52,15 +52,15 @@ std::optional<GpuHeapRoom> QueryGpuHeapRoom(const ext::HostMemorySample& host,
 }  // namespace
 
 ResidencyDecision DecideResidency(std::optional<bool> stream, uint64_t weights,
-                                  uint64_t reserve) {
+                                  uint64_t reserve, uint64_t host_reserve) {
   const auto host = ext::SampleHostMemory();
   const uint64_t available = ext::PinnableBytes(host);
-  const auto decision =
-      ChooseResidency(stream, weights, reserve, available, std::nullopt);
+  const auto decision = ChooseResidency(stream, weights, reserve, available,
+                                        std::nullopt, host_reserve);
   if (stream == true || decision.residency == Residency::kResident)
     return decision;
   return ChooseResidency(stream, weights, reserve, available,
-                         QueryGpuHeapRoom(host, available));
+                         QueryGpuHeapRoom(host, available), host_reserve);
 }
 
 }  // namespace gufo::expert_stream

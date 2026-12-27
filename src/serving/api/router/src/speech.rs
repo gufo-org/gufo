@@ -4,7 +4,8 @@ use crate::app::Call;
 use crate::host::{Host, Raised};
 use crate::json;
 use crate::reply::{Answer, Answered, Ended, Stream, Write};
-use gufo_audio::speech::{Fault, Format, Reply, Speaker, Speech};
+use gufo_audio::speech::{Fault, Flight, Format, Reply, Speaker, Speech};
+use gufo_http_server::Delivered;
 
 const SCHEMA: &[u8] = b"gufo.audio-tts-api.v1";
 
@@ -54,8 +55,14 @@ fn model(speaker: Speaker<'_>) -> Vec<u8> {
     [b"model=", speaker.model_id()].concat()
 }
 
+fn delivery(flight: &Flight) -> Delivered {
+    let flight = flight.clone();
+    Delivered::new(move |whole| flight.delivered(whole))
+}
+
 fn whole(speaker: Speaker<'_>, speech: &Speech<'_>, call: &Call<'_>) -> Result<Answer, Fault> {
-    let spoken = speech.whole(&|| call.cancel.is_cancelled())?;
+    let flight = speech.admit();
+    let spoken = speech.whole(&flight, &|| call.cancel.is_cancelled())?;
     let mut details = model(speaker);
     details.extend_from_slice(
         format!(
@@ -72,6 +79,7 @@ fn whole(speaker: Speaker<'_>, speech: &Speech<'_>, call: &Call<'_>) -> Result<A
             ("X-Gufo-Codec-Steps", spoken.codec_steps.to_string().into_bytes()),
         ],
         details,
+        delivered: Some(delivery(&flight)),
         ..Answer::ok(spoken.wav)
     })
 }
@@ -81,9 +89,12 @@ fn streamed<'a>(speaker: Speaker<'a>, speech: Speech<'a>, call: &'a Call<'a>) ->
         Format::Events => ("text/event-stream", "sse", true),
         Format::Wav | Format::Pcm => ("audio/pcm", "pcm", false),
     };
+    let flight = speech.admit();
+    let delivered = delivery(&flight);
     let run = move |write: &mut Write<'_>| {
-        let end =
-            speech.stream(&|| call.cancel.is_cancelled(), write).map_err(|fault| raised(&fault))?;
+        let end = speech
+            .stream(&flight, &|| call.cancel.is_cancelled(), write)
+            .map_err(|fault| raised(&fault))?;
         let mut details = model(speaker);
         details.extend_from_slice(
             format!(" stream={name} audio_ms={} synthesis_ms={}", end.audio_ms, end.synthesis_ms)
@@ -98,6 +109,7 @@ fn streamed<'a>(speaker: Speaker<'a>, speech: Speech<'a>, call: &'a Call<'a>) ->
             ("X-Gufo-TTS-Backend", speaker.backend().to_vec()),
         ],
         stream: Some(Stream { events, defer: false, run: Box::new(run) }),
+        delivered: Some(delivered),
         ..Answer::ok(Vec::new())
     }
 }

@@ -57,7 +57,7 @@
         "tools/models/embedding_gemma2/**",
         "src/serving/*/embedding*",
         "src/protocol/embedding_request/**",
-        "src/cli/dispatch/src/serve/embedding*",
+        "src/cli/src/serve/embedding*",
         "tests/functional/embedding*",
         "src/ext/embeddings.hpp"
       ],

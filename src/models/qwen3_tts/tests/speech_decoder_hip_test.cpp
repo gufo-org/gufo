@@ -15,6 +15,7 @@
 
 #include "src/models/qwen3_tts/hip/speech_decoder_runtime.hpp"
 #include "tests/support/model_path.hpp"
+#include "tests/support/source_path.hpp"
 
 namespace {
 
@@ -127,20 +128,6 @@ NpyFloat ReadNpyFloat(const std::filesystem::path& path) {
   return result;
 }
 
-std::vector<float> ChannelMajorToRows(const NpyFloat& tensor,
-                                      std::size_t channels,
-                                      std::size_t length) {
-  Check(tensor.shape == std::vector<std::size_t>({1, channels, length}),
-        "unexpected official convolution tensor shape");
-  std::vector<float> rows(length * channels);
-  for (std::size_t time = 0; time < length; ++time) {
-    for (std::size_t channel = 0; channel < channels; ++channel) {
-      rows[time * channels + channel] = tensor.values[channel * length + time];
-    }
-  }
-  return rows;
-}
-
 Comparison Compare(std::span<const float> actual,
                    std::span<const float> expected) {
   Check(actual.size() == expected.size(), "comparison shape mismatch");
@@ -174,6 +161,30 @@ Comparison Report(std::string_view name, std::span<const float> actual,
   return comparison;
 }
 
+// Compares one stage with the values that pack_speech_decoder.py kept of it.
+// The stage has one row per time step; the official tensors are channel major,
+// except the transformer's.
+Comparison ReportStage(const std::filesystem::path& artifacts,
+                       const std::string& name, std::span<const float> actual,
+                       std::size_t channels, std::size_t length,
+                       bool channel_major = true) {
+  constexpr std::size_t kSamples = 8192;
+  constexpr std::size_t kStep = 7919;
+  const std::size_t size = channels * length;
+  Check(actual.size() == size, name + " size");
+  const NpyFloat expected = ReadNpyFloat(artifacts / (name + ".npy"));
+  Check(expected.values.size() == std::min(size, kSamples),
+        name + " reference size");
+  std::vector<float> picked(expected.values.size());
+  for (std::size_t index = 0; index < picked.size(); ++index) {
+    const std::size_t element = size > kSamples ? index * kStep % size : index;
+    picked[index] = channel_major
+                        ? actual[element % length * channels + element / length]
+                        : actual[element];
+  }
+  return Report(name, picked, expected.values);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -182,19 +193,14 @@ int main(int argc, char** argv) {
                : gufo::testing::ModelPath("qwen3-tts", "QWEN3_TTS_MODEL_ROOT");
   const std::filesystem::path artifacts =
       argc > 2 ? argv[2]
-               : std::filesystem::path(__FILE__)
-                         .parent_path()
-                         .parent_path()
-                         .parent_path()
-                         .parent_path()
-                         .parent_path() /
-                     "artifacts/qwen3_tts/speech_decoder_f32_rocm";
-  if (!std::filesystem::is_regular_file(model_root / "model.safetensors") ||
-      !std::filesystem::is_regular_file(artifacts / "waveform.npy")) {
-    std::cerr << "SKIP qwen3_tts_speech_decoder_hip_test: external model or "
-                 "decoder artifacts are unavailable\n";
+               : gufo::testing::SourcePath(GUFO_QWEN3_TTS_REFERENCE) +
+                     "/speech_decoder";
+  if (model_root.empty()) {
+    std::cerr << "SKIP qwen3_tts_speech_decoder_hip_test: no model given\n";
     return 77;
   }
+  Check(std::filesystem::is_regular_file(model_root / "model.safetensors"),
+        "no model.safetensors in " + model_root.string());
 
   const std::vector<std::uint32_t> codes = {
       1995, 1159, 355, 22,   1174, 1093, 625,  1814, 1058, 905,  1846, 1247,
@@ -220,69 +226,54 @@ int main(int argc, char** argv) {
   Check(trace.upsample_outputs.size() == 4, "upsample trace count");
   Check(trace.decoder_outputs.size() == 7, "decoder trace count");
 
-  const auto quantizer = ChannelMajorToRows(
-      ReadNpyFloat(artifacts / "quantizer_output.npy"), 512, frames);
-  const auto pre_conv = ChannelMajorToRows(
-      ReadNpyFloat(artifacts / "pre_conv_output.npy"), 1024, frames);
-  const NpyFloat transformer =
-      ReadNpyFloat(artifacts / "transformer_output.npy");
-  Check(transformer.shape == std::vector<std::size_t>({1, frames, 1024}),
-        "official transformer tensor shape");
-
-  const Comparison quantizer_comparison =
-      Report("quantizer", trace.quantizer_output, quantizer);
-  const Comparison pre_conv_comparison =
-      Report("pre_conv", trace.pre_conv_output, pre_conv);
-  const Comparison transformer_comparison =
-      Report("transformer", trace.transformer_output, transformer.values);
+  // Names the first stage that is wrong. Later ones only follow from it.
+  std::string first_wrong_stage;
+  const auto stage = [&](const std::string& name, std::span<const float> actual,
+                         std::size_t channels, std::size_t length,
+                         bool channel_major = true) {
+    const Comparison comparison =
+        ReportStage(artifacts, name, actual, channels, length, channel_major);
+    if (first_wrong_stage.empty() && !(comparison.cosine > 0.9999)) {
+      first_wrong_stage = name;
+    }
+  };
+  stage("quantizer", trace.quantizer_output, 512, frames);
+  stage("pre_conv", trace.pre_conv_output, 1024, frames);
+  stage("transformer", trace.transformer_output, 1024, frames, false);
 
   const std::array<std::size_t, 4> upsample_lengths{10, 10, 20, 20};
   for (std::size_t index = 0; index < trace.upsample_outputs.size(); ++index) {
-    const std::size_t stage = index / 2;
-    const std::size_t block = index % 2;
-    const auto expected = ChannelMajorToRows(
-        ReadNpyFloat(artifacts / ("upsample_" + std::to_string(stage) + "_" +
-                                  std::to_string(block) + "_output.npy")),
-        1024, upsample_lengths[index]);
-    (void)Report(
-        "upsample_" + std::to_string(stage) + "_" + std::to_string(block),
-        trace.upsample_outputs[index], expected);
+    stage("upsample_" + std::to_string(index / 2) + "_" +
+              std::to_string(index % 2),
+          trace.upsample_outputs[index], 1024, upsample_lengths[index]);
   }
 
-  const std::array<std::size_t, 7> decoder_channels{1536, 768, 384, 192,
-                                                    96,   96,  1};
-  const std::array<std::size_t, 7> decoder_lengths{20,   160,  800, 3200,
-                                                   9600, 9600, 9600};
-  Comparison decoder_output;
-  for (std::size_t index = 0; index < trace.decoder_outputs.size(); ++index) {
-    const auto expected = ChannelMajorToRows(
-        ReadNpyFloat(artifacts /
-                     ("decoder_" + std::to_string(index) + "_output.npy")),
-        decoder_channels[index], decoder_lengths[index]);
-    decoder_output = Report("decoder_" + std::to_string(index),
-                            trace.decoder_outputs[index], expected);
+  // The seventh stage is the waveform, which is compared below.
+  const std::array<std::size_t, 6> decoder_channels{1536, 768, 384,
+                                                    192,  96,  96};
+  const std::array<std::size_t, 6> decoder_lengths{20,   160,  800,
+                                                   3200, 9600, 9600};
+  for (std::size_t index = 0; index < decoder_channels.size(); ++index) {
+    stage("decoder_" + std::to_string(index), trace.decoder_outputs[index],
+          decoder_channels[index], decoder_lengths[index]);
   }
   const NpyFloat waveform = ReadNpyFloat(artifacts / "waveform.npy");
-  Check(waveform.shape == std::vector<std::size_t>({1, 1, 9600}),
-        "official waveform shape");
+  Check(waveform.values.size() == frames * 1920, "official waveform size");
+  const Comparison decoder_output =
+      Report("decoder_6", trace.decoder_outputs[6], waveform.values);
   const Comparison waveform_comparison =
       Report("waveform", output.samples, waveform.values);
   std::cout << "decode_ms=" << output.decode_milliseconds << '\n';
 
-  Check(quantizer_comparison.cosine > 0.9999,
-        "quantizer cosine against official ROCm");
-  Check(pre_conv_comparison.cosine > 0.999,
-        "pre-convolution cosine against official ROCm");
-  Check(transformer_comparison.cosine > 0.99,
-        "transformer cosine against official ROCm");
+  Check(first_wrong_stage.empty(),
+        first_wrong_stage + " differs from the official stage");
   Check(decoder_output.cosine > 0.98,
-        "output convolution cosine against official ROCm");
-  Check(waveform_comparison.cosine > 0.98,
-        "waveform cosine against official ROCm");
+        "output convolution cosine against official");
+  Check(waveform_comparison.cosine > 0.98, "waveform cosine against official");
   Check(waveform_comparison.mean_absolute_error < 1.0e-5,
-        "waveform mean absolute error against official ROCm");
+        "waveform mean absolute error against official");
   Check(waveform_comparison.maximum_absolute_error < 1.0e-4,
-        "waveform maximum absolute error against official ROCm");
+        "waveform maximum absolute error against official");
   std::vector<std::uint32_t> long_codes(320 * 16);
   for (std::size_t i = 0; i < long_codes.size(); ++i) {
     long_codes[i] = codes[i % codes.size()];

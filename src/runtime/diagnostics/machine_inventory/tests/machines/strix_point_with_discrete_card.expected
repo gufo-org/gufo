@@ -1,0 +1,204 @@
+=== gtt
+16000000000 1 25753026560
+132566831104 45223235584 2147483648
+=== inventory text
+=== Hardware and Software Inventory ===
+
+CPU Model           : AMD Ryzen AI 9 HX 370 w/ Radeon 890M (24 threads, x86_64)
+System Memory       : 123 GiB (Unified)
+GPU Model           : AMD Radeon 890M [gfx1150, 16 CUs] (available)
+Linux Kernel        : 7.3.7
+ROCm Version        : 10.1.0
+=== inventory json
+{
+  "cpu": {
+    "modelName": "AMD Ryzen AI 9 HX 370 w/ Radeon 890M",
+    "vendor": "AuthenticAMD",
+    "architecture": "x86_64",
+    "logicalCores": 24,
+    "physicalCores": 12,
+    "numaNodes": 1,
+    "source": "/proc/cpuinfo"
+  },
+  "memory": {
+    "totalBytes": 132566831104,
+    "availableBytes": 81640239104,
+    "freeBytes": 27002093568,
+    "memoryType": "Unified",
+    "isUnified": true,
+    "source": "/proc/meminfo"
+  },
+  "gpu": {
+    "name": "AMD Radeon 890M",
+    "architecture": "gfx1150",
+    "rawArchName": "gfx1150",
+    "computeUnits": 16,
+    "totalMemoryBytes": 66571993088,
+    "driverName": "amdgpu",
+    "pciId": "1002:150e",
+    "pciSlot": "0000:C4:00.0",
+    "powerMode": "auto",
+    "clockState": "unavailable (sysfs unreadable or power-managed)",
+    "availability": "available",
+    "temperatures": {
+      "edge_temperature_c": "57.00"
+    },
+    "source": "HIP + /sys/class/drm"
+  },
+  "toolchain": {
+    "kernelRelease": "7.3.7",
+    "amdgpuStatus": "loaded",
+    "rocmVersion": "10.1.0",
+    "cxxCompiler": "GCC 16.2.0",
+    "cppStandard": "C++20",
+    "source": "Nix Toolchain Pins + Linux UAPI"
+  }
+}
+=== fingerprint text
+=== Machine Fingerprint ===
+Fingerprint ID      : ea458270660fb44e8d101fc0f31cf148bf5f0da006797356a92660135ba83c59
+Target Platform     : x86_64-linux (Linux 7.3.7)
+CPU Model           : AMD Ryzen AI 9 HX 370 w/ Radeon 890M (24 threads)
+GPU Architecture    : AMD Radeon 890M [gfx1150, 16 CUs]
+Pinned Toolchain    : ROCm 10.1.0
+=== fingerprint json
+{
+  "schemaVersion": "1.0.0",
+  "fingerprintId": "ea458270660fb44e8d101fc0f31cf148bf5f0da006797356a92660135ba83c59",
+  "canonical": {
+  "cppStandard": "C++20",
+  "cpuArchitecture": "x86_64",
+  "cpuLogicalCores": 24,
+  "cpuModel": "AMD Ryzen AI 9 HX 370 w/ Radeon 890M",
+  "cpuPhysicalCores": 12,
+  "cxxCompiler": "GCC 16.2.0",
+  "gpuArchitecture": "gfx1150",
+  "gpuComputeUnits": 16,
+  "gpuDriver": "amdgpu",
+  "gpuName": "AMD Radeon 890M",
+  "gpuPciId": "1002:150e",
+  "kernelRelease": "7.3.7",
+  "memoryTotalBytes": 132566831104,
+  "memoryType": "Unified",
+  "rocmVersion": "10.1.0",
+  "schemaVersion": "1.0.0"
+}
+}
+=== facts
+fingerprint_id ea458270660fb44e8d101fc0f31cf148bf5f0da006797356a92660135ba83c59
+os_name Linux
+target_platform x86_64-linux
+kernel_release 7.3.7
+amdgpu_status loaded
+rocm_version 10.1.0
+engine_revision abc1234
+cpu_model AMD Ryzen AI 9 HX 370 w/ Radeon 890M
+logical_cores 24
+physical_cores 12
+memory_total_bytes 132566831104
+memory_available_bytes 81640239104
+cgroup_limit_bytes 0
+memory_type Unified
+gpu_name AMD Radeon 890M
+gpu_architecture gfx1150
+compute_units 16
+gpu_driver amdgpu
+gpu_pci_id 1002:150e
+gpu_power_mode auto
+gpu_availability available
+hip_device_index 1
+gpu_supported 1
+gpu_product AMD Strix Point GPU (gfx1150, Radeon 890M/880M)
+=== gtt advice
+132566831104,45223235584,2147483648,128271863808,0,1
+=== compatibility all supported=true text
+=== Compatibility Verdict: [supported] ===
+
+  - platform [supported]
+      Detected   : x86_64-linux
+      Required   : x86_64-linux or x86_64-windows
+  - gpu [supported]
+      Detected   : gfx1150
+      Required   : gfx1151 or gfx1150
+  - kernel_driver [supported]
+      Detected   : amdgpu: loaded
+      Required   : amdgpu: loaded
+=== compatibility all supported=true json
+{
+  "overallVerdict": "supported",
+  "items": [
+    {
+      "component": "platform",
+      "verdict": "supported",
+      "detectedValue": "x86_64-linux",
+      "requiredValue": "x86_64-linux or x86_64-windows",
+      "evidence": "CPU architecture / host OS",
+      "remediationHint": "None"
+    },
+    {
+      "component": "gpu",
+      "verdict": "supported",
+      "detectedValue": "gfx1150",
+      "requiredValue": "gfx1151 or gfx1150",
+      "evidence": "HIP + /sys/class/drm",
+      "remediationHint": "None"
+    },
+    {
+      "component": "kernel_driver",
+      "verdict": "supported",
+      "detectedValue": "amdgpu: loaded",
+      "requiredValue": "amdgpu: loaded",
+      "evidence": "/sys/class/drm",
+      "remediationHint": "None"
+    }
+  ]
+}
+=== compatibility platform supported=true text
+=== Compatibility Verdict: [supported] ===
+
+  - platform [supported]
+      Detected   : x86_64-linux
+      Required   : x86_64-linux or x86_64-windows
+=== compatibility platform supported=true json
+{
+  "overallVerdict": "supported",
+  "items": [
+    {
+      "component": "platform",
+      "verdict": "supported",
+      "detectedValue": "x86_64-linux",
+      "requiredValue": "x86_64-linux or x86_64-windows",
+      "evidence": "CPU architecture / host OS",
+      "remediationHint": "None"
+    }
+  ]
+}
+=== compatibility gpu supported=true text
+=== Compatibility Verdict: [supported] ===
+
+  - gpu [supported]
+      Detected   : gfx1150
+      Required   : gfx1151 or gfx1150
+=== compatibility gpu supported=true json
+{
+  "overallVerdict": "supported",
+  "items": [
+    {
+      "component": "gpu",
+      "verdict": "supported",
+      "detectedValue": "gfx1150",
+      "requiredValue": "gfx1151 or gfx1150",
+      "evidence": "HIP + /sys/class/drm",
+      "remediationHint": "None"
+    }
+  ]
+}
+=== compatibility npu supported=true text
+=== Compatibility Verdict: [supported] ===
+
+=== compatibility npu supported=true json
+{
+  "overallVerdict": "supported",
+  "items": [
+  ]
+}

@@ -3,6 +3,7 @@
 // timing of prefill-sized products. Skips (77) without an NPU.
 // Usage: npu_bfp_device_test <bfpgemm dir>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -34,6 +35,47 @@ double RelativeError(const std::vector<float>& y,
 }
 
 }  // namespace
+
+// Entering a program, before a product or while another thread's run, leaves
+// the products of both row bands as they are.
+bool EnterChangesNothing(npu::BfpGemm& gemm) {
+  constexpr int kN = 512, kK = 512, kRows = 512, kFewRows = 64;
+  std::mt19937 random(7);
+  std::normal_distribution<float> normal(0.0f, 1.0f);
+  std::vector<float> w(std::size_t(kN) * kK), x(std::size_t(kRows) * kK);
+  for (float& value : w)
+    value = normal(random);
+  for (float& value : x)
+    value = normal(random);
+  const int id = gemm.Upload(kN, kK, w);
+  // Enough short products in a row that they get the program of their own.
+  const auto products = [&] {
+    std::vector<float> all;
+    for (const int rows :
+         {kRows, kFewRows, kFewRows, kFewRows, kFewRows, kFewRows, kRows}) {
+      std::vector<float> y(std::size_t(rows) * kN);
+      gemm.Run(id, x.data(), rows, y.data());
+      all.insert(all.end(), y.begin(), y.end());
+    }
+    return all;
+  };
+  const std::vector<float> expected = products();
+  gemm.Enter(kRows);
+  bool same = products() == expected;
+  std::atomic<bool> stop{false};
+  std::thread beside([&] {
+    while (!stop) {
+      gemm.Enter(kRows);
+      gemm.Enter(kFewRows);
+    }
+  });
+  for (int i = 0; i < 5; ++i)
+    same = products() == expected && same;
+  stop = true;
+  beside.join();
+  std::printf("%s products beside Enter\n", same ? "ok  " : "FAIL");
+  return same;
+}
 
 int Run(int argc, char** argv) {
   if (argc < 2) {
@@ -73,9 +115,10 @@ int Run(int argc, char** argv) {
                 s * 1e3, 2.0 * n * k * rows / s / 1e12);
     return 0;
   }
+  const bool enter_ok = EnterChangesNothing(gemm);
   std::mt19937 rng(7);
   std::normal_distribution<float> normal(0.0f, 1.0f);
-  int failures = 0;
+  int failures = enter_ok ? 0 : 1;
   struct Shape {
     int n, k, rows;
   };
@@ -107,11 +150,18 @@ int Run(int argc, char** argv) {
     if (!(err < 2e-2))
       ++failures;
   }
-  // A batch: one job over same-shaped calls of consecutive matrices.
-  {
-    const int k = 256;
-    std::vector<int> ids, ns{300, 512, 1000, 450, 77, 1024},
-        rows{100, 128, 7, 33, 64, 120};
+  // Batches: one job over same-shaped calls of consecutive matrices. In the
+  // second, columns past their outputs idle; the third's matrices are further
+  // apart than a job's can be.
+  struct Batch {
+    int k;
+    std::vector<int> ns, rows;
+  };
+  for (const auto& [k, ns, rows] :
+       {Batch{256, {300, 512, 1000, 450, 77, 1024}, {100, 128, 7, 33, 64, 120}},
+        Batch{256, {300, 512, 490, 256}, {490, 300, 512, 77}},
+        Batch{4096, {1024, 1024}, {60, 60}}}) {
+    std::vector<int> ids;
     std::vector<std::vector<float>> ws, xs, ys;
     for (std::size_t i = 0; i < ns.size(); ++i) {
       ws.emplace_back(std::size_t(ns[i]) * k);
@@ -141,43 +191,7 @@ int Run(int argc, char** argv) {
         }
       worst = std::max(worst, RelativeError(ys[c], ref));
     }
-    std::printf("batch of %zu calls: relative error %.2e\n", ns.size(), worst);
-    if (!(worst < 2e-2))
-      ++failures;
-  }
-  // A batch of narrow products (columns past their outputs idle).
-  {
-    const int k = 256;
-    std::vector<int> ids, ns{300, 512, 490, 256}, rows{490, 300, 512, 77};
-    std::vector<std::vector<float>> ws, xs, ys;
-    for (std::size_t i = 0; i < ns.size(); ++i) {
-      ws.emplace_back(std::size_t(ns[i]) * k);
-      xs.emplace_back(std::size_t(rows[i]) * k);
-      for (float& v : ws.back())
-        v = normal(rng) * 0.05f;
-      for (float& v : xs.back())
-        v = normal(rng);
-      ids.push_back(gemm.Upload(ns[i], k, ws.back()));
-      ys.emplace_back(std::size_t(rows[i]) * ns[i]);
-    }
-    std::vector<npu::BfpGemm::Call> calls;
-    for (std::size_t i = 0; i < ns.size(); ++i)
-      calls.push_back({ids[i], xs[i].data(), rows[i], ys[i].data()});
-    gemm.Run(calls);
-    double worst = 0;
-    for (std::size_t c = 0; c < ns.size(); ++c) {
-      std::vector<double> ref(ys[c].size());
-      for (int r = 0; r < rows[c]; ++r)
-        for (int o = 0; o < ns[c]; ++o) {
-          double acc = 0;
-          for (int i = 0; i < k; ++i)
-            acc += double(xs[c][std::size_t(r) * k + i]) *
-                   ws[c][std::size_t(o) * k + i];
-          ref[std::size_t(r) * ns[c] + o] = acc;
-        }
-      worst = std::max(worst, RelativeError(ys[c], ref));
-    }
-    std::printf("narrow batch of %zu calls: relative error %.2e\n", ns.size(),
+    std::printf("batch of %zu calls, k %d: relative error %.2e\n", ns.size(), k,
                 worst);
     if (!(worst < 2e-2))
       ++failures;
@@ -233,6 +247,53 @@ int Run(int argc, char** argv) {
     std::printf("%d concurrent threads: relative error %.2e\n", threads, worst);
     if (!(worst < 2e-2))
       ++failures;
+  }
+  // The same with products that outgrow the buffers which small ones gave the
+  // lanes: the bits must be those of the product alone, in the first lane.
+  {
+    const int n = 1024, k = 2048, threads = 8;
+    std::vector<float> w(std::size_t(n) * k);
+    for (float& v : w)
+      v = normal(rng) * 0.05f;
+    const int id = gemm.Upload(n, k, w);
+    const auto rows = [](int t, int rep) {
+      return rep % 2 == 0 ? 200 + 37 * t : 2600 + 51 * t;
+    };
+    std::vector<float> x(std::size_t(rows(threads, 1)) * k);
+    for (float& v : x)
+      v = normal(rng);
+    std::vector<std::vector<float>> alone[2];
+    for (int rep = 0; rep < 2; ++rep)
+      for (int t = 0; t < threads; ++t) {
+        alone[rep].emplace_back(std::size_t(rows(t, rep)) * n);
+        gemm.Run(id, x.data(), rows(t, rep), alone[rep].back().data());
+      }
+    std::latch start(threads);
+    std::atomic<int> different{0};
+    std::vector<std::exception_ptr> errors(threads);
+    std::vector<std::thread> pool;
+    for (int t = 0; t < threads; ++t)
+      pool.emplace_back([&, t] {
+        try {
+          start.arrive_and_wait();
+          for (int rep = 0; rep < 4; ++rep) {
+            const std::vector<float>& expected = alone[rep % 2][std::size_t(t)];
+            std::vector<float> y(expected.size(), -1.0f);
+            gemm.Run(id, x.data(), rows(t, rep), y.data());
+            different += y != expected;
+          }
+        } catch (...) {
+          errors[std::size_t(t)] = std::current_exception();
+        }
+      });
+    for (std::thread& th : pool)
+      th.join();
+    for (const std::exception_ptr& e : errors)
+      if (e)
+        std::rethrow_exception(e);
+    std::printf("%d threads with growing products: %d of %d differ\n", threads,
+                different.load(), threads * 4);
+    failures += different.load() != 0;
   }
   // A new input for every product: an output row the CPU still has cached from
   // the product before shows up as a difference. Repeated inputs would hide it.

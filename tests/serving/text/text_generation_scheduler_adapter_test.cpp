@@ -1,44 +1,8 @@
-#include "src/cli/text/measure_run.hpp"
 #include "tests/serving/text/text_generation_scheduler_test_support.hpp"
 #include "tests/support/doctest.hpp"
+#include "tests/support/text/measure_run.hpp"
 
 namespace {
-
-TEST_CASE("TestOrdinaryAdapterRound") {
-  // Odd rows use A, even rows use B. Survivors remain runnable in turn order.
-  std::deque<int> rows{1, 2, 3, 4, 5, 6};
-  std::size_t remaining = 0;
-  auto take = [&](auto eligible) {
-    std::vector<int> batch;
-    gufo::server::detail::TakeCompatibleDecoders(
-        rows, remaining, rows.size(), batch, eligible,
-        [](int a, int b) { return a % 2 == b % 2; },
-        [](std::size_t) { return std::size_t{2}; });
-    rows.insert(rows.end(), batch.begin(), batch.end());
-    return batch;
-  };
-  auto any = [](int) { return true; };
-  std::vector<int> turns;
-  while (turns.size() < 6) {
-    auto batch = take(any);
-    turns.insert(turns.end(), batch.begin(), batch.end());
-  }
-  Expect(turns == std::vector<int>{1, 3, 2, 4, 5, 6},
-         "six distinct turns before any repeat");
-  rows = {1, 2, 3, 4, 5, 6};
-  remaining = 0;
-  Expect(take([](int r) { return r == 2 || r == 6; }) == std::vector<int>{2, 6},
-         "ordinary due-only group skips non-due peers");
-  rows.push_back(7);
-  Expect(take([](int r) { return r == 7; }) == std::vector<int>{7} &&
-             remaining == 4,
-         "new due arrival does not consume an outstanding turn");
-  gufo::server::detail::RetireStoppedDecoders(
-      rows, remaining, rows.size(), [](int r) { return r == 3 || r == 6; });
-  Expect(take(any) == std::vector<int>{1, 5} &&
-             take(any) == std::vector<int>{4} && remaining == 0,
-         "cancellation on either side preserves the round");
-}
 
 TEST_CASE("TestOrdinaryAdapterTurnsOnRunner") {
   using namespace gufo;
@@ -832,7 +796,7 @@ public:
 };
 
 // The runs of `gufo bench` on the shared engine; Rust makes the table of them
-// (src/cli/dispatch/src/bench_run.rs).
+// (src/cli/src/bench/run.rs).
 TEST_CASE("TestSharedBenchWithAndWithoutAdapters") {
   using namespace gufo;
   for (bool adapted : {false, true}) {

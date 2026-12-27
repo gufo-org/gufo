@@ -102,7 +102,20 @@
       "category": "tts",
       "asset": "tts-design",
       "service": "tts",
-      "variant": "design"
+      "variant": "design",
+      "ctest": [
+        {
+          "labels": [
+            "qwen3-tts-design-gpu"
+          ],
+          "rules": [
+            "tts"
+          ],
+          "environment": {
+            "QWEN3_TTS_VOICE_DESIGN_MODEL": "asset"
+          }
+        }
+      ]
     },
     "qwen3-tts-custom-npu": {
       "title": "Qwen3-TTS custom NPU",
@@ -120,12 +133,12 @@
       "paths": [
         "src/models/qwen3_tts/**",
         "src/serving/*/speech*",
-        "src/serving/*/tts*",
+        "src/serving/audio/model/cpp/tts*",
         "src/protocol/speech_request/**",
         "src/protocol/speech_stream/**",
         "tests/functional/tts_service.py",
         "src/ext/tts.hpp",
-        "src/cli/dispatch/cpp/speak_shim.cpp"
+        "src/serving/program/model/cpp/speak_host.cpp"
       ],
       "owners": [
         "tts",

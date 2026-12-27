@@ -4,6 +4,7 @@ include/gufo/ext/experimental/admission_query.hpp
 include/gufo/ext/experimental/arch.hpp
 include/gufo/ext/experimental/audio_generation.hpp
 include/gufo/ext/experimental/audio_resample.hpp
+include/gufo/ext/experimental/buffer_sink.hpp
 include/gufo/ext/experimental/cpu_topology.hpp
 include/gufo/ext/experimental/device_error.hpp
 include/gufo/ext/experimental/device_lora.hpp
@@ -50,6 +51,9 @@ include/gufo/ext/families/qwen/models/flash_next/traits.hpp
 include/gufo/ext/families/qwen/models/flash_next/weight_source.hpp
 include/gufo/ext/families/qwen/models/flash_next/weights.hpp
 include/gufo/ext/families/qwen/models/qwen4_35b_a3b/traits.hpp
+include/gufo/ext/families/qwen/npu/cpu_avx512.hpp
+include/gufo/ext/families/qwen/npu/cpu_product.hpp
+include/gufo/ext/families/qwen/npu/cpu_team.hpp
 include/gufo/ext/families/qwen/npu/qwen3_decoder.hpp
 include/gufo/ext/families/qwen/npu/qwen3_prefill.hpp
 include/gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h
@@ -77,6 +81,10 @@ src/families/qwen/kernels/ops/gemm.hpp
 src/families/qwen/kernels/ops/token.hpp
 src/families/qwen/kernels/prefill_quant_gemm.hpp
 src/families/qwen/kernels/small_batch_gemm.hpp
+src/families/qwen/npu/cpu_avx512.hpp
+src/families/qwen/npu/cpu_product.hpp
+src/families/qwen/npu/cpu_team.hpp
+src/families/qwen/npu/qwen3_cpu_draft.hpp
 src/families/qwen/npu/qwen3_decoder.hpp
 src/families/qwen/npu/qwen3_prefill.hpp
 src/families/qwen/qwen4exp_engine/dflash2.hpp
@@ -122,9 +130,11 @@ src/runtime/distributed/pair_communicator.hpp
 src/runtime/distributed/tp_all_reduce.hpp
 src/runtime/distributed/tp_communicator.hpp
 src/runtime/distributed/tp_exchange_kernels.hpp
+src/runtime/hip/address_space.hpp
 src/runtime/hip/admission_memory.hpp
 src/runtime/hip/admission_query.hpp
 src/runtime/hip/arch.hpp
+src/runtime/hip/buffer_sink.hpp
 src/runtime/hip/detail/dispatch_telemetry.hpp
 src/runtime/hip/detail/gemv_dispatcher.hpp
 src/runtime/hip/detail/hip_graph_decode_executor.hpp
@@ -137,6 +147,7 @@ src/runtime/hip/heap_placement.hpp
 src/runtime/hip/hip_utils.hpp
 src/runtime/hip/host_allocations.hpp
 src/runtime/hip/managed_alloc.hpp
+src/runtime/hip/remap_barrier_device.hpp
 src/runtime/hip/rocblas_gemm.hpp
 src/runtime/hip/scratch_arena.hpp
 src/runtime/hip/session_state.hpp
@@ -153,6 +164,7 @@ src/runtime/lora/steering_device.hpp
 src/runtime/lora/steering_kernels.hpp
 src/runtime/lora/text_adapter.hpp
 src/runtime/mem/ledger.hpp
+src/runtime/mem/releasable.hpp
 src/runtime/mem/remap_barrier.hpp
 src/runtime/mem/shared_rows.hpp
 src/runtime/quant/ggml_dequant.hpp

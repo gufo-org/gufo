@@ -46,6 +46,9 @@ When the GPU driver resets, the process can't recover:
   `device_lost`;
 - Gufo logs `event=device_lost`, shuts down and exits with status 75.
 
+If the HTTP server itself fails, Gufo logs `event=server_failed`, unloads the
+model and exits with status 1.
+
 Run it under a supervisor that restarts on failure, such as systemd's
 `Restart=on-failure` or a container restart policy: a restart is the only
 recovery.
@@ -100,9 +103,10 @@ Each session's decode speed is
 and its draft acceptance the same ratio of `gufo_slot_draft_accepted_tokens_total`
 to `gufo_slot_draft_tokens_total`.
 
-Embedding, ASR and rerank servers export `gufo_embedding_*`, `gufo_asr_*` and
-`gufo_rerank_*` instead: requests by outcome, latency, queue wait, requests in
-flight and the work done (tokens, audio seconds, documents). Other servers
+Embedding, ASR, TTS and rerank servers export `gufo_embedding_*`, `gufo_asr_*`,
+`gufo_tts_*` and `gufo_rerank_*` instead: requests by outcome, latency, queue
+wait, requests in flight and the work done (tokens, audio seconds, characters,
+documents). Other servers
 answer `/metrics` with 404. See the [GPUStack Grafana
 setup](../../examples/gpustack/README.md) for dashboards.
 

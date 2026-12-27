@@ -14,6 +14,7 @@
 #                    recurrent state, GEMM routing, quant helpers, hooks
 #   config           CPU-only GGUF configuration extraction
 #   text             tokenizer + chat template
+#   logit_compare    reference/candidate logit comparison (drivers and tests)
 #   kernels          shared HIP operators (ENGINE_ENABLE_HIP only)
 #   eager            BF16 eager-parity Qwen3 operators (ENGINE_ENABLE_HIP only)
 #   qwen4exp_mmq     vendored quantized GEMM tier of the qwen4exp models
@@ -33,6 +34,7 @@ add_subdirectory(draft_vocab)
 add_subdirectory(hip_common)
 add_subdirectory(config)
 add_subdirectory(text)
+add_subdirectory(logit_compare)
 if (ENGINE_ENABLE_HIP)
   add_subdirectory(kernels)
   add_subdirectory(eager)

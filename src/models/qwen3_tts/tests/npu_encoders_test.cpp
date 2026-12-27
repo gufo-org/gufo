@@ -88,7 +88,7 @@ int main(int argc, char** argv) {
       "speaker embedding cosine %.6f; speech codes equal %.1f%% (semantic "
       "%.1f%%) over %zu frames\n",
       cosine, 100 * share, 100 * share_first, ca.frames);
-  const bool ok = cosine > 0.999 && share_first > 0.9;
+  const bool ok = cosine > 0.9999 && share_first > 0.95;
   std::printf("%s\n", ok ? "PASS" : "FAIL");
   return ok ? 0 : 1;
 }

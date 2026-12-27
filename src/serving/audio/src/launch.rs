@@ -3,7 +3,7 @@
 
 use crate::synthesis::{Synthesis, SynthesisRunner};
 use crate::transcription::{Transcription, TranscriptionRunner};
-use crate::voices::{Voice, VoiceSpecs};
+use crate::voices::{Presets, VoiceSpecs};
 use gufo_serve_host::{Exit, LaunchHost, OpenFailure, ServedNames, prepare, require_model};
 
 /// The command line of a server.
@@ -19,10 +19,8 @@ pub struct LaunchConfig<'a> {
 /// What a launch asks beyond [`LaunchHost`]. A runner is described after it
 /// opened; `None` when that failed.
 pub trait Launch: LaunchHost {
-    /// Decodes and keeps a voice preset, or says why it cannot.
-    fn add_voice(&self, voice: &Voice<'_>) -> Result<(), Vec<u8>>;
     fn transcription_runner(&self) -> Option<TranscriptionRunner>;
-    fn synthesis_runner(&self) -> Option<SynthesisRunner>;
+    fn synthesis_runner(&self, presets: Presets) -> Option<SynthesisRunner>;
 }
 
 /// The service to start.
@@ -46,11 +44,10 @@ pub fn launch(host: &impl Launch, config: LaunchConfig<'_>) -> Result<Started, E
         let error = format!("Error: --context must be at least {minimum_context}");
         return Err(stop(Exit::USAGE, &[error.as_bytes()]));
     }
+    let mut presets = Presets::new();
     if config.speech {
-        config
-            .voices
-            .load(|voice| host.add_voice(voice))
-            .map_err(|error| stop(Exit::USAGE, &[b"Error: ", &error]))?;
+        presets =
+            config.voices.presets().map_err(|error| stop(Exit::USAGE, &[b"Error: ", &error]))?;
     }
     if host.check_only() {
         return Err(Exit::CHECKED);
@@ -68,7 +65,7 @@ pub fn launch(host: &impl Launch, config: LaunchConfig<'_>) -> Result<Started, E
     }
     let names = config.served_model_names;
     let started = if config.speech {
-        let runner = host.synthesis_runner().ok_or(Exit::RETHROW)?;
+        let runner = host.synthesis_runner(presets).ok_or(Exit::RETHROW)?;
         Started::Synthesis(Synthesis::new(names, runner, Ok(())))
     } else {
         let runner = host.transcription_runner().ok_or(Exit::RETHROW)?;

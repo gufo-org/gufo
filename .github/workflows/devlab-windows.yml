@@ -193,7 +193,8 @@ jobs:
           $checks = @(
             @('npu_device_test', 'npu\q8gemm'),
             @('npu_bfp_device_test', 'npu\bfpgemm'),
-            @('npu_qwen3dec_device_test', 'npu\qwen3dec', '5'))
+            @('npu_qwen3dec_device_test', 'npu\qwen3dec', '5'),
+            @('npu_qwen3pre_device_test', 'npu\qwen3pre'))
           foreach ($check in $checks) {
             $test, $arguments = $check
             # A lone argument is a string, which splatting passes one character at a time.

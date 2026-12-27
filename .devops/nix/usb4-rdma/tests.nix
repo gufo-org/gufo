@@ -1,7 +1,7 @@
 # Evaluation-only checks of the USB4 RDMA NixOS module: hosts covering each
 # netdev backend and elevation tool, and the assertions. Nothing here builds a
 # kernel; the returned scripts are built by the flake check, which runs
-# shellcheck on them.
+# shellcheck on them and link-kick on a fake sysfs tree (link-kick-test.sh).
 {
   pkgs,
   module,
@@ -179,7 +179,11 @@ let
   scripts = lib.attrValues (mkScripts "/run/wrappers/bin/doas") ++ [
     (mkScripts null).tune
     (mkScripts null).reset
+    linkKickTest
   ];
+  linkKickTest = pkgs.runCommand "check-usb4-link-kick" {
+    link_kick = lib.getExe (mkScripts null).linkKick;
+  } (builtins.readFile ./link-kick-test.sh + "touch $out\n");
 in
 assert lib.assertMsg (
   failures == [ ]

@@ -20,14 +20,30 @@ namespace gufo::models::nemochonk::hipk {
 
 struct Q8Matrix {
   const std::int8_t* qs{nullptr};
-  const __half* d{nullptr};
-  int n{0};    // rows (outputs)
-  int k{0};    // columns (inputs), a multiple of 32
+  const __half* d{nullptr};  // [n][k/32]; null where only dc is read
+  int n{0};                  // rows (outputs)
+  int k{0};                  // columns (inputs), a multiple of 32
   int ldq{0};  // bytes between rows of qs (>= k; padded off DRAM channel
                // strides, see Q8RowStride)
   /// The rows' padding holds their scales too (PackQ8Tails).
   bool tail{false};
+  /// The scales for the GEMMs, [k/64][n][2] (ChunkQ8Scales): those a wave
+  /// needs at once share a cache line. In d each sits in a line of its own,
+  /// which is gone from the cache by its next use.
+  const __half* dc{nullptr};
+  int dc_rows{0};  // rows between two chunks of dc: n of the whole matrix
 };
+
+/// Rows [row0, row0 + n) of `w`.
+[[nodiscard]] inline Q8Matrix Q8Rows(Q8Matrix w, int row0, int n) {
+  w.qs += static_cast<std::size_t>(row0) * w.ldq;
+  if (w.d != nullptr)
+    w.d += static_cast<std::size_t>(row0) * (w.k / 32);
+  if (w.dc != nullptr)
+    w.dc += static_cast<std::size_t>(row0) * 2;
+  w.n = n;
+  return w;
+}
 
 /// Row stride of a repacked Q8 matrix with `k` columns: k, plus 256 bytes
 /// when k is a multiple of 1024, so that consecutive rows do not start on
@@ -131,6 +147,17 @@ struct GdpRowLog {
   float* g{};
 };
 
+/// The bound of a launch's waits. A wait that runs out stores 1 to *gave_up
+/// (pinned host memory, sticky) and its block goes on, so the launch ends, but
+/// with wrong outputs: whoever waits for the stream must read the word before
+/// using them. The counters may be left raised, so they must be zeroed, with
+/// the stream idle, before the next launch (ResetAttentionCounters and the
+/// `sync` words of the GDP launches).
+struct WaitBound {
+  unsigned* gave_up{nullptr};
+  unsigned rounds{1u << 24};  // one to two seconds; 0: gives up at once
+};
+
 /// The kept rows of the last verification, not yet in the session's state
 /// and history (which are those before it): log rows path(0) .. path(n - 1),
 /// applied in that order with the products and sums the verification used.
@@ -212,6 +239,14 @@ void HcWrite2Read(hipStream_t s, float* streams, int rows, const float* mix0,
                   int ldu = 3072, bool out_f16 = false,
                   const float* update_add = nullptr);
 
+/// The one read HcWrite2Read makes of the streams it writes, without storing
+/// them: what a next block would read after these updates.
+void HcPeek2Read(hipStream_t s, const float* streams, int rows,
+                 const float* mix0, const float* w0, const float* update0,
+                 const float* mix, const float* w, const float* update,
+                 const float* update_add, const float* r, const float* norm,
+                 float* out, float eps, int ldo, int ldu);
+
 /// rmsnorm over rows of `dim` (in place allowed): out = x / sqrt(mean x^2 +
 /// eps) * w.
 void RmsNorm(hipStream_t s, const float* x, int ldx, const float* w, float* out,
@@ -285,7 +320,8 @@ bool GdpDecodeFused(hipStream_t s, const float* proj, int ld_proj, float* hist,
                     const float* dt_bias, float* beta, float* g, float* state,
                     float* out, int ldo, const float* gate, int ld_gate,
                     const float* norm, float eps, unsigned* sync,
-                    const GdpReplay& replay, float* delta);
+                    const GdpReplay& replay, float* delta,
+                    const WaitBound& waits);
 std::size_t GdpDecodeSyncBytes();
 
 void GdpGateNorm(hipStream_t s, float* o, const float* gate, int ld_gate,
@@ -315,7 +351,7 @@ struct IdxScoreLane {
   int ld{0};
 };
 struct IdxScoreLanes {
-  static constexpr int kMax = 8;
+  static constexpr int kMax = 16;
   int n{0};
   IdxScoreLane lane[kMax]{};
 };
@@ -363,26 +399,38 @@ bool IndexerTopKDecodeFiltered(hipStream_t s, const float* q, const float* w,
 /// MQA attention of `rows` query tokens at positions pos0 + t over the F16
 /// cache (one KV head, 16 query heads of 256, scale 1/16). With `sel`
 /// non-null, token t attends to keys sel[t][0..count[t]); otherwise to keys
-/// 0..pos0 + t. q rows have stride ldq; out [rows][16*256].
+/// 0..pos0 + t. q rows have stride ldq; out [rows][16*256]. With `scratch` and
+/// `waits`, up to 16 rows run AttentionSplitCombine.
 void Attention(hipStream_t s, const float* q, int ldq, const __half* k_cache,
                const __half* v_cache, int pos0, int rows,
                const std::int32_t* sel, const std::int32_t* count, int sel_ld,
                float* out, int ldo = 4096, float* scratch = nullptr,
-               int tree_mode = 0);
+               int tree_mode = 0, const WaitBound& waits = {});
 
 /// Router: p = sigmoid(logits); the top 10 of p + bias (ties: lower id);
 /// weights = p / max(sum p, 6.1035e-5) * scale. ids/weights [rows][10].
 void RouterSelect(hipStream_t s, const float* logits, const float* bias,
                   float scale, std::int32_t* ids, float* weights, int rows);
 
-/// h[t][j][n] = relu2(W_up[ids[t][j]] latent[t]) for the 10 slots.
+/// h[t][j][n] = relu2(W_up[ids[t][j]] latent[t]) for the 10 slots. Streamed
+/// experts (Mxfp4Experts::table) skip the slots whose id is -1, here and in
+/// MoeDownSlots: launches over disjoint slots fill the rows one launch over
+/// all of them does.
 void MoeUp(hipStream_t s, const Mxfp4Experts& up, const float* latent,
            const std::int32_t* ids, float* h, int rows);
 
-/// y[t][j][m] = W_down[ids[t][j]] h[t][j]; then out[t] = sum_j w[t][j] y[t][j]
-/// (slot order), in `out` [rows][768].
-/// MoeDown, then RmsNorm of each combined row into `latn` (ld ldo): the
+/// yslot[t][j][m] = W_down[ids[t][j]] h[t][j].
+void MoeDownSlots(hipStream_t s, const Mxfp4Experts& down, const float* h,
+                  const std::int32_t* ids, float* yslot, int rows);
+
+/// RmsNorm of sum_j w[t][j] yslot[t][j] (slot order) into `latn` (ld ldo): the
 /// combine and the norm in one kernel, each with its separate arithmetic.
+/// With `some_ids`, of the slots whose id there is not -1 only.
+void MoeCombineNorm(hipStream_t s, const float* yslot, const float* weights,
+                    const float* norm_w, float* latn, int ldo, float eps,
+                    int rows, const std::int32_t* some_ids = nullptr);
+
+/// MoeDownSlots, then MoeCombineNorm of every slot.
 void MoeDown(hipStream_t s, const Mxfp4Experts& down, const float* h,
              const std::int32_t* ids, const float* weights, float* yslot,
              const float* norm_w, float* latn, int ldo, float eps, int rows);
@@ -409,6 +457,9 @@ void RepackQ8(hipStream_t s, const void* raw, std::int8_t* qs, __half* d,
 /// Columns of the matrices that PackQ8Tails takes, and the bytes behind a
 /// row's codes that its packed scales fill.
 inline constexpr int kQ8TailCols = 3072, kQ8TailBytes = 128;
+[[nodiscard]] inline bool HasQ8TailRoom(const Q8Matrix& w) {
+  return w.qs != nullptr && w.k == kQ8TailCols && w.ldq - w.k >= kQ8TailBytes;
+}
 /// Writes every row's scales into its padding too, in ten bits each: a GEMV
 /// reads them with the row, 128 bytes for 192. False, and the matrix must
 /// keep to `d`, when it has other columns or a scale without a code (scales

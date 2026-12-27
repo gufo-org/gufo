@@ -209,6 +209,24 @@ void Decode(const Experts& up, const Experts& down, int rows) {
   }
   Same("MoeUp", rows, h_out[0], h_out[1]);
   Same("MoeDown", rows, latn_out[0], latn_out[1]);
+  // Cached and read experts in two launches, as a block with misses runs.
+  std::vector<std::int32_t> part[2] = {ids, ids};
+  for (std::size_t i = 0; i < ids.size(); ++i)
+    part[ids[i] % 3 == 0 ? 0 : 1][i] = -1;
+  HIPC(hipMemset(h, 0xff, entries * kFf * sizeof(float)));
+  HIPC(hipMemset(yslot, 0xff, entries * kLatent * sizeof(float)));
+  std::int32_t* gpart[2] = {Upload(part[0]), Upload(part[1])};
+  for (const std::int32_t* g : gpart) {
+    hipk::MoeUp(nullptr, up.streamed, glat, g, h, rows);
+    hipk::MoeDownSlots(nullptr, down.streamed, h, g, yslot, rows);
+  }
+  hipk::MoeCombineNorm(nullptr, yslot, gw, gnorm, latn, kLatent, 1e-5f, rows);
+  HIPC(hipDeviceSynchronize());
+  Same("split up", rows, h_out[0], Down(h, entries * kFf));
+  Same("split down", rows, latn_out[0],
+       Down(latn, static_cast<std::size_t>(rows) * kLatent));
+  for (std::int32_t* g : gpart)
+    (void)hipFree(g);
   for (void* p : {static_cast<void*>(gids), static_cast<void*>(gw),
                   static_cast<void*>(glat), static_cast<void*>(gnorm),
                   static_cast<void*>(h), static_cast<void*>(yslot),

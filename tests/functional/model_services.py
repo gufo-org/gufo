@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Run bounded embedding/ASR/TTS/image/rerank/music HTTP checks against an owned production server.
+"""Run bounded embedding/ASR/TTS/image/rerank/music/video HTTP checks against an owned production server.
 
 No downloads. Each invocation creates a fresh evidence directory and retains
 request bodies, model identity, configuration, timings and server logs.
 """
 
 import argparse
+import json
 from pathlib import Path
 import socket
 import subprocess
@@ -13,7 +14,8 @@ import sys
 import time
 import traceback
 
-from run import provenance, server
+from run import (PeakMemory, check_memory_need, check_memory_peak,
+                 provenance, server)
 from service_http import Evidence, sha256
 
 
@@ -29,7 +31,7 @@ NPU_REFERENCE_COSINE = 0.998
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('service', choices=('embedding', 'asr', 'tts', 'image', 'rerank', 'music'))
+    parser.add_argument('service', choices=('embedding', 'asr', 'tts', 'image', 'rerank', 'music', 'video'))
     parser.add_argument('--embedding-suite', choices=('smoke', 'full'), default='smoke')
     parser.add_argument('--image-suite', choices=('smoke', 'full'), default='full')
     parser.add_argument('--binary', type=Path, required=True)
@@ -61,7 +63,7 @@ def main():
     args.binary, args.model, args.audio_root = (path.resolve() for path in
                                                (args.binary, args.model, args.audio_root))
     # A snapshot directory with its config, or one model file such as a GGUF.
-    config = 'model_index.json' if args.service == 'image' else 'config.json'
+    config = 'model_index.json' if args.service in ('image', 'video') else 'config.json'
     model_file = args.model.is_file()
     if not args.binary.is_file() or not (model_file or (args.model / config).is_file()):
         parser.error(f'binary and a model file or model/{config} must exist; '
@@ -78,7 +80,8 @@ def main():
     with socket.socket() as reserve:
         reserve.bind(('127.0.0.1', 0))
         port = reserve.getsockname()[1]
-    public_model = 'functional-' + args.service
+    # The video server knows its models by name only, as they select presets.
+    public_model = 'minimax-h3' if args.service == 'video' else 'functional-' + args.service
     # The music suite drives the experimental audio_generation server.
     subcommand = 'audio-generation' if args.service == 'music' else args.service
     command = [str(args.binary), 'serve', subcommand, '--model', str(args.model),
@@ -90,8 +93,9 @@ def main():
         command += ['--lora', f'{name}={Path(path).resolve()}']
     if args.lora_default:
         command += ['--lora-default', args.lora_default]
-    if args.service == 'music':
+    if args.service in ('music', 'video'):
         command += ['--root', str(output / 'jobs')]
+    if args.service == 'music':
         if args.vae_model:
             command += ['--vae-model', str(args.vae_model.resolve())]
     if args.service == 'tts' and args.variant == 'base':
@@ -131,6 +135,46 @@ def main():
                 evidence.json(url + '/ready', label='ready', method='GET')
                 models = evidence.json(url + '/v1/models', label='models', method='GET')
                 assert public_model in [item['id'] for item in models['data']], models
+            with evidence.case('memory-need'):
+                lines = (output / 'server.log').read_text().splitlines()
+                assert any('event=model_need' in line for line in lines), 'no announced need'
+                check_memory_need('server.log', lines)
+            if args.service == 'image':
+                # First, as later requests find what this one left. Every option
+                # stays at its default: the announced peak is that of such a request.
+                with evidence.case('memory-peak'):
+                    with PeakMemory(process.pid) as peak:
+                        evidence.json(url + '/v1/images/generations',
+                                      json={'prompt': 'A red fox in the snow at dawn'},
+                                      label='memory-peak')
+                    report['memory_peak'] = check_memory_peak('server.log', lines, peak.mib)
+            if args.service in ('music', 'video'):
+                with evidence.case('memory-peak'):
+                    route = '/v1/audio/music' if args.service == 'music' else '/v1/videos'
+                    # Every option at its default. A video request must name its
+                    # duration: the shortest regular one, about 12 minutes.
+                    body = {'prompt': 'Calm piano'} if args.service == 'music' else {
+                        'prompt': 'A red fox walking through snow', 'seconds': 5}
+                    with PeakMemory(process.pid) as peak:
+                        status, data, _ = evidence.call(url + route, label='memory-peak',
+                                                        json={'model': public_model, **body})
+                        assert status == 202, (status, data[:1000])
+                        path = route + '/' + json.loads(data)['id']
+                        while True:
+                            job = evidence.json(url + path, label='memory-peak-poll', method='GET')
+                            if job['status'] in ('completed', 'failed', 'cancelled'):
+                                break
+                            time.sleep(1)
+                    assert job['status'] == 'completed', job
+                    decoder = 0
+                    if args.service == 'video':
+                        # Kept beside the denoiser only while memory is free.
+                        telemetry = json.loads((output / 'jobs' / job['id'] /
+                                                'telemetry.json').read_text())
+                        decoder = telemetry['peak_video_vae_bytes'] >> 20
+                    report['memory_peak'] = check_memory_peak(
+                        'server.log', lines, peak.mib, at_most=args.service == 'music',
+                        optional_mib=decoder)
             if args.service == 'embedding':
                 scripts = ('embedding_video.py',) if args.embedding_suite == 'smoke' else (
                     'embeddings.py', 'embedding_images.py', 'embedding_audio.py', 'embedding_video.py')
@@ -173,7 +217,7 @@ def main():
             elif args.service == 'asr':
                 import asr_service
                 asr_service.run(evidence, url, args.audio_root, public_model)
-            else:
+            elif args.service == 'tts':
                 import tts_service
                 tts_service.run(evidence, url, public_model, voice, args.variant, args.audio_root,
                                 args.asr_binary.resolve(), args.asr_model.resolve())

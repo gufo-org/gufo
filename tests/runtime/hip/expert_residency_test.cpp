@@ -30,10 +30,11 @@ void Expect(bool condition, const char* message) {
 ResidencyDecision Decide(std::optional<bool> stream, const GpuHeapSample& gpu,
                          const HostMemorySample& host,
                          std::uint64_t weights = kModel,
-                         std::uint64_t reserve = kReserve) {
+                         std::uint64_t reserve = kReserve,
+                         std::uint64_t host_reserve = 0) {
   return ChooseResidency(stream, weights, reserve,
                          gufo::ext::PinnableBytes(host),
-                         ChooseGpuHeapRoom(gpu, host));
+                         ChooseGpuHeapRoom(gpu, host), host_reserve);
 }
 
 bool Mentions(const ResidencyDecision& decision, const char* text) {
@@ -119,6 +120,53 @@ void TestBiosReservation() {
   Expect(!ChooseGpuHeapRoom(small, host), "the driver prefers GTT");
 }
 
+// What serving still needs of host memory after the load counts where the
+// weights take host memory, and only there.
+void TestHostReserve() {
+  constexpr std::uint64_t kHostReserve = 6 * kGiB;
+  const GpuHeapSample shared{
+      .heap_free = 62 * kGiB, .vram_total = kGiB / 2, .gtt_total = 62 * kGiB};
+  // 64 GiB: room for the model and its 4 GiB, not for serving.
+  HostMemorySample host{.available = kModel + 5 * kGiB, .total = 63 * kGiB};
+  Expect(Decide({}, shared, host).residency == Residency::kResident,
+         "no host reserve asked for");
+  const auto streamed =
+      Decide({}, shared, host, kModel, kReserve, kHostReserve);
+  Expect(streamed.residency == Residency::kStreamed &&
+             streamed.needed_bytes == kModel + kHostReserve,
+         "the host reserve streams");
+  host.available = kModel + kHostReserve;
+  Expect(Decide({}, shared, host, kModel, kReserve, kHostReserve).residency ==
+             Residency::kResident,
+         "exact fit");
+  Expect(Decide({}, shared, host, kModel, kReserve, kGiB).needed_bytes ==
+             kModel + kReserve,
+         "a smaller one changes nothing");
+
+  // Weights in memory the BIOS reserved leave the host's alone.
+  const GpuHeapSample reserved{.heap_free = kModel + kReserve,
+                               .vram_total = 64 * kGiB,
+                               .gtt_total = 31 * kGiB};
+  const HostMemorySample rest{.available = 28 * kGiB, .total = 63 * kGiB};
+  Expect(Decide({}, reserved, rest, kModel, kReserve, kHostReserve).residency ==
+             Residency::kResident,
+         "VRAM needs no host reserve");
+
+  // An uncharged cgroup limit: GTT, so host memory.
+  HostMemorySample limited{.available = kModel + 5 * kGiB,
+                           .cgroup_available = 31 * kGiB,
+                           .total = 63 * kGiB,
+                           .gtt_total = 62 * kGiB,
+                           .gtt_charged = false,
+                           .vram_total = kGiB / 2};
+  Expect(Decide({}, shared, limited).residency == Residency::kResident,
+         "fits outside the limit");
+  Expect(
+      Decide({}, shared, limited, kModel, kReserve, kHostReserve).residency ==
+          Residency::kStreamed,
+      "but not with the host reserve");
+}
+
 void TestCgroupLimit() {
   // The issue's case: a 32 GiB limit, plenty of free GPU memory.
   const GpuHeapSample gpu{
@@ -191,5 +239,6 @@ void TestCgroupLimit() {
 int main() {
   TestSharedMemory();
   TestBiosReservation();
+  TestHostReserve();
   TestCgroupLimit();
 }

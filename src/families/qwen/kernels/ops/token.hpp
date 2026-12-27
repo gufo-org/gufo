@@ -15,6 +15,8 @@
 
 namespace gufo::hip {
 
+class BufferSink;
+
 inline constexpr std::uint32_t kInvalidSampleToken = UINT32_MAX;
 
 inline std::uint32_t CheckedSampleToken(std::uint32_t token,
@@ -60,6 +62,11 @@ struct GpuSamplingParameters {
   double uniform{0.0};
 };
 
+/// Takes every buffer of a workspace from `sink`: the one walk that both
+/// allocates and counts.
+void TakeGpuSamplingWorkspace(GpuSamplingWorkspace* workspace,
+                              std::size_t vocab_size,
+                              std::size_t penalty_capacity, BufferSink& sink);
 void AllocateGpuSamplingWorkspace(GpuSamplingWorkspace* workspace,
                                   std::size_t vocab_size,
                                   std::size_t penalty_capacity);

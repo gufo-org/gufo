@@ -15,9 +15,9 @@
 #include <vector>
 
 #include "gufo/ext/registry.hpp"
-#include "src/cli/provider_options.hpp"
 #include "src/formats/json/cpp/json.hpp"
 #include "src/platform/os/os_info.hpp"
+#include "src/serving/program/model/cpp/provider_options.hpp"
 #include "tests/serving/api/route_answer.hpp"
 #include "tests/support/http_server.hpp"
 
@@ -174,18 +174,26 @@ void RegisterProviders(ext::Registry& registry) {
 }
 
 // The options providers declare for `gufo serve image`, and their values
-// from the tokens the Rust command line (src/cli/dispatch/src/serve) hands
+// from the tokens the Rust command line (src/cli/src/serve) hands
 // back: a bare boolean is `--name`, every other value `--name=value`.
 void TestCommandOptions(const ext::Registry& registry,
                         const std::string& encoder_arg) {
   const auto parse = [&](std::vector<std::string> tokens) {
-    cli::ProviderOptions options(registry, std::string(ext::kImageServeCommand),
-                                 ext::Capability::kImageGeneration);
-    const auto declared = options.Describe();
+    cli::ProviderOptions options(registry,
+                                 std::string(ext::kImageServeCommand));
+    // The names the Rust command line keeps of these declarations.
+    std::vector<std::string> declared;
+    cli::ReportProviderOptions(
+        registry, ext::kImageServeCommand, &declared,
+        [](void* names, const GufoCliProviderOption* option) {
+          if (option->available &&
+              option->capability == GUFO_CLI_IMAGE_GENERATION_CAPABILITY)
+            static_cast<std::vector<std::string>*>(names)->emplace_back(
+                reinterpret_cast<const char*>(option->name.data),
+                option->name.len);
+        });
     const auto has = [&](std::string_view name) {
-      return std::any_of(
-          declared.begin(), declared.end(),
-          [&](const auto& option) { return option.name == name; });
+      return std::ranges::find(declared, name) != declared.end();
     };
     Require(has("--text-encoder"), "image options declared");
     Require(has("--legacy-flag"), "bare serve declared");
@@ -207,10 +215,46 @@ void TestCommandOptions(const ext::Registry& registry,
          "duplicate");
 }
 
+// Every field of a declaration as the bridge reports it.
+void TestReportedOptions() {
+  ext::Registry registry;
+  registry.BeginExtension({"option_fixture", "1.0.0", "test"});
+  registry.AddProvider({
+      .id = "absent",
+      .capability = ext::Capability::kObjectGeneration,
+      .options = {{"--steps", ext::OptionType::kNumber, {"serve"}, "Steps"},
+                  {"--other", ext::OptionType::kString, {"prompt"}, ""}},
+      .available = false,
+      .unavailable_reason = "requires hip",
+  });
+  registry.AddProvider({
+      .id = "present",
+      .capability = ext::Capability::kDecision,
+      .options = {{"--dir", ext::OptionType::kPath, {"serve"}, ""}},
+  });
+  std::string reported;
+  cli::ReportProviderOptions(
+      registry, "serve", &reported,
+      [](void* context, const GufoCliProviderOption* option) {
+        const auto text = [](GufoCliBytes bytes) {
+          return std::string(reinterpret_cast<const char*>(bytes.data),
+                             bytes.len);
+        };
+        *static_cast<std::string*>(context) +=
+            text(option->provider) + " " + std::to_string(option->capability) +
+            " " + std::to_string(option->available) + " " + text(option->name) +
+            " " + std::to_string(option->kind) + " " + text(option->help) +
+            "\n";
+      });
+  Require(reported == "absent 10 0 --steps 2 Steps\npresent 6 1 --dir 4 \n",
+          "declarations reported as registered");
+}
+
 void TestStartupOptions(const std::filesystem::path& encoder) {
   ext::Registry registry;
   RegisterProviders(registry);
   const auto encoder_arg = "--text-encoder=" + encoder.string();
+  TestReportedOptions();
   TestCommandOptions(registry, encoder_arg);
 
   // Forwarding: typed, explicit-only options reach the selected provider.
@@ -498,6 +542,37 @@ void TestStepsDefault() {
   Require(steps(tuned, given) == 30, "request steps win over the default");
 }
 
+/// Loses the device while its client leaves.
+class LostRunner final : public ext::ImageRunner {
+public:
+  explicit LostRunner(bool& left) : left_(left) {}
+  ext::ImageResult Generate(const ext::ImageRequest&,
+                            const ext::CancellationCheck& cancelled) override {
+    left_ = true;
+    Require(cancelled(), "the model sees the client leave");
+    lost_ = true;
+    throw std::runtime_error("the driver failed");
+  }
+  bool DeviceLost() const override { return lost_; }
+
+private:
+  bool& left_;
+  bool lost_ = false;
+};
+
+/// A client that leaves does not hide a lost device.
+void TestDeviceLostAsClientLeaves() {
+  bool left = false;
+  server::ImageService service(std::make_shared<LostRunner>(left), "image");
+  auto request = Generation(R"({"prompt":"cube","size":"256x256"})");
+  request.is_cancelled = [&] { return left; };
+  const auto response = test::HandleImageRoute(request, service);
+  Require(
+      response.status == 503 &&
+          response.body.find(R"("code":"device_lost")") != std::string::npos,
+      response.body);
+}
+
 /// A client that leaves stops its request, before the model runs and while it
 /// does.
 void TestClientLeaves() {
@@ -518,14 +593,13 @@ void TestClientLeaves() {
   auto request = Generation(R"({"prompt":"cube","size":"256x256"})");
   request.is_cancelled = [&] { return left; };
   auto response = test::HandleImageRoute(request, service);
-  Require(
-      response.status == 500 && runs == 0 &&
-          response.body.find("image request cancelled") != std::string::npos,
-      response.body);
+  Require(response.status == 499 && runs == 0 &&
+              response.body.find(R"("code":"cancelled")") != std::string::npos,
+          response.body);
   left = false;
   response = test::HandleImageRoute(request, service);
-  Require(response.status == 500 && runs == 1 &&
-              response.body.find("stopped") != std::string::npos,
+  Require(response.status == 499 && runs == 1 &&
+              response.body.find(R"("code":"cancelled")") != std::string::npos,
           response.body);
 }
 
@@ -543,6 +617,7 @@ int main() {
     TestRequestValidation();
     TestLegacyRequests();
     TestClientLeaves();
+    TestDeviceLostAsClientLeaves();
     TestStepsDefault();
     std::filesystem::remove_all(directory);
   } catch (const std::exception& error) {

@@ -8,6 +8,7 @@
 #include <barrier>
 #include <cassert>
 #include <condition_variable>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -21,6 +22,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -28,6 +30,7 @@
 #include "src/runtime/cache/streaming.hpp"
 #include "src/runtime/hip/component_cache_resources.hpp"
 #include "src/runtime/hip/copy_engine.hpp"
+#include "src/runtime/mem/ledger.hpp"
 #include "tests/runtime/cache/fake_adapter.hpp"
 
 namespace {
@@ -39,7 +42,7 @@ std::atomic<unsigned> event_waits{}, event_records{};
 int fail_native_creation{-1};
 bool fail_event_record{};
 std::atomic<bool> fail_copy_after_submission{}, fail_event_wait{};
-std::atomic<bool> fail_stream_wait{}, fail_event_query{};
+std::atomic<bool> fail_stream_wait{}, fail_event_query{}, fail_stream_query{};
 
 // HIP calls enqueue bounded work here. Waiting for an event advances only its
 // recorded prefix, so a whole-stream drain cannot masquerade as a lease fence.
@@ -563,6 +566,8 @@ bool ComponentDiagnosticCallbacks() {
           };
           assert(logged("event=backing_prepared ") == with_info);
           assert(logged("event=backing_grown ") == (with_info && grow));
+          // Without state pages, host pages are the normal case.
+          assert(!logged("event=backing_host_pages "));
           assert(warnings.empty() == !with_warn);
         }
   } catch (const std::bad_function_call&) {
@@ -571,6 +576,56 @@ bool ComponentDiagnosticCallbacks() {
   }
   assert(registered.empty() && registered_bytes == 0);
   return true;
+}
+
+// With RAM to spare, the cache still leaves the host reserve below the commit
+// limit, at load and while serving, and grows once commit frees (#2500).
+void ComponentCommitReserve() {
+  using namespace gufo;
+  const std::uint64_t reserve = mem::HostReserveBytes();
+  struct Case {
+    std::optional<std::uint64_t> available;
+    bool grows;
+  };
+  // The plan is one segment of four 4096-byte blocks.
+  constexpr std::uint64_t kSegment = 4 * 4096;
+  for (const auto [available, grows] : {
+           Case{std::nullopt, true},
+           Case{reserve + kSegment, true},
+           Case{reserve + kSegment - 1, false},
+           Case{reserve - 1, false},
+           Case{0, false},
+       }) {
+    cache::ResourceLedger ledger(
+        {kBudgetBytes, kBudgetBytes, kBudgetBytes, kBudgetBytes});
+    auto commit = available;
+    std::vector<std::string> warnings;
+    hip::ComponentCacheHooks hooks;
+    hooks.transfer_streams = 1;
+    hooks.host_ceiling = [] { return kBudgetBytes; };
+    hooks.available_commit = [&] { return commit; };
+    hooks.warn = [&](std::string_view message) {
+      warnings.emplace_back(message);
+    };
+    auto resources = hip::CreateHipComponentCacheResources(
+        std::make_unique<Adapter>(), ledger, std::move(hooks));
+    resources->commit_backing(kBudgetBytes);
+    assert((resources->committed_backing_bytes() != 0) == grows);
+    assert(warnings.empty() == grows);
+    const cache::PayloadRequest request{cache::testing::kRecurrent,
+                                        cache::ResourceCategory::kPrivateState,
+                                        0, 0, 32};
+    if (!grows) {
+      assert(std::string_view(resources->backing_load_limit()) ==
+             "commit_reserve");
+      assert(warnings.back().find("reason=commit_reserve") !=
+             std::string::npos);
+      commit = reserve + kSegment;
+    }
+    assert(resources->allocate(request).bytes.size() >= request.bytes);
+    assert(resources->backing_limit() == nullptr);
+  }
+  assert(registered.empty() && registered_bytes == 0);
 }
 
 void SharedTransferFences() {
@@ -782,7 +837,7 @@ void SharedTransferConcurrentDrain() {
 
 void SharedTransferFailures() {
   using namespace gufo;
-  for (unsigned failure = 0; failure < 5; ++failure) {
+  for (unsigned failure = 0; failure < 6; ++failure) {
     native_creations = 0;
     hip::TransferPool pool(4, 2);
     auto failing = pool.TryAcquire();
@@ -800,6 +855,8 @@ void SharedTransferFailures() {
     fail_event_wait = failure == 2;
     fail_stream_wait = failure == 3;
     fail_event_query = failure == 4;
+    // An asynchronous stream error, which only the query reports.
+    fail_stream_query = failure == 5;
     try {
       auto done = failing->Copy(destination.data(), source.data(), 4,
                                 hip::CopyDirection::kDeviceToHost, 4);
@@ -811,7 +868,7 @@ void SharedTransferFailures() {
     }
     fail_event_record = false;
     fail_copy_after_submission = fail_event_wait = false;
-    fail_stream_wait = fail_event_query = false;
+    fail_stream_wait = fail_event_query = fail_stream_query = false;
     assert(failed && destination == source && peer_copy == source);
     assert(peer_done.Wait() == cache::TransferResult::kFailed);
     failing.reset();
@@ -947,6 +1004,8 @@ hipError_t hipStreamSynchronize(hipStream_t stream) {
   return fail_stream_wait.exchange(false) ? hipErrorOutOfMemory : hipSuccess;
 }
 hipError_t hipStreamQuery(hipStream_t stream) {
+  if (fail_stream_query.exchange(false))
+    return hipErrorOutOfMemory;
   auto& native = *static_cast<NativeStream*>(stream);
   const std::lock_guard lock(native.mutex);
   return native.completed == native.submitted ? hipSuccess : hipErrorNotReady;
@@ -1029,6 +1088,7 @@ int main() {
     std::fputs("omitted cache diagnostic callback was invoked\n", stderr);
     return 1;
   }
+  ComponentCommitReserve();
   SharedTransferFences();
   SharedCachedNativeCleanup();
   SharedTransferServingBound();

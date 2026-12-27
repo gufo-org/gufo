@@ -13,7 +13,7 @@ checker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(checker)
 
 HEADER = 'src/formats/json/include/gufo/json.h'
-PROGRAM = 'src/cli/program_host.hpp'
+PROGRAM = 'src/serving/program/model/cpp/program_host.hpp'
 
 
 class AbiTest(unittest.TestCase):

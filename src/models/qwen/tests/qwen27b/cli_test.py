@@ -14,6 +14,9 @@ import time
 import urllib.error
 import urllib.request
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[5] / "tests/functional"))
+import own_runtime  # noqa: E402,F401
+
 TRACE = re.compile(r"^\[TokenTrace\]: count=(\d+) sha256=([0-9a-f]{64})$",
                    re.MULTILINE)
 STEPS = re.compile(r"verification_steps=(\d+)")

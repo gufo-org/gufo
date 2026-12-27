@@ -31,7 +31,7 @@ double Cubic(double x) {
 struct Filter {
   int begin;
   unsigned precision{0};
-  std::vector<std::int32_t> weights;
+  std::vector<std::int16_t> weights;
 };
 
 std::vector<Filter> Filters(int input, int output) {
@@ -70,55 +70,76 @@ std::vector<Filter> Filters(int input, int output) {
     for (double value : normalized[i]) {
       value *= (1 << precision);
       filters[i].weights.push_back(
-          static_cast<std::int32_t>(value < 0.0 ? value - 0.5 : value + 0.5));
+          static_cast<std::int16_t>(value < 0.0 ? value - 0.5 : value + 0.5));
     }
   }
   return filters;
 }
 
+// Bytes filtered side by side: 16 RGB pixels, which the compiler keeps in
+// vector registers.
+constexpr std::size_t kSide = 48;
+
+// The filter over rows of kSide bytes that lie `stride` apart. The absolute
+// weights add up to less than 2^precision * 1.3 and the precision is at most
+// 22, so that 32 bits hold every sum.
+void Blend(const Filter& filter, const std::uint8_t* rows, std::size_t stride,
+           std::uint8_t* out) {
+  std::int32_t sums[kSide];
+  std::fill_n(sums, kSide, 1 << (filter.precision - 1));
+  for (const std::int16_t weight : filter.weights) {
+    for (std::size_t i = 0; i < kSide; ++i) {
+      sums[i] += weight * static_cast<std::int16_t>(rows[i]);
+    }
+    rows += stride;
+  }
+  for (std::size_t i = 0; i < kSide; ++i) {
+    out[i] = static_cast<std::uint8_t>(
+        std::clamp(sums[i] >> filter.precision, 0, 255));
+  }
+}
+
+// `width` is a multiple of 16.
 std::vector<std::uint8_t> Resize(const core::Image& image, int width,
                                  int height) {
-  const int source_width = static_cast<int>(image.width);
-  const int source_height = static_cast<int>(image.height);
-  if (source_width == width && source_height == height) {
-    return image.pixels;
-  }
-  const auto horizontal = Filters(source_width, width);
-  const auto vertical = Filters(source_height, height);
-  std::vector<std::uint8_t> intermediate(std::size_t{image.height} * width * 3);
-  std::vector<std::uint8_t> output(static_cast<std::size_t>(height) * width *
-                                   3);
-  for (int y = 0; y < source_height; ++y) {
-    for (int x = 0; x < width; ++x) {
-      const auto& filter = horizontal[x];
-      for (int c = 0; c < 3; ++c) {
-        std::int64_t sum = 1 << (filter.precision - 1);
-        for (std::size_t k = 0; k < filter.weights.size(); ++k) {
-          sum += static_cast<std::int64_t>(filter.weights[k]) *
-                 image.pixels[(static_cast<std::size_t>(y) * source_width +
-                               filter.begin + k) *
-                                  3 +
-                              c];
-        }
-        intermediate[(static_cast<std::size_t>(y) * width + x) * 3 + c] =
-            static_cast<std::uint8_t>(
-                std::clamp<std::int64_t>(sum >> filter.precision, 0, 255));
+  const std::size_t source_width = image.width, source_height = image.height;
+  const std::size_t row = static_cast<std::size_t>(width) * 3;
+  const auto horizontal = Filters(static_cast<int>(source_width), width);
+  const auto vertical = Filters(static_cast<int>(source_height), height);
+  // Across: 16 rows at a time, turned so that a column's pixels lie together.
+  std::vector<std::uint8_t> intermediate(source_height * row);
+  std::vector<std::uint8_t> columns(source_width * kSide);
+  for (std::size_t y0 = 0; y0 < source_height; y0 += kSide / 3) {
+    const std::size_t count = std::min(kSide / 3, source_height - y0);
+    for (std::size_t r = 0; r < count; ++r) {
+      const std::uint8_t* from = &image.pixels[(y0 + r) * source_width * 3];
+      std::uint8_t* to = &columns[r * 3];
+      for (std::size_t x = 0; x < source_width; ++x, from += 3, to += kSide) {
+        to[0] = from[0];
+        to[1] = from[1];
+        to[2] = from[2];
+      }
+    }
+    for (std::size_t x = 0; x < static_cast<std::size_t>(width); ++x) {
+      std::uint8_t column[kSide];
+      Blend(horizontal[x],
+            &columns[static_cast<std::size_t>(horizontal[x].begin) * kSide],
+            kSide, column);
+      std::uint8_t* to = &intermediate[y0 * row + x * 3];
+      for (std::size_t r = 0; r < count; ++r, to += row) {
+        to[0] = column[r * 3];
+        to[1] = column[r * 3 + 1];
+        to[2] = column[r * 3 + 2];
       }
     }
   }
-  for (int y = 0; y < height; ++y) {
-    const auto& filter = vertical[y];
-    for (int x = 0; x < width; ++x) {
-      for (int c = 0; c < 3; ++c) {
-        std::int64_t sum = 1 << (filter.precision - 1);
-        for (std::size_t k = 0; k < filter.weights.size(); ++k) {
-          sum += static_cast<std::int64_t>(filter.weights[k]) *
-                 intermediate[((filter.begin + k) * width + x) * 3 + c];
-        }
-        output[(static_cast<std::size_t>(y) * width + x) * 3 + c] =
-            static_cast<std::uint8_t>(
-                std::clamp<std::int64_t>(sum >> filter.precision, 0, 255));
-      }
+  std::vector<std::uint8_t> output(static_cast<std::size_t>(height) * row);
+  for (std::size_t y = 0; y < static_cast<std::size_t>(height); ++y) {
+    const Filter& filter = vertical[y];
+    const std::uint8_t* from =
+        &intermediate[static_cast<std::size_t>(filter.begin) * row];
+    for (std::size_t i = 0; i < row; i += kSide) {
+      Blend(filter, from + i, row, &output[y * row + i]);
     }
   }
   return output;
@@ -196,19 +217,26 @@ ImagePatches ProcessImage(const core::Image& image,
                  image.height / image.width, max_soft_tokens)) *
              kStride;
   }
-  const auto resized = Resize(image, width, height);
+  std::vector<std::uint8_t> resized;
+  const std::uint8_t* pixels = image.pixels.data();
+  if (image.width != static_cast<std::uint32_t>(width) ||
+      image.height != static_cast<std::uint32_t>(height)) {
+    resized = Resize(image, width, height);
+    pixels = resized.data();
+  }
   ImagePatches result;
   result.rows = static_cast<std::uint32_t>(height / 16);
   result.columns = static_cast<std::uint32_t>(width / 16);
-  result.pixels.reserve(resized.size());
+  const std::size_t row = static_cast<std::size_t>(width) * 3;
+  result.pixels.resize(static_cast<std::size_t>(height) * row);
+  float* to = result.pixels.data();
   for (int py = 0; py < height; py += 16) {
-    for (int px = 0; px < width; px += 16) {
-      for (int y = 0; y < 16; ++y) {
-        for (int x = 0; x < 16; ++x) {
-          for (int c = 0; c < 3; ++c) {
-            result.pixels.push_back(
-                resized[((py + y) * width + px + x) * 3 + c] * (1.0F / 255.0F));
-          }
+    for (std::size_t px = 0; px < row; px += kSide) {
+      const std::uint8_t* from =
+          pixels + static_cast<std::size_t>(py) * row + px;
+      for (int y = 0; y < 16; ++y, from += row, to += kSide) {
+        for (std::size_t i = 0; i < kSide; ++i) {
+          to[i] = from[i] * (1.0F / 255.0F);
         }
       }
     }

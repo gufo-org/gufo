@@ -41,6 +41,12 @@ def continue_history(messages, result, content):
             {"role": "user", "content": content}]
 
 
+def ask_again(code):
+    """A later turn that wants the same word. The bare instruction, repeated
+    word for word, makes some models comment on it instead of following it."""
+    return f"The records have not changed. Reply with only {code}."
+
+
 class Workload:
     """Keep work failures visible while completing the history and cold controls."""
 
@@ -189,7 +195,7 @@ def check_cache_pressure(client, model, checks, chat_result, capacity, concurren
     for side in range(6):
         run.chat(f"pressure_idle_side_{side}", history(f"idle_side_{side}", 4))
     for index, (code, messages, previous) in enumerate(live):
-        resumed = continue_history(messages, previous, f"Reply with only {code}.")
+        resumed = continue_history(messages, previous, ask_again(code))
         result = run.chat("pressure_idle_resume_" + code, resumed, code, work(previous)[0] - 16)
         live[index] = (code, resumed, result)
     # Probe abandonment after live resumes, so reviving the old branch cannot
@@ -204,7 +210,7 @@ def check_cache_pressure(client, model, checks, chat_result, capacity, concurren
                            code="BETA" if index % 2 else "ALPHA")
         run.chat(f"pressure_volatile_{index}", volatile,
                  "BETA" if index % 2 else "ALPHA", ceiling=96)
-    resumed = continue_history(messages, previous, "Reply with only ALPHA.")
+    resumed = continue_history(messages, previous, ask_again("ALPHA"))
     main = run.chat("pressure_after_volatile", resumed, floor=work(previous)[0] - 16)
     # UI requests embed the actual chat but use a different leading prompt.
     import json
@@ -213,7 +219,7 @@ def check_cache_pressure(client, model, checks, chat_result, capacity, concurren
                 f"Generate {task} for this chat:\n" + json.dumps(resumed) +
                 f"\nFor this test reply with only {answer}."}]
         run.chat("pressure_ui_" + task, side, answer)
-    parent = continue_history(resumed, main, "Reply with only ALPHA.")
+    parent = continue_history(resumed, main, ask_again("ALPHA"))
     parent_result = run.chat("pressure_after_ui", parent, floor=work(main)[0] - 16)
     parent_prefix = [*deepcopy(parent), {"role": "assistant", "content": parent_result["text"]}]
     bodies = [(child, run.body([*deepcopy(parent_prefix), {"role": "user", "content":

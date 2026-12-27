@@ -114,6 +114,24 @@ pub(crate) struct Shared<H: Host> {
     /// What a reader can see: both counts after each store.
     #[cfg(test)]
     pub seen_counts: Mutex<Vec<(usize, usize)>>,
+    /// What a reader can see while a job is saved, with the status saved.
+    #[cfg(test)]
+    pub saving_counts: Mutex<Vec<(crate::snapshot::Status, (usize, usize))>>,
+}
+
+/// The end of the running job. The job counts as running until this is
+/// dropped, so a reader without the lock sees it end only once it is saved,
+/// and also when saving it fails or panics.
+pub(crate) struct Ending<'a, H: Host> {
+    shared: &'a Shared<H>,
+    pub state: &'a mut State<H::Payload>,
+}
+
+impl<H: Host> Drop for Ending<'_, H> {
+    fn drop(&mut self) {
+        self.state.active = None;
+        self.shared.publish_counts(self.state);
+    }
 }
 
 impl<H: Host> Shared<H> {
@@ -135,6 +153,11 @@ impl<H: Host> Shared<H> {
         self.record_counts();
     }
 
+    /// Ends the running job: the caller saves it while it holds the result.
+    pub fn ending<'a>(&'a self, state: &'a mut State<H::Payload>) -> Ending<'a, H> {
+        Ending { shared: self, state }
+    }
+
     #[cfg(test)]
     fn record_counts(&self) {
         let counts = (self.queued.load(Ordering::Acquire), self.running.load(Ordering::Acquire));
@@ -142,6 +165,11 @@ impl<H: Host> Shared<H> {
     }
 
     pub fn persist(&self, snapshot: &Snapshot) -> Result<(), String> {
+        #[cfg(test)]
+        self.saving_counts.lock().unwrap().push((
+            snapshot.status,
+            (self.queued.load(Ordering::Acquire), self.running.load(Ordering::Acquire)),
+        ));
         let text = snapshot.to_json().map_err(|_| "cannot write video job metadata".to_owned())?;
         storage::write_atomic(
             &self.storage_root.join(&snapshot.id).join("job.json"),
@@ -193,9 +221,8 @@ impl<H: Host> Shared<H> {
         code: &str,
         message: &str,
     ) -> bool {
-        state.active = None;
-        self.publish_counts(state);
-        let Some(job) = state.jobs.get_mut(id) else { return false };
+        let ending = self.ending(state);
+        let Some(job) = ending.state.jobs.get_mut(id) else { return false };
         snapshot.status = Status::Failed;
         snapshot.completed_at = self.now_or_system();
         snapshot.expires_at = snapshot.completed_at.saturating_add(self.artifact_ttl);
@@ -339,6 +366,8 @@ impl<H: Host> Service<H> {
             running: AtomicUsize::new(0),
             #[cfg(test)]
             seen_counts: Mutex::default(),
+            #[cfg(test)]
+            saving_counts: Mutex::default(),
         });
         shared.recover(&mut shared.lock())?;
         let runner = Arc::clone(&shared);

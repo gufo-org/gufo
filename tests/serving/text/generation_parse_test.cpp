@@ -48,7 +48,7 @@
 
 namespace {
 
-using Initial = gufo::server::TextGenerationBackend::InitialOutputState;
+using Initial = gufo::ext::InitialOutputState;
 using Choice = gufo::server::ChatRequest::ToolChoice;
 // Of GufoGenerationEvent.
 enum class EventKind : std::uint8_t {

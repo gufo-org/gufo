@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +18,7 @@
 #include "src/models/qwen3_tts/hip/talker_runtime.hpp"
 #include "src/models/qwen3_tts/tokenizer.hpp"
 #include "tests/support/model_path.hpp"
+#include "tests/support/source_path.hpp"
 
 namespace {
 
@@ -172,6 +174,16 @@ NpyArray<Element> ReadNpy(const std::filesystem::path& path,
   return result;
 }
 
+// These files hold the bits of bfloat16 values.
+std::vector<float> ReadBf16(const std::filesystem::path& path) {
+  const auto bits = ReadNpy<std::uint16_t>(path, "<u2");
+  std::vector<float> values(bits.values.size());
+  std::ranges::transform(bits.values, values.begin(), [](std::uint16_t value) {
+    return std::bit_cast<float>(static_cast<std::uint32_t>(value) << 16U);
+  });
+  return values;
+}
+
 double Cosine(std::span<const float> left, std::span<const float> right) {
   Check(left.size() == right.size(), "comparison shape mismatch");
   double dot = 0.0;
@@ -183,6 +195,102 @@ double Cosine(std::span<const float> left, std::span<const float> right) {
     right_norm += static_cast<double>(right[index]) * right[index];
   }
   return dot / std::sqrt(left_norm * right_norm);
+}
+
+// The prompt file holds some of the rows' values
+// (reference/probe_variant_talker.py).
+double PromptCosine(std::span<const float> prompt,
+                    const std::filesystem::path& path) {
+  constexpr std::size_t kSamples = 8192;
+  constexpr std::size_t kStep = 7919;
+  const std::vector<float> expected = ReadBf16(path);
+  Check(expected.size() == kSamples, "prompt reference size");
+  std::vector<float> picked(kSamples);
+  for (std::size_t index = 0; index < kSamples; ++index) {
+    picked[index] = prompt[index * kStep % prompt.size()];
+  }
+  return Cosine(picked, expected);
+}
+
+// Gives the runtime the official codes at every step and compares what it
+// makes of them. A free run cannot show this: two choices can be one bfloat16
+// step apart, and every later code follows from the one that was taken.
+void CheckOfficialSteps(qwen3_tts_hip::TalkerHipRuntime* runtime,
+                        const qwen3_tts_hip::TalkerPromptOutput& prompt,
+                        std::span<const std::int32_t> official,
+                        const std::filesystem::path& artifacts) {
+  constexpr std::size_t kFrames = 5;
+  constexpr std::size_t kGroups = 16;
+  constexpr std::size_t kVocabulary = 3072;
+  constexpr std::size_t kCodebook = 2048;
+  // The heads of two groups can agree up to a cosine of 0.996.
+  constexpr double kCosine = 0.999;
+  constexpr float kGap = 1.0F;
+  const std::vector<float> main =
+      ReadBf16(artifacts / "greedy_main_logits_bf16.npy");
+  const std::vector<float> groups =
+      ReadBf16(artifacts / "greedy_group_logits_bf16.npy");
+  Check(official.size() == kFrames * kGroups &&
+            main.size() == kFrames * kVocabulary &&
+            groups.size() == kFrames * (kGroups - 1) * kCodebook,
+        "reference logits shape");
+  std::string error;
+  qwen3_tts_hip::TalkerPrefillOutput step;
+  Check(runtime->Prefill(prompt.embeddings, prompt.tokens, &step, &error),
+        error);
+  const std::size_t hidden = prompt.tts_pad.size();
+  std::size_t same = 0;
+  double lowest = 1.0;
+  float widest = 0.0F;
+  for (std::size_t frame = 0; frame < kFrames; ++frame) {
+    std::vector<std::uint32_t> codes(kGroups);
+    std::ranges::transform(
+        official.subspan(frame * kGroups, kGroups), codes.begin(),
+        [](std::int32_t code) { return static_cast<std::uint32_t>(code); });
+    qwen3_tts_hip::CodePredictorOutput predicted;
+    Check(runtime->PredictCodeFrameTrace(step.last_hidden, codes.front(),
+                                         &predicted, &error, codes),
+          error);
+    for (std::size_t group = 0; group < kGroups; ++group) {
+      const std::string where =
+          "frame " + std::to_string(frame) + " group " + std::to_string(group);
+      const std::size_t row = (frame * (kGroups - 1) + group - 1) * kCodebook;
+      const auto expected =
+          group == 0 ? std::span(main).subspan(frame * kVocabulary, kVocabulary)
+                     : std::span(groups).subspan(row, kCodebook);
+      const auto actual =
+          group == 0 ? std::span<const float>(step.logits)
+                     : std::span<const float>(predicted.logits)
+                           .subspan((group - 1) * kCodebook, kCodebook);
+      const double cosine = Cosine(actual, expected);
+      lowest = std::min(lowest, cosine);
+      Check(cosine > kCosine, "logits differ from the official ones at " +
+                                  where + ": cosine " + std::to_string(cosine));
+      // The codes of the first group also follow a repetition penalty, which
+      // the free run covers.
+      if (group == 0) {
+        continue;
+      }
+      const auto best = std::ranges::max_element(actual) - actual.begin();
+      const float gap = actual[best] - actual[codes[group]];
+      widest = std::max(widest, gap);
+      Check(gap < kGap, "the official code is not a close choice at " + where);
+      same += static_cast<std::uint32_t>(best) == codes[group] ? 1 : 0;
+      if (static_cast<std::uint32_t>(best) != codes[group]) {
+        std::cout << "other_choice " << where << ": official " << codes[group]
+                  << " ahead by " << expected[codes[group]] - expected[best]
+                  << ", here " << best << " ahead by " << gap << '\n';
+      }
+    }
+    const auto text = (frame + 1) * hidden <= prompt.trailing_text.size()
+                          ? std::span<const float>(prompt.trailing_text)
+                                .subspan(frame * hidden, hidden)
+                          : std::span<const float>(prompt.tts_pad);
+    Check(runtime->DecodeCodeFrame(codes, text, &step, &error), error);
+  }
+  std::cout << "official_steps same=" << same << '/' << kFrames * (kGroups - 1)
+            << " lowest_cosine=" << lowest << " widest_gap=" << widest << '\n';
+  Check(same >= 60, "too many choices differ after the official codes");
 }
 
 void CheckGreedyCodes(qwen3_tts_hip::TalkerHipRuntime* runtime,
@@ -241,8 +349,6 @@ void CheckGreedyCodes(qwen3_tts_hip::TalkerHipRuntime* runtime,
 
 void TestVoiceDesign(const std::filesystem::path& root,
                      const std::filesystem::path& artifacts) {
-  const auto expected_prompt =
-      ReadNpy<float>(artifacts / "greedy_prompt.npy", "<f4");
   const auto expected_codes =
       ReadNpy<std::int32_t>(artifacts / "greedy_codes.npy", "<i4");
   std::string error;
@@ -268,16 +374,16 @@ void TestVoiceDesign(const std::filesystem::path& root,
                                         &prompt, &error),
         error);
   Check(prompt.tokens == 58, "VoiceDesign prompt length");
-  const double cosine = Cosine(prompt.embeddings, expected_prompt.values);
+  const double cosine =
+      PromptCosine(prompt.embeddings, artifacts / "greedy_prompt_bf16.npy");
   std::cout << "voice_design_prompt_cosine=" << cosine << '\n';
   Check(cosine > 0.9999, "VoiceDesign prompt parity");
+  CheckOfficialSteps(runtime.get(), prompt, expected_codes.values, artifacts);
   CheckGreedyCodes(runtime.get(), prompt, expected_codes.values);
 }
 
 void TestBase(const std::filesystem::path& root,
               const std::filesystem::path& artifacts) {
-  const auto expected_prompt =
-      ReadNpy<float>(artifacts / "greedy_prompt.npy", "<f4");
   const auto expected_codes =
       ReadNpy<std::int32_t>(artifacts / "greedy_codes.npy", "<i4");
   const auto reference_codes =
@@ -303,8 +409,8 @@ void TestBase(const std::filesystem::path& root,
             &input_ids, &error),
         error);
   Check(tokenizer.EncodeReferencePrompt(
-            "Okay. Yeah. I resent you. I love you. I respect you. But you know "
-            "what? You blew it! And thanks to you.",
+            "It is said with truth that every building is constructed stone by "
+            "stone, and the same may be said of knowledge. Extract.",
             &reference_ids, &error),
         error);
   qwen3_tts_hip::TalkerPromptOutput prompt;
@@ -320,38 +426,44 @@ void TestBase(const std::filesystem::path& root,
             },
             &prompt, &error),
         error);
-  Check(prompt.tokens == 110, "Base ICL prompt length");
-  const double cosine = Cosine(prompt.embeddings, expected_prompt.values);
+  Check(prompt.tokens == 134, "Base ICL prompt length");
+  const double cosine =
+      PromptCosine(prompt.embeddings, artifacts / "greedy_prompt_bf16.npy");
   std::cout << "base_prompt_cosine=" << cosine << '\n';
   Check(cosine > 0.999, "Base ICL prompt parity");
+  CheckOfficialSteps(runtime.get(), prompt, expected_codes.values, artifacts);
   CheckGreedyCodes(runtime.get(), prompt, expected_codes.values);
 }
 
 }  // namespace
 
-int main() {
-  const auto from_env = [](const char* name) {
-    const char* value = std::getenv(name);
-    return std::filesystem::path(value != nullptr ? value : "");
-  };
-  const std::filesystem::path voice_design_root =
-      from_env("QWEN3_TTS_VOICE_DESIGN_MODEL");
-  const std::filesystem::path base_root =
-      gufo::testing::ModelPath("qwen3-tts", "QWEN3_TTS_BASE_MODEL");
-  const std::filesystem::path artifact_root = from_env("QWEN3_TTS_ARTIFACTS");
-  if (!std::filesystem::is_regular_file(voice_design_root /
-                                        "model.safetensors") ||
-      !std::filesystem::is_regular_file(base_root / "model.safetensors") ||
-      !std::filesystem::is_regular_file(artifact_root / "voice_design" /
-                                        "greedy_prompt.npy") ||
-      !std::filesystem::is_regular_file(artifact_root / "base" /
-                                        "greedy_prompt.npy")) {
-    std::cerr << "SKIP qwen3_tts_variant_talker_hip_test: models or artifacts "
-                 "are unavailable\n";
+// Runs one variant, so that each needs only its own model.
+int main(int argc, char** argv) {
+  const std::string_view variant = argc == 2 ? argv[1] : "";
+  Check(variant == "voice_design" || variant == "base",
+        "usage: variant_talker_hip_test voice_design|base");
+  std::filesystem::path model_root;
+  if (variant == "base") {
+    model_root = gufo::testing::ModelPath("qwen3-tts", "QWEN3_TTS_BASE_MODEL");
+  } else if (const char* value = std::getenv("QWEN3_TTS_VOICE_DESIGN_MODEL")) {
+    model_root = value;
+  }
+  if (model_root.empty()) {
+    std::cerr << "SKIP qwen3_tts_variant_talker_hip_test " << variant
+              << ": no model given\n";
     return 77;
   }
-  TestVoiceDesign(voice_design_root, artifact_root / "voice_design");
-  TestBase(base_root, artifact_root / "base");
-  std::cout << "PASS qwen3_tts_variant_talker_hip_test\n";
+  Check(std::filesystem::is_regular_file(model_root / "model.safetensors"),
+        "no model.safetensors in " + model_root.string());
+  const std::filesystem::path artifacts =
+      std::filesystem::path(
+          gufo::testing::SourcePath(GUFO_QWEN3_TTS_REFERENCE)) /
+      variant;
+  if (variant == "base") {
+    TestBase(model_root, artifacts);
+  } else {
+    TestVoiceDesign(model_root, artifacts);
+  }
+  std::cout << "PASS qwen3_tts_variant_talker_hip_test " << variant << '\n';
   return 0;
 }

@@ -35,6 +35,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <gufo/ext/experimental/expert_stream.hpp>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -257,6 +258,13 @@ int main(int argc, char** argv) {
                         streaming);
   if (!e) {
     std::fprintf(stderr, "%s\n", err.c_str());
+    return 1;
+  }
+  // Without serving nothing else fills the cache, and every use would miss.
+  if (auto* store = e->expert_store();
+      store && !gufo::expert_stream::FitAvailable(
+                   store, store->AvailableBytes(), std::uint64_t{4} << 30)) {
+    std::fprintf(stderr, "cannot fill the expert cache\n");
     return 1;
   }
   long bad = 0;

@@ -206,8 +206,16 @@ __device__ __forceinline__ void RegWTile(const RegWArgs& g, int t0, int r0,
     load_x(stage + 1);
     multiply(stage & 1, 0, block0);
     row.Load(2 * stage + 2, block0);
-    multiply(stage & 1, 1, block1);
-    row.Load(2 * stage + 3, block1);
+    if constexpr (kW == 2) {
+      // Two blocks share a 128-byte line of mantissas: request both at once.
+      RegWBlock<kW> next;
+      row.Load(2 * stage + 3, next);
+      multiply(stage & 1, 1, block1);
+      block1 = next;
+    } else {
+      multiply(stage & 1, 1, block1);
+      row.Load(2 * stage + 3, block1);
+    }
     stage_x((stage + 1) & 1);
     SyncLds();
   }

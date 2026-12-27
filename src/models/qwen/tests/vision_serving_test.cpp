@@ -17,8 +17,8 @@
 #include "src/models/qwen38_flash_next/kernels/rocm/model_ops.hpp"
 #include "src/models/qwen38_flash_next/traits.hpp"
 #include "src/runtime/speculative/speculative_verifier.hpp"
-#include "src/serving/text/inference_backend.hpp"
 #include "tests/support/temporary_directory.hpp"
+#include "tests/support/text/inference_backend.hpp"
 
 namespace {
 using namespace gufo;

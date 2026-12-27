@@ -1,0 +1,62 @@
+=== json
+{
+  "schemaVersion": "1.0.0",
+  "fingerprintId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "engineRevision": "abc1234",
+  "timestamp": "2026-01-02T03:04:05Z",
+  "options": {
+    "warmup": 3,
+    "repetitions": 10,
+    "durationMs": 2000,
+    "workingSetBytes": 268435456
+  },
+  "paths": [
+    {
+      "backend": "hip",
+      "pathName": "hip_device_visible",
+      "allocationType": "hip_device_memory",
+      "workingSetBytes": 0,
+      "warmupRuns": 0,
+      "repetitions": 0,
+      "elapsedMs": 0,
+      "medianGbps": 0.00,
+      "p95Gbps": 0.00,
+      "minGbps": 0.00,
+      "maxGbps": 0.00,
+      "sentinelVerified": false,
+      "status": "unavailable",
+      "reason": "No HIP GPU device found",
+      "rawRepetitionsGbps": []
+    },
+    {
+      "backend": "hip",
+      "pathName": "q\"\\\tx",
+      "allocationType": "a\nb",
+      "workingSetBytes": 0,
+      "warmupRuns": 0,
+      "repetitions": 0,
+      "elapsedMs": 0.00,
+      "medianGbps": 0.00,
+      "p95Gbps": 0.00,
+      "minGbps": 0.00,
+      "maxGbps": 0.00,
+      "sentinelVerified": false,
+      "status": "unavailable",
+      "reason": "quote \" back \\ line \n tab \t end",
+      "rawRepetitionsGbps": []
+    }
+  ]
+}
+=== text
+=== Sustained Memory Bandwidth Benchmark ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+Engine Revision : abc1234
+Timestamp       : 2026-01-02T03:04:05Z
+Working Set     : 256 MiB
+
+Backend Path                      Median GB/s   P95 GB/s    Max GB/s    Status      
+------------------------------------------------------------------------------------
+hip     hip_device_visible        0.00          0.00        0.00        unavailable  (No HIP GPU device found)
+hip     q"\	x                     0.00          0.00        0.00        unavailable  (quote " back \ line 
+ tab 	 end)

@@ -1,6 +1,5 @@
 // The C++ side of a launch the gufo-audio crate runs: it finds the model's
-// provider, decodes the voice presets, opens the runner and puts the started
-// service into the context.
+// provider, opens the runner and puts the started service into the context.
 #include "src/serving/audio/cpp/speech_serve_launch.hpp"
 
 #include <gufo/audio.h>
@@ -9,16 +8,14 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
-#include <span>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "gufo/ext/registry.hpp"
-#include "src/platform/ffi/cpp/rust_callback.hpp"
-#include "src/serving/audio/cpp/asr_service.hpp"
-#include "src/serving/audio/cpp/audio_buffer.hpp"
-#include "src/serving/audio/cpp/tts_service.hpp"
+#include "src/serving/audio/cpp/audio_service.hpp"
+#include "src/serving/audio/model/cpp/asr_model.hpp"
+#include "src/serving/audio/model/cpp/tts_model.hpp"
 #include "src/serving/launch/serve_host/cpp/serve_host.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
 
@@ -47,56 +44,59 @@ std::uint32_t HardwareQueues(const ServeLaunchContext& context,
   return queues;
 }
 
-/// What the launch keeps in C++. A runner is described while it opens, so
-/// that what it throws then counts as a failed load.
+/// What the launch keeps in C++: the runner, which goes after the host logged a
+/// failed launch, and its table until the launch takes it. The table is made
+/// while the runner opens, so that what the runner throws then counts as a
+/// failed load.
 struct SpeechLaunch {
-  const SpeechServeConfig& config;
-  TtsServiceOptions tts{};
-  std::unique_ptr<ext::TtsRunner> tts_runner{};
-  std::optional<TtsRunnerFacts> tts_facts{};
-  std::unique_ptr<ext::AsrRunner> asr_runner{};
-  std::string asr_name{};
-  GufoAsrRunner asr_facts{};
-  core::ffi::CallbackFailure failure{};
+  explicit SpeechLaunch(const SpeechServeConfig& launched) : config(launched) {}
+  SpeechLaunch(const SpeechLaunch&) = delete;
+  SpeechLaunch& operator=(const SpeechLaunch&) = delete;
+  ~SpeechLaunch() {
+    if (tts)
+      tts->free(tts->context);
+    if (asr)
+      asr->free(asr->context);
+  }
 
   bool Open(const std::filesystem::path& model, ext::ParsedOptions options,
-            std::string* text) {
-    const auto fill = [&](auto& service) {
-      service.model_root = model;
-      service.projector_path = config.mmproj;
-      service.provider_options = std::move(options);
-      service.native_context_tokens = config.context;
-      service.model_id = PrimaryModelName(config.served_model_names);
-      service.model_aliases = ModelAliases(config.served_model_names);
+            std::string* error) {
+    const auto fill = [&](auto opening) {
+      opening.model_root = model;
+      opening.projector_path = config.mmproj;
+      opening.provider_options = std::move(options);
+      opening.native_context_tokens = config.context;
+      opening.model_id = PrimaryModelName(config.served_model_names);
+      return opening;
     };
     if (config.tts) {
-      fill(tts);
-      if (!OpenTtsRunner(tts, &tts_runner, text))
-        return false;
-      tts_facts.emplace(tts, tts_runner.get());
-      return true;
+      tts_runner = OpenTtsRunner(fill(TtsModelOptions{}), error);
+      if (tts_runner)
+        tts = TtsModelTable(tts_runner);
+      return tts.has_value();
     }
-    AsrServiceOptions asr;
-    fill(asr);
-    if (!OpenAsrRunner(asr, &asr_runner, text))
-      return false;
-    asr_facts = DescribeAsrRunner(*asr_runner, &asr_name);
-    return true;
+    asr_runner = OpenAsrRunner(fill(AsrModelOptions{}), error);
+    if (asr_runner)
+      asr = AsrModelTable(asr_runner);
+    return asr.has_value();
   }
 
-  bool AddVoice(const GufoAudioVoice& voice, std::string* error) {
-    TtsVoicePreset preset;
-    if (!DecodeWav(std::as_bytes(std::span(voice.wav.data, voice.wav.len)),
-                   &preset.reference_audio, error))
-      return false;
-    preset.reference_text = ServeText(voice.text);
-    // Without a transcript the voice clones from the speaker embedding alone.
-    preset.speaker_embedding_only = preset.reference_text.empty();
-    preset.language = ServeText(voice.language);
-    tts.voice_presets.emplace(ServeText(voice.name), std::move(preset));
-    return true;
-  }
+  const SpeechServeConfig& config;
+  std::shared_ptr<ext::TtsRunner> tts_runner;
+  std::shared_ptr<ext::AsrRunner> asr_runner;
+  std::optional<GufoTtsModel> tts;
+  std::optional<GufoAsrModel> asr;
 };
+
+/// Gives the launch the reference of `table`.
+template<class Model>
+bool Take(std::optional<Model>& table, Model* model) noexcept {
+  if (!table)
+    return false;
+  *model = *table;
+  table.reset();
+  return true;
+}
 
 using Specs = std::vector<std::pair<std::string, std::string>>;
 
@@ -126,7 +126,7 @@ std::vector<GufoAudioNamed> NamedBytes(const Named&&) = delete;
 std::optional<ServeResult> LaunchSpeechServer(ServeLaunchContext& context,
                                               SpeechServeConfig& config) {
   // Before the host: a failed launch logs event=load_failed, then unloads.
-  SpeechLaunch state{.config = config};
+  SpeechLaunch state(config);
   ServeHost serve_host(
       context,
       [&](const std::filesystem::path& model, ext::ParsedOptions options,
@@ -158,48 +158,24 @@ std::optional<ServeResult> LaunchSpeechServer(ServeLaunchContext& context,
       .voice_languages = languages.data(),
       .voice_language_count = languages.size(),
       .context = &state,
-      .add_voice = [](void* state, const GufoAudioVoice* voice,
-                      GufoServeWriteFn write,
-                      void* write_ctx) noexcept -> bool {
-        return core::ffi::Call<SpeechLaunch>(
-            state, false, [&](SpeechLaunch& launch) {
-              std::string error;
-              const bool added = launch.AddVoice(*voice, &error);
-              if (!added) {
-                const auto bytes = ServeBytes(error);
-                write(write_ctx, bytes.data, bytes.len);
-              }
-              return added;
-            });
+      .asr_model = [](void* state, GufoAsrModel* model) noexcept -> bool {
+        return Take(static_cast<SpeechLaunch*>(state)->asr, model);
       },
-      .asr_runner = [](void* state, GufoAsrRunner* runner) noexcept -> bool {
-        *runner = static_cast<SpeechLaunch*>(state)->asr_facts;
-        return true;
-      },
-      .tts_runner = [](void* state, GufoTtsRunner* runner) noexcept -> bool {
-        const auto& facts = static_cast<SpeechLaunch*>(state)->tts_facts;
-        if (facts)
-          *runner = facts->runner;
-        return facts.has_value();
+      .tts_model = [](void* state, GufoTtsModel* model) noexcept -> bool {
+        return Take(static_cast<SpeechLaunch*>(state)->tts, model);
       },
   };
   const GufoServeHost host = serve_host.host();
   GufoAudioService* service = nullptr;
   const auto exit_code = gufo_audio_launch(&host, &launch, &service);
-  std::optional<AudioServiceHandle> handle;
+  std::shared_ptr<AudioService> started;
   if (service != nullptr)
-    handle.emplace(service);
-  state.failure.Rethrow();
-  if (!handle)
+    started = std::make_shared<AudioService>(service, aliases);
+  if (!started)
     return serve_host.Stopped(exit_code);
   serve_host.Rethrow();
-  if (config.tts)
-    context.services().tts = std::make_shared<TtsService>(
-        std::move(*handle), std::move(state.tts), std::move(state.tts_runner));
-  else
-    context.services().asr = std::make_shared<AsrService>(
-        std::move(*handle), std::move(state.asr_runner),
-        ModelAliases(config.served_model_names));
+  (config.tts ? context.services().tts : context.services().asr) =
+      std::move(started);
   return std::nullopt;
 }
 

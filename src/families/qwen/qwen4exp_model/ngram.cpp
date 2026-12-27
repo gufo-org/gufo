@@ -142,11 +142,13 @@ std::unique_ptr<NgramTable> NgramTable::Open(
     platform::PlatformFile file, std::uint64_t file_offset, std::uint64_t rows,
     std::uint32_t row_dim, core::GgmlType type, std::string* error_msg,
     bool resident) {
-  const bool blocked =
-      type == core::GgmlType::kIQ4_NL || type == core::GgmlType::kQ8_0;
+  const bool blocked = type == core::GgmlType::kIQ4_NL ||
+                       type == core::GgmlType::kQ8_0 ||
+                       type == core::GgmlType::kQ5_0;
   const std::size_t block = blocked ? 32 : 1;
   const std::size_t block_bytes = type == core::GgmlType::kIQ4_NL ? 18
                                   : type == core::GgmlType::kQ8_0 ? 34
+                                  : type == core::GgmlType::kQ5_0 ? 22
                                                                   : 2;
   if ((!blocked && type != core::GgmlType::kBF16) || row_dim == 0 ||
       row_dim % block != 0) {
@@ -385,6 +387,8 @@ void NgramTable::DecodeRow(const std::uint8_t* src, float* dst,
     gufo::quant::DequantizeIQ4_NL(src, dst, row_dim_);
   } else if (type_ == core::GgmlType::kQ8_0) {
     gufo::quant::DequantizeQ8_0(src, dst, row_dim_);
+  } else if (type_ == core::GgmlType::kQ5_0) {
+    gufo::quant::DequantizeQ5_0(src, dst, row_dim_);
   } else {
 #if defined(__GNUC__) && defined(__x86_64__)
     static const bool has_avx512f = __builtin_cpu_supports("avx512f");

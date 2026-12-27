@@ -143,6 +143,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "52fa72306bb30daf11bc97773431628e5b4916e97aaa74b7d3f625d4d495da02"
 dependencies = [
  "clap_builder",
+ "clap_derive",
 ]
 
 [[package]]
@@ -153,6 +154,27 @@ checksum = "2071365c5c56eae7d77414029dde2f4f4ba151cf68d5a3261c9a40de428ace93"
 dependencies = [
  "anstyle",
  "clap_lex",
+]
+
+[[package]]
+name = "clap_complete"
+version = "4.5.67"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1248e420506b523e97ebd7b610656114abadbe73b04279a86768a12ce1860837"
+dependencies = [
+ "clap",
+]
+
+[[package]]
+name = "clap_derive"
+version = "4.5.61"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dec5be1eea072311774b7b84ded287adbd9f293f9d23456817605c6042f4f5e0"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn",
 ]
 
 [[package]]
@@ -309,6 +331,7 @@ dependencies = [
  "axum",
  "bytes",
  "gufo-audio",
+ "gufo-audio-model",
  "gufo-base64",
  "gufo-chat-request",
  "gufo-chat-response",
@@ -323,10 +346,12 @@ dependencies = [
  "gufo-image-service",
  "gufo-json",
  "gufo-media-service",
+ "gufo-model-record",
  "gufo-peers",
  "gufo-serve-host",
- "gufo-speech-request",
  "gufo-testing",
+ "gufo-text-backend",
+ "gufo-text-scheduler",
  "gufo-video-jobs",
  "gufo-video-parameters",
  "gufo-video-request",
@@ -340,6 +365,8 @@ dependencies = [
 name = "gufo-audio"
 version = "0.0.0"
 dependencies = [
+ "gufo-audio-decode",
+ "gufo-audio-model",
  "gufo-base64",
  "gufo-ffi",
  "gufo-http-server",
@@ -358,6 +385,14 @@ dependencies = [
  "gufo-resample",
  "gufo-wav-decode",
  "symphonia",
+]
+
+[[package]]
+name = "gufo-audio-model"
+version = "0.0.0"
+dependencies = [
+ "gufo-ffi",
+ "gufo-serve-host",
 ]
 
 [[package]]
@@ -395,18 +430,24 @@ name = "gufo-cli"
 version = "0.0.0"
 dependencies = [
  "clap",
+ "clap_complete",
  "gufo-api",
  "gufo-crypto",
  "gufo-decision",
+ "gufo-diagnostic-artifacts",
  "gufo-embed",
  "gufo-eval",
  "gufo-extension-manager",
  "gufo-ffi",
  "gufo-image-service",
  "gufo-json",
+ "gufo-machine-inventory",
  "gufo-media-service",
  "gufo-peers",
+ "gufo-program-model",
  "gufo-serve-host",
+ "gufo-text-backend",
+ "gufo-text-scheduler",
  "gufo-video-jobs",
  "gufo-video-parameters",
 ]
@@ -425,6 +466,14 @@ version = "0.0.0"
 dependencies = [
  "gufo-ffi",
  "gufo-serve-host",
+]
+
+[[package]]
+name = "gufo-diagnostic-artifacts"
+version = "0.0.0"
+dependencies = [
+ "gufo-json",
+ "gufo-machine-inventory",
 ]
 
 [[package]]
@@ -453,6 +502,14 @@ dependencies = [
  "gufo-http-client",
  "gufo-json",
  "gufo-testing",
+]
+
+[[package]]
+name = "gufo-eval-client-testing"
+version = "0.0.0"
+dependencies = [
+ "gufo-eval",
+ "gufo-ffi",
 ]
 
 [[package]]
@@ -508,7 +565,6 @@ name = "gufo-http-client"
 version = "0.0.0"
 dependencies = [
  "bytes",
- "gufo-ffi",
  "gufo-testing",
  "http",
  "http-body-util",
@@ -590,6 +646,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "gufo-machine-inventory"
+version = "0.0.0"
+dependencies = [
+ "gufo-crypto",
+ "gufo-ffi",
+]
+
+[[package]]
+name = "gufo-main"
+version = "0.0.0"
+dependencies = [
+ "gufo-cli",
+]
+
+[[package]]
 name = "gufo-media-service"
 version = "0.0.0"
 dependencies = [
@@ -601,6 +672,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gufo-media-url"
+version = "0.0.0"
+dependencies = [
+ "gufo-base64",
+ "gufo-ffi",
+ "gufo-http-client",
+ "gufo-testing",
+]
+
+[[package]]
 name = "gufo-metrics"
 version = "0.0.0"
 dependencies = [
@@ -608,11 +689,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "gufo-model-record"
+version = "0.0.0"
+dependencies = [
+ "gufo-chat-request",
+ "gufo-ffi",
+ "gufo-serve-host",
+]
+
+[[package]]
 name = "gufo-peers"
 version = "0.0.0"
 dependencies = [
  "gufo-json",
+ "gufo-machine-inventory",
  "gufo-testing",
+ "libc",
  "tokio",
 ]
 
@@ -622,6 +714,19 @@ version = "0.0.0"
 dependencies = [
  "gufo-ffi",
  "png",
+]
+
+[[package]]
+name = "gufo-program-model"
+version = "0.0.0"
+dependencies = [
+ "gufo-api",
+ "gufo-extension-manager",
+ "gufo-ffi",
+ "gufo-machine-inventory",
+ "gufo-serve-host",
+ "gufo-text-backend",
+ "gufo-video-parameters",
 ]
 
 [[package]]
@@ -651,6 +756,7 @@ dependencies = [
  "gufo-crypto",
  "gufo-decision",
  "gufo-embed",
+ "gufo-eval-client-testing",
  "gufo-extension-manager",
  "gufo-generation-parse",
  "gufo-gguf",
@@ -662,12 +768,18 @@ dependencies = [
  "gufo-json",
  "gufo-json-schema",
  "gufo-logit-sampler",
+ "gufo-machine-inventory",
+ "gufo-main",
  "gufo-media-service",
+ "gufo-media-url",
  "gufo-metrics",
+ "gufo-model-record",
  "gufo-png",
  "gufo-safetensors",
  "gufo-serve-host",
+ "gufo-text-backend",
  "gufo-text-launch",
+ "gufo-text-scheduler",
  "gufo-tokenizer-json",
  "gufo-tp-pair",
  "gufo-tp-wire",
@@ -720,6 +832,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "gufo-text-backend"
+version = "0.0.0"
+dependencies = [
+ "gufo-chat-request",
+ "gufo-chat-response",
+ "gufo-ffi",
+ "gufo-generation-parse",
+ "gufo-json",
+ "gufo-model-record",
+ "gufo-text-scheduler",
+]
+
+[[package]]
 name = "gufo-text-launch"
 version = "0.0.0"
 dependencies = [
@@ -727,6 +852,14 @@ dependencies = [
  "gufo-peers",
  "gufo-serve-host",
  "gufo-tp-pair",
+]
+
+[[package]]
+name = "gufo-text-scheduler"
+version = "0.0.0"
+dependencies = [
+ "gufo-ffi",
+ "gufo-metrics",
 ]
 
 [[package]]
@@ -791,6 +924,12 @@ dependencies = [
  "gufo-base64",
  "gufo-sha1",
 ]
+
+[[package]]
+name = "heck"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "http"

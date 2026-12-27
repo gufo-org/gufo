@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "src/runtime/hip/arch.hpp"
 #include "tests/families/qwen/qwen4exp/screen_case.hpp"
 
 namespace {
@@ -306,7 +307,24 @@ int main(int argc, char** argv) {
       Bench(248320);
       return 0;
     }
-    const auto h = MakeHead(4104, 0x5EED);
+    constexpr int kRows = 4104;
+    hipDeviceProp_t gpu{};
+    CheckHip(hipGetDeviceProperties(&gpu, 0), "device properties");
+    if (!gufo::hip::IsStrixHalo(gpu.gcnArchName)) {
+      // The planar layout is gfx1151 only: other GPUs must refuse it, for a
+      // load and for its memory plan.
+      const auto w =
+          Allocate<std::uint8_t>(std::size_t{kRowBytes} * std::size_t{kRows});
+      Check(qwen4exp_mmq_q6_Kp_supported(kRows, kCols) == 0 &&
+                qwen4exp_mmq_q6_Kp_convertible(w.get(), kRows, kCols) == 0,
+            "accepted a planar head on an unsupported GPU");
+      std::cout << "skipped: no planar Q6_K head on " << gpu.gcnArchName
+                << '\n';
+      return 77;
+    }
+    Check(qwen4exp_mmq_q6_Kp_supported(kRows, kCols) == 1,
+          "refused a supported head shape");
+    const auto h = MakeHead(kRows, 0x5EED);
     if (qwen4exp_mmq_q6_Kp_convertible(h.q6.get(), 4101, kCols) != 0 ||
         qwen4exp_mmq_q6_Kp_convertible(h.q6.get(), 4104, 2560) != 0)
       throw std::runtime_error("accepted an unsupported head shape");

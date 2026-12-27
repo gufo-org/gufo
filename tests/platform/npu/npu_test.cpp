@@ -1,15 +1,21 @@
 // The NPU API without an NPU: the sysfs probe, instruction patching, dispatch
-// libraries, and a clean refusal when no device can open.
+// libraries, a clean refusal when no device can open, and another try when a
+// signal interrupts the opening.
 #include "src/platform/npu/npu.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <system_error>
+#include <utility>
 #include <vector>
+
+#include "src/platform/npu/interrupted.hpp"
 
 namespace fs = std::filesystem;
 namespace npu = gufo::npu;
@@ -69,6 +75,31 @@ void ProbeFindsOnlyXdna(const fs::path& root) {
          "probe of a missing sysfs found NPUs");
 }
 
+// The sum of a loader's allocations, without XRT, an xclbin or memory.
+void CountingDeviceAddsUp() {
+  auto device = npu::Device::Counting();
+  Expect(device.counting() && device.counted_bytes() == 0, "an empty count");
+  Expect(!npu::Device().counting(), "a closed device does not count");
+  const auto program = npu::Program::Load(device, "missing.xclbin");
+  auto buffer = program.Allocate(5000, 3);
+  Expect(buffer && buffer.size() == 5000 && !buffer.data(),
+         "a counted buffer has a size and no memory");
+  Expect(device.counted_bytes() == 8192, "buffers take whole pages");
+  const auto instructions = program.AllocateInstructions(1024);
+  Expect(device.counted_bytes() == 12288, "instruction streams count too");
+  buffer = {};
+  Expect(device.counted_bytes() == 12288, "a freed buffer stays counted");
+  Expect(Throws([&] { (void)program.Allocate(0, 3); }), "as on a real device");
+  Expect(Throws([&] { (void)program.Start(instructions, {}); }),
+         "a counting device runs nothing");
+  alignas(4096) static std::byte page[4096];
+  Expect(
+      program.Import(page, 3).data() == page && device.counted_bytes() == 12288,
+      "imported memory is the caller's");
+  auto second = program.Allocate(1, 3);
+  Expect(Throws([&] { second.ToDevice(); }), "and has nothing to flush");
+}
+
 void DispatchAndPatch(const fs::path& library) {
   Expect(Throws([&] { (void)npu::DispatchLibrary::Open(library, 1); }),
          "stale dispatch scalar ABI rejected before calling it");
@@ -117,14 +148,62 @@ void OpenWithoutNpu() {
          "opened an NPU on a machine without one");
 }
 
+// How often an opener runs that fails `failures` times with `error`, and
+// whether it opens in the end.
+template<typename E>
+std::pair<int, bool> Opens(int failures, const E& error) {
+  int calls = 0;
+  try {
+    npu::RetryInterrupted([&] {
+      if (++calls <= failures)
+        throw error;
+    });
+  } catch (const E& e) {
+    Expect(std::string(e.what()) == error.what(), "the error changed");
+    return {calls, false};
+  }
+  return {calls, true};
+}
+
+// Only an interrupted open is tried again, and not for ever.
+void InterruptedOpenIsTriedAgain() {
+  const auto system = [](int code) {
+    return std::system_error(code, std::system_category(),
+                             "mmap(addr=(nil)) failed (err=-4)");
+  };
+  const std::runtime_error text(
+      "mmap(addr=(nil)) failed (err=-4): Interrupted system call");
+  constexpr int kTries = npu::kInterruptedTries;
+  using Outcome = std::pair<int, bool>;
+  Expect(Opens(0, system(EINTR)) == Outcome(1, true), "an open that works");
+  Expect(Opens(1, system(EINTR)) == Outcome(2, true), "one EINTR");
+  Expect(Opens(kTries - 1, system(EINTR)) == Outcome(kTries, true),
+         "EINTR until the last try");
+  Expect(Opens(kTries, system(EINTR)) == Outcome(kTries, false),
+         "EINTR without end");
+  Expect(Opens(1, text) == Outcome(2, true), "EINTR only as text");
+  for (const int code : {EBUSY, EACCES, EAGAIN, ENODEV, ENOMEM})
+    Expect(Opens(1, system(code)) == Outcome(1, false),
+           "tried again after error " + std::to_string(code));
+  // The number decides when there is one, whatever the text says.
+  Expect(Opens(1, std::system_error(EBUSY, std::system_category(),
+                                    "Interrupted system call")) ==
+             Outcome(1, false),
+         "tried a busy NPU again for its text");
+  Expect(Opens(1, std::runtime_error("no such device")) == Outcome(1, false),
+         "tried again after an error without a number");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   try {
     Expect(argc == 3, "usage: npu_test <dispatch fixture> <scratch sysfs dir>");
+    CountingDeviceAddsUp();
     ProbeFindsOnlyXdna(argv[2]);
     DispatchAndPatch(argv[1]);
     OpenWithoutNpu();
+    InterruptedOpenIsTriedAgain();
     return 0;
   } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

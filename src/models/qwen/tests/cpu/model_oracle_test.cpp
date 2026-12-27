@@ -2,8 +2,8 @@
 #include <iostream>
 #include <vector>
 
+#include "src/families/qwen/logit_compare/logit_comparator.hpp"
 #include "src/models/qwen/oracles.hpp"
-#include "src/tooling/logit_compare/logit_comparator.hpp"
 
 void TestLogitComparatorExactMatch() {
   std::vector<float> ref = {1.0F, 2.5F, -3.2F, 0.0F};

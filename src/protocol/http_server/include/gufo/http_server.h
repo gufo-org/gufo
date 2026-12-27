@@ -51,9 +51,6 @@ void gufo_http_server_stop(GufoHttpServer* server);
 /* Frees the server handle. Calls stop if not already stopped. */
 void gufo_http_server_free(GufoHttpServer* server);
 
-/* Whether the session has ended or its client has left. */
-int gufo_ws_session_is_closed(const GufoWsSession* session);
-
 /* LoadingResponder: best-effort 503 responder while a model loads.
    Returns NULL if port <= 0 or the address cannot be bound. */
 GufoLoadingResponder* gufo_loading_responder_start(const uint8_t* host,

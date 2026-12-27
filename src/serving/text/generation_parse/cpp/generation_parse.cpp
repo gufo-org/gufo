@@ -44,8 +44,8 @@ std::vector<GufoGenerationBytes> List(
   return list;
 }
 
-std::uint32_t Initial(TextGenerationBackend::InitialOutputState state) {
-  using State = TextGenerationBackend::InitialOutputState;
+std::uint32_t Initial(ext::InitialOutputState state) {
+  using State = ext::InitialOutputState;
   switch (state) {
     case State::kAuto:
       return GUFO_GENERATION_INITIAL_AUTO;

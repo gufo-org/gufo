@@ -29,6 +29,8 @@ struct GpuHeapSample {
  * describe it. */
 struct GpuHeapRoom {
   uint64_t bytes = 0;
+  /* It is host memory, not VRAM the host does not see. */
+  bool host_memory = false;
   /* The memory cgroup's limit is left out of `bytes`, and whether the kernel
    * charges GPU memory to it is not measured yet. */
   bool limit_unproven = false;
@@ -54,9 +56,11 @@ struct GpuHeapRoom {
   // The sample's pools are those of the card with the most GTT.
   host.gtt_total = gpu.gtt_total;
   host.vram_total = gpu.vram_total;
-  return GpuHeapRoom{std::min({gpu.heap_free, left(gpu.gtt_total, gpu.gtt_used),
-                               ext::SnapshotCeilingTerms(host, 0).host}),
-                     unproven};
+  return GpuHeapRoom{
+      .bytes = std::min({gpu.heap_free, left(gpu.gtt_total, gpu.gtt_used),
+                         ext::SnapshotCeilingTerms(host, 0).host}),
+      .host_memory = true,
+      .limit_unproven = unproven};
 }
 
 enum class Residency { kResident, kStreamed, kRefused };
@@ -77,13 +81,16 @@ struct ResidencyDecision {
  * it leaves for sessions, `host_available` ext::HostAvailableBytes (0:
  * unknown, which counts as room). Weights use the GPU heap only while it keeps
  * hip::kDispatchReserve free; past that they are managed host memory, and
- * `host_available` applies. */
+ * `host_available` applies. `host_reserve`: what must stay free where the
+ * weights take host memory, if more than `reserve`. */
 [[nodiscard]] inline ResidencyDecision ChooseResidency(
     std::optional<bool> stream, uint64_t weights, uint64_t reserve,
-    uint64_t host_available, std::optional<GpuHeapRoom> gpu) {
+    uint64_t host_available, std::optional<GpuHeapRoom> gpu,
+    uint64_t host_reserve = 0) {
   if (stream == true)
     return {.residency = Residency::kStreamed};
-  ResidencyDecision decision{.needed_bytes = weights + reserve,
+  host_reserve = std::max(reserve, host_reserve);
+  ResidencyDecision decision{.needed_bytes = weights + host_reserve,
                              .available_bytes = host_available};
   if (host_available == 0 || decision.needed_bytes <= host_available)
     return decision;
@@ -92,7 +99,8 @@ struct ResidencyDecision {
   if (!gpu)
     return decision;
   const uint64_t gpu_needed =
-      weights + std::max(reserve, hip::kDispatchReserve);
+      weights + std::max(gpu->host_memory ? host_reserve : reserve,
+                         hip::kDispatchReserve);
   const bool gpu_fits = gpu_needed <= gpu->bytes;
   if (gpu_fits && gpu->limit_unproven && !stream.has_value()) {
     decision.limit_unproven = true;
@@ -109,7 +117,8 @@ struct ResidencyDecision {
 /* ChooseResidency on this machine's memory now. */
 [[nodiscard]] ResidencyDecision DecideResidency(std::optional<bool> stream,
                                                 uint64_t weights,
-                                                uint64_t reserve);
+                                                uint64_t reserve,
+                                                uint64_t host_reserve = 0);
 
 /* One sentence for the log of an automatic kStreamed, or the error of a
  * kRefused. */

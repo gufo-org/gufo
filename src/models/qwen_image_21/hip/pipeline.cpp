@@ -4,8 +4,10 @@
 #include <bit>
 #include <chrono>
 #include <cmath>
+#include <gufo/ext/experimental/buffer_sink.hpp>
 #include <gufo/ext/families/qwen/control_tokens/control_tokens.hpp>
 #include <gufo/ext/host.hpp>
+#include <gufo/ext/memory_need.hpp>
 #include <map>
 #include <mutex>
 #include <numeric>
@@ -820,6 +822,35 @@ Matrix Denoise(Runtime& rt, const DiffusionContext& context,
   return x;
 }
 
+/// GPU memory the process holds at ready: the runtime's queues, kernel code
+/// and pools, measured.
+constexpr std::uint64_t kRuntimeBytes = std::uint64_t{291} << 20;
+/// What the default request, text to image at 1024x1024, holds at its peak
+/// beside the weights: activations, the freed blocks the pool keeps, and what
+/// the kernels bring with their first use. Measured with the Turbo checkpoint,
+/// as nothing counts the activations; the VAE decoder's are the most. It grows
+/// with the pixels, and with a second prompt for guidance, not with the steps.
+/// A change to the pipeline can make it wrong:
+/// tests/functional/model_services.py compares the announced peak with the held
+/// one.
+constexpr std::uint64_t kDefaultRequestBytes = std::uint64_t{4623} << 20;
+
+/// Reports what a request takes, as nothing is loaded before the first one.
+/// Text to image needs neither image encoder.
+const Weights& AnnounceNeed(const Weights& weights) {
+  gufo::hip::CountingSink count;
+  for (const std::string_view prefix :
+       {"transformer.", "text_encoder.model.language_model.", "vae.decoder."})
+    for (const auto& [name, weight] : weights.Group(prefix)) {
+      void* none = nullptr;
+      (void)count.Loose(&none, weight->DeviceBytes(), "weight");
+    }
+  ext::AnnounceNeed({.buffer_bytes = kRuntimeBytes,
+                     .later_bytes = count.bytes() + kDefaultRequestBytes,
+                     .error_bytes = ext::kCountedNeedErrorBytes});
+  return weights;
+}
+
 }  // namespace
 
 struct Model::Impl {
@@ -841,6 +872,8 @@ struct Model::Impl {
   Tokenizer tokenizer;
   // The runtime's adapter terms point into these patches.
   std::map<std::string, LoraAdapter, std::less<>> loras;
+  // By adapter name; fixed before serving.
+  std::map<std::string, LoraSchedule, std::less<>> schedules;
   Runtime runtime;
   std::mutex mutex;
   // Under `mutex`: the set whose weights the runtime has built; reset while
@@ -852,10 +885,30 @@ struct Model::Impl {
   Conditioning conditioning;  // Of the last request, under `mutex`.
   std::atomic<bool> lost{false};
   explicit Impl(const std::filesystem::path& root)
-      : weights(root), tokenizer(root), runtime(weights) {}
+      : weights(root), tokenizer(root), runtime(AnnounceNeed(weights)) {}
   double SelectLoras(const std::vector<Lora>& requested,
                      const CancellationCheck& cancelled);
+  SamplingConfig Sampling(const std::vector<Lora>& requested) const;
 };
+
+// The checkpoint's schedule, or that of the applied adapters.
+SamplingConfig Model::Impl::Sampling(const std::vector<Lora>& requested) const {
+  auto sampling = weights.Sampling();
+  const std::string* owner = nullptr;
+  for (const auto& lora : requested) {
+    const auto it = schedules.find(lora.name);
+    if (lora.scale == 0 || it == schedules.end())
+      continue;
+    const auto& [sigmas, shift] = it->second;
+    if (owner &&
+        (sampling.lora.sigmas != sigmas || sampling.lora.shift != shift))
+      throw std::invalid_argument("LoRAs " + *owner + " and " + lora.name +
+                                  " need different schedules");
+    owner = &it->first;
+    sampling.lora = it->second;
+  }
+  return sampling;
+}
 
 // Called under `mutex`. Switched weights rebuild from the checkpoint originals,
 // so returning to an earlier set reproduces its weights exactly. Every
@@ -940,6 +993,18 @@ LoraInfo Model::AddLora(const std::string& name,
   return info;
 }
 
+void Model::SetLoraSchedule(const std::string& name,
+                            const LoraSchedule& schedule) {
+  std::lock_guard lock(impl_->mutex);
+  if (!impl_->loras.contains(name))
+    throw std::invalid_argument("unknown LoRA adapter " + name);
+  if (sampling().IsTurbo())
+    throw std::invalid_argument(
+        "Qwen-Image-2.1-Turbo keeps its own schedule; LoRA " + name +
+        " cannot replace it");
+  impl_->schedules.insert_or_assign(name, schedule);
+}
+
 std::vector<Lora> Model::ActiveLoras() const {
   std::lock_guard lock(impl_->active_mutex);
   return impl_->active;
@@ -949,7 +1014,8 @@ Result Model::Generate(const Request& request,
                        const CancellationCheck& cancelled,
                        const Observer& observer) {
   ValidateRequest(request);
-  const int steps = sampling().ResolveSteps(request.steps);
+  const auto sampling = impl_->Sampling(request.loras);
+  const int steps = sampling.ResolveSteps(request.steps);
   std::unique_lock lock(impl_->mutex);
   if (DeviceLost())
     throw std::runtime_error("Qwen-Image GPU context lost; restart the server");
@@ -1097,7 +1163,7 @@ Result Model::Generate(const Request& request,
     }
     const auto denoise_start = Clock::now();
     const auto sigmas =
-        sampling().DenoiseSigmas(steps, request.strength, height * width);
+        sampling.DenoiseSigmas(steps, request.strength, height * width);
     if (observer.Wants("sigmas"))
       observer.write("sigmas", sigmas, 1, static_cast<int>(sigmas.size()));
     // Image to image runs the tail of the schedule (Diffusers strength).

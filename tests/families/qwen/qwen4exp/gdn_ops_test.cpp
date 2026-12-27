@@ -97,18 +97,20 @@ void Upload(HipBuffer<float>* destination, const std::vector<float>& source) {
 
 /// Runs a GatedDeltaNetBatch launch (`launch(fused_state)`) unfused, then
 /// fused from the same starting bytes: every listed buffer must end with
-/// the same bytes, and the fused counters must be zero again.
+/// the same bytes, and the fused counters must be zero again. With `chained`
+/// (every active item has a ring), a third run takes the chained launches.
 template<typename Launch>
 void CheckFusedBatch(
     const Launch& launch,
-    std::initializer_list<std::pair<void*, std::size_t>> buffers) {
+    std::initializer_list<std::pair<void*, std::size_t>> buffers,
+    bool chained = false) {
   std::vector<std::vector<std::uint8_t>> before, unfused;
   for (const auto& [p, n] : buffers) {
     before.emplace_back(n);
     CheckHip(hipMemcpy(before.back().data(), p, n, hipMemcpyDeviceToHost),
              "fused check save");
   }
-  launch(nullptr);
+  launch(nullptr, false);
   CheckHip(hipDeviceSynchronize(), "unfused batch");
   for (const auto& [p, n] : buffers) {
     unfused.emplace_back(n);
@@ -123,7 +125,7 @@ void CheckFusedBatch(
   void* state = nullptr;
   CheckHip(hipMalloc(&state, state_bytes), "fused batch state");
   CheckHip(hipMemset(state, 0, state_bytes), "fused batch state");
-  launch(state);
+  launch(state, false);
   CheckHip(hipDeviceSynchronize(), "fused batch");
   i = 0;
   for (const auto& [p, n] : buffers) {
@@ -145,6 +147,22 @@ void CheckFusedBatch(
         throw std::runtime_error("fused GDN batch left a counter set");
   }
   CheckHip(hipFree(state), "fused batch state");
+  if (!chained)
+    return;
+  i = 0;
+  for (const auto& [p, n] : buffers)
+    CheckHip(hipMemcpy(p, before[i++].data(), n, hipMemcpyHostToDevice),
+             "chained check restore");
+  launch(nullptr, true);
+  CheckHip(hipDeviceSynchronize(), "chained batch");
+  i = 0;
+  for (const auto& [p, n] : buffers) {
+    std::vector<std::uint8_t> got(n);
+    CheckHip(hipMemcpy(got.data(), p, n, hipMemcpyDeviceToHost),
+             "chained batch result");
+    if (got != unfused[i++])
+      throw std::runtime_error("chained GDN batch changed a buffer");
+  }
 }
 
 std::vector<float> Download(HipBuffer<float>* source, std::size_t count) {
@@ -508,7 +526,7 @@ int RunCase(std::uint32_t kTokens, bool extreme_gates = false) {
           // The batch's first row one row before the item's own: only the
           // pointer difference reaches the kernel.
           CheckFusedBatch(
-              [&](void* fused) {
+              [&](void* fused, bool /*chained*/) {
                 if (!q::GatedDeltaNetBatch(
                         batch_items.get(), items.size(), kTokens, 2U, kChannels,
                         kZ, d_conv_w.get(), d_a.get(), d_dt.get(),
@@ -648,19 +666,20 @@ int RunCase(std::uint32_t kTokens, bool extreme_gates = false) {
                              batch_items.bytes(), hipMemcpyHostToDevice),
                    "batch descriptors");
           CheckFusedBatch(
-              [&](void* fused) {
+              [&](void* fused, bool chained) {
                 if (!q::GatedDeltaNetBatch(
                         batch_items.get(), items.size(), kTokens, 2U, kChannels,
                         kZ, d_conv_w.get(), d_a.get(), d_dt.get(),
                         d_norm_w.get(), kKHeads, kVHeads, kEps, nullptr,
-                        nullptr, nullptr, fused))
+                        nullptr, nullptr, fused, chained))
                   throw std::runtime_error("GDN batch launch failed");
               },
               {{current_state.get(), current_state.bytes()},
                {current_conv.get(), current_conv.bytes()},
                {current_out.get(), current_out.bytes()},
                {ring.get(), ring.bytes()},
-               {conv_snaps.get(), conv_snaps.bytes()}});
+               {conv_snaps.get(), conv_snaps.bytes()}},
+              item.ring != nullptr);
         };
         const auto item = [&](std::uint32_t n, q::RollbackRows convs,
                               float* ring_rows, const float* history,

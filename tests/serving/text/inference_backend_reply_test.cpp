@@ -61,6 +61,62 @@ TEST_CASE("EveryRouteReturnsTheExactTextAndWhyItEnded") {
             .status == 400);
 }
 
+/// The text and logprob of each token in a `logprobs` array.
+std::string Scores(const gufo::json::Value& logprobs) {
+  std::ostringstream scores;
+  for (const auto& entry : logprobs.items())
+    scores << '[' << entry.member_str("token") << ' '
+           << entry.member_double("logprob") << ']';
+  return scores.str();
+}
+
+TEST_CASE("ResponsesPlacesLogprobsOnTheTextTheyBelongTo") {
+  Serve serve;
+  // The last piece may begin a tag, so it is held back until the reply ends.
+  serve.control->output_pieces = {"<think>", "a",    "b",   "</think>",
+                                  "Hello",   " wor", "ld.", "<th"};
+  serve.runner->initial = Phase::kAuto;
+  serve.Start();
+  const auto ask = [&](bool stream) {
+    return serve.Post(
+        kResponses.path,
+        TextBody(kResponses, "7", 20, stream,
+                 R"(,"include":["message.output_text.logprobs"])"));
+  };
+  const Answer expected{"Hello world.<th", "ab", "completed"};
+  // The message's part, which a whole reply and a stream's last event share.
+  const auto message = [](const gufo::json::Value& response) {
+    std::string scores;
+    for (const auto& item : response.find("output")->items())
+      if (item.member_str("type") == "message")
+        for (const auto& part : item.find("content")->items())
+          scores += Scores(*part.find("logprobs"));
+    return scores;
+  };
+  const auto whole = ask(false);
+  REQUIRE(whole.status == 200);
+  CHECK(ReadAnswer(kResponses, whole, false) == expected);
+  // The text is tokens 704 to 707; those before them are the reasoning's, which
+  // has no logprobs.
+  const std::string scores = "[704 -0.25][705 -0.25][706 -0.25][707 -0.25]";
+  CHECK(message(whole.json()) == scores);
+
+  const auto streamed = ask(true);
+  REQUIRE(streamed.status == 200);
+  CHECK(ReadAnswer(kResponses, streamed, true) == expected);
+  std::string deltas;
+  for (const auto& event : streamed.events()) {
+    const auto type = event.member_str("type");
+    if (type == "response.output_text.delta")
+      deltas += Scores(*event.find("logprobs"));
+    else if (type == "response.output_text.done")
+      CHECK(Scores(*event.find("logprobs")) == scores);
+    else if (type == "response.completed")
+      CHECK(message(*event.find("response")) == scores);
+  }
+  CHECK(deltas == scores);
+}
+
 TEST_CASE("CompletionsMayIgnoreTheModelsEnd") {
   Serve serve;
   serve.control->eos_after = 2;

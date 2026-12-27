@@ -8,6 +8,12 @@
 #include <string>
 #include <vector>
 
+#include "src/models/qwen3_asr/runtime.hpp"
+
+namespace gufo::hip {
+struct LoadCount;
+}
+
 namespace gufo::models::qwen3_asr::hip {
 
 struct AudioEncoderOutput {
@@ -23,16 +29,9 @@ struct AudioEncoderTrace {
   AudioEncoderOutput final;
 };
 
-struct AudioEncoderDeviceOutput {
-  // Device-resident float32 [tokens, 2048]. The pointer remains valid until
-  // the next call on this runtime.
-  const float* values{nullptr};
-  std::size_t tokens{0};
-};
-
-class AudioEncoderHipRuntime {
+class AudioEncoderHipRuntime final : public AudioEncoder {
 public:
-  ~AudioEncoderHipRuntime();
+  ~AudioEncoderHipRuntime() override;
 
   AudioEncoderHipRuntime(const AudioEncoderHipRuntime&) = delete;
   AudioEncoderHipRuntime& operator=(const AudioEncoderHipRuntime&) = delete;
@@ -41,6 +40,10 @@ public:
 
   [[nodiscard]] static std::unique_ptr<AudioEncoderHipRuntime> Create(
       const std::string& model_root, std::string* error = nullptr);
+  /// Adds what Create() would allocate to `count`, without a device. False
+  /// when the files cannot be read.
+  [[nodiscard]] static bool Count(const std::string& model_root,
+                                  gufo::hip::LoadCount& count);
 
   /// Runs chunking, the three convolutional downsamplers, conv_out, and
   /// sinusoidal position addition. This is the first captured parity boundary.
@@ -58,9 +61,9 @@ public:
   /// Production path. Runs the same encoder without intermediate host captures
   /// and retains the final embeddings on the GPU.
   [[nodiscard]] bool EncodeDevice(
-      std::span<const float> log_mel, std::size_t frames,
-      AudioEncoderDeviceOutput* output, std::string* error = nullptr,
-      const std::function<bool()>& is_cancelled = {});
+      const LogMelFeatures& features, AudioEncoderDeviceOutput* output,
+      std::string* error = nullptr,
+      const CancellationCheck& is_cancelled = {}) override;
 
 private:
   struct Impl;

@@ -1,0 +1,14 @@
+{
+  "root": "src/models/yue2",
+  "counted_by": "Backbone::Count and VaeDecoder::Count",
+  "allowed": {
+    "hip/backbone.cpp": {
+      "Bfloat16Bits": [1, "the counted path itself: it adds up instead when asked to count"],
+      "CacheBytes": [2, "the norms and the weight buffer, the counted path itself: it adds up instead when asked to count"],
+      "NewCache": [2, "the keys and values of a song, counted by Backbone::Count with the same size"]
+    },
+    "hip/vae.cpp": {
+      "RequireBlas": [1, "the counted path itself: it adds up instead when asked to count"]
+    }
+  }
+}

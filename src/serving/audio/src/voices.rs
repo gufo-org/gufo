@@ -1,10 +1,13 @@
 //! `--voice`, `--voice-text` and `--voice-lang`: voices a server speaks with
 //! from a recording it holds.
 
+use crate::audio_file::{Audio, Unread, decode_wav};
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
+use std::sync::Arc;
 
 /// A `NAME=VALUE` option.
 #[derive(Debug, Clone, Copy)]
@@ -34,7 +37,43 @@ pub struct Voice<'a> {
     pub language: &'a [u8],
 }
 
+/// A voice the server speaks with from its own recording.
+#[derive(Debug)]
+pub struct Preset {
+    pub audio: Audio,
+    /// What the recording says.
+    pub text: Vec<u8>,
+    /// Empty for the server's default.
+    pub language: Vec<u8>,
+    /// The text is not known, so the voice is cloned from the speaker
+    /// embedding alone.
+    pub speaker_embedding_only: bool,
+}
+
+/// The presets by the name of their voice.
+pub type Presets = BTreeMap<Vec<u8>, Arc<Preset>>;
+
 impl VoiceSpecs<'_> {
+    /// Loads and decodes every voice, or says why one cannot be.
+    pub fn presets(&self) -> Result<Presets, Vec<u8>> {
+        let mut presets = Presets::new();
+        self.load(|voice| {
+            let audio = decode_wav(&voice.wav).map_err(|unread| match unread {
+                Unread::Invalid(reason) => reason.into_bytes(),
+                Unread::NoMemory => b"std::bad_alloc".to_vec(),
+            })?;
+            let preset = Preset {
+                audio,
+                text: voice.text.clone(),
+                language: voice.language.to_vec(),
+                speaker_embedding_only: voice.text.is_empty(),
+            };
+            presets.insert(voice.name.to_vec(), Arc::new(preset));
+            Ok(())
+        })?;
+        Ok(presets)
+    }
+
     /// Hands every voice to `add`, which decodes its recording or says why it
     /// cannot. Options may come in any order, so they are matched here.
     pub fn load(

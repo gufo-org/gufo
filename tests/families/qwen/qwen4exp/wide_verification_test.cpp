@@ -312,6 +312,114 @@ struct ExecutorTestAccess {
                        exec.stream_) != hipSuccess)
       throw std::runtime_error("shared-expert poison failed");
   }
+  /// RecurrenceInParts must not depend on where a long pass is cut: every
+  /// split gives the output rows, final state and checkpoints of one part.
+  /// Forward cuts only passes of complete known models, so this calls it
+  /// directly, on random activations and a random starting state.
+  static void CheckRecurrenceParts(const Executor& exec) {
+    constexpr std::uint32_t kTokens = 1995;
+    const auto& c = exec.config();
+    const auto& l = exec.model_->layers().front();
+    std::string error;
+    auto session =
+        exec.CreateSession(core::SessionMode::kAutoregressive, 128, &error);
+    if (!session)
+      throw std::runtime_error("recurrence parts session: " + error);
+    auto& s = session->linear_.front();
+    const std::size_t state_values =
+        std::size_t{c.ssm_num_v_heads} * c.ssm_head_dim * c.ssm_head_dim;
+    const std::size_t history_values =
+        std::size_t{c.ssm_conv_kernel - 1} * c.SsmConvChannels();
+    const std::size_t output_values = std::size_t{kTokens} * c.hidden_size;
+    const auto check = [](hipError_t status) {
+      if (status != hipSuccess)
+        throw std::runtime_error("recurrence parts buffers");
+    };
+    const auto buffer = [&](std::size_t values) {
+      void* data = nullptr;
+      check(hipMalloc(&data, values * sizeof(float)));
+      return std::unique_ptr<float, decltype(&hipFree)>(
+          static_cast<float*>(data), &hipFree);
+    };
+    std::uint32_t seed = 0x2586;
+    const auto uniform = [&] {
+      seed = seed * 1664525U + 1013904223U;
+      return static_cast<float>(seed >> 8) / 8388608.0F - 1.0F;
+    };
+    const auto random = [&](std::size_t values, float scale) {
+      std::vector<float> v(values);
+      for (float& x : v)
+        x = scale * uniform();
+      return v;
+    };
+    const auto upload = [&](void* to, const auto& from) {
+      check(hipMemcpy(to, from.data(), from.size() * sizeof(from[0]),
+                      hipMemcpyHostToDevice));
+    };
+
+    const std::size_t x_stride = exec.HalfStride(l.ssm_in.cols) != 0
+                                     ? exec.HalfStride(l.ssm_in.cols)
+                                     : l.ssm_in.cols;
+    std::vector<_Float16> x(kTokens * x_stride);
+    for (auto& v : x)
+      v = static_cast<_Float16>(uniform());
+    upload(exec.s_.x_half, x);
+    upload(exec.s_.alpha_beta,
+           random(std::size_t{kTokens} * 2 * c.ssm_num_v_heads, 1.0F));
+    const auto state = random(state_values, 0.1F);
+    const auto history = random(history_values, 1.0F);
+    const auto half_stride = static_cast<std::uint32_t>(
+        DenseF16PaddedStride(kTokens, l.ssm_out.rows, l.ssm_out.cols));
+
+    // Checkpoints inside, at the end and at the first token of a part.
+    constexpr std::array<std::uint32_t, 4> kEnds{100, 640, 897, kTokens - 1};
+    static_assert(kEnds.size() <= kMaxPassCheckpoints);
+    const auto output = buffer(output_values);
+    const auto states = buffer(kEnds.size() * state_values);
+    const auto histories = buffer(kEnds.size() * history_values);
+    GdnCheckpoint checkpoint;
+    for (const std::uint32_t end : kEnds) {
+      const auto i = checkpoint.count++;
+      checkpoint.state[i] = states.get() + i * state_values;
+      checkpoint.history[i] = histories.get() + i * history_values;
+      checkpoint.tokens[i] = end;
+    }
+    const auto run = [&](std::uint32_t part) {
+      upload(s.state, state);
+      upload(s.conv_state, history);
+      if (!exec.RecurrenceInParts(l, s, output.get(), kTokens, part,
+                                  reinterpret_cast<__half*>(exec.s_.gdn_out),
+                                  half_stride, checkpoint, &error))
+        throw std::runtime_error("recurrence parts: " + error);
+      check(hipStreamSynchronize(exec.stream_));
+      std::vector<float> result;
+      for (const auto& [data, values] :
+           {std::pair{output.get(), output_values},
+            std::pair{s.state, state_values},
+            std::pair{s.conv_state, history_values},
+            std::pair{states.get(), kEnds.size() * state_values},
+            std::pair{histories.get(), kEnds.size() * history_values}}) {
+        const auto at = result.size();
+        result.resize(at + values);
+        check(hipMemcpy(result.data() + at, data, values * sizeof(float),
+                        hipMemcpyDeviceToHost));
+      }
+      return result;
+    };
+    const auto whole = run(kTokens);
+    if (!std::all_of(whole.begin(), whole.end(),
+                     [](float v) { return std::isfinite(v); }))
+      throw std::runtime_error("recurrence parts: not finite");
+    // Two parts as Forward cuts them, then two uneven ones and three.
+    for (const std::uint32_t part : {kTokens / 256 * 128, 768U, 640U}) {
+      const auto parts = run(part);
+      if (std::memcmp(whole.data(), parts.data(),
+                      whole.size() * sizeof(float)) != 0)
+        throw std::runtime_error("recurrence in parts of " +
+                                 std::to_string(part) +
+                                 " tokens differs from one part");
+    }
+  }
   static void CheckPartialRoutes(const Executor& exec) {
     constexpr std::uint32_t rows = 128;
     const std::size_t count = std::size_t{rows} * exec.config().hidden_size;
@@ -1284,6 +1392,8 @@ int main(int argc, char** argv) {
       DecodeGraphChecks(*exec);
       return 0;
     }
+    rocm::ExecutorTestAccess::CheckRecurrenceParts(*exec);
+    std::cout << "a recurrence in parts matches one part\n";
     WideCancellationChecks(*exec);
     CheckQ6KUploadAndExecution();
     if (WideChecks(*exec) != 0)

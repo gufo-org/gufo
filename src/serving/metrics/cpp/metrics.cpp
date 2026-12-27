@@ -142,13 +142,13 @@ void Registry::Free::operator()(GufoMetricsRegistry* registry) const noexcept {
   gufo_metrics_registry_free(registry);
 }
 
-std::string Registry::Render() const {
+std::string Render(const GufoMetricsRegistry* registry) {
   struct Sink {
     std::string text;
     ffi::CallbackFailure failure;
   } sink;
   const GufoMetricsStatus status = gufo_metrics_render(
-      handle_.get(),
+      registry,
       [](void* context, const std::uint8_t* bytes,
          std::size_t len) noexcept -> int {
         auto& sink = *static_cast<Sink*>(context);

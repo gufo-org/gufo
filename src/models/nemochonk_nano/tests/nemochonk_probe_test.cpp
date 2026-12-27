@@ -4,6 +4,7 @@
 #include "src/models/nemochonk_nano/nemochonk_probe.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <gufo/ext/gguf_reader.hpp>
 #include <limits>
@@ -218,8 +219,42 @@ void TestPassPlan() {
   CHECK(PlanPassRows(30000, kNoLimit, 0, kLast, 32768) == 30000);
 }
 
+/// Streamed experts: a wide pass only where the reads it saves outweigh the
+/// experts evicted for its rows, and always one that covers the captures.
+void TestStreamedWidth() {
+  constexpr std::uint64_t kGiB = std::uint64_t{1} << 30;
+  constexpr std::uint64_t kTotal = 44 * kGiB;
+  constexpr std::size_t kNoLimit = std::numeric_limits<std::size_t>::max();
+  const auto plan = [&](std::size_t remaining, std::size_t limit,
+                        std::size_t cover, std::uint64_t cached,
+                        bool free_memory) {
+    std::vector<StreamedWidth> widths;
+    for (const int rows : kStreamedWideRows)
+      widths.push_back({static_cast<std::size_t>(rows),
+                        free_memory ? 0 : rows * (std::uint64_t{330} << 10)});
+    return PlanStreamedWidth(remaining, limit, cover, kNarrowPassRows, widths,
+                             cached, kTotal);
+  };
+  for (const bool free_memory : {false, true}) {
+    // One narrow pass is enough.
+    CHECK(plan(4096, kNoLimit, 0, 22 * kGiB, free_memory) == -1);
+    // The narrowest scratch that holds the prompt, or the pass limit.
+    CHECK(plan(4700, kNoLimit, 0, 22 * kGiB, free_memory) == 0);
+    CHECK(plan(8400, kNoLimit, 0, 22 * kGiB, free_memory) == 2);
+    CHECK(plan(30000, 8192, 0, 22 * kGiB, free_memory) == 1);
+    // Every expert cached: nothing to save.
+    CHECK(plan(30000, kNoLimit, 0, kTotal, free_memory) == -1);
+    // Captures decide the least width.
+    CHECK(plan(6000, kNoLimit, 5000, kTotal, free_memory) == 0);
+    CHECK(plan(20000, kNoLimit, 17000, 22 * kGiB, free_memory) == 4);
+  }
+  // Rows that take more than the whole cache are left out.
+  CHECK(plan(30000, kNoLimit, 0, kGiB, false) == -1);
+}
+
 int main() {
   TestPassPlan();
+  TestStreamedWidth();
   TestValidConfig();
   TestRefusals();
   TestMtpConfig();

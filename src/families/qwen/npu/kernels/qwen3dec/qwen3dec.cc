@@ -1,731 +1,795 @@
-// Qwen3 decode kernels (one core's part of a phase; see qwen3dec.py),
-// adapted from LFM3's decode design.
+// Kernels of the Qwen3 decoder (one core's part of a pass; see qwen3dec.py and
+// layout.py for the data layouts).
 //
-// Vectors live in DDR in natural order. Core (c, j) owns hidden rows
-// ((c * 8 + t) * 4 + j) * 8 + e (t, e < 8), q/k/v rows ((c * 16 + t) * 4 + j)
-// * 8 + e (t < 16) and FFN channels ((c * 12 + s) * 4 + j) * 16 + e (s < 12,
-// e < 16).
-//
-// A weight record is REC bytes: four rows of 2048 Q8_0 codes in Dot4's tile
-// order, then their bf16 block scales (down records: units of 4-row blocks).
-//
-// The dimensions are dispatch-time values (rtp[3..5]: phases, hidden, FFN), so
-// one program serves the 28 x 2048 stack (FFN 6144) of the Qwen3-ASR decoder
-// and the Qwen3-TTS talker, and the 5 x 1024 stack (FFN 3072) of the TTS code
-// predictor. With hidden 1024 a record holds two 4-row groups (8 rows) of 1024
-// codes each, so the records stay full.
+// A pass runs one or two sets of up to eight rows. All vectors keep eight rows
+// per group of columns, so one arithmetic path serves any number of rows and a
+// row's result does not depend on the others.
 #include <stdint.h>
+
+#include <bit>
 
 #include <aie_api/aie.hpp>
 
-#ifdef DECODE_ATTN_ROLE
-#define ROLE(n) attn_##n
-#else
-#define ROLE(n) ffn_##n
-#endif
+#define SMALL __attribute__((noinline, minsize))
 
 namespace {
-constexpr int kHMax = 2048, kQ = 2048, kKV = 1024;
-constexpr int kInMax = 12 * kHMax;  // the x buffer: phase inputs up to here
-constexpr int kRec = 4 * kHMax + 4 * (kHMax / 32) * 2;  // 8704
-// The token's dimensions (set at its first phase): hidden, FFN, layers, 4-row
-// groups per record, the phase input bytes and the core's 8-row hidden chunks.
-int kH = 2048, kI = 6144, kLayers = 28, kGroups = 1, kIn = 12 * 2048,
-    kChunks = 8;
+
+constexpr int kSets = 2, kRows = 8 * kSets;  // rows of a pass
+constexpr int kUnit = 4608;         // a column's four cores: 256 columns
+constexpr int kObject = 2 * kUnit;  // of activations, or 18 K/V entries
+constexpr int kEntries = 18;
+constexpr int kGroups = 48;     // of eight outputs, most of a product
+constexpr int kRecord = 2048;   // a buffer of the weight stream
+constexpr int kD = 128;
 constexpr float kEps = 1e-6f;
 
-float SumSquares(const float* v, int n) {
-  aie::accum<accfloat, 16> acc = aie::zeros<accfloat, 16>();
-  for (int i = 0; i < n; i += 16) {
-    aie::vector<float, 16> x = aie::load_v<16>(v + i);
-    acc = aie::mac(acc, x, x);
+using Acc = aie::accum<accfloat, 64>;
+using Bf = aie::vector<bfloat16, 64>;
+
+// ---- State. Groups of eight columns: [8 rows][8 columns].
+alignas(64) float hidden[kSets][512];  // this core's 64 residual columns
+alignas(64) float piece[512];          // 64 columns to emit
+// Multipliers as sums of two bf16: [hi 64 | lo 64].
+alignas(64) bfloat16 rms[kSets][128];  // per row, over its eight lanes
+alignas(64) bfloat16 factor[128];
+alignas(64) float work[64], other[64];
+// What a phase computes: a product's outputs [group][set][64], or attention's.
+union alignas(64) {
+  float sums[kGroups * kSets * 64];
+  struct {
+    bfloat16 entry[kRows][2 * kD];  // the pass's K/V: [k 128 | v 128]
+    bfloat16 query[kRows][kD];
+    float att[kRows][64];
+    bfloat16 rope[kSets][2048];
+  };
+};
+alignas(64) float score[32];  // per entry of an object, and a last one
+alignas(64) float att_max[16], att_sum[16];
+constexpr float kLowest = -0x1p100f;
+// Per row: the largest logit's key, its index, the second's key and index. A
+// key orders like its float.
+alignas(64) int32_t best[4 * kRows];
+
+int core, slot;  // of the core's column
+alignas(64) int32_t params[32];
+// Per sequence: its cached positions, and its first row (then the row count).
+const int32_t *const position = params + 8, *const first_row = params + 16;
+int row_count, sets;
+int sequence, object;  // whose K/V object comes next, and which
+
+// The weight stream: the rest of its current buffer, which goes back when it
+// runs out, and what lay across two buffers.
+const uint8_t* weights;
+int weights_left;
+int bits;  // 8, or 3
+alignas(64) uint8_t joined[1920 + 512];
+alignas(64) int8_t codes[2048];
+alignas(64) float products[512];
+
+// ---- The rings of two buffers that the DMAs fill and drain, and their locks
+// (objects free, objects filled), as qwen3dec.py numbers them.
+constexpr unsigned kLocks = 48;  // a core's own locks
+enum Ring { kA, kW, kY };
+int8_t* buffers[3][2];
+unsigned moved[3];
+
+inline void Take(Ring r, int full, unsigned n) {
+  acquire_greater_equal(kLocks + 2 * r + full, n);
+}
+inline void Give(Ring r, int full, unsigned n) {
+  release(kLocks + 2 * r + full, n);
+}
+SMALL const int8_t* Next(Ring r) {
+  Take(r, 1, 1);
+  return buffers[r][moved[r]++ & 1];
+}
+// At least 512 bytes, for the compiler to overlap the loop.
+__attribute__((noinline)) void Copy(uint8_t* __restrict to,
+                                    const uint8_t* __restrict from, int n) {
+#pragma clang loop min_iteration_count(8)
+  for (int i = n < 512 ? 8 : n >> 6; i > 0; --i) {
+    aie::store_v(to, aie::load_v<64>(from));
+    to += 64, from += 64;
   }
-  return aie::reduce_add(acc.to_vector<float>());
+}
+// The next `n` bytes of the weight stream; valid until the next call.
+SMALL const uint8_t* Fetch(int n) {
+  const int have = weights_left;
+  if (have < n) {
+    Copy(joined, weights, have);
+    if (weights)
+      Give(kW, 0, 1);
+    weights = reinterpret_cast<const uint8_t*>(Next(kW));
+    weights_left = kRecord;
+    if (have > 0) {
+      Copy(joined + have, weights, n - have);
+      weights += n - have, weights_left -= n - have;
+      return joined;
+    }
+  }
+  weights += n, weights_left -= n;
+  return weights - n;
+}
+// The next `n` activation objects, in their order; the last ones go back.
+const int8_t* input[2];
+int held;
+SMALL void NextInput(int n) {
+  Give(kA, 0, held);
+  held = n;
+  Take(kA, 1, n);
+  for (int i = 0; i < 2; ++i)
+    input[i] = buffers[kA][(moved[kA] + i) & 1];
+  moved[kA] += n;
 }
 
-// rsqrt(sum * inv_n + eps), all in vector lanes (no soft-float).
-float RmsScale(float sum, float inv_n) {
-  aie::vector<float, 16> v = aie::broadcast<float, 16>(sum);
-  v = aie::mul(v, aie::broadcast<float, 16>(inv_n)).to_vector<float>();
-  v = aie::add(v, aie::broadcast<float, 16>(kEps));
-  return aie::invsqrt(v)[0];
+// ---- Primitives.
+
+// 1.5 * 2^23: added to a float below 2^22 it leaves the nearest integer in the
+// low bits, and adding an integer to its bits makes that a float.
+constexpr int32_t kMagicBits = 0x4B400000;
+
+inline Acc FromFloat(const float* p) {
+  Acc a;
+  a.from_vector(aie::load_v<64>(p));
+  return a;
+}
+inline void ToFloat(float* p, Acc a) {
+  aie::store_v(p, a.to_vector<float>());
+}
+struct Split {
+  Bf hi, lo;
+};
+// a = hi + lo to 2^-17.
+inline Split SplitAcc(Acc a) {
+  const Bf hi = a.to_vector<bfloat16>();
+  Acc h;
+  h.from_vector(hi);
+  return {hi, aie::sub(a, h).template to_vector<bfloat16>()};
+}
+// x as a multiplier.
+SMALL void ToFactor(bfloat16* m, const float* x) {
+  const Split s = SplitAcc(FromFloat(x));
+  aie::store_v(m, s.hi);
+  aie::store_v(m + 64, s.lo);
+}
+// out = x * m
+SMALL void Times(float* out, const float* x, const bfloat16* m) {
+  const Split s = SplitAcc(FromFloat(x));
+  const Bf hi = aie::load_v<64>(m), lo = aie::load_v<64>(m + 64);
+  Acc r = aie::mul(s.lo, lo);
+  r = aie::mac(r, s.lo, hi);
+  r = aie::mac(r, s.hi, lo);
+  ToFloat(out, aie::mac(r, s.hi, hi));
 }
 
-aie::vector<float, 16> Bf16ToFloat(const bfloat16* p) {
-  aie::accum<accfloat, 16> a;
-  a.from_vector(aie::load_v<16>(p));
-  return a.to_vector<float>();
+// The multiplier of one value.
+SMALL void SetFactor(float value) {
+  alignas(64) float v[64];
+  aie::store_v(v, aie::broadcast<float, 64>(value));
+  ToFactor(factor, v);
 }
 
-// Q8_0 of v (n a multiple of 512): n codes at q, n / 32 scales at qs.
-__attribute__((noinline)) void Quantize(const float* v, int n, int8_t* q,
-                                        bfloat16* qs) {
+// x = 2^x for `count` values, to about 1e-3 of it, for |x| clamped to 100. The processor's own
+// exp2 is off by up to 8%, its tanh as well.
+__attribute__((noinline)) void Exp2(float* x, int count) {
+  using A = aie::accum<accfloat, 16>;
+  using V = aie::vector<bfloat16, 16>;
+  for (int i = 0; i < count; i += 16) {
+    A v, a, magic;
+    v.from_vector(aie::load_v<16>(x + i));
+    const V hi = v.template to_vector<bfloat16>();
+    a.from_vector(hi);
+    const V lo = aie::sub(v, a).template to_vector<bfloat16>();
+    const V at = aie::max(aie::min(hi, aie::broadcast<bfloat16, 16>(100.0f)),
+                          aie::broadcast<bfloat16, 16>(-100.0f));
+    v.from_vector(at);
+    v = aie::add(v, aie::select(aie::zeros<bfloat16, 16>(), lo, aie::eq(at, hi)));
+    aie::accum<acc32, 16> bits;
+    bits.from_vector(aie::broadcast<int32, 16>(kMagicBits));
+    magic = bits.template cast_to<accfloat>();
+    // The nearest integer, the bits of its power of two, and the rest.
+    const A n = aie::add(v, magic);
+    const V f = aie::sub(v, aie::sub(n, magic)).template to_vector<bfloat16>();
+    const aie::vector<int32, 16> e =
+        aie::sub(n.template cast_to<acc32>(), bits).template to_vector<int32>(0);
+    a.from_vector(aie::broadcast<bfloat16, 16>(0.2402f));
+    a = aie::mac(a, f, aie::broadcast<bfloat16, 16>(0.0559f));
+    const V p2 = a.template to_vector<bfloat16>();
+    a.from_vector(aie::broadcast<float, 16>(0.69314718f));
+    const V p1 = aie::mac(a, f, p2).template to_vector<bfloat16>();
+    a.from_vector(aie::broadcast<bfloat16, 16>(1.0f));
+    // Times the power: added to the exponent.
+    const aie::vector<int32, 16> r =
+        aie::mac(a, f, p1).template to_vector<float>().template cast_to<int32>();
+    aie::store_v(x + i, aie::add(r, aie::upshift(e, 23))
+                            .template cast_to<float>());
+  }
+}
+
+using Words = aie::vector<int16, 64>;
+inline v32int16 Load8(const int16* p) {
+  return aie::load_v<8>(p).template grow<32>();
+}
+// Eight values, each over eight lanes.
+inline Words Repeat(v32int16 v) {
+  const v32int16 z = ::shuffle(v, v, T16_2x32_lo);
+  const v32int16 y = ::shuffle(z, z, T32_2x16_lo);
+  return aie::concat(aie::vector<int16, 32>(::shuffle(y, y, T64_2x8_lo)),
+                     aie::vector<int16, 32>(::shuffle(y, y, T64_2x8_hi)));
+}
+// Eight values, eight times.
+inline Words Tile(v32int16 v) {
+  const v32int16 z = ::shuffle(v, v, T128_2x4_lo);
+  const v32int16 y = ::shuffle(z, z, T256_2x2_lo);
+  return aie::concat(aie::vector<int16, 32>(y), aie::vector<int16, 32>(y));
+}
+inline Bf Tile(const bfloat16* p) {
+  return Tile(Load8(reinterpret_cast<const int16*>(p)))
+      .template cast_to<bfloat16>();
+}
+inline Bf Repeat(aie::vector<bfloat16, 16> v) {
+  return Repeat(v32int16(v.template cast_to<int16>().template grow<32>()))
+      .template cast_to<bfloat16>();
+}
+// The multiplier of eight columns' weights.
+SMALL void SetFactor(const bfloat16* w) {
+  aie::store_v(factor, Tile(w));
+  aie::store_v(factor + 64, aie::zeros<bfloat16, 64>());
+}
+
+// out: the sums of 2 n vectors' lanes, which it overwrites: of 16 each for
+// n = 4, of 8 in a row for n = 2.
+__attribute__((noinline)) void SumLanes(float* lanes, int n, float* out) {
+  // Each round adds neighbouring lanes and joins two vectors.
+  const auto halve = [](const float* a, const float* b) {
+    const auto [even, odd] =
+        aie::interleave_unzip(aie::load_v<16>(a), aie::load_v<16>(b), 1);
+    return aie::add(even, odd);
+  };
+  for (; n > 0; n >>= 1)
+    for (int i = 0; i < n; ++i)
+      aie::store_v(lanes + 16 * i, halve(lanes + 32 * i, lanes + 32 * i + 16));
+  aie::store_v(out, halve(lanes, lanes).template extract<8>(0));
+}
+// sum += x * x
+SMALL void AddSquares(float* sum, const float* x) {
+  const Split v = SplitAcc(FromFloat(x));
+  const Bf twice = aie::mul(v.lo, aie::broadcast<bfloat16, 64>(2.0f))
+                       .template to_vector<bfloat16>();
+  ToFloat(sum, aie::mac(aie::mac(FromFloat(sum), v.hi, twice), v.hi, v.hi));
+}
+SMALL void Fill(float* p, int n, float value) {
+  for (; n > 0; n -= 16, p += 16)
+    aie::store_v(p, aie::broadcast<float, 16>(value));
+}
+inline void Clear(float* p, int n) {
+  Fill(p, n, 0.0f);
+}
+
+// ---- Matrix products.
+
+// codes: the int8 weights [256 columns][8 rows] of the stream's next chunk, of
+// which 3-bit codes c are 32 c - 112. Its scales, which account for that, are
+// next.
+__attribute__((noinline)) void FetchCodes() {
+  using V = aie::vector<uint8, 64>;
+  using A = aie::accum<acc32, 64>;
+  const auto all = [](int v) { return aie::broadcast<uint8, 64>(uint8_t(v)); };
+  const uint8_t* __restrict p = Fetch(256 * bits);
+  int8_t* __restrict out = codes;
+  if (bits == 8) {
+    Copy(reinterpret_cast<uint8_t*>(out), p, 2048);
+  } else {
+    // Three vectors hold two codes a byte; their low two bits hold two more.
+    A offset;
+    offset.from_vector(aie::broadcast<int32, 64>(-112));
+#pragma clang loop min_iteration_count(4)
+    for (int n = 0; n < 4; ++n) {
+      A last[2] = {offset, offset};
+#pragma clang loop unroll(full)
+      for (int i = 0; i < 3; ++i) {
+        const V v = aie::load_v<64>(p);
+        aie::store_v(out, aie::sub(aie::bit_and(v, all(0xE0)), all(112))
+                              .template cast_to<int8>());
+        aie::store_v(out + 64, aie::mac(offset, aie::bit_and(v, all(0x1C)), all(8))
+                                   .template to_vector<int8>(0));
+        if (i < 2)
+          last[0] = aie::mac(last[0], aie::bit_and(v, all(i ? 1 : 3)), all(i ? 32 : 64));
+        if (i > 0)
+          last[1] = aie::mac(last[1], aie::bit_and(v, all(i == 1 ? 2 : 3)), all(i == 1 ? 64 : 32));
+        p += 64, out += 128;
+      }
+      aie::store_v(out, last[0].template to_vector<int8>(0));
+      aie::store_v(out + 64, last[1].template to_vector<int8>(0));
+      out += 128;
+    }
+  }
+}
+
+// sum += products times the scales of their rows, as offsets to a bf16's
+// exponent, and of their weights.
+__attribute__((noinline)) void AddProducts(const int16* __restrict xs,
+                                           const int16* __restrict ws,
+                                           float* sum) {
+  aie::accum<acc32, 64> magic;
+  magic.from_vector(aie::broadcast<int32, 64>(kMagicBits));
+  const Acc magic_f = magic.template cast_to<accfloat>();
+  const float* __restrict p = products;
+  Acc total = FromFloat(sum);
+#pragma clang loop min_iteration_count(8)
+  for (int n = 0; n < 8; ++n) {
+    const Split v = SplitAcc(aie::sub(FromFloat(p), magic_f));
+    p += 64;
+    const Bf scale = aie::add(Repeat(Load8(xs)), Tile(Load8(ws)))
+                         .template cast_to<bfloat16>();
+    total = aie::mac(total, v.lo, scale);
+    total = aie::mac(total, v.hi, scale);
+    ws += 8;
+    xs = n & 1 ? xs + 56 : xs + 8;
+  }
+  ToFloat(sum, total);
+}
+
+// products: 32 columns of x [8 rows] times weights [8], for eight blocks: the
+// 256 columns of `codes`, [piece][block]. They stay below 2^22: with the magic
+// number their bits are 1.5 * 2^23 + product.
+__attribute__((noinline)) void MultiplyCodes(const int8_t* __restrict x) {
+  const int8_t* __restrict w = codes;
+  float* __restrict out = products;
+  aie::accum<acc32, 64> magic;
+  magic.from_vector(aie::broadcast<int32, 64>(kMagicBits));
+  // Two blocks side by side, as a sum's next term waits for the last.
+#pragma clang loop min_iteration_count(4)
+  for (int piece = 0; piece < 4; ++piece) {
+    aie::mmul<8, 4, 8, int16, int8, acc32> m[2] = {magic, magic};
+#pragma clang loop unroll(full)
+    for (int i = 0; i < 4; ++i)
+#pragma clang loop unroll(full)
+      for (int b = 0; b < 2; ++b) {
+        const auto t = aie::load_v<64>(w + 256 * b + 64 * i);
+        const auto* c = reinterpret_cast<const int16*>(x + 2048 * b + 512 * i);
+        m[b].mac(aie::load_v<32>(c), t.template extract<32>(0));
+        m[b].mac(aie::load_v<32>(c + 32), t.template extract<32>(1));
+      }
+    ToFloat(out, m[0].to_accum().template cast_to<accfloat>());
+    ToFloat(out + 64, m[1].to_accum().template cast_to<accfloat>());
+    x += 128, w += 512, out += 128;
+  }
+}
+
+// out: 1 / sqrt(sum / n + eps) of eight sums as a multiplier, for n =
+// 2^log2_n, which an exponent takes.
+SMALL void SetRms(const float* sums, int log2_n, float n_eps, bfloat16* out) {
+  alignas(64) float v[64];
+  for (int r = 0; r < 8; ++r) {
+    const int32_t x = std::bit_cast<int32_t>(sums[r] + n_eps) - (log2_n << 23);
+    aie::store_v(v + 8 * r, aie::broadcast<float, 8>(::invsqrt(std::bit_cast<float>(x))));
+  }
+  ToFactor(out, v);
+}
+
+// sums = x w for the next `units` units of 256 columns of the input and the
+// weight stream, whose chunks are [unit][group]: codes, then bf16 scales [8
+// blocks of 32 columns][8 rows]. An object holds two units of a set, or one of
+// both. And rms, of the units' sums of squares.
+SMALL void Products(int units, int groups) {
+  alignas(64) float squares[kSets][16];
+  Clear(squares[0], kSets * 16);
+  Clear(sums, groups * sets * 64);
+  for (int u = 0; u < units; u += 3 - sets) {
+    NextInput(1);
+    const int8_t* x = input[0];
+    for (int i = 0; i < 8; ++i) {
+      float* s = squares[(i >> 2) & (sets - 1)];
+      const auto* tail = reinterpret_cast<const float*>(
+          x + (i >> 2) * kUnit + 4096 + (i & 3) * 128 + 64);
+      aie::accum<accfloat, 16> t;
+      t.from_vector(aie::load_v<16>(s));
+      aie::store_v(s, aie::add(t, aie::load_v<16>(tail)).template to_vector<float>());
+    }
+    for (int b = sets; b < 3; ++b, x += kUnit) {
+      float* to = sums;
+      for (int g = 0; g < groups; ++g) {
+        FetchCodes();
+        const auto* scales = reinterpret_cast<const int16*>(Fetch(128));
+        const int8_t* from = x;
+        for (int s = 0; s < sets; ++s, from += kUnit, to += 64) {
+          MultiplyCodes(from);
+          AddProducts(reinterpret_cast<const int16*>(from + 4096), scales, to);
+        }
+      }
+    }
+  }
+  for (int s = 0; s < sets; ++s)
+    SetRms(squares[s], 11, 2048 * kEps, rms[s]);
+}
+// Group g of set s of a product, times the rows' rms.
+SMALL float* Normed(int g, int s) {
+  float* v = sums + (g * sets + s) * 64;
+  Times(v, v, rms[s]);
+  return v;
+}
+
+// `n` pieces of 128 bytes to the output stream.
+SMALL void Send(const void* from, int n) {
+  const auto* p = static_cast<const int8_t*>(from);
+  for (int i = 0; i < n; ++i, p += 128) {
+    Take(kY, 0, 1);
+    int8_t* out = buffers[kY][moved[kY]++ & 1];
+    aie::store_v(out, aie::load_v<64>(p));
+    aie::store_v(out + 64, aie::load_v<64>(p + 64));
+    Give(kY, 1, 1);
+  }
+}
+
+// ---- Activations: 64 columns as [8 groups][8 rows][8 columns] floats to
+// block-scaled codes [16][8 rows][4 columns] (|code| <= 1024, two blocks of 32
+// columns), then the blocks' scales (powers of two) and `squares`; and sends
+// them.
+SMALL void Encode(const float* squares) {
+  alignas(64) float keep[16];
+  aie::store_v(keep, squares ? aie::load_v<16>(squares) : aie::zeros<float, 16>());
+  alignas(64) bfloat16 scales[32];
+  aie::accum<acc32, 64> bits;
+  bits.from_vector(aie::broadcast<int32, 64>(kMagicBits));
+  const Acc magic = bits.template cast_to<accfloat>();
+  auto* out = reinterpret_cast<int16*>(piece);
+  for (int b = 0; b < 2; ++b) {
+    alignas(64) int16 e[32];
+    for (int r = 0; r < 8; ++r) {
+      aie::accum<accfloat, 32> v;
+      const float* p = piece + 256 * b + 8 * r;
+      v.from_vector(aie::concat(aie::load_v<8>(p), aie::load_v<8>(p + 64),
+                                aie::load_v<8>(p + 128), aie::load_v<8>(p + 192)));
+      // The exponent of the largest: its float's bits order like it.
+      const int m = aie::reduce_max(aie::abs(v.template to_vector<bfloat16>())
+                                        .template cast_to<int16>()) & 0x7F80;
+      const int x = m < (64 << 7) ? (64 << 7) : m;
+      e[r] = int16(x - (136 << 7));       // 2^(E + 1 - 10), less a one's bits
+      e[16 + r] = int16((263 << 7) - x);  // its inverse
+    }
+    const aie::vector<bfloat16, 32> es =
+        aie::load_v<32>(e).template cast_to<bfloat16>();
+    aie::store_v(scales + 8 * b, es.template extract<8>(0));
+    const Bf inverse = Repeat(es.template extract<16>(1));
+    for (int g = 0; g < 4; ++g) {
+      const Split x = SplitAcc(FromFloat(piece + (4 * b + g) * 64));
+      const Acc v = aie::mac(aie::mac(magic, x.lo, inverse), x.hi, inverse);
+      const aie::accum<acc32, 64> c =
+          aie::sub(v.template cast_to<acc32>(), bits);
+      const aie::vector<int16, 64> i = c.template to_vector<int16>(0);
+      const auto [lo, hi] = aie::interleave_unzip(
+          i.template extract<32>(0), i.template extract<32>(1), 4);
+      aie::store_v(out, lo);
+      aie::store_v(out + 32, hi);
+      out += 64;
+    }
+  }
+  auto* tail = reinterpret_cast<int8_t*>(piece) + 1024;
+  aie::store_v(reinterpret_cast<bfloat16*>(tail), aie::load_v<32>(scales));
+  aie::store_v(reinterpret_cast<float*>(tail + 64), aie::load_v<16>(keep));
+  Send(piece, 9);
+}
+
+// The residual's next activations: hidden times the next norm, with its sums of squares.
+SMALL void SendHidden() {
+  const auto* norm = reinterpret_cast<const bfloat16*>(Fetch(128));
+  for (int s = 0; s < sets; ++s) {
+    Clear(work, 64);
+    for (int g = 0; g < 8; ++g) {
+      const float* h = hidden[s] + 64 * g;
+      AddSquares(work, h);
+      SetFactor(norm + 8 * g);
+      Times(piece + 64 * g, h, factor);
+    }
+    SumLanes(work, 2, work);
+    Encode(work);
+  }
+}
+
+// ---- Phases.
+
+// out = SiLU(gate) * up, groups g and g + 1 of set s, with sigmoid(x) =
+// 1 / (1 + 2^(-x log2 e)).
+SMALL void Activate(float* out, int g, int s) {
+  const float* gate = Normed(g, s);
+  const float* up = Normed(g + 1, s);
+  SetFactor(-1.4426950409f);
+  Times(work, gate, factor);
+  Exp2(work, 64);
+  for (int i = 0; i < 64; ++i)
+    work[i] = ::inv(work[i] + 1.0f);
+  ToFactor(factor, gate);
+  Times(work, work, factor);
+  ToFactor(factor, up);
+  Times(out, work, factor);
+}
+
+// The largest two logits of each row of set s, whose group g has eight more.
+SMALL void Track(int g, int s, int first) {
+  const auto* bits = reinterpret_cast<const int32_t*>(Normed(g, s));
+  int32_t* row = best + 32 * s;
+  const int left = 8 * (row_count - 8 * s);
+  for (int i = 0; i < 64 && i < left; ++i) {
+    const int32_t x = bits[i] ^ (bits[i] >> 31 & 0x7FFFFFFF);
+    int32_t* b = row + 4 * (i >> 3);
+    if (x <= b[2])
+      continue;
+    if (x > b[0])
+      b[2] = b[0], b[3] = b[1], b += -2;
+    b[2] = x, b[3] = first + (i & 7);
+  }
+}
+
+// ---- Attention. Core (c, j) computes columns [64 (j & 1), 64 (j & 1) + 64)
+// of query head 2 c + (j >> 1); its K/V head is c.
+
+// out: a set's group g of a 128-column q/k/v head (cores' part `s`). Its two
+// objects hold nine groups, and seven and the norms' weights.
+SMALL void QkvGroup(float* out, int g, int s) {
+  const auto* a = reinterpret_cast<const float*>(
+      (g < 9 ? input[0] : input[1] - kObject) + g * 1024 + s * 128);
+  aie::store_v(out, aie::load_v<32>(a));
+  aie::store_v(out + 32, aie::load_v<32>(a + 128));
+}
+
+// Rows of 128 columns, `stride` apart: their eight from column 8 g on.
+SMALL void PutGroup(bfloat16* rows, int stride, int g, const float* v) {
+  const Bf x = FromFloat(v).template to_vector<bfloat16>();
+  aie::store_v(work, x.template cast_to<float>());
+  for (int r = 0; r < 8; ++r)
+    aie::store_v(rows + r * stride + 8 * g,
+                 aie::load_v<8>(reinterpret_cast<const bfloat16*>(work) + 8 * r));
+}
+
+// Head `s` in bf16 after its RMS norm by `w` and its rotation. The rope holds
+// per group of eight columns [cos hi, cos lo, sin hi, sin lo].
+SMALL void NormRotate(int s, const bfloat16* w,
+                      const bfloat16* rope, bfloat16* rows, int stride) {
+  Clear(work, 64);
+  for (int g = 0; g < 16; ++g) {
+    QkvGroup(other, g, s);
+    AddSquares(work, other);
+  }
+  float* squares = work;
+  SumLanes(work, 2, squares);
+  SetRms(squares, 7, kD * kEps, rms[0]);
+  for (int g = 0; g < 8; ++g) {
+    for (int k = 0; k < 2; ++k) {
+      float* v = piece + 64 * k;
+      QkvGroup(v, g + 8 * k, s);
+      Times(v, v, rms[0]);
+      SetFactor(w + 64 * k + 8 * g);
+      Times(v, v, factor);
+    }
+    const bfloat16* p = rope + g * 256;
+    for (int k = 0; k < 2; ++k) {
+      Times(work, piece + 64 * k, p);
+      Times(other, piece + 64 * (1 - k), p + 128);
+      const Acc a = FromFloat(work), b = FromFloat(other);
+      ToFloat(work, k ? aie::add(a, b) : aie::sub(a, b));
+      PutGroup(rows, stride, g + 8 * k, work);
+    }
+  }
+}
+
+// The queries' norm weights are times log2(e) / sqrt(D): scores are exponents
+// of two.
+SMALL void AttentionBegin() {
+  NextInput(1);
+  Copy(reinterpret_cast<uint8_t*>(rope),
+       reinterpret_cast<const uint8_t*>(input[0]), sizeof(rope));
+  for (int s = 0; s < sets; ++s) {
+    NextInput(2);
+    const auto* norms =
+        reinterpret_cast<const bfloat16*>(input[1] + 16384 - kObject);
+    NormRotate(2, norms + kD, rope[s], entry[8 * s], 2 * kD);
+    for (int g = 0; g < 16; ++g) {
+      QkvGroup(work, g, 3);
+      PutGroup(entry[8 * s] + kD, 2 * kD, g, work);
+    }
+    NormRotate(slot >> 1, norms, rope[s], query[8 * s], kD);
+  }
+  Clear(att[0], kRows * 64);
+  Clear(att_sum, 16);
+  Fill(att_max, 16, kLowest);
+  sequence = object = 0;
+}
+
+// out: eight entries' keys times a row's query.
+__attribute__((noinline)) void Score(const bfloat16* __restrict k,
+                                     const bfloat16* __restrict x, float* out) {
+  float* __restrict lanes = piece;
+  const Bf x0 = aie::load_v<64>(x), x1 = aie::load_v<64>(x + kD / 2);
+#pragma clang loop min_iteration_count(8)
+  for (int i = 0; i < 8; ++i) {
+    const Acc a = aie::mac(aie::mul(aie::load_v<64>(k), x0),
+                           aie::load_v<64>(k + kD / 2), x1);
+    const auto half = aie::add(a.template extract<32>(0), a.template extract<32>(1));
+    aie::store_v(lanes, aie::add(half.template extract<16>(0), half.template extract<16>(1))
+                            .template to_vector<float>());
+    lanes += 16, k += 2 * kD;
+  }
+  SumLanes(piece, 4, out);
+}
+
+// sum += p[i] * v[i], 64 columns of the first `n` entries' values.
+__attribute__((noinline)) void AddValues(float* sum, const bfloat16* entries,
+                                         const bfloat16* __restrict p, int n) {
+  const bfloat16* __restrict v = entries + kD + 64 * (slot & 1);
+  Acc a = FromFloat(sum);
+  // At least six, for the compiler to overlap them: the rest have no weight.
+#pragma clang loop min_iteration_count(6)
+  for (int i = n < 6 ? 6 : n; i > 0; --i) {
+    a = aie::mac(a, aie::load_v<64>(v), aie::broadcast<bfloat16, 64>(*p++));
+    v += 2 * kD;
+  }
+  ToFloat(sum, a);
+}
+
+// Adds the first `n` entries to row r's softmax.
+SMALL void Fold(int r, const bfloat16* entries, int n) {
+  float* const s = score;
+  for (int i = 0; i < n; i += 8)
+    Score(entries + i * 2 * kD, query[r], s + i);
+  for (int i = n; i < 31; ++i)
+    s[i] = kLowest;
+  s[31] = att_max[r];
+  // Rounded: any value near the largest will do.
+  using A = aie::accum<accfloat, 32>;
+  A a;
+  a.from_vector(aie::load_v<32>(s));
+  const float m = float(aie::reduce_max(a.template to_vector<bfloat16>()));
+  A top;
+  top.from_vector(aie::broadcast<float, 32>(m));
+  aie::store_v(s, aie::sub(a, top).template to_vector<float>());
+  Exp2(s, 32);
+  if (std::bit_cast<int32_t>(m) != std::bit_cast<int32_t>(att_max[r])) {
+    // A larger maximum: what the row holds decays, and so does its weights'
+    // sum.
+    att_max[r] = m;
+    SetFactor(s[31]);
+    Times(att[r], att[r], factor);
+    Fill(other, 64, att_sum[r]);
+    Times(other, other, factor);
+    att_sum[r] = other[0];
+  }
+  s[31] = 0;
+  alignas(64) bfloat16 p[32];
+  a.from_vector(aie::load_v<32>(s));
+  const aie::vector<bfloat16, 32> v = a.template to_vector<bfloat16>();
+  aie::store_v(p, v);
+  a.from_vector(v);
+  att_sum[r] = att_sum[r] + aie::reduce_add(a.template to_vector<float>());
+  AddValues(att[r], entries, p, n);
+}
+
+// One object of a sequence's K/V entries; the pass's own follow its last.
+// Entries fold by the object from position 0 whatever the rows of a pass, so a
+// row's sums do not depend on them. Every sequence sends as many objects as the
+// longest: the others' last ones hold nothing.
+SMALL void AttentionObject() {
+  NextInput(1);
+  auto* kv = reinterpret_cast<bfloat16*>(const_cast<int8_t*>(input[0]));
+  const int first = first_row[sequence], last = first_row[sequence + 1];
+  int old = position[sequence] - kEntries * object;
+  const bool own = old <= kEntries,
+             empty = first == last || (old <= 0 && object > 0);
+  if (++object == params[5])
+    object = 0, ++sequence;
+  if (empty)
+    return;
+  if (!own)
+    old = kEntries;
+  int total = own ? old + last - first : kEntries;
+  for (; total > 0; old -= kEntries, total -= kEntries) {
+    const int n = total < kEntries ? total : kEntries;
+    for (int i = old < 0 ? 0 : old; i < n; ++i)
+      Copy(reinterpret_cast<uint8_t*>(kv + i * 2 * kD),
+           reinterpret_cast<const uint8_t*>(entry[first + i - old]), 4 * kD);
+    for (int r = first; r < last; ++r) {
+      // The row's entries end with its own.
+      int count = own ? old + r - first + 1 : n;
+      count = count < n ? count : n;
+      if (count > 0)
+        Fold(r, kv, count);
+    }
+  }
+}
+
+SMALL void AttentionEnd() {
+  for (int s = 0; s < sets; ++s) {
+    for (int r = 0; r < 8; ++r) {
+      const int row = 8 * s + r;
+      SetFactor(row < row_count ? ::inv(att_sum[row]) : 0.0f);
+      Times(work, att[row], factor);
+      for (int d = 0; d < 64; d += 8)
+        aie::store_v(piece + 8 * d + 8 * r, aie::load_v<8>(work + d));
+    }
+    Encode(nullptr);
+  }
+}
+
+// hidden += eight groups' products with `units` units; and sends it.
+SMALL void Residual(int units) {
+  Products(units, 8);
+  const float* v = sums;
+  for (int g = 0; g < 512; g += 64)
+    for (int s = 0; s < sets; ++s, v += 64)
+      ToFloat(hidden[s] + g, aie::add(FromFloat(hidden[s] + g), aie::load_v<64>(v)));
+  SendHidden();
+}
+
+}  // namespace
+
+// One pass. The input has the column's residuals [core][64 columns] of each set
+// and closes with parameters: [layers, rows, sequences,
+// head groups, bits of the layers' weights, K/V objects of a sequence, sets, -,
+// positions 8, first rows 9].
+extern "C" SMALL void dec_run(int8_t* a0, int8_t* a1, int8_t* w0, int8_t* w1,
+                              int8_t* y0, int8_t* y1, int32_t c, int32_t j) {
   aie::set_rounding(aie::rounding_mode::conv_even);
   aie::set_saturation(aie::saturation_mode::saturate);
-  for (int g = 0; g < n; g += 512) {
-    alignas(64) float amax[16];
-    for (int j = 0; j < 16; ++j) {
-      const float* x = v + g + j * 32;
-      amax[j] = aie::reduce_max(aie::max(aie::abs(aie::load_v<16>(x)),
-                                         aie::abs(aie::load_v<16>(x + 16))));
+  buffers[kA][0] = a0, buffers[kA][1] = a1;
+  buffers[kW][0] = w0, buffers[kW][1] = w1;
+  buffers[kY][0] = y0, buffers[kY][1] = y1;
+  slot = j, core = 4 * c + j;
+
+  held = 0, weights = nullptr, weights_left = 0;
+  sets = 1;
+  for (int i = 0; i < sets; ++i) {
+    NextInput(1);
+    aie::store_v(params, aie::load_v<32>(reinterpret_cast<const int32_t*>(input[0] + 8192)));
+    sets = params[6];
+    Copy(reinterpret_cast<uint8_t*>(hidden[i]),
+         reinterpret_cast<const uint8_t*>(input[0]) + slot * 2048, 2048);
+  }
+  row_count = params[1];
+  bits = params[4];
+  SendHidden();
+
+  for (int layer = 0; layer < params[0]; ++layer) {
+    Products(8, 16);
+    for (int i = 0; i < 16 * sets; ++i)
+      Send(Normed(i & 15, i >> 4), 2);
+
+    AttentionBegin();
+    while (sequence < params[2])
+      AttentionObject();
+    AttentionEnd();
+    for (int r = slot; r < 8 * sets; r += 4)
+      Send(entry[r], 4);
+
+    Residual(8);
+
+    Products(8, 48);
+    for (int i = 0; i < 3 * sets; ++i) {
+      const int s = i & (sets - 1), t = i >> (sets - 1);
+      for (int g = 0; g < 8; ++g)
+        Activate(piece + 64 * g, 16 * t + 2 * g, s);
+      Encode(nullptr);
     }
-    aie::vector<float, 16> d =
-        aie::mul(aie::load_v<16>(amax),
-                 aie::broadcast<float, 16>(1.0f / 127.0f))
-            .to_vector<float>();
-    aie::accum<accfloat, 16> da;
-    da.from_vector(d);
-    aie::vector<bfloat16, 16> db =
-        da.to_vector<bfloat16>();  // the stored scale
-    aie::store_v(qs + g / 32, db);
-    aie::accum<accfloat, 16> dr;
-    dr.from_vector(db);
-    aie::vector<float, 16> df = dr.to_vector<float>();
-    aie::mask<16> zero = aie::le(df, aie::zeros<float, 16>());
-    alignas(64) float inv[16];
-    aie::store_v(inv,
-                 aie::select(aie::inv(aie::select(
-                                 df, aie::broadcast<float, 16>(1.0f), zero)),
-                             aie::zeros<float, 16>(), zero));
-    for (int j = 0; j < 16; ++j) {
-      const float* x = v + g + j * 32;
-      aie::vector<float, 16> iv = aie::broadcast<float, 16>(inv[j]);
-      aie::vector<int8, 16> c0 = aie::to_fixed<int8>(
-          aie::mul(aie::load_v<16>(x), iv).to_vector<float>(), 0);
-      aie::vector<int8, 16> c1 = aie::to_fixed<int8>(
-          aie::mul(aie::load_v<16>(x + 16), iv).to_vector<float>(), 0);
-      aie::store_v(q + g + j * 32, aie::concat(c0, c1));
-    }
+
+    Residual(24);
   }
+
+  // The head's stream begins with the final norm, which the layers' also ends
+  // with: something to transfer without a head.
+  weights_left = 0;
+  Fetch(128);
+  bits = 3;
+  Fill(reinterpret_cast<float*>(best), 4 * kRows, -0.0f);  // INT32_MIN
+  int g = 0;
+  do {
+    const int n = params[3] - g < kGroups ? params[3] - g : kGroups;
+    Products(8, n);
+    for (int k = 0; k < n; ++k)
+      for (int s = 0; s < sets; ++s)
+        Track(k, s, ((g + k) * 32 + core) * 8);
+    g += kGroups;
+  } while (g < params[3]);
+  Give(kA, 0, held);
+  Send(best, sets);
+  Send(hidden, 16 * sets);
+  Give(kW, 0, 1);
 }
-
-// bf16 vector (n values) to Q8_0 at q (codes) and q + n (scales).
-void QuantizeBf16(const bfloat16* in, int n, int8_t* q, float* scratch) {
-  bfloat16* qs = reinterpret_cast<bfloat16*>(q + n);
-  for (int c = 0; c < n; c += 512) {
-    const int m = n - c < 512 ? n - c : 512;
-    for (int i = 0; i < m; i += 16)
-      aie::store_v(scratch + i, Bf16ToFloat(in + c + i));
-    Quantize(scratch, m, q + c, qs + c / 32);
-  }
-}
-
-// Four rows of nb blocks of 32 codes as one record: per block two 8 x 8 int8
-// tiles t [k][n], column n < 4 holding codes 32 b + 16 t + k of row n and
-// column n >= 4 codes 32 b + 16 t + 8 + k of row n - 4; then bf16 scales
-// [block][row]. xs: x's block scales (32-byte aligned).
-alignas(64) int32_t dot4_sums[kHMax / 32 * 4 + 16];
-inline const bfloat16* Scales(const int8_t* q8, int k) {
-  return reinterpret_cast<const bfloat16*>(q8 + k);
-}
-__attribute__((noinline)) void Dot4(const int8_t* x, const bfloat16* xs,
-                                    const int8_t* w, const bfloat16* ws, int nb,
-                                    float* out) {
-  aie::vector<int32, 16> four = aie::zeros<int32, 16>();
-  for (int b = 0; b < nb; b += 2) {
-    const aie::vector<int8, 64> a = aie::load_v<64>(x + 32 * b);
-#pragma clang loop unroll(disable)
-    for (int o = 0; o < 2; ++o) {
-      aie::mmul<8, 8, 8, int8, int8> m0, m1;
-      m0.mul(a, aie::load_v<64>(w + 128 * (b + o)));
-      m1.mul(a, aie::load_v<64>(w + 128 * (b + o) + 64));
-      const aie::vector<int32, 16> c0 =
-          m0.to_vector<int32>().extract<16>(2 * o);
-      const aie::vector<int32, 16> c1 =
-          m1.to_vector<int32>().extract<16>(2 * o + 1);
-      four = aie::shuffle_down_fill(
-          four,
-          aie::add(aie::add(c0, aie::shuffle_down(c0, 12)),
-                   aie::add(c1, aie::shuffle_down(c1, 12))),
-          4);
-    }
-    if ((b & 3) == 2)
-      aie::store_v(dot4_sums + 4 * (b - 2), four);
-  }
-  aie::accum<accfloat, 16> acc = aie::zeros<accfloat, 16>();
-  for (int q = 0; q < nb / 16; ++q) {
-    const aie::vector<bfloat16, 16> v = aie::load_v<16>(xs + 16 * q);
-    const auto [z0, z1] = aie::interleave_zip(v, v, 1);
-    const auto [y0, y1] = aie::interleave_zip(z0, z0, 1);
-    const auto [y2, y3] = aie::interleave_zip(z1, z1, 1);
-    const aie::vector<bfloat16, 16> x4[4] = {y0, y1, y2, y3};
-#pragma clang loop unroll(disable)
-    for (int i = 0; i < 4; ++i) {
-      const int b0 = 16 * q + 4 * i;
-      const aie::vector<float, 16> sc =
-          aie::mul(aie::load_v<16>(ws + 4 * b0), x4[i]).to_vector<float>();
-      acc = aie::mac(acc, aie::to_float(aie::load_v<16>(dot4_sums + 4 * b0), 0),
-                     sc);
-    }
-  }
-  aie::vector<float, 16> a = acc.to_vector<float>();
-  a = aie::add(a, aie::shuffle_down(a, 8));
-  a = aie::add(a, aie::shuffle_down(a, 4));
-  aie::store_v(out, a.extract<4>(0));
-}
-
-alignas(64) float acc_a[16];
-alignas(64) float acc_b[16];
-int acc_n, slice_t, copy_r;
-}  // namespace
-
-extern "C" {
-
-// The next record of a phase input: bytes [r * REC, (r + 1) * REC) of x,
-// clipped to the x buffer (not to the phase's size: attention inputs are
-// three records whatever the hidden size).
-void dec_copy(const int8_t* rec, int8_t* x) {
-  const int start = copy_r++ * kRec,
-            n = (kInMax - start) < kRec ? kInMax - start : kRec;
-  for (int i = 0; i < n; i += 64)
-    aie::store_v(x + start + i, aie::load_v<64>(rec + i));
-}
-
-// x: [h f32 H | o f32 H | unused | pre-norm w bf16 H].
-// h += o in place; q8 = Q8_0(rmsnorm(h) * w_pre).
-void dec_pre(float* x, int8_t* q8, float* scratch) {
-  float* h = x;
-  const float* o = x + kH;
-  const bfloat16* wpre = reinterpret_cast<const bfloat16*>(x + 2 * kH) + kH;
-  for (int i = 0; i < kH; i += 16)
-    aie::store_v(h + i,
-                 aie::add(aie::load_v<16>(h + i), aie::load_v<16>(o + i)));
-  const float sh =
-      RmsScale(SumSquares(h, kH), kH == 1024 ? 1.0f / 1024 : 1.0f / 2048);
-  bfloat16* qs = reinterpret_cast<bfloat16*>(q8 + kH);
-  for (int c = 0; c < kH; c += 512) {
-    for (int i = 0; i < 512; i += 16) {
-      aie::vector<float, 16> t =
-          aie::mul(aie::load_v<16>(h + c + i), aie::broadcast<float, 16>(sh))
-              .to_vector<float>();
-      aie::store_v(scratch + i,
-                   aie::mul(t, Bf16ToFloat(wpre + c + i)).to_vector<float>());
-    }
-    Quantize(scratch, 512, q8 + c, qs + c / 32);
-  }
-  acc_n = slice_t = copy_r = 0;
-}
-
-// The next eight of this core's hidden rows of h.
-void dec_slice(const float* x, float* out, int32_t c, int32_t j) {
-  const int t = slice_t++;
-  aie::store_v(out, aie::load_v<8>(x + ((c * kChunks + t) * 4 + j) * 8));
-}
-
-// The records of a group of four rows of H codes: codes, then scales.
-inline const bfloat16* GroupScales(const int8_t* g) {
-  return reinterpret_cast<const bfloat16*>(g + 4 * kH);
-}
-constexpr int kGroupBytes1024 = 4 * 1024 + 4 * 32 * 2;  // 4352
-
-// x: bf16 vector of n values.
-void dec_quant(const bfloat16* x, int8_t* q8, float* scratch, int32_t n) {
-  QuantizeBf16(x, n, q8, scratch);
-  acc_n = copy_r = 0;
-}
-
-// ---- FFN
-
-// Gate rows of two channels, then their up rows (per 4-row group).
-void dec_gate_up(const int8_t* q8, const int8_t* w) {
-  for (int g = 0; g < kGroups; ++g) {
-    alignas(16) float r4[4];  // gate a, gate b, up a, up b
-    const int8_t* p = w + g * kGroupBytes1024;
-    Dot4(q8, Scales(q8, kH), p, GroupScales(p), kH >> 5, r4);
-    acc_a[acc_n] = r4[0];
-    acc_a[acc_n + 1] = r4[1];
-    acc_b[acc_n] = r4[2];
-    acc_b[acc_n + 1] = r4[3];
-    acc_n += 2;
-  }
-}
-
-// SiLU(gate) * up of the last sixteen channels, as bf16:
-// g * u * (1 + tanh(g / 2)) / 2.
-void dec_gate_flush(bfloat16* out) {
-  aie::vector<float, 16> g = aie::load_v<16>(acc_a), u = aie::load_v<16>(acc_b);
-  aie::vector<float, 16> half = aie::broadcast<float, 16>(0.5f);
-  aie::accum<accfloat, 16> t;
-  t.from_vector(aie::tanh<bfloat16>(aie::mul(g, half).to_vector<float>()));
-  aie::vector<float, 16> sig =
-      aie::mul(aie::add(t.to_vector<float>(), aie::broadcast<float, 16>(1.0f)),
-               half)
-          .to_vector<float>();
-  aie::vector<float, 16> a =
-      aie::mul(aie::mul(g, u).to_vector<float>(), sig).to_vector<float>();
-  aie::accum<accfloat, 16> r;
-  r.from_vector(a);
-  aie::store_v(out, r.to_vector<bfloat16>());
-  acc_n = 0;
-}
-
-// Down projection: a core's rows are sets of 16; a set is four 4-row groups
-// of I / 32 blocks, packed as 4 I / 32 units of 136 bytes (one block of tile4
-// codes; a 64-unit record ends with its units' scales). A record may span two
-// groups.
-// down_g, down_kb: the group and block of the next unit (no division on the
-// cores: they have no divider).
-int down_g, down_kb, down_flush;
-alignas(64) float down_acc[16];
-void dec_row(const int8_t* q8, const int8_t* w) {
-  const int blocks = kI >> 5;
-  const bfloat16* ws = reinterpret_cast<const bfloat16*>(w + 128 * 64);
-  for (int done = 0; done < 64;) {
-    alignas(16) float r4[4];
-    const int g = down_g, kb = down_kb;
-    const int n = 64 - done < blocks - kb ? 64 - done : blocks - kb;
-    Dot4(q8 + 32 * kb, Scales(q8, kI) + kb, w + 128 * done, ws + 4 * done, n,
-         r4);
-    for (int r = 0; r < 4; ++r)
-      down_acc[4 * g + r] = (kb ? down_acc[4 * g + r] : 0.0f) + r4[r];
-    done += n;
-    down_kb = kb + n;
-    if (down_kb == blocks) {
-      down_kb = 0;
-      down_g = g == 3 ? 0 : g + 1;
-    }
-  }
-}
-// Rows 0..7 of a set after its first 6 records, rows 8..15 after the rest.
-void dec_down_flush(float* out) {
-  aie::store_v(out, aie::load_v<8>(down_acc + 8 * down_flush));
-  down_flush ^= 1;
-}
-
-// Four rows of H codes per group (q/k/v, output projection, head).
-void dec_rows4(const int8_t* q8, const int8_t* w) {
-  for (int g = 0; g < kGroups; ++g) {
-    const int8_t* p = w + g * kGroupBytes1024;
-    Dot4(q8, Scales(q8, kH), p, GroupScales(p), kH >> 5, acc_a + acc_n);
-    acc_n += 4;
-  }
-}
-
-// Four rows of the 2048 attention outputs (output projection: one group).
-void dec_rows4_q(const int8_t* q8, const int8_t* w) {
-  Dot4(q8, Scales(q8, kQ), w, reinterpret_cast<const bfloat16*>(w + 4 * kQ),
-       kQ >> 5, acc_a + acc_n);
-  acc_n += 4;
-}
-
-// The last eight row results, as f32.
-void dec_rows_flush(float* out) {
-  aie::store_v(out, aie::load_v<8>(acc_a));
-  acc_n = 0;
-}
-
-}  // extern "C"
-
-#ifdef DECODE_ATTN_ROLE
-// ---- Attention. Core (c, j < 2) holds query head h = 2c + j; its KV head
-// is c.
-
-namespace {
-constexpr int kD = 128;
-alignas(64) float att_q[kD];
-alignas(64) float att_k[kD];
-alignas(64) float att_v[kD];
-alignas(64) float att_acc[kD];
-alignas(64) float att_s[16];
-aie::vector<float, 16> att_m, att_l;
-int att_left, att_out_k, att_kv_k;
-
-// x[0..128): rmsnorm(x) * w (bf16), then NeoX rotation by cos/sin.
-void NormRope(float* x, const bfloat16* w, const float* cs, const float* sn) {
-  const float s = RmsScale(SumSquares(x, kD), 1.0f / kD);
-  for (int i = 0; i < kD; i += 16) {
-    aie::vector<float, 16> v =
-        aie::mul(aie::load_v<16>(x + i), aie::broadcast<float, 16>(s))
-            .to_vector<float>();
-    aie::store_v(x + i, aie::mul(v, Bf16ToFloat(w + i)).to_vector<float>());
-  }
-  for (int i = 0; i < kD / 2; i += 16) {
-    aie::vector<float, 16> a = aie::load_v<16>(x + i),
-                           b = aie::load_v<16>(x + i + kD / 2);
-    aie::vector<float, 16> c = aie::load_v<16>(cs + i),
-                           n = aie::load_v<16>(sn + i);
-    aie::accum<accfloat, 16> lo = aie::mul(a, c), hi = aie::mul(b, c);
-    lo = aie::msc(lo, b, n);
-    hi = aie::mac(hi, a, n);
-    aie::store_v(x + i, lo.to_vector<float>());
-    aie::store_v(x + i + kD / 2, hi.to_vector<float>());
-  }
-}
-
-aie::vector<float, 16> Exp16(aie::vector<float, 16> x) {
-  aie::accum<accfloat, 16> e;
-  e.from_vector(
-      aie::exp2<bfloat16>(aie::mul(x, aie::broadcast<float, 16>(1.4426950409f))
-                              .to_vector<float>()));
-  return e.to_vector<float>();
-}
-
-// Folds sixteen scores (att_s, first `valid` real) and their values.
-void Fold(const bfloat16* const* v, int valid) {
-  aie::vector<float, 16> s = aie::mul(aie::load_v<16>(att_s),
-                                      aie::broadcast<float, 16>(0.08838834764f))
-                                 .to_vector<float>();
-  alignas(64) static const int32_t lane[16] = {0, 1, 2,  3,  4,  5,  6,  7,
-                                               8, 9, 10, 11, 12, 13, 14, 15};
-  aie::mask<16> real =
-      aie::lt(aie::load_v<16>(lane), aie::broadcast<int32, 16>(valid));
-  s = aie::select(aie::broadcast<float, 16>(-1e30f), s, real);
-  const aie::vector<float, 16> m =
-      aie::max(att_m, aie::broadcast<float, 16>(aie::reduce_max(s)));
-  const aie::vector<float, 16> f = Exp16(aie::sub(att_m, m));
-  alignas(64) float p[16];
-  aie::store_v(
-      p, aie::select(aie::zeros<float, 16>(), Exp16(aie::sub(s, m)), real));
-  alignas(64) bfloat16 p_hi[16], p_lo[16];
-  {
-    aie::accum<accfloat, 16> t;
-    t.from_vector(aie::load_v<16>(p));
-    const aie::vector<bfloat16, 16> hi = t.to_vector<bfloat16>();
-    aie::accum<accfloat, 16> h;
-    h.from_vector(hi);
-    t.from_vector(aie::sub(aie::load_v<16>(p), h.to_vector<float>()));
-    aie::store_v(p_hi, hi);
-    aie::store_v(p_lo, t.to_vector<bfloat16>());
-  }
-  att_l =
-      aie::add(aie::mul(att_l, f).to_vector<float>(),
-               aie::broadcast<float, 16>(aie::reduce_add(aie::load_v<16>(p))));
-  att_m = m;
-  for (int d = 0; d < kD; d += 16) {
-    aie::accum<accfloat, 16> a = aie::mul(aie::load_v<16>(att_acc + d), f);
-    // p = hi + lo in bf16: two native bf16 MACs instead of an emulated f32 one
-    for (int i = 0; i < valid; ++i) {
-      const aie::vector<bfloat16, 16> vv = aie::load_v<16>(v[i] + d);
-      a = aie::mac(a, vv, aie::broadcast<bfloat16, 16>(p_hi[i]));
-      a = aie::mac(a, vv, aie::broadcast<bfloat16, 16>(p_lo[i]));
-    }
-    aie::store_v(att_acc + d, a.to_vector<float>());
-  }
-}
-
-// q = att_qh + att_ql in bf16: native bf16 MACs, error ~2^-17.
-alignas(64) bfloat16 att_qh[kD], att_ql[kD];
-float DotBf16(const bfloat16* k) {
-  aie::accum<accfloat, 16> a = aie::zeros<accfloat, 16>();
-  for (int i = 0; i < kD; i += 16) {
-    const aie::vector<bfloat16, 16> kk = aie::load_v<16>(k + i);
-    a = aie::mac(a, aie::load_v<16>(att_qh + i), kk);
-    a = aie::mac(a, aie::load_v<16>(att_ql + i), kk);
-  }
-  return aie::reduce_add(a.to_vector<float>());
-}
-void SplitQ() {
-  for (int i = 0; i < kD; i += 16) {
-    aie::accum<accfloat, 16> t;
-    t.from_vector(aie::load_v<16>(att_q + i));
-    const aie::vector<bfloat16, 16> hi = t.to_vector<bfloat16>();
-    aie::accum<accfloat, 16> h;
-    h.from_vector(hi);
-    t.from_vector(aie::sub(aie::load_v<16>(att_q + i), h.to_vector<float>()));
-    aie::store_v(att_qh + i, hi);
-    aie::store_v(att_ql + i, t.to_vector<bfloat16>());
-  }
-}
-}  // namespace
-
-extern "C" {
-
-// x: [q|k|v f32 4096 | q-norm w bf16 128 | k-norm w bf16 128], then at byte
-// 2 * REC the position's cos (64 f32) and sin (64 f32). `cached` is the
-// number of earlier positions.
-void dec_attn_begin(const float* x, int32_t c, int32_t j, int32_t cached) {
-  const int h = 2 * c + j;
-  const bfloat16* qn = reinterpret_cast<const bfloat16*>(x + kQ + 2 * kKV);
-  const bfloat16* kn = qn + kD;
-  const float* cs = reinterpret_cast<const float*>(
-      reinterpret_cast<const int8_t*>(x) + 2 * kRec);
-  const float* sn = cs + kD / 2;
-  for (int i = 0; i < kD; i += 16) {
-    aie::store_v(att_q + i, aie::load_v<16>(x + h * kD + i));
-    aie::store_v(att_k + i, aie::load_v<16>(x + kQ + c * kD + i));
-    aie::store_v(att_v + i, aie::load_v<16>(x + kQ + kKV + c * kD + i));
-  }
-  NormRope(att_q, qn, cs, sn);
-  NormRope(att_k, kn, cs, sn);
-  SplitQ();
-  att_m = aie::broadcast<float, 16>(-1e30f);
-  att_l = aie::zeros<float, 16>();
-  for (int d = 0; d < kD; d += 16)
-    aie::store_v(att_acc + d, aie::zeros<float, 16>());
-  att_left = cached;
-  att_out_k = att_kv_k = 0;
-}
-
-}  // extern "C"
-namespace {
-// Sixteen positions (the first `valid` real): [k bf16 128 | v bf16 128] each.
-__attribute__((noinline)) void AttnRecord(const int8_t* rec, int valid) {
-  const bfloat16* vs[16];
-  for (int i = 0; i < 16; ++i) {
-    const bfloat16* kv = reinterpret_cast<const bfloat16*>(rec + i * 512);
-    att_s[i] = i < valid ? DotBf16(kv) : 0.0f;
-    vs[i] = kv + kD;
-  }
-  Fold(vs, valid);
-}
-alignas(64) bfloat16 att_cur[2 * kD];
-
-void ToBf16(const float* src, bfloat16* dst, int n) {
-  aie::accum<accfloat, 16> t;
-  for (int i = 0; i < n; i += 16) {
-    t.from_vector(aie::load_v<16>(src + i));
-    aie::store_v(dst + i, t.to_vector<bfloat16>());
-  }
-}
-}  // namespace
-extern "C" {
-
-void dec_attn_rec(const int8_t* rec) {
-  if (att_left > 0)
-    AttnRecord(rec, att_left < 16 ? att_left : 16);
-  att_left -= 16;
-}
-
-// The current position (its bf16 cache entry), then the output acc / l.
-void dec_attn_finish() {
-  ToBf16(att_k, att_cur, kD);
-  ToBf16(att_v, att_cur + kD, kD);
-  AttnRecord(reinterpret_cast<const int8_t*>(att_cur), 1);
-  const aie::vector<float, 16> il = aie::inv(att_l);
-  for (int d = 0; d < kD; d += 16)
-    aie::store_v(att_acc + d,
-                 aie::mul(aie::load_v<16>(att_acc + d), il).to_vector<float>());
-}
-
-// The next sixteen of this head's 128 output dims, as bf16.
-void dec_attn_out(bfloat16* out) {
-  aie::accum<accfloat, 16> t;
-  t.from_vector(aie::load_v<16>(att_acc + 16 * att_out_k++));
-  aie::store_v(out, t.to_vector<bfloat16>());
-}
-
-// The next 32 bytes of this position's cache entry [k bf16 128 | v bf16 128].
-void dec_kv_store(bfloat16* out) {
-  aie::store_v(out, aie::load_v<16>(att_cur + 16 * att_kv_k++));
-}
-
-}  // extern "C"
-
-#endif  // DECODE_ATTN_ROLE
-
-// ---- Phase interpreter. The core program asks *_next for each phase's
-// counts and runs: heads (shared input records, copied into x), *_begin, pre
-// outputs, groups of records with a flush, *_finish, post outputs. Every core
-// of a column emits the same number of objects per phase (idle roles emit
-// zeros), as the column's drains expect.
-
-namespace {
-enum Kind : int32_t {
-  kEmbed,
-  kAttn1,
-  kAttn2,
-  kAttn3,
-  kFfn1,
-  kFfn2,
-  kHead,
-  kIdle
-};
-
-int ph, ph_layer, ph_step, ph_kind, ph_cached, core_c, core_j;
-int rec_i;  // records of the phase so far: a stream's records alternate between
-            // its cores
-alignas(64) float zeros16[16];
-
-struct Counts {
-  int32_t heads, pre, outer, inner, post, kind, extra;
-};
-
-// Streams broadcast to both of their cores: weight phases see both cores'
-// records (inner counts doubled, every other one skipped).
-// Counts for hidden H (in = phase-input records, rr = records per 8 output
-// rows, doubled for the stream's two cores). H 2048: 128 q/k/v rows in 32
-// records, 64 output rows in 16, 192 FFN channels in 96, 64 down rows in 48.
-Counts Plan(int kind, int j, const int32_t* rtp) {
-  const bool attn_role = j < 2;
-  const int in = kIn > 2 * kRec ? 3 : 2, rr = kGroups == 1 ? 4 : 2;
-  switch (kind) {
-    case kEmbed:
-      return {1, kChunks, 0, 0, 0, kind, 0};
-    case kAttn1:
-      return {in, kChunks, 16, rr, 0, kind, 0};
-    case kAttn2:
-      return attn_role ? Counts{3, 0, 1, rtp[1], 24, kind, rtp[0]}
-                       : Counts{0, 0, 1, 0, 24, kIdle, 0};
-    case kAttn3:  // rows of the 2048 attention outputs: one group per record
-      return {1, 0, kChunks, 4, 0, kind, 0};
-    case kFfn1:
-      return {in, kChunks, kI >> 9, kGroups == 1 ? 16 : 8, 0, kind, 0};
-    case kFfn2:
-      return {2 * kI > kRec ? 2 : 1, 0, kChunks, kI >> 9, 0, kind, 0};
-    case kHead:
-      return {in, 0, rtp[2], rr, 0, kind, 0};  // 8 rows per chunk
-  }
-  return {0, 0, 0, 0, 0, kIdle, 0};
-}
-
-int KindAt(int layer, int step) {
-  if (layer < 0)
-    return kEmbed;
-  if (layer >= kLayers)
-    return kHead;
-  return step == 0   ? kAttn1
-         : step == 1 ? kAttn2
-         : step == 2 ? kAttn3
-         : step == 3 ? kFfn1
-                     : kFfn2;
-}
-int StepsAt(int layer) {
-  return layer < 0 || layer >= kLayers ? 1 : 5;
-}
-}  // namespace
-
-extern "C" {
-
-// Counts of the next phase; rtp: [cached positions, KV records, head chunks].
-// Resets at the end of a token.
-void ROLE(next)(int32_t* counts, const int32_t* rtp, int32_t c, int32_t j) {
-  if (ph == 0) {
-    // rtp[3..5]: the token's phases, hidden and FFN sizes.
-    kLayers = rtp[6];
-    kH = rtp[4];
-    kI = rtp[5];
-    kGroups = kH == 1024 ? 2 : 1;
-    kIn = 12 * kH;
-    kChunks = kH >> 8;
-    ph_layer = -1;
-    ph_step = 0;
-    core_c = c;
-    core_j = j;
-    down_g = down_kb = down_flush = 0;
-  }
-  const Counts k = Plan(KindAt(ph_layer, ph_step), j, rtp);
-  ph_kind = k.kind;
-  ph_cached = k.extra;
-  if (++ph_step == StepsAt(ph_layer)) {
-    ph_step = 0;
-    ++ph_layer;
-  }
-  ph = ph_layer > kLayers ? 0 : ph + 1;
-  rec_i = 0;
-  counts[0] = k.heads;
-  counts[1] = 0;
-  counts[2] = k.pre;
-  counts[3] = k.outer;
-  counts[4] = k.inner;
-  counts[5] = k.post;
-  counts[6] = k.kind;
-  counts[7] = 0;
-}
-
-void ROLE(begin)(int8_t* x, int8_t* q8, float* scratch) {
-  float* xf = reinterpret_cast<float*>(x);
-  switch (ph_kind) {
-    case kEmbed:  // x holds the input row (f32)
-      slice_t = 0;
-      break;
-    case kAttn1:
-    case kFfn1:
-    case kHead:
-      dec_pre(xf, q8, scratch);
-      break;
-    case kAttn3:
-      dec_quant(reinterpret_cast<const bfloat16*>(x), q8, scratch, kQ);
-      break;
-    case kFfn2:
-      dec_quant(reinterpret_cast<const bfloat16*>(x), q8, scratch, kI);
-      break;
-#ifdef DECODE_ATTN_ROLE
-    case kAttn2:
-      dec_attn_begin(xf, core_c, core_j, ph_cached);
-      break;
-#endif
-    default:
-      break;
-  }
-  copy_r = 0;
-}
-
-void ROLE(pre_out)(const int8_t* x, int8_t* out) {
-  dec_slice(reinterpret_cast<const float*>(x), reinterpret_cast<float*>(out),
-            core_c, core_j);
-}
-
-void ROLE(rec)(const int8_t* q8, const int8_t* w) {
-  if (ph_kind != kAttn2 && (rec_i++ & 1) != (core_j & 1))
-    return;  // the other core's record
-  switch (ph_kind) {
-#ifdef DECODE_ATTN_ROLE
-    case kAttn2:
-      dec_attn_rec(w);
-      break;
-#endif
-    case kAttn1:
-    case kHead:
-      dec_rows4(q8, w);
-      break;
-    case kAttn3:
-      dec_rows4_q(q8, w);
-      break;
-    case kFfn1:
-      dec_gate_up(q8, w);
-      break;
-    case kFfn2:
-      dec_row(q8, w);
-      break;
-    default:
-      break;
-  }
-}
-
-void ROLE(flush)(int8_t* out, int32_t* /*cnt*/) {
-  switch (ph_kind) {
-    case kFfn1:
-      dec_gate_flush(reinterpret_cast<bfloat16*>(out));
-      break;
-    case kFfn2:
-      dec_down_flush(reinterpret_cast<float*>(out));
-      break;
-    case kAttn1:
-    case kAttn3:
-    case kHead:
-      dec_rows_flush(reinterpret_cast<float*>(out));
-      break;
-    default:
-      aie::store_v(reinterpret_cast<float*>(out), aie::load_v<8>(zeros16));
-      break;
-  }
-}
-
-void ROLE(finish)() {
-#ifdef DECODE_ATTN_ROLE
-  if (ph_kind == kAttn2)
-    dec_attn_finish();
-#endif
-}
-
-void ROLE(post_out)(int8_t* out) {
-  switch (ph_kind) {
-#ifdef DECODE_ATTN_ROLE
-    case kAttn2:  // 8 attention-output objects, then 16 cache-entry objects
-      if (att_out_k < 8)
-        dec_attn_out(reinterpret_cast<bfloat16*>(out));
-      else
-        dec_kv_store(reinterpret_cast<bfloat16*>(out));
-      break;
-#endif
-    default:
-      aie::store_v(reinterpret_cast<float*>(out), aie::load_v<8>(zeros16));
-      break;
-  }
-}
-
-void ROLE(copy)(const int8_t* rec, int8_t* x) {
-  dec_copy(rec, x);
-}
-
-}  // extern "C"

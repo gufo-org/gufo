@@ -1,0 +1,19 @@
+{
+  "root": "src/models/qwen3_tts",
+  "counted_by": "the Count functions of the talker, the speech decoder and both encoders",
+  "allowed": {
+    "hip/encoder_support.hpp": {
+      "Reset": [1, "the counted path itself: it adds up instead when asked to count"]
+    },
+    "hip/predictor_program.hip": {
+      "Create": [1, "the counted path itself: it adds up instead when asked to count"]
+    },
+    "hip/speech_decoder_runtime.cpp": {
+      "RequireHip": [1, "the counted path itself: it adds up instead when asked to count"],
+      "AlignUp": [2, "the pinned codes and waveform, the counted path itself: it adds up instead when asked to count"]
+    },
+    "hip/talker_runtime.cpp": {
+      "Bfloat16ToFloat": [3, "DeviceArray and the weight buffer, the counted path itself: it adds up instead when asked to count; and the mapping registered instead of that buffer"]
+    }
+  }
+}

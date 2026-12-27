@@ -38,11 +38,11 @@ and `src/families/`). Read them before adding or changing a crate.
   worker: C++ that waits, computes or uses the GPU runs on a blocking thread or
   reports through a callback.
 - The engine stays C++: HIP and kernels, model runtimes, the cache (including
-  durability), the scheduler and the extension API types. When an extension API type such as
+  durability) and the extension API types. When an extension API type such as
   `ChatRequest` is the output, Rust builds the C++ value through callbacks and
   the C++ interface stays as it is.
 - Refactor tangled engine code that shares GPU or cache state in C++, such as
-  `component_text_cache.cpp`, `text_generation_scheduler.cpp`, `src/runtime/cache/`,
+  `component_text_cache.cpp`, `src/runtime/cache/`,
   the model drivers and `json_constraint.cpp`. A C ABI in the middle adds a
   seam without untangling anything.
 - Candidates are GitHub issues; comment on one to be assigned. Propose a

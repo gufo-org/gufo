@@ -14,6 +14,7 @@
 #include <string>
 #include <utility>
 
+#include "src/platform/os/os_info.hpp"
 #include "src/runtime/cache/streaming.hpp"
 #include "src/runtime/hip/committed_backing.hpp"
 #include "src/runtime/hip/copy_engine.hpp"
@@ -32,14 +33,17 @@ std::unique_ptr<cache::ComponentCacheResources>
 CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
                                  cache::ResourceLedger& ledger,
                                  ComponentCacheHooks hooks) {
+  if (!hooks.available_commit)
+    hooks.available_commit = platform::AvailableCommitBytes;
   struct Backing {
     Backing(std::size_t streams, std::size_t leases)
         : streams(leases ? leases : streams, streams) {}
     hip::TransferPool streams;
-    // Foreground restores: two native streams at the greatest priority. A
-    // restore's copies submit in milliseconds but used to complete only
-    // after other sessions' captures and persistence queued on the shared
-    // FIFO streams (up to 2.9 s measured); here 2.47 GB restore in 31 ms.
+    // Foreground restores: two native streams of their own (HIP ignores their
+    // priority by default, see transfer_pool.hpp). A restore's copies submit
+    // in milliseconds but used to complete only after other sessions' captures
+    // and persistence queued on the shared FIFO streams (up to 2.9 s
+    // measured); here 2.47 GB restore in 31 ms.
     // Restores beside decode (cache::BesideDecodeScope) copy on the GPU's
     // copy engine instead: on these streams each copy waited behind a whole
     // decode graph, as HIP pools them onto the executor's hardware queue
@@ -218,6 +222,17 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
                     state_kind ? state_kind : "host_reserve",
                     "segment_bytes=" + std::to_string(bytes) +
                         " host_headroom_bytes=" + std::to_string(ceiling));
+              // On Windows commit can run out before RAM does, as GPU memory
+              // counts against it. Taking the last of it would fail the
+              // server's own allocations and the GPU driver's (#2500).
+              const auto reserve = mem::HostReserveBytes();
+              if (const auto commit = hooks.available_commit();
+                  commit && (*commit < reserve || *commit - reserve < bytes))
+                return refuse(
+                    "commit_reserve",
+                    "segment_bytes=" + std::to_string(bytes) +
+                        " commit_available_bytes=" + std::to_string(*commit) +
+                        " host_reserve_bytes=" + std::to_string(reserve));
               // Pinned host pages beside state pages: within the cache's own
               // share, as without state pages. Only state pages borrow.
               if (const auto owner = weak.lock();
@@ -323,6 +338,14 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
             [weak = std::weak_ptr<Backing>(backing)]() -> std::size_t {
               const auto owner = weak.lock();
               return owner && owner->shared ? owner->shared->FreePages() : 0;
+            },
+            [hooks](std::size_t segment_bytes, std::size_t committed_bytes) {
+              if (hooks.info)
+                hooks.info(
+                    "schema=component-cache-v1 event=backing_host_pages "
+                    "segment_bytes=" +
+                    std::to_string(segment_bytes) +
+                    " committed_bytes=" + std::to_string(committed_bytes));
             }});
     // Prepare a bounded reserve before readiness. The first shared-prefix
     // capture needs more than one segment; preparing 2 GiB avoids moving

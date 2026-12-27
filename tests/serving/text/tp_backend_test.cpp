@@ -5,13 +5,13 @@
 // Clients cannot cause every one of them. The cases marked "C++ interface" call
 // the backend directly: rewrite them when the request path moves.
 
-#include "src/serving/text/inference_backend.hpp"
 #include "src/serving/text/tp_serve.hpp"
 #include "tests/serving/api/http_server_test_support.hpp"
 #include "tests/serving/metrics/metrics_values.hpp"
 #include "tests/serving/text/text_reply_test_support.hpp"
 #include "tests/serving/text/tp_executor_test_support.hpp"
 #include "tests/support/doctest.hpp"
+#include "tests/support/text/inference_backend.hpp"
 
 namespace {
 

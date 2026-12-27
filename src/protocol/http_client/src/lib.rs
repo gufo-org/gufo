@@ -8,7 +8,6 @@
 mod connect;
 mod error;
 mod fetch;
-mod ffi;
 mod proxy;
 mod redirect;
 #[cfg(test)]

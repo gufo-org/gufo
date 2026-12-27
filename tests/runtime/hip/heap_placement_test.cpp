@@ -65,5 +65,14 @@ int main() {
   Expect(ChooseWeightPlacement(kCarveOut, kShardFiles) == Placement::kManaged,
          "the shard-file total would not fit that carve-out");
 
+  using gufo::hip::DeviceHeapBytes;
+  constexpr std::uint64_t kMiB = 1ull << 20;
+  Expect(DeviceHeapBytes(0) == 0 && DeviceHeapBytes(kMiB) == kMiB,
+         "allocations up to 1 MiB share blocks");
+  Expect(DeviceHeapBytes(kMiB + 1) == 2 * kMiB &&
+             DeviceHeapBytes(2 * kMiB) == 2 * kMiB &&
+             DeviceHeapBytes(2 * kMiB + 1) == 4 * kMiB,
+         "larger allocations take whole 2 MiB blocks");
+
   std::cout << "Weight placement checks passed.\n";
 }

@@ -6,7 +6,7 @@
 #include <string>
 #include <string_view>
 
-#include "src/serving/text/generation_metrics.hpp"
+#include "tests/support/text/generation_metrics.hpp"
 
 namespace gufo::server::testing {
 

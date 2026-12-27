@@ -20,10 +20,10 @@ mod pixels;
 mod request;
 mod service;
 
-pub use adapters::{Adapter, Adapters, Listing};
+pub use adapters::{Adapter, Adapters, Listing, Schedule};
 pub use ffi::{
-    GufoImage, GufoImageAdapterInfo, GufoImageCancel, GufoImageHost, GufoImageLoraFn,
-    GufoImageMetrics, GufoImageModel, GufoImageOptions, GufoImagePixels,
+    GufoImage, GufoImageAdapter, GufoImageAdapterInfo, GufoImageCancel, GufoImageHost,
+    GufoImageLoraFn, GufoImageMetrics, GufoImageModel, GufoImageOptions, GufoImagePixels,
 };
 pub use generate::{Job, Label, Metrics, Rendered};
 pub use launch::{LaunchConfig, serve};
@@ -41,6 +41,8 @@ pub enum Failure {
     NoGpuMemory(Vec<u8>),
     /// To the request that ran into the loss and to every later one.
     DeviceLost,
+    /// The client left before its images were finished.
+    Cancelled,
     Failed(Vec<u8>),
     /// The model raised something without a message.
     Unknown,

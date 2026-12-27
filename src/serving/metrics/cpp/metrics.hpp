@@ -42,6 +42,8 @@ void SetVisible(const GufoMetricsFamily* family, bool visible) noexcept;
 class Counter {
 public:
   Counter() = default;
+  /// Also for a series of a registry that is Rust's.
+  explicit Counter(const GufoMetricsCell* cell) : cell_(cell) {}
   void Add(std::uint64_t delta) const noexcept;
   void Set(std::uint64_t value) const noexcept;
 
@@ -50,13 +52,14 @@ private:
   friend class Family;
   friend class Registry;
   static constexpr detail::Kind kKind = detail::Kind::kCounterU64;
-  explicit Counter(const GufoMetricsCell* cell) : cell_(cell) {}
   const GufoMetricsCell* cell_ = nullptr;
 };
 
 class FloatCounter {
 public:
   FloatCounter() = default;
+  /// Also for a series of a registry that is Rust's.
+  explicit FloatCounter(const GufoMetricsCell* cell) : cell_(cell) {}
   void Add(double delta) const noexcept;
 
 private:
@@ -64,7 +67,6 @@ private:
   friend class Family;
   friend class Registry;
   static constexpr detail::Kind kKind = detail::Kind::kCounterF64;
-  explicit FloatCounter(const GufoMetricsCell* cell) : cell_(cell) {}
   const GufoMetricsCell* cell_ = nullptr;
 };
 
@@ -85,6 +87,8 @@ private:
 class UintGauge {
 public:
   UintGauge() = default;
+  /// Also for a series of a registry that is Rust's.
+  explicit UintGauge(const GufoMetricsCell* cell) : cell_(cell) {}
   void Set(std::uint64_t value) const noexcept;
 
 private:
@@ -92,13 +96,14 @@ private:
   friend class Family;
   friend class Registry;
   static constexpr detail::Kind kKind = detail::Kind::kGaugeU64;
-  explicit UintGauge(const GufoMetricsCell* cell) : cell_(cell) {}
   const GufoMetricsCell* cell_ = nullptr;
 };
 
 class Gauge {
 public:
   Gauge() = default;
+  /// Also for a series of a registry that is Rust's.
+  explicit Gauge(const GufoMetricsCell* cell) : cell_(cell) {}
   void Set(double value) const noexcept;
   void Add(double delta) const noexcept;
 
@@ -107,13 +112,14 @@ private:
   friend class Family;
   friend class Registry;
   static constexpr detail::Kind kKind = detail::Kind::kGaugeF64;
-  explicit Gauge(const GufoMetricsCell* cell) : cell_(cell) {}
   const GufoMetricsCell* cell_ = nullptr;
 };
 
 class IntGauge {
 public:
   IntGauge() = default;
+  /// Also for a series of a registry that is Rust's.
+  explicit IntGauge(const GufoMetricsCell* cell) : cell_(cell) {}
   void Add(std::int64_t delta) const noexcept;
   void Set(std::int64_t value) const noexcept;
 
@@ -122,7 +128,6 @@ private:
   friend class Family;
   friend class Registry;
   static constexpr detail::Kind kKind = detail::Kind::kGaugeI64;
-  explicit IntGauge(const GufoMetricsCell* cell) : cell_(cell) {}
   const GufoMetricsCell* cell_ = nullptr;
 };
 
@@ -168,6 +173,9 @@ private:
   std::string name_;
 };
 
+/// The text of `/metrics`.
+[[nodiscard]] std::string Render(const GufoMetricsRegistry* registry);
+
 class Registry {
 public:
   Registry();
@@ -189,7 +197,9 @@ public:
     return AddFamily<Metric>(name, help, bounds).Add();
   }
 
-  [[nodiscard]] std::string Render() const;
+  [[nodiscard]] std::string Render() const {
+    return metrics::Render(handle_.get());
+  }
 
 private:
   struct Free {

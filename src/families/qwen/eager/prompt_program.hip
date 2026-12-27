@@ -10,6 +10,7 @@
 #include "src/families/qwen/eager/decode_stages.hpp"
 #include "src/families/qwen/eager/eager_ops.hpp"
 #include "src/families/qwen/eager/prompt_program.hpp"
+#include "src/runtime/hip/buffer_sink.hpp"
 
 namespace gufo::qwen::eager {
 namespace {
@@ -94,19 +95,11 @@ struct Layer {
   std::uint32_t* activated;
 };
 
-/// Counters the workgroups share, cleared before every launch.
-struct State {
-  std::uint32_t claimed;
-  std::uint32_t claimed_line[31];
-  /// The items of each stage that are complete.
-  std::uint32_t done[1 + kMaxLayers * kLayerKinds];
-};
-
 struct Program {
   Layer layers[kMaxLayers];
   const float* input_norm;
   const float2* rotary;
-  State* state;
+  ProgramCounters* counters;
   /// `[part][row][hidden]`.
   float* update;
   hip_bfloat16* normalized;
@@ -607,10 +600,10 @@ __device__ __forceinline__ void RunItem(const Program& program,
 template<Plan kPlan>
 __launch_bounds__(kThreads) __global__
     void PromptProgramKernel(const Program* __restrict__ device_program,
-                             const Pass pass) {
+                             const Pass pass, const ProgramWait wait) {
   __shared__ Local<kPlan> local;
   const Program& program = *device_program;
-  State* state = Constant(program.state);
+  ProgramCounters* const counters = Constant(program.counters);
   const std::uint32_t rows = pass.rows;
   std::uint32_t layer_items = 0;
 #pragma unroll
@@ -618,18 +611,17 @@ __launch_bounds__(kThreads) __global__
     layer_items += KindItems<kPlan>(kind, rows);
   const std::uint32_t tickets =
       rows + Constant(program.layer_count) * layer_items;
-  // The last stage this workgroup has seen complete.
+  // The first item of the last stage this workgroup has waited for.
   std::uint32_t known = 0;
   while (true) {
     if (threadIdx.x == 0)
       local.ticket = __hip_atomic_fetch_add(
-          &state->claimed, 1U, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+          &counters->claimed, 1U, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
     __syncthreads();
     const std::uint32_t ticket = WaveUniform(local.ticket);
     __syncthreads();
     if (ticket >= tickets)
       return;
-    std::uint32_t stage = 0;
     if (ticket < rows) {
       stages::NormalizeRow<kHidden>(
           Constant(program.input_norm), Constant(program.epsilon),
@@ -641,27 +633,22 @@ __launch_bounds__(kThreads) __global__
       const std::uint32_t layer = (ticket - rows) / layer_items;
       std::uint32_t item = ticket - rows - layer * layer_items;
       std::uint32_t kind = 0;
-      std::uint32_t before = rows;
       while (kind + 1 < kLayerKinds) {
         const std::uint32_t items = KindItems<kPlan>(kind, rows);
         if (item < items)
           break;
         item -= items;
-        before = items;
         ++kind;
       }
-      stage = 1 + layer * kLayerKinds + kind;
+      const std::uint32_t first = ticket - item;
       const auto ready = [&]() GUFO_INLINE {
-        if (known < stage)
-          stages::WaitFor(&state->done[stage - 1], before);
+        if (known < first)
+          stages::WaitFor(counters, first, wait);
       };
       RunItem<kPlan>(program, pass, layer, kind, item, ready, local);
-      known = stage;
+      known = first;
     }
-    __syncthreads();
-    if (threadIdx.x == 0)
-      (void)__hip_atomic_fetch_add(&state->done[stage], 1U, __ATOMIC_RELEASE,
-                                   __HIP_MEMORY_SCOPE_AGENT);
+    stages::Complete(counters);
   }
 }
 
@@ -719,7 +706,8 @@ void PromptProgram::Free() {
 }
 
 bool PromptProgram::Create(const DecodeProgramSource& source,
-                           hipStream_t stream) {
+                           hipStream_t stream,
+                           gufo::hip::BufferSink* counting) {
   Free();
   const std::size_t layers = source.layers.size();
   if (layers == 0 || layers > kMaxLayers || source.hidden_size != kHidden ||
@@ -738,7 +726,7 @@ bool PromptProgram::Create(const DecodeProgramSource& source,
   constexpr std::size_t kLayerColumns = 3 * kHidden + kWide;
   constexpr std::size_t kInputWords = kMaxRows / 2;
   const std::size_t program_at = reserve(sizeof(Program));
-  const std::size_t state_at = reserve(sizeof(State));
+  const std::size_t counters_at = reserve(sizeof(ProgramCounters));
   const std::size_t rotary_at =
       reserve(kPositions * (kHeadDim / 2) * sizeof(float2));
   const std::size_t update_at =
@@ -752,6 +740,8 @@ bool PromptProgram::Create(const DecodeProgramSource& source,
                                        kFlagWords * sizeof(std::uint32_t));
   const std::size_t inputs_at =
       reserve(layers * kLayerColumns * kInputWords * sizeof(std::uint32_t));
+  if (counting != nullptr)
+    return counting->Loose(&allocation_, total, "program");
   if (hipMalloc(&allocation_, total) != hipSuccess) {
     allocation_ = nullptr;
     return false;
@@ -805,7 +795,7 @@ bool PromptProgram::Create(const DecodeProgramSource& source,
   float* rotary = nullptr;
   at(&rotary, rotary_at);
   program.rotary = reinterpret_cast<const float2*>(rotary);
-  at(&program.state, state_at);
+  at(&program.counters, counters_at);
   at(&program.update, update_at);
   at(&program.normalized, normalized_at);
   at(&program.projected, projected_at);
@@ -822,14 +812,17 @@ bool PromptProgram::Create(const DecodeProgramSource& source,
              "upload");
   RequireHip(hipStreamSynchronize(stream), "prepare");
   RequireHip(hipGetLastError(), "prepare");
+  if (!run_.Create(program.counters)) {
+    Free();
+    return false;
+  }
   program_ = device_program;
-  state_ = program.state;
   normalized_ = program.normalized;
   return true;
 }
 
 bool PromptProgram::Launch(float* hidden, std::span<const PromptSpan> spans,
-                           hipStream_t stream) const {
+                           hipStream_t stream) {
   if (program_ == nullptr || spans.empty() ||
       spans.size() > kPromptProgramMaxSpans)
     return false;
@@ -851,21 +844,22 @@ bool PromptProgram::Launch(float* hidden, std::span<const PromptSpan> spans,
     pass.rows += span.tokens;
   }
   pass.hidden = hidden;
-  RequireHip(hipMemsetAsync(state_, 0, sizeof(State), stream), "clear state");
-  const auto launch = [&]<Plan kPlan>() {
-    PromptProgramKernel<kPlan><<<kWorkgroups, kThreads, 0, stream>>>(
-        static_cast<const Program*>(program_), pass);
-  };
-  if (pass.rows <= 8)
-    launch.template operator()<Plan{.vectors = 8, .groups = 1}>();
-  else if (pass.rows <= 12)
-    launch.template operator()<Plan{.vectors = 6, .groups = 2}>();
-  else if (pass.rows <= 16)
-    launch.template operator()<Plan{.vectors = 8, .groups = 2}>();
-  else if (pass.rows <= 20)
-    launch.template operator()<Plan{.vectors = 10, .groups = 2}>();
-  else
-    launch.template operator()<Plan{.vectors = 12, .groups = 2}>();
+  run_.Start([=, this](const ProgramWait& wait) {
+    const auto launch = [&]<Plan kPlan>() {
+      PromptProgramKernel<kPlan><<<kWorkgroups, kThreads, 0, stream>>>(
+          static_cast<const Program*>(program_), pass, wait);
+    };
+    if (pass.rows <= 8)
+      launch.template operator()<Plan{.vectors = 8, .groups = 1}>();
+    else if (pass.rows <= 12)
+      launch.template operator()<Plan{.vectors = 6, .groups = 2}>();
+    else if (pass.rows <= 16)
+      launch.template operator()<Plan{.vectors = 8, .groups = 2}>();
+    else if (pass.rows <= 20)
+      launch.template operator()<Plan{.vectors = 10, .groups = 2}>();
+    else
+      launch.template operator()<Plan{.vectors = 12, .groups = 2}>();
+  }, stream);
   return true;
 }
 

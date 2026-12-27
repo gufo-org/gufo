@@ -6,7 +6,13 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+# The C functions of include/gufo/audio_test.h.
+test-interface = []
+
 [dependencies]
+gufo-audio-decode = { path = "../../formats/audio_decode" }
+gufo-audio-model = { path = "model" }
 gufo-base64 = { path = "../../formats/base64" }
 gufo-ffi = { path = "../../platform/ffi" }
 gufo-http-server = { path = "../../protocol/http_server" }

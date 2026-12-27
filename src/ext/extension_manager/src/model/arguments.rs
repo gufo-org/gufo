@@ -72,6 +72,8 @@ pub fn resolve_arguments(
                 given.push((i, b""));
             }
             argument if argument.starts_with(b"--model=") => given.push((i, b"--model=")),
+            argument if argument.starts_with(b"-m=") => given.push((i, b"-m=")),
+            argument if argument.starts_with(b"-m") && argument.len() > 2 => given.push((i, b"-m")),
             _ => {}
         }
         i += 1;

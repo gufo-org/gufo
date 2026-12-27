@@ -32,6 +32,10 @@
 // read by host-only code).
 typedef struct ihipStream_t* hipStream_t;
 
+namespace gufo::hip {
+class CountingSink;
+}  // namespace gufo::hip
+
 namespace gufo::speculative {
 
 class Dflash2Drafter {
@@ -86,8 +90,11 @@ public:
   [[nodiscard]] static std::size_t RingFirst(const State& st, int layer,
                                              std::size_t pos);
 
+  /// With `counter`, the weights and scratch are only requested from it: such
+  /// a drafter has its shape, needs no uploaded target and must not be run.
   [[nodiscard]] static std::unique_ptr<Dflash2Drafter> Open(
-      const std::string& path, const Target& target, std::string* error);
+      const std::string& path, const Target& target, std::string* error,
+      ::gufo::hip::CountingSink* counter = nullptr);
   ~Dflash2Drafter();
   Dflash2Drafter(const Dflash2Drafter&) = delete;
   Dflash2Drafter& operator=(const Dflash2Drafter&) = delete;

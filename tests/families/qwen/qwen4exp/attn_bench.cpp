@@ -2,8 +2,8 @@
 // (diagnostic): one prefill chunk at several depths, sparse selections of
 // 512 four-token blocks per query that neighbouring queries mostly share.
 //
-// attn_bench [tokens] [reps] [start positions...]
-// attn_bench --masks reps FILE...
+// attn_bench [--heads 16|24] [tokens] [reps] [start positions...]
+// attn_bench [--heads 16|24] --masks reps FILE...
 //
 // A start position of 0 runs the dense causal window. A mask file replays a
 // selection dumped from the model (three words: start position, tokens and
@@ -27,7 +27,6 @@ namespace {
 
 namespace q = gufo::models::qwen4exp::rocm;
 
-constexpr std::uint32_t kHeads = 24;
 constexpr std::uint32_t kKvHeads = 2;
 constexpr std::uint32_t kDim = 256;
 constexpr std::uint32_t kRatio = 4;
@@ -92,6 +91,12 @@ std::vector<std::uint32_t> ReadWords(const char* path) {
 }
 
 int main(int argc, char** argv) try {
+  std::uint32_t heads = 24;  // Flash-Next; Qwen4 35B-A3B has 16
+  if (argc > 2 && std::string(argv[1]) == "--heads") {
+    heads = static_cast<std::uint32_t>(std::atoi(argv[2]));
+    argc -= 2;
+    argv += 2;
+  }
   const bool replay = argc > 1 && std::string(argv[1]) == "--masks";
   std::uint32_t tokens = replay || argc <= 1 ? 4096 : std::atoi(argv[1]);
   const int reps = argc > 2 ? std::atoi(argv[2]) : 5;
@@ -116,7 +121,7 @@ int main(int argc, char** argv) try {
     if (replay)
       tokens = replays[run_index][1];
     const std::uint32_t n_kv = start_pos + tokens;
-    const std::size_t q_count = std::size_t{tokens} * kHeads * kDim;
+    const std::size_t q_count = std::size_t{tokens} * heads * kDim;
     const std::size_t kv_count = std::size_t{n_kv} * kKvHeads * kDim;
     float* d_q = Upload(Values(q_count, 0x1234ABCDU, 4.0F));
     float* d_gate = Upload(Values(q_count, 0x0BADF00DU, 3.0F));
@@ -165,7 +170,7 @@ int main(int argc, char** argv) try {
     float* d_out = Upload(std::vector<float>(q_count));
     const auto run = [&] {
       if (!q::WmmaCausalAttention(d_q, d_gate, d_k, d_v, d_mask, mask_words,
-                                  d_out, tokens, start_pos, kHeads, kKvHeads,
+                                  d_out, tokens, start_pos, heads, kKvHeads,
                                   kDim, kRatio, nullptr))
         throw std::runtime_error("attention rejected the geometry");
     };

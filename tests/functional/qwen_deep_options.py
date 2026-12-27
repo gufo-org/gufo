@@ -8,6 +8,8 @@ import shutil
 import socket
 from pathlib import Path
 
+import own_runtime  # noqa: F401
+
 
 def setup(kind):
     parser = argparse.ArgumentParser(description=f'Qwen27B {kind} workload; AR or DFlash2')

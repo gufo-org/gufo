@@ -17,8 +17,11 @@ void PickedValues(hipStream_t s, const float* x, int ld, int n,
 /// the k largest of x, best first (larger value, then lower position; NaN
 /// never picked), their ids through `table` to ids and values to vals (past
 /// the values there are: id 0x7FFFFFFF, -inf). The same results in one
-/// one-wave launch. False (launching nothing) for other shapes.
+/// one-wave launch. False (launching nothing) for other shapes. Of `rows`
+/// rows of x and table, n apart, in one launch, a wave each, to rows of ids
+/// and vals ld_out apart.
 bool TopRowMapSmall(hipStream_t s, const float* x, int n, int k,
-                    const std::int32_t* table, std::int32_t* ids, float* vals);
+                    const std::int32_t* table, std::int32_t* ids, float* vals,
+                    int rows = 1, int ld_out = 0);
 
 }  // namespace gufo::models::nemochonk::hipk

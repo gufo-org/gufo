@@ -21,7 +21,8 @@ __global__ void SsmConvBoundaryKernel(const float* qkv, const float* w,
                                       const float* history, float* out,
                                       std::uint32_t n_tokens,
                                       std::uint32_t channels,
-                                      std::uint32_t stride) {
+                                      std::uint32_t stride,
+                                      std::uint32_t history_stride) {
   const std::uint32_t c = (blockIdx.x * blockDim.x + threadIdx.x) * 4;
   const std::uint32_t t0 = blockIdx.y * kSsmProjectionTileTokens;
   if (c >= channels) {
@@ -39,7 +40,7 @@ __global__ void SsmConvBoundaryKernel(const float* qkv, const float* w,
     v[j] = float4{0.0F, 0.0F, 0.0F, 0.0F};
     if (src < 0)
       v[j] = *reinterpret_cast<const float4*>(
-          history + static_cast<std::size_t>(src + 3) * channels + c);
+          history + static_cast<std::size_t>(src + 3) * history_stride + c);
     else if (src < static_cast<int>(n_tokens))
       v[j] = *reinterpret_cast<const float4*>(
           qkv + static_cast<std::size_t>(src) * stride + c);

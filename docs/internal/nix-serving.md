@@ -79,7 +79,8 @@ in gufo.lib.mkGufoServe {
 A string/path executable override has no package metadata; the helper falls back
 to the repository's discovery manifests. Use a package override to validate a
 custom extension selection. `extraArgs` remains an explicit caller-managed
-escape hatch and is not checked against manifests.
+escape hatch and is not checked against manifests. It adds options and cannot
+override one the helper already passes: the CLI refuses an option given twice.
 
 `serve` parses every option a built provider declares for it, with the
 manifest type, and hands the selected provider its values as

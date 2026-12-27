@@ -99,8 +99,9 @@ struct ComponentCacheResources {
   // by the share kept for index and metadata.
   std::function<std::size_t()> backing_capacity_bytes;
   // Optional: the reserve that stopped the backing from growing now
-  // ("host_reserve", "host_free_floor", "own_share", "device_heap_reserve"),
-  // or null. A capture refused below the budget names it.
+  // ("host_reserve", "commit_reserve", "host_free_floor", "own_share",
+  // "device_heap_reserve"), or null. A capture refused below the budget names
+  // it.
   std::function<const char*()> backing_limit;
   // Optional: the reserve that stopped load-time backing growth, kept after
   // StartServing clears the live limit. A deferred backing warning names it.

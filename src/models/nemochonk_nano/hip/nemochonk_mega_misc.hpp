@@ -9,6 +9,8 @@
 
 #include <cstdint>
 
+#include "src/models/nemochonk_nano/hip/nemochonk_kernels.hpp"
+
 namespace gufo::models::nemochonk::hipk {
 
 /// The MQA projection's decode epilogue in one launch: the key and value rows
@@ -60,12 +62,17 @@ bool EmbedRows(hipStream_t s, const std::int8_t* qs, const __half* d, int k,
 
 /// The MTP layer's input rows: EmbedQ8 of `ids` (one copy, to emb), then
 /// RmsNorm of it with enorm to hid[t][0, k) and of h[t] with hnorm to
-/// hid[t][k, 2 k), in one launch (k == 3072). Null `ids`: one row of token
-/// id0.
+/// hid[t][k, 2 k), in one launch (k == 3072). Null `ids`: row t embeds
+/// token args.id[t] (at most MtpIds::kMax rows), which travels with the
+/// launch.
+struct MtpIds {
+  static constexpr int kMax = 16;
+  std::int32_t id[kMax]{};
+};
 void MtpInput(hipStream_t s, const std::int8_t* qs, const __half* d, int k,
               int ldq, const std::int32_t* ids, int rows, float* emb,
               const float* h, const float* enorm, const float* hnorm,
-              float* hid, int ld_hid, float eps, std::int32_t id0 = 0);
+              float* hid, int ld_hid, float eps, const MtpIds& args = {});
 
 /// res = mx + upd (whole rows of ld), RmsNorm(res, w0) to out0 and
 /// RmsNorm(mx, w1) to out1, in one launch (rows of 3,072 values).
@@ -119,13 +126,15 @@ unsigned TopKSmallLanes(hipStream_t s, const TopKLanes& lanes, int k,
 /// one launch: 512-thread split blocks load their keys and values at once and
 /// spread the dots, softmax and value sums over all their threads; each token's
 /// combine blocks wait for its splits on a device counter (left at zero by
-/// every launch). `part` is scratch
-/// ([32][rows][16][258]). Returns false (launching nothing) outside that range.
+/// every launch, unless a wait gave up: ResetAttentionCounters). `part` is
+/// scratch ([32][rows][16][258]). Returns false (launching nothing) outside
+/// that range.
 bool AttentionSplitCombine(hipStream_t s, const float* q, int ldq,
                            const __half* k_cache, const __half* v_cache,
                            int pos0, int rows, const std::int32_t* sel,
                            const std::int32_t* count, int sel_ld, float* out,
-                           int ldo, float* part, int tree_mode);
+                           int ldo, float* part, int tree_mode,
+                           const WaitBound& waits);
 
 /// One session's rows [row0, row0 + rows) of an AttentionLanes launch: its
 /// caches, position and (sparse) selections at the batch rows' sel/count.
@@ -150,6 +159,10 @@ struct AttnLanes {
 bool AttentionSplitCombineLanes(hipStream_t s, const float* q, int ldq,
                                 const AttnLanes& lanes, const std::int32_t* sel,
                                 const std::int32_t* count, int sel_ld,
-                                float* out, int ldo, float* part);
+                                float* out, int ldo, float* part,
+                                const WaitBound& waits);
+
+/// Zeroes the counters of the two launches above (after a wait gave up).
+void ResetAttentionCounters(hipStream_t s);
 
 }  // namespace gufo::models::nemochonk::hipk

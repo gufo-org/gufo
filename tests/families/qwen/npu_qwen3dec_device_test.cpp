@@ -1,282 +1,94 @@
-// On-device check of gufo::npu::Qwen3Decoder: random Qwen3 weights, a KV
-// cache written as prefill would, then decode tokens compared with a double
-// reference on the same Q8_0 weights; prints the time per token. Skips (77)
-// without an NPU. Usage: npu_qwen3dec_device_test <qwen3dec dir> [tokens]
+// On-device check of gufo::npu::Qwen3Decoder and Qwen3CpuDraft with random
+// weights: a pass over rows of two sequences against a plain reference; every
+// row's bits in passes of 1, 8 and 16 rows and after the KV cache moved; and
+// the drafter against the reference. Prints the time per pass. Skips (77)
+// without an NPU. Usage: npu_qwen3dec_device_test <qwen3dec dir> [passes]
 
-#include <bit>
+#include <algorithm>
+#include <array>
 #include <chrono>
-#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <memory>
+#include <numeric>
 #include <random>
+#include <span>
 #include <vector>
 
+#include "src/families/qwen/npu/qwen3_cpu_draft.hpp"
 #include "src/families/qwen/npu/qwen3_decoder.hpp"
-
-namespace npu = gufo::npu;
-using D = npu::Qwen3Decoder;
+#include "tests/families/qwen/npu_qwen3_reference.hpp"
 
 namespace {
 
-constexpr int kQ = 2048, kKv = 1024;
+namespace npu = gufo::npu;
+namespace test = gufo::test;
+using Decoder = npu::Qwen3Decoder;
+using Reference = test::Qwen3Reference;
 
-std::uint16_t Bf16(float f) {
-  std::uint32_t u = std::bit_cast<std::uint32_t>(f);
-  u += 0x7fffu + ((u >> 16) & 1u);
-  return std::uint16_t(u >> 16);
-}
-float F(std::uint16_t h) {
-  return std::bit_cast<float>(std::uint32_t(h) << 16);
+constexpr int kHeadRows = 5000;
+constexpr std::size_t kWidth = Decoder::kHidden;
+
+int failures = 0;
+
+void Expect(bool ok, const char* what) {
+  if (!ok) {
+    std::printf("FAIL: %s\n", what);
+    ++failures;
+  }
 }
 
-// The packer's Q8_0, dequantized (the reference sees the NPU's weights).
-std::vector<float> Dequant(const std::vector<std::uint16_t>& w) {
-  std::vector<float> out(w.size());
-  for (std::size_t b = 0; b < w.size(); b += 32) {
-    float amax = 0;
-    for (int i = 0; i < 32; ++i)
-      amax = std::max(amax, std::fabs(F(w[b + i])));
-    const float d = F(Bf16(amax / 127.0f)), inv = d > 0 ? 1.0f / d : 0.0f;
-    for (int i = 0; i < 32; ++i)
-      out[b + i] =
-          std::clamp(std::nearbyint(F(w[b + i]) * inv), -127.0f, 127.0f) * d;
+struct Output {
+  Decoder::Top top;
+  std::vector<float> hidden;
+  bool operator==(const Output& other) const {
+    return top.id == other.top.id && top.second_id == other.top.second_id &&
+           top.logit == other.top.logit &&
+           top.second_logit == other.top.second_logit && hidden == other.hidden;
+  }
+};
+
+std::vector<Output> Run(Decoder& decoder, std::span<const float> rows,
+                        std::span<const Decoder::Rows> parts,
+                        bool draft = false) {
+  decoder.Start(rows.data(), parts, {.draft = draft, .head_rows = kHeadRows});
+  decoder.Wait();
+  std::vector<Output> out(rows.size() / kWidth);
+  for (std::size_t r = 0; r < out.size(); ++r) {
+    out[r].top = decoder.top(int(r));
+    out[r].hidden.resize(kWidth);
+    decoder.Hidden(int(r), out[r].hidden.data());
   }
   return out;
 }
 
-struct Mat {
-  int n, k;
-  std::vector<std::uint16_t> bf;
-  std::vector<float> q;
-};
-
-Mat Random(std::mt19937& rng, int n, int k, float scale) {
-  std::normal_distribution<float> nd(0.0f, scale);
-  Mat m{n, k, std::vector<std::uint16_t>(std::size_t(n) * k), {}};
-  for (auto& v : m.bf)
-    v = Bf16(nd(rng));
-  m.q = Dequant(m.bf);
-  return m;
+// A row's state against the reference's, `h`, and its best token against the
+// logits of the state itself: a draft's state is far enough from the
+// reference's for another token to be the best.
+void Check(const char* what, const Decoder::Top& top,
+           std::span<const float> state, std::span<const float> h,
+           const test::Matrix& head, double limit) {
+  const std::vector<float> logits = head({state.begin(), state.end()});
+  const auto best = std::ranges::max_element(logits);
+  double power = 0;
+  for (const float v : logits)
+    power += double(v) * v;
+  const double size = std::sqrt(power / double(logits.size()));
+  const double state_error = test::RelativeError(state, h);
+  const double behind =
+      top.id < 0 ? INFINITY : (*best - logits[std::size_t(top.id)]) / size;
+  const double off =
+      top.id < 0 ? INFINITY
+                 : std::abs(top.logit - logits[std::size_t(top.id)]) / size;
+  std::printf("%s: state %.1e, best row %.1e behind, its logit %.1e off\n",
+              what, state_error, behind, off);
+  Expect(state_error < limit && behind < 0.01 && off < 0.01, what);
 }
 
-std::vector<double> MatVec(const Mat& m, const std::vector<double>& x) {
-  std::vector<double> y(std::size_t(m.n), 0.0);
-  for (int o = 0; o < m.n; ++o) {
-    double a = 0;
-    const float* w = m.q.data() + std::size_t(o) * m.k;
-    for (int i = 0; i < m.k; ++i)
-      a += w[i] * x[std::size_t(i)];
-    y[std::size_t(o)] = a;
-  }
-  return y;
-}
-
-void Rms(std::vector<double>& x, std::size_t off, int n, const float* w) {
-  double ss = 0;
-  for (int i = 0; i < n; ++i)
-    ss += x[off + i] * x[off + i];
-  const double s = 1.0 / std::sqrt(ss / n + 1e-6);
-  for (int i = 0; i < n; ++i)
-    x[off + i] *= s * w[i];
-}
-
-void Rope(std::vector<double>& x, std::size_t off, int pos) {
-  for (int i = 0; i < 64; ++i) {
-    const double a = pos * std::pow(1e6, -double(2 * i) / 128.0);
-    const double x0 = x[off + i], x1 = x[off + i + 64];
-    x[off + i] = x0 * std::cos(a) - x1 * std::sin(a);
-    x[off + i + 64] = x1 * std::cos(a) + x0 * std::sin(a);
-  }
-}
-
-double RelErr(const std::vector<float>& a, const std::vector<double>& b) {
-  double num = 0, den = 0;
-  for (std::size_t i = 0; i < b.size(); ++i) {
-    num += (a[i] - b[i]) * (a[i] - b[i]);
-    den += b[i] * b[i];
-  }
-  return std::sqrt(num / den);
-}
-
-// Random weights for a stack of `layers` x hidden H (FFN I) with `heads`
-// heads of `head_rows`; checks `steps` tokens after P cached positions against
-// a double reference (with the same Q8_0 weights), then times `timed` tokens.
-int CheckStack(D& dec, int H, int I, int layers, int head_rows, int heads,
-               int P, int timed, std::mt19937& rng) {
-  dec.SetRopeTheta(1e6);
-  struct L {
-    Mat q, k, v, o, gate, up, down;
-    std::vector<float> n1, n2, qn, kn;
-  };
-  std::vector<L> ws;
-  std::uniform_real_distribution<float> norm(0.8f, 1.2f);
-  auto vec = [&](int n) {
-    std::vector<float> v(static_cast<std::size_t>(n));
-    for (float& x : v)
-      x = norm(rng);
-    return v;
-  };
-  for (int l = 0; l < layers; ++l) {
-    L w{Random(rng, kQ, H, 0.02f),
-        Random(rng, kKv, H, 0.02f),
-        Random(rng, kKv, H, 0.02f),
-        Random(rng, H, kQ, 0.02f),
-        Random(rng, I, H, 0.02f),
-        Random(rng, I, H, 0.02f),
-        Random(rng, H, I, 0.01f),
-        vec(H),
-        vec(H),
-        vec(128),
-        vec(128)};
-    dec.SetLayer(l, {w.q.bf.data(), w.k.bf.data(), w.v.bf.data(), w.o.bf.data(),
-                     w.gate.bf.data(), w.up.bf.data(), w.down.bf.data(),
-                     w.n1.data(), w.n2.data(), w.qn.data(), w.kn.data()});
-    ws.push_back(std::move(w));
-  }
-  std::vector<Mat> hs;
-  const std::vector<float> fnorm = vec(H);
-  for (int i = 0; i < heads; ++i) {
-    hs.push_back(Random(rng, head_rows, H, 0.02f));
-    dec.SetHead(i, hs.back().bf.data(), head_rows,
-                i == 0 ? fnorm.data() : nullptr);
-  }
-
-  // A cache of P earlier positions (random, as prefill would have stored).
-  std::normal_distribution<float> nd(0.0f, 1.0f);
-  std::vector<std::vector<std::vector<double>>> K(
-      static_cast<std::size_t>(layers));
-  std::vector<std::vector<std::vector<double>>> V(
-      static_cast<std::size_t>(layers));
-  for (int l = 0; l < layers; ++l)
-    for (int p = 0; p < P; ++p) {
-      std::vector<float> k(kKv), v(kKv);
-      for (float& x : k)
-        x = F(Bf16(nd(rng)));
-      for (float& x : v)
-        x = F(Bf16(nd(rng)));
-      dec.WriteKv(l, p, 1, k.data(), kKv, v.data(), kKv);
-      K[std::size_t(l)].emplace_back(k.begin(), k.end());
-      V[std::size_t(l)].emplace_back(v.begin(), v.end());
-    }
-
-  int failures = 0;
-  for (int step = 0; step < 3; ++step) {
-    const int pos = P + step, hi = step % heads;
-    std::vector<float> row(static_cast<std::size_t>(H));
-    for (float& x : row)
-      x = nd(rng);
-    dec.SelectHead(hi);
-    dec.Start(row.data(), pos);
-    dec.Wait();
-    // Reference.
-    std::vector<double> h(row.begin(), row.end());
-    for (int l = 0; l < layers; ++l) {
-      const L& w = ws[std::size_t(l)];
-      std::vector<double> x = h;
-      Rms(x, 0, H, w.n1.data());
-      std::vector<double> q = MatVec(w.q, x), k = MatVec(w.k, x),
-                          v = MatVec(w.v, x);
-      for (int hh = 0; hh < 16; ++hh) {
-        Rms(q, std::size_t(hh) * 128, 128, w.qn.data());
-        Rope(q, std::size_t(hh) * 128, pos);
-      }
-      for (int hh = 0; hh < 8; ++hh) {
-        Rms(k, std::size_t(hh) * 128, 128, w.kn.data());
-        Rope(k, std::size_t(hh) * 128, pos);
-      }
-      // The NPU stores bf16 entries.
-      std::vector<double> kb(k.size()), vb(v.size());
-      for (std::size_t i = 0; i < k.size(); ++i) {
-        kb[i] = F(Bf16(float(k[i])));
-        vb[i] = F(Bf16(float(v[i])));
-      }
-      K[std::size_t(l)].push_back(kb);
-      V[std::size_t(l)].push_back(vb);
-      std::vector<double> att(kQ, 0.0);
-      const int n = int(K[std::size_t(l)].size());
-      for (int hh = 0; hh < 16; ++hh) {
-        const int kh = hh / 2;
-        std::vector<double> s(static_cast<std::size_t>(n));
-        double top = -1e300, total = 0;
-        for (int t = 0; t < n; ++t) {
-          double d = 0;
-          for (int i = 0; i < 128; ++i)
-            d += q[std::size_t(hh) * 128 + i] *
-                 K[std::size_t(l)][std::size_t(t)][std::size_t(kh) * 128 + i];
-          s[std::size_t(t)] = d / std::sqrt(128.0);
-          top = std::max(top, s[std::size_t(t)]);
-        }
-        for (double& e : s)
-          total += e = std::exp(e - top);
-        for (int t = 0; t < n; ++t)
-          for (int i = 0; i < 128; ++i)
-            att[std::size_t(hh) * 128 + i] +=
-                s[std::size_t(t)] / total *
-                V[std::size_t(l)][std::size_t(t)][std::size_t(kh) * 128 + i];
-      }
-      const std::vector<double> o = MatVec(w.o, att);
-      for (int i = 0; i < H; ++i)
-        h[std::size_t(i)] += o[std::size_t(i)];
-      x = h;
-      Rms(x, 0, H, w.n2.data());
-      const std::vector<double> g = MatVec(w.gate, x), u = MatVec(w.up, x);
-      std::vector<double> a(static_cast<std::size_t>(I));
-      for (int i = 0; i < I; ++i)
-        a[std::size_t(i)] = g[std::size_t(i)] /
-                            (1 + std::exp(-g[std::size_t(i)])) *
-                            u[std::size_t(i)];
-      const std::vector<double> dn = MatVec(w.down, a);
-      for (int i = 0; i < H; ++i)
-        h[std::size_t(i)] += dn[std::size_t(i)];
-    }
-    std::vector<float> hidden(static_cast<std::size_t>(H));
-    dec.Hidden(hidden.data());
-    const double he = RelErr(hidden, h);
-    std::vector<double> x = h;
-    Rms(x, 0, H, fnorm.data());
-    const std::vector<double> ref = MatVec(hs[std::size_t(hi)], x);
-    const auto lg = dec.logits();
-    const std::vector<float> got(lg.begin(), lg.end());
-    const double le = RelErr(got, ref);
-    int arg_n = 0, arg_r = 0;
-    for (int i = 1; i < head_rows; ++i) {
-      if (got[std::size_t(i)] > got[std::size_t(arg_n)])
-        arg_n = i;
-      if (ref[std::size_t(i)] > ref[std::size_t(arg_r)])
-        arg_r = i;
-    }
-    std::printf(
-        "%d x %d, head %d, pos %d: hidden rel err %.2e, logits rel err %.2e, "
-        "argmax %d/%d\n",
-        layers, H, hi, pos, he, le, arg_n, arg_r);
-    if (!(he < 5e-2 && le < 5e-2))
-      ++failures;
-  }
-  // Timing at growing positions.
-  std::vector<float> row(static_cast<std::size_t>(H), 0.01f);
-  const int capacity = dec.capacity();
-  const auto t0 = std::chrono::steady_clock::now();
-  int done = 0;
-  for (int i = 0; i < timed && P + 3 + i < capacity; ++i, ++done) {
-    dec.Start(row.data(), P + 3 + i);
-    dec.Wait();
-  }
-  const double s =
-      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
-          .count() /
-      std::max(done, 1);
-  std::printf("%d x %d decode: %.2f ms per token (head %d rows)\n", layers, H,
-              s * 1e3, head_rows);
-  return failures;
-}
-
-}  // namespace
-
-int Run(int argc, char** argv) {
+int Test(int argc, char** argv) {
   if (argc < 2) {
-    std::printf(
-        "usage: npu_qwen3dec_device_test <qwen3dec dir> [tokens] [cached]\n");
+    std::printf("usage: npu_qwen3dec_device_test <qwen3dec dir> [passes]\n");
     return 2;
   }
   if (npu::ProbeDevices().empty()) {
@@ -290,28 +102,190 @@ int Run(int argc, char** argv) {
     std::printf("SKIP: %s\n", e.what());
     return 77;
   }
-  const int timed = argc > 2 ? std::atoi(argv[2]) : 20;
-  const int P = argc > 3 ? std::atoi(argv[3]) : 37;
-  std::mt19937 rng(5);
-  auto talker = D::Open(device, argv[1]);
-  int failures = CheckStack(talker, D::kHidden, D::kFfn, D::kLayers, 3072, 1, P,
-                            timed, rng);
-  // The code predictor on the talker's program: 5 x 1024, 15 heads.
-  auto predictor = D::OpenPredictor(talker, argv[1]);
-  failures += CheckStack(predictor, 1024, 3072, 5, 2048, 15, 2, 10, rng);
-  // The talker again after the predictor ran on the same context.
-  {
-    std::vector<float> row(D::kHidden, 0.01f);
-    talker.Start(row.data(), P + 3 + timed);
-    talker.Wait();
+  const int passes = argc > 2 ? std::atoi(argv[2]) : 20;
+
+  std::mt19937_64 rng(5);
+  const Reference reference(rng);
+  const test::Matrix head(kHeadRows, kWidth, rng);
+  const std::vector<float> norm = test::RandomNorm(kWidth, rng);
+  Decoder decoder = Decoder::Open(
+      device, argv[1],
+      {.head_rows = kHeadRows, .draft = true, .capacity = 128, .sequences = 4});
+  for (int l = 0; l < Decoder::kLayers; ++l)
+    decoder.SetLayer(l, reference.View<Decoder::Layer>(l));
+  decoder.SetHead(head.bits.data(), norm.data());
+  decoder.SetRopeTheta(Reference::kTheta);
+
+  // Two sequences with caches as a prefill would have left them.
+  constexpr int kFirst = 0, kSecond = 2, kFirstHeld = 37, kSecondHeld = 3;
+  std::normal_distribution<float> normal;
+  const auto fill = [&](int sequence, int held) {
+    Reference::Cache cache = Reference::EmptyCache();
+    for (auto& layer : cache) {
+      layer.resize(Reference::Entry(held, 0));
+      for (float& v : layer)
+        v = test::Float(test::Bf16(normal(rng)));
+    }
+    decoder.WriteKv(
+        sequence, 0, held, [&](int layer, int kv_head, std::uint16_t* entries) {
+          for (int p = 0; p < held; ++p)
+            for (std::size_t d = 0; d < 256; ++d)
+              *entries++ = test::Bf16(
+                  cache[std::size_t(layer)][Reference::Entry(p, kv_head) + d]);
+        });
+    return cache;
+  };
+  Reference::Cache first = fill(kFirst, kFirstHeld),
+                   second = fill(kSecond, kSecondHeld);
+  const Reference::Cache first_held = first;
+
+  // Ten rows of the first sequence, then six of the second.
+  constexpr int kFirstRows = 10, kSecondRows = 6;
+  std::vector<float> rows((kFirstRows + kSecondRows) * kWidth);
+  for (float& v : rows)
+    v = normal(rng);
+  const auto row = [&](int r) {
+    return std::span<const float>(rows).subspan(std::size_t(r) * kWidth,
+                                                kWidth);
+  };
+  const std::array<Decoder::Rows, 2> parts{
+      {{kFirst, kFirstHeld, kFirstRows}, {kSecond, kSecondHeld, kSecondRows}}};
+  const std::vector<Output> together = Run(decoder, rows, parts);
+  for (const int r : {0, 1, 2, kFirstRows, kFirstRows + 1}) {
+    std::vector<float> h = reference.Forward({row(r).begin(), row(r).end()},
+                                             r < kFirstRows ? first : second);
+    std::vector<float> state = together[std::size_t(r)].hidden;
+    test::RmsNorm(h, norm);
+    test::RmsNorm(state, norm);
+    Check("a pass", together[std::size_t(r)].top, state, h, head, 0.045);
   }
+
+  // The same rows in passes of eight, and one by one.
+  const auto split = [&](int count, const char* what) {
+    bool same = true;
+    for (int r = 0; r < kFirstRows + kSecondRows;) {
+      const bool of_first = r < kFirstRows;
+      const int end = of_first ? kFirstRows : kFirstRows + kSecondRows;
+      const int n = std::min(count, end - r);
+      const Decoder::Rows part{
+          of_first ? kFirst : kSecond,
+          of_first ? kFirstHeld + r : kSecondHeld + r - kFirstRows, n};
+      const auto alone =
+          Run(decoder,
+              std::span<const float>(rows).subspan(std::size_t(r) * kWidth,
+                                                   std::size_t(n) * kWidth),
+              {&part, 1});
+      same &= std::equal(alone.begin(), alone.end(), together.begin() + r);
+      r += n;
+    }
+    Expect(same, what);
+  };
+  split(8, "passes of eight rows give other bits");
+  split(1, "passes of one row give other bits");
+
+  // The cache's entries elsewhere: in a larger one, and in another sequence.
+  std::vector<std::uint16_t> k(std::size_t(Decoder::kLayers) *
+                               Decoder::kKvHeads * kFirstHeld *
+                               Decoder::kHeadDim),
+      v(k.size());
+  decoder.Save(kFirst, kFirstHeld, k.data(), v.data());
+  const std::array<int, 6> kept{kFirstHeld, 0, kSecondHeld};
+  decoder.Resize(6, 512, kept);
+  Expect(decoder.sequences() == 6 && decoder.capacity() == 512, "Resize");
+  Expect(Run(decoder, rows, parts) == together, "a moved cache changes bits");
+  constexpr int kThird = 5;
+  decoder.Restore(kThird, kFirstHeld, k.data(), v.data(), kFirstHeld);
+  const Decoder::Rows restored{kThird, kFirstHeld, 1};
+  Expect(Run(decoder, row(0), {&restored, 1})[0] == together[0],
+         "a restored cache changes bits");
+
+  // Positions that the first cache had no room for.
+  constexpr int kFourth = 1, kFourthHeld = 300;
+  Reference::Cache fourth = fill(kFourth, kFourthHeld);
+  const Decoder::Rows far{kFourth, kFourthHeld, 1};
+  const Output beyond = Run(decoder, row(0), {&far, 1})[0];
+  {
+    std::vector<float> h =
+        reference.Forward({row(0).begin(), row(0).end()}, fourth);
+    std::vector<float> state = beyond.hidden;
+    test::RmsNorm(h, norm);
+    test::RmsNorm(state, norm);
+    Check("a pass in a larger cache", beyond.top, state, h, head, 0.045);
+  }
+
+  // A cache of more than 2 GiB, whose sequences take two passes.
+  {
+    const std::array<int, 6> held{kFirstHeld, kFourthHeld, kSecondHeld};
+    decoder.Resize(8, Decoder::kMaxCapacity, held);
+    Expect(decoder.together() == 4, "a large cache in one piece");
+    decoder.Restore(kThird, kFirstHeld, k.data(), v.data(), kFirstHeld);
+    const std::array<Decoder::Rows, 2> lone{
+        {{kThird, kFirstHeld, 1}, {kThird + 2, 0, 1}}};
+    std::vector<float> two(rows.begin(), rows.begin() + kWidth);
+    two.insert(two.end(), row(1).begin(), row(1).end());
+    Expect(Run(decoder, rows, parts) == together &&
+               Run(decoder, row(0), {&far, 1})[0] == beyond &&
+               Run(decoder, two, lone)[0] == together[0],
+           "a large cache changes bits");
+    decoder.Resize(6, 512, held);
+    Expect(Run(decoder, rows, parts) == together,
+           "a cache made smaller changes bits");
+  }
+
+  // Drafts: the NPU's, and the CPU's on the first sequence's cache.
+  const Decoder::Rows draft_part{kFirst, kFirstHeld, 1};
+  const Output draft = Run(decoder, row(0), {&draft_part, 1}, true)[0];
+  Reference::Cache cache = first_held;
+  std::vector<float> h =
+      reference.Forward({row(0).begin(), row(0).end()}, cache);
+  test::RmsNorm(h, norm);
+  std::vector<float> state = draft.hidden;
+  test::RmsNorm(state, norm);
+  Check("a draft on the NPU", draft.top, state, h, head, 0.95);
+  if (npu::Qwen3CpuDraft::Supported()) {
+    npu::Qwen3CpuDraft drafter(decoder.DraftView());
+    Run(decoder, rows, parts);  // leaves its entries for the drafter
+    std::vector<float> drafted(kWidth), beside(kWidth);
+    Decoder::Top top, ranked;
+    drafter.Begin([&] {
+      const npu::Qwen3CpuDraft::Row alone{kFirst, kFirstHeld, kFirstHeld,
+                                          row(0).data()};
+      const auto result = drafter.Run({&alone, 1});
+      top = decoder.Best(result[0]);
+      std::copy_n(result[0].hidden, kWidth, drafted.begin());
+      const std::array<npu::Qwen3CpuDraft::Row, 2> both{
+          {{kSecond, kSecondHeld, kSecondHeld, row(kFirstRows).data()}, alone}};
+      std::copy_n(drafter.Run(both)[1].hidden, kWidth, beside.begin());
+      ranked = decoder.Best(drafter.Rank(together[0].hidden.data(), 1)[0]);
+    });
+    drafter.Finish();
+    Check("a draft on the CPU", top, drafted, h, head, 0.85);
+    const double apart = test::RelativeError(drafted, state);
+    std::printf("the drafts: %.1e apart\n", apart);
+    Expect(apart < 0.05, "the drafts differ");
+    Expect(beside == drafted, "a draft depends on the row beside it");
+    Expect(ranked.id == together[0].top.id,
+           "the drafter's head chooses another token");
+  }
+
+  const auto t0 = std::chrono::steady_clock::now();
+  for (int i = 0; i < passes; ++i)
+    Run(decoder, rows, parts);
+  std::printf("%.2f ms per pass of %d rows\n",
+              std::chrono::duration<double, std::milli>(
+                  std::chrono::steady_clock::now() - t0)
+                      .count() /
+                  std::max(passes, 1),
+              kFirstRows + kSecondRows);
   std::printf("%s\n", failures ? "FAIL" : "PASS");
   return failures ? 1 : 0;
 }
 
+}  // namespace
+
 int main(int argc, char** argv) {
   try {
-    return Run(argc, argv);
+    return Test(argc, argv);
   } catch (const std::exception& e) {
     std::fprintf(stderr, "npu_qwen3dec_device_test: %s\n", e.what());
     return 1;

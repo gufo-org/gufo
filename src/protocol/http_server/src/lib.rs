@@ -20,7 +20,7 @@ use std::time::Duration;
 use gufo_ffi::{guard, guard_or, input};
 
 pub use application::{Application, BoxError, Exchange, HandlerRequest, Reply, ReplyFuture};
-pub use bridge::{GufoHttpCancel, GufoHttpResponder, ResponseBody, SentCallback};
+pub use bridge::{Delivered, GufoHttpCancel, GufoHttpResponder, ResponseBody, SentCallback};
 pub use listener::GufoHttpServer;
 pub use loading::GufoLoadingResponder;
 pub use platform::is_listen_address;
@@ -207,20 +207,6 @@ mod tests {
         assert!(shutdown.send(true).is_ok());
         assert!(requests.iter().all(GufoHttpCancel::is_cancelled));
     }
-}
-
-/// # Safety
-/// `session` must be null or valid.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_ws_session_is_closed(session: *const GufoWsSession) -> c_int {
-    guard(1, || {
-        if session.is_null() {
-            return 1;
-        }
-        // SAFETY: caller guarantees `session` is valid.
-        c_int::from(unsafe { &*session }.is_closed())
-    })
 }
 
 /// # Safety

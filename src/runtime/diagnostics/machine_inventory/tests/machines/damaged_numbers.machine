@@ -1,0 +1,38 @@
+# Made: numbers with units, signs, overflow and rubbish.
+os Linux
+== proc/cpuinfo
+no colon here
+processor	: 0
+processor	: 1
+siblings	: 12abc
+cpu cores	: 99999999999
+model name	: 
+model name	: Second "quoted" \\ name\t tab
+vendor_id : A:B
+== proc/meminfo
+MemTotal: 1024
+MemTotal:  2048 kB
+MemAvailable: x
+MemFree: -1 kB
+== sys/class/drm/card0/device/uevent
+DRIVER=
+PCI_ID=1002:1586
+PCI_SLOT_NAME=c5
+== sys/class/drm/card0/device/mem_info_gtt_total
+0
+== sys/class/drm/card0/device/mem_info_gtt_used
+5
+== sys/class/drm/card0/device/hwmon/hwmon0/temp1_input
+-5
+== sys/class/drm/card0/device/hwmon/hwmon1/temp1_input
+105250
+== sys/class/drm/card0/device/power_dpm_force_performance_level
+
+== sys/devices/system/node/node0/meminfo
+Node 0 MemTotal: abc kB
+== sys/devices/system/node/nodes
+x
+== proc/self/cgroup
+0::/ok
+== sys/fs/cgroup/ok/memory.max
+99999999999999999999999

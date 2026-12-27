@@ -9,6 +9,9 @@ use gufo_image_request::Api;
 use gufo_image_service::Failure;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// For the log: the client left.
+pub const CANCELLED: &[u8] = b"image request cancelled";
+
 fn invalid(message: &[u8]) -> Result<Answer, Raised> {
     Answer::service_error_from(400, message, "invalid_request")
 }
@@ -29,6 +32,7 @@ fn refusal(host: &Host, fault: &Fault) -> Result<Answer, Raised> {
         Failure::DeviceLost => {
             Answer::service_error_from(503, host.device_lost_message(), "device_lost")
         }
+        Failure::Cancelled => Ok(Answer::service_error(499, CANCELLED, "cancelled")),
         Failure::Unknown => Err(unknown()),
         Failure::Failed(message) => {
             Answer::service_error_from(500, message, "image_generation_failed")

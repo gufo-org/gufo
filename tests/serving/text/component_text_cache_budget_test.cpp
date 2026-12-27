@@ -1,3 +1,4 @@
+#include "src/serving/text/component_cache_support.hpp"
 #include "tests/serving/text/component_text_cache_test_support.hpp"
 #include "tests/support/doctest.hpp"
 
@@ -1033,6 +1034,29 @@ TEST_CASE("RamCacheOffCommitsNoBackingAndKeepsLiveFrontiers") {
     // The budget is measured from the runner's claim, which off never reads.
     assert((runner->claims != 0) == enabled);
     assert((runner->captures != 0) == enabled);
+  }
+}
+
+// A failed fill of the expert cache only costs speed, but a lost GPU stops the
+// startup, also when the fill itself reported no failure (#2609).
+TEST_CASE("ExpertFitNeedsTheGpu") {
+  class LossRunner final : public Runner {
+  public:
+    bool usable{true};
+    bool DeviceUsable() const override { return usable; }
+  };
+  LossRunner runner;
+  for (const bool fitted : {true, false}) {
+    runner.usable = true;
+    component_cache_detail::CheckExpertFit(runner, 1 << 30, fitted);
+    runner.usable = false;
+    std::string message;
+    try {
+      component_cache_detail::CheckExpertFit(runner, 1 << 30, fitted);
+    } catch (const std::runtime_error& error) {
+      message = error.what();
+    }
+    assert(message.find("--expert-cache-bytes") != std::string::npos);
   }
 }
 

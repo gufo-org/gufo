@@ -6,6 +6,7 @@
 #include <memory>
 #include <string>
 
+#include "src/models/qwen3_asr/hip/draft_decoder.hpp"
 #include "src/models/qwen3_asr/transcription.hpp"
 
 namespace gufo::models::qwen3_asr::hip {
@@ -39,6 +40,14 @@ public:
 
   /// Largest decode batch size executed by the GPU worker on this runtime.
   [[nodiscard]] std::size_t PeakDecodeBatchSize() const noexcept;
+
+  /// How often drafting stopped because the GPU held back workgroups, and how
+  /// often it gave up, on this runtime.
+  [[nodiscard]] std::size_t DraftStops() const noexcept;
+  [[nodiscard]] std::size_t DraftFailures() const noexcept;
+
+  /// How the following requests draft, for tests. Only while none runs.
+  void SetDraftDispatch(const DraftDispatch& dispatch) noexcept;
 
 private:
   struct Impl;

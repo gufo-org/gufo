@@ -27,9 +27,8 @@
 
 #include "src/ext/image.hpp"
 #include "src/formats/base64/cpp/base64.hpp"
-#include "src/serving/audio/cpp/asr_service.hpp"
-#include "src/serving/audio/cpp/tts_service.hpp"
 #include "tests/serving/api/http_server_test_helpers.hpp"
+#include "tests/support/audio_services.hpp"
 #include "tests/support/image_service.hpp"
 #include "tests/support/media_service.hpp"
 #include "tests/support/video_jobs.hpp"
@@ -481,11 +480,16 @@ public:
   SamplingDefaults sampling_defaults() const override { return defaults; }
   SamplingDefaults defaults;
   std::vector<server::LoraListing> lora_adapters() const override {
+    if (lora_too_long)
+      throw std::length_error("vector::reserve");
     return listing;
   }
   std::vector<server::LoraListing> listing;
+  bool lora_too_long = false;
   void replace_lora(std::span<const ext::TextLoraScale> entries) override {
     Say("replace_lora", entries);
+    if (lora_too_long)
+      throw std::length_error("vector::reserve");
     if (entries.size() > 1)
       throw std::invalid_argument("only one \"adapter\"");
   }

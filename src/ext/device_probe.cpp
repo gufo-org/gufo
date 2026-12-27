@@ -33,8 +33,9 @@ DeviceProbe::DeviceProbe() : impl_(std::make_unique<Impl>()) {
           hipMalloc(&impl_->probe_buffer_, 2 * sizeof(std::uint32_t));
       error != hipSuccess) {
     hip::LogCleanupError(hipStreamDestroy(impl_->probe_stream_));
-    throw std::runtime_error(std::string("device probe allocation: ") +
-                             hipGetErrorString(error));
+    throw hip::DeviceError(
+        std::string("device probe allocation: ") + hipGetErrorString(error),
+        hip::IsDeviceLoss(error));
   }
 #endif
 }

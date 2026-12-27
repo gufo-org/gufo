@@ -19,9 +19,9 @@
 #include "src/models/qwen38_flash_next/tests/flash_next_options.hpp"
 #include "src/models/qwen38_flash_next/tests/mtp_replay.hpp"
 #include "src/runtime/mem/account.hpp"
-#include "src/serving/text/inference_backend.hpp"
 #include "src/serving/text/text_model_runner.hpp"
 #include "tests/support/sampling_cases.hpp"
+#include "tests/support/text/inference_backend.hpp"
 
 namespace qfn = gufo::models::qwen4exp;
 namespace sampling = gufo::sampling;

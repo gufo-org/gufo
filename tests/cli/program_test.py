@@ -11,6 +11,7 @@ Usage: program_test.py <path-to-gufo> [--record]
 """
 
 import difflib
+import json
 import os
 from pathlib import Path
 import re
@@ -19,6 +20,9 @@ import socket
 import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "functional"))
+import own_runtime  # noqa: E402,F401
 
 GOLDEN = Path(__file__).with_name("program.golden")
 POSIX = os.name == "posix"
@@ -114,6 +118,10 @@ def masked(data, directory):
     text = re.sub(r"\nProvider options:\n(?: .*\n)+", "", text)
     text = re.sub(r"(?m)^(Error (?:loading|enabling) [^:\n]+: ).*$", r"\1<...>",
                   text)
+    # Other processes' GPU queues can add this warning.
+    text = re.sub(r"(?m)^.*event=queue_budget_exceeded.*\n", "", text)
+    # Depends on the locked-memory limit of the machine.
+    text = re.sub(r"(?m)^.*cannot pin host memory.*\n", "", text)
     # Of a log line the event and its kind.
     return re.sub(r"(?m)^[\d-]+ [\d:]+ (\[[A-Z]+\] \[\w+\] event=\w+(?: kind=\w+)?).*$",
                   r"<time> \1", text)
@@ -205,6 +213,35 @@ def check_signals(program):
                 process.wait()
 
 
+def check_pinning(program):
+    # The recording leaves this line out, which depends on the machine.
+    if sys.platform != "linux":
+        return
+    import resource
+    limit = 1 << 20
+    hard = resource.getrlimit(resource.RLIMIT_MEMLOCK)[1]
+    if hard != resource.RLIM_INFINITY:
+        limit = min(limit, hard)
+    lower = lambda: resource.setrlimit(  # noqa: E731
+        resource.RLIMIT_MEMLOCK, (limit, hard))
+    serve = ["gufo", "serve", "llm", "--model", "missing.gguf"]
+    result = program.run(serve, preexec_fn=lower)
+    lines = re.findall(r"(?m)^.*cannot pin host memory.*$",
+                       (result.stdout + result.stderr).decode())
+    # CAP_IPC_LOCK lifts the limit; a sandbox can refuse io_uring.
+    if lines or os.geteuid() != 0:
+        assert len(lines) == 1, result
+        level = "INFO" if "the system refuses it" in lines[0] else "WARN"
+        assert f"[{level}] [memory]" in lines[0], lines
+    result = program.run([*serve, "--log-level", "error"], preexec_fn=lower)
+    assert b"cannot pin" not in result.stdout + result.stderr, result
+    result = program.run(["gufo", "diagnose", "--section", "gpu", "--json"],
+                         preexec_fn=lower)
+    check, = (check for check in json.loads(result.stdout)["checks"]
+              if check["name"] == "pinning")
+    assert check["status"] == ("WARN" if lines else "PASS"), check
+
+
 def main():
     with tempfile.TemporaryDirectory() as directory:
         directory = os.path.realpath(directory)
@@ -228,6 +265,7 @@ def main():
         check_streams(program)
         check_arguments(program)
         check_signals(program)
+        check_pinning(program)
     print("Program checks passed.")
 
 

@@ -1,6 +1,6 @@
 //! What a server is: its names, its model's capabilities and its adapters.
 
-use crate::adapters::{Adapter, Adapters, Listing, listings};
+use crate::adapters::{Adapter, Adapters, Listing, Schedule, listings};
 use crate::gate::Gate;
 use crate::request::{Background, Request};
 use crate::{Failure, invalid};
@@ -40,7 +40,12 @@ pub struct AdapterInfo {
 pub trait Model {
     /// `None` when it declares none.
     fn capabilities(&self) -> Option<Capabilities>;
-    fn add_adapter(&self, adapter: &Adapter) -> Result<AdapterInfo, Failure>;
+    /// Registers an adapter, with the schedule it was distilled for if any.
+    fn add_adapter(
+        &self,
+        adapter: &Adapter,
+        schedule: Option<&Schedule>,
+    ) -> Result<AdapterInfo, Failure>;
     fn log(&self, line: &[u8]);
 }
 
@@ -67,9 +72,14 @@ impl Service {
         let mut infos = Vec::new();
         for adapter in &adapters.files {
             let Adapter { name, file, .. } = adapter;
-            let info = model.add_adapter(adapter)?;
-            let numbers =
+            let schedule = adapters.schedules.iter().find(|(owner, _)| owner == name);
+            let schedule = schedule.map(|(_, schedule)| schedule);
+            let info = model.add_adapter(adapter, schedule)?;
+            let mut numbers =
                 format!(" targets={} rank={}-{}", info.targets, info.min_rank, info.max_rank);
+            if let Some(schedule) = schedule {
+                numbers += &format!(" schedule_steps={}", schedule.sigmas.len());
+            }
             model.log(
                 &[
                     b"event=lora_registered name=",

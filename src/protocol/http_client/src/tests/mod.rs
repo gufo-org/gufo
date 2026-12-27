@@ -1,7 +1,6 @@
 #![allow(unsafe_code)]
 
 mod fetch;
-mod ffi;
 mod proxy;
 mod redirect;
 

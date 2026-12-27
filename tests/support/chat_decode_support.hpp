@@ -28,11 +28,6 @@ inline server::ChatDecodeEnvironment PartEnvironment(
   environment.compile_schema = [](const json::Value& schema) {
     (void)sampling::JsonConstraint::Compile(schema, true);
   };
-  environment.compatibility = [](server::ChatApi, const json::Value&,
-                                 std::optional<bool>, std::size_t*,
-                                 sampling::SamplingConfig*) {
-    return std::optional<server::RefusedRequest>();
-  };
   return environment;
 }
 
@@ -52,11 +47,18 @@ inline std::optional<server::RefusedRequest> DecodePart(
   return std::nullopt;
 }
 
-/// The tools, reasoning and output format of a Responses request.
+/// The tools, reasoning and output format of a Responses request. `controls`
+/// may be a Chat Completions body, whose other members do not count.
 inline std::optional<server::RefusedRequest> DecodeResponseControls(
-    json::Value body, server::ChatRequest* chat) {
-  if (!body.contains("input"))
-    body["input"] = "hi";
+    const json::Value& controls, server::ChatRequest* chat) {
+  auto body = json::Value::object();
+  body["input"] = "hi";
+  for (const std::string name :
+       {"input", "tools", "tool_choice", "parallel_tool_calls", "reasoning",
+        "text", "return_progress"}) {
+    if (const auto* value = controls.find(name))
+      body[name] = *value;
+  }
   return DecodePart(server::ChatApi::kResponses, body, chat);
 }
 

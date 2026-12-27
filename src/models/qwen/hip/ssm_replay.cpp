@@ -5,6 +5,8 @@
 #include <gufo/ext/experimental/hip_utils.hpp>
 #include <limits>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 #include "src/families/qwen/kernels/ops/ssm.hpp"
 #include "src/models/qwen/hip/executor.hpp"
@@ -19,27 +21,39 @@ void QwenGpuArena::AllocateRecurrentSnapshot() {
     return;
   }
 
+  std::vector<void*> none;
+  HostAllocations pinned;
+  std::string why;
+  AllocatingSink sink(none, pinned, &why);
+  float* conv = nullptr;
+  void* deltanet = nullptr;
+  // Publish the pair only once both allocations exist: a pin over a half
+  // allocated pair would divert the next pass into a null buffer.
+  if (!TakeRecurrentSnapshot(sink, &conv, &deltanet)) {
+    if (conv != nullptr)
+      LogCleanupError(hipFree(conv));
+    throw DeviceError(
+        "allocation of the recurrent rollback pair failed: " + why,
+        sink.lost());
+  }
+  d_ssm_conv_buffers_[1] = conv;
+  d_ssm_deltanet_buffers_[1] = deltanet;
+}
+
+bool QwenGpuArena::TakeRecurrentSnapshot(BufferSink& sink, float** conv,
+                                         void** deltanet) const {
   const std::size_t recurrent_layers = config_.SsmLayerCount();
   const std::size_t total_conv =
       recurrent_layers * config_.SsmQkvSize() * config_.ssm_conv_kernel;
   const std::size_t total_deltanet =
       recurrent_layers * config_.ssm_time_step_rank * config_.ssm_state_size *
       config_.SsmValueSize();
-
-  // Publish the pair only once both allocations exist: a pin over a half
-  // allocated pair would divert the next pass into a null buffer.
-  float* conv = nullptr;
-  void* deltanet = nullptr;
-  HIP_CHECK(hipMalloc(&conv, total_conv * sizeof(float)));
-  const hipError_t status = hipMalloc(
-      &deltanet, total_deltanet * QwenRecurrentStateElementBytes(
-                                      policy_.recurrent_state_storage));
-  if (status != hipSuccess) {
-    LogCleanupError(hipFree(conv));
-    HIP_CHECK(status);
-  }
-  d_ssm_conv_buffers_[1] = conv;
-  d_ssm_deltanet_buffers_[1] = deltanet;
+  return sink.Loose(conv, total_conv * sizeof(float), "recurrent snapshot",
+                    /*heap=*/true) &&
+         sink.Loose(deltanet,
+                    total_deltanet * QwenRecurrentStateElementBytes(
+                                         policy_.recurrent_state_storage),
+                    "recurrent snapshot", /*heap=*/true);
 }
 
 void QwenGpuArena::SyncLivePointers() noexcept {

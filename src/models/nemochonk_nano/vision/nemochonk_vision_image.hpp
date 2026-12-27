@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <vector>
 
@@ -76,19 +77,18 @@ struct RgbImage {
 [[nodiscard]] std::vector<std::uint8_t> CompositeOnWhite(
     std::span<const std::uint8_t> rgba, std::size_t pixels);
 
-/// cv2.resize(src, (dw, dh), interpolation=cv2.INTER_AREA) of a packed
-/// float32 image with `channels` channels: block means for integer
-/// downscales, area weights for other downscales, OpenCV's two-tap area
-/// interpolation when either axis grows, a copy at the same size.
-[[nodiscard]] std::vector<float> ResizeArea(std::span<const float> src,
-                                            int src_width, int src_height,
-                                            int channels, int dst_width,
-                                            int dst_height);
-
 /// The encoder's input for packed RGB8 pixels: planar [3][h][w] float32 of
-/// the image resized to `grid` and normalized (transform_image).
-[[nodiscard]] std::vector<float> Preprocess(std::span<const std::uint8_t> rgb,
-                                            int width, int height,
-                                            const ImageGrid& grid);
+/// the image resized to `grid` and normalized (transform_image), into `out`.
+/// The resize is cv2.resize(..., interpolation=cv2.INTER_AREA) on float32
+/// samples: block means for integer downscales, area weights for other
+/// downscales, OpenCV's two-tap area interpolation when either axis grows, a
+/// copy at the same size.
+void Preprocess(std::span<const std::uint8_t> rgb, int width, int height,
+                const ImageGrid& grid, std::span<float> out);
+
+/// Runs run(begin, end) over parts of [0, count), each of at least `grain`, on
+/// up to `threads` threads. Rethrows the error of the first part that failed.
+void ParallelRanges(std::size_t count, std::size_t grain, std::size_t threads,
+                    const std::function<void(std::size_t, std::size_t)>& run);
 
 }  // namespace gufo::models::nemochonk::vision

@@ -1,17 +1,17 @@
-"""Qwen3 dense prefill (28 layers x 2048) as one IRON design, ported from
-LFM3's prefill (lfm3-gufo-extension npu/iron/prefill): a 32-core (8 columns x
-4 rows) bf16 x bfp16ebs8 GEMM (mlir-aie's asymmetric-tile-buffered config1)
-whose cores also run the row phases of plan.py (residual + RMSNorm, q/k norm +
-RoPE, causal flash attention), so a whole prompt chunk runs in one dispatch.
+"""Qwen3 dense prefill (28 layers x 2048) as one IRON design: a 32-core
+(8 columns x 4 rows) bf16 x bfp16ebs8 matrix product (mlir-aie's
+asymmetric-tile-buffered config1) whose cores also run the other phases of
+plan.py (residual + RMSNorm, q/k norm + RoPE, causal attention), so a whole
+prompt chunk runs in one dispatch.
 
-Phase data paths reuse the GEMM's FIFOs: A (per core row, broadcast across the
-8 columns) carries small constants as L1 objects of one 128 x 512 block; B (per
-column, broadcast down the 4 rows) carries token rows; C (each core, joined per
-column) carries results.
+The phases share the product's FIFOs: A (per core row, broadcast across the 8
+columns) carries its activations; B (per column, broadcast down the 4 rows)
+carries weights, or token rows; C (each core, joined per column) carries
+results.
 
 Usage: qwen3pre.py <out dir> [M]: writes qwen3pre_<M>.xclbin, qwen3pre_<M>.bin
 (its instruction stream) and qwen3pre_<M>_plan.txt (the host's layout), for
-M or every variant (512 and 1024 rows).
+M or every variant.
 """
 
 import gzip
@@ -38,26 +38,23 @@ _AIE_KERNELS_INC = Path(__file__).resolve().parent / "vendor"  # mlir-aie aie_ke
 COLS, ROWS = 8, 4
 
 
-@iron.jit(aiecc_flags=["--dynamic-objFifos"] + os.environ.get("PREFILL_AIECC", "").split())
+@iron.jit(aiecc_flags=["--dynamic-objFifos"], source_files=[_KERNEL_SRC])
 def prefill(A: InOut, B: In, C: InOut, *, M: CompileTime[int] = 512):
     plan = P.Plan(M)
-    m, k, n, mtk = P.M_TILE, P.K_TILE, P.N_TILE, P.MTK
+    m, k, n = P.M_TILE, P.K_TILE, P.N_TILE
     r, s, t = 8, 8, 8
 
-    A_l2_ty = np.ndarray[(m, mtk), np.dtype[bfloat16]]
+    A_l2_ty = np.ndarray[(m, k // 8), np.dtype[v8bfp16ebs8]]
     B_l2_ty = np.ndarray[(k, n // 8), np.dtype[v8bfp16ebs8]]
     C_l2_ty = np.ndarray[(ROWS * m, n), np.dtype[bfloat16]]
-    A_l1_ty = np.ndarray[(m // 4, k), np.dtype[bfloat16]]
+    A_l1_ty = np.ndarray[(m // 4, k // 8), np.dtype[v8bfp16ebs8]]
     B_l1_ty = np.ndarray[(k, n // 8), np.dtype[v8bfp16ebs8]]
     C_l1_ty = np.ndarray[(m, n), np.dtype[bfloat16]]
 
-    codes = plan.codes()
-    per_layer = (len(codes) - 1) // P.LAYERS
-    assert all(codes[1 + i] == codes[1 + i % per_layer] for i in range(len(codes) - 1))
-    flags = [f"-I{_AIE_KERNELS_INC}", f"-DPREFILL_PLAN={','.join(map(str, codes[:1 + per_layer]))}",
-             f"-DPREFILL_ROUNDS={M // 64}", f"-DPREFILL_PHASES={len(codes)}", f"-DPREFILL_LAYER_PHASES={per_layer}",
-             "-DPREFILL_PLAIN_RESIDUAL", "-DPREFILL_NORM_EPS=1e-6f", "-DPREFILL_NO_CONV"]
-    flags += os.environ.get("PREFILL_FLAGS", "").split()
+    codes, n_layer = plan.codes(), plan.per_layer
+    assert all(code == codes[1 + i % n_layer] for i, code in enumerate(codes[1:]))
+    flags = [f"-I{_AIE_KERNELS_INC}", f"-DPREFILL_PLAN={','.join(map(str, codes[:1 + n_layer]))}",
+             f"-DPREFILL_PHASES={len(codes)}", f"-DPREFILL_ROWS={M}"]
     obj = "mm_prefill.o"
     def ext(name, args):
         return ExternalFunction(name, source_file=str(_KERNEL_SRC), arg_types=args, compile_flags=flags,
@@ -66,25 +63,26 @@ def prefill(A: InOut, B: In, C: InOut, *, M: CompileTime[int] = 512):
     matmul_k = ext("matmul_vectorized_different_datatypes", [A_l1_ty, B_l1_ty, C_l1_ty])
     cnt_ty = np.ndarray[(16,), np.dtype[np.int32]]
     next_k = ext("prefill_next", [cnt_ty, np.int32])
-    epi_k = ext("prefill_epilogue", [C_l1_ty])
-    norm_k = ext("prefill_row", [A_l1_ty, B_l1_ty, C_l1_ty, np.int32])
-    rnd_k = ext("prefill_attn_round", [cnt_ty, C_l1_ty, np.int32, np.int32])
-    aq_k = ext("prefill_attn_q", [B_l1_ty, C_l1_ty, np.int32])
+    epi_k = ext("prefill_epilogue", [cnt_ty, C_l1_ty])
+    norm_k = ext("prefill_norm_row", [B_l1_ty, C_l1_ty, np.int32])
+    qkn_k = ext("prefill_qk_norm", [B_l1_ty])
+    qkv_k = ext("prefill_qkv_row", [B_l1_ty, C_l1_ty, np.int32])
+    rnd_k = ext("prefill_attn_round", [cnt_ty, C_l1_ty])
+    aq_k = ext("prefill_attn_q", [B_l1_ty, C_l1_ty])
     akv_k = ext("prefill_attn_kv", [B_l1_ty, C_l1_ty])
     aout_k = ext("prefill_attn_out", [C_l1_ty])
 
-    a_l3l2_dims = TensorAccessPattern.full((mtk // k, m, k)).permute((1, 0, 2))
-    a_l2l1_in = TensorAccessPattern.full((mtk // k * 4, m // 4, k // s, s)).permute((0, 2, 1, 3))
-    a_l2l1_out = TensorAccessPattern.full((m // 4 // r, k // s, r * s)).permute((1, 0, 2))
     A_l3l2, A_l2l1, B_l3l2, B_l2l1, C_l2l3 = [], [], [], [], []
     C_l1l2 = [[] for _ in range(ROWS)]
-    for row in range(ROWS):
-        f = ObjectFifo(A_l2_ty, name=f"A_L3L2_{row}", depth=2, from_stream_per_cons=a_l3l2_dims)
+    # Two core rows that work on the same row tile share a FIFO. Four cannot:
+    # with their four column tiles they would wait for each other.
+    a_fifos = 4 if M > 256 else 2
+    for row in range(a_fifos):
+        f = ObjectFifo(A_l2_ty, name=f"A_L3L2_{row}", depth=8)
         A_l3l2.append(f)
-        A_l2l1.append(f.cons().forward(obj_type=A_l1_ty, name=f"A_L2L1_{row}", depth=2, to_stream=a_l2l1_in,
-                                       from_stream=a_l2l1_out))
+        A_l2l1.append(f.cons().forward(obj_type=A_l1_ty, name=f"A_L2L1_{row}", depth=2))
     for col in range(COLS):
-        f = ObjectFifo(B_l2_ty, name=f"B_L3L2_{col}", depth=2)
+        f = ObjectFifo(B_l2_ty, name=f"B_L3L2_{col}", depth=8)
         B_l3l2.append(f)
         B_l2l1.append(f.cons().forward(obj_type=B_l1_ty, name=f"B_L2L1_{col}", depth=2))
     c_dims = TensorAccessPattern.full((m, n)).tile((r, t)).inverse()
@@ -99,76 +97,61 @@ def prefill(A: InOut, B: In, C: InOut, *, M: CompileTime[int] = 512):
     rows_per_col = M // COLS
     groups = rows_per_col // 16
 
-    rounds = M // 32 // 2
+    rounds = M // 64
 
     def make_core(q, col):
-        def core_fn(in_a, in_b, out_c, cnt, zero, matmul, nxt, epi, norm, rnd, aq, akv, aout):
-            def skip_a(nobj):
+        def core_fn(in_a, in_b, out_c, cnt, zero, matmul, nxt, epi, norm, qkn, qkv, rnd, aq, akv, aout):
+            def skip_b(nobj):
                 for _ in range_(nobj):
-                    in_a.acquire(1)
-                    in_a.release(1)
-
-            def rows16(o, fn):
-                # the kernels count the row slot themselves
-                for _ in range_(16):
-                    row = in_b.acquire(1)
-                    fn(row, o)
+                    in_b.acquire(1)
                     in_b.release(1)
+
+            def each_b(nobj, fn):
+                for _ in range_(nobj):
+                    x = in_b.acquire(1)
+                    fn(x)
+                    in_b.release(1)
+
+            def rows(nobj, fn):
+                # 16 rows per C object; the kernels count them themselves
+                for _ in range_(nobj):
+                    o = out_c.acquire(1)
+                    each_b(16, lambda row: fn(row, o, q))
+                    out_c.release(1)
 
             for _ in range_(len(plan.phases)):
                 nxt(cnt, q)
-                # GEMM: cnt[0] C tiles (or narrow groups) of cnt[1] k steps, then the epilogue.
-                # A narrow K step streams T tiles' B objects: skip cnt[7], take cnt[8], skip cnt[9].
+                # Products: cnt[0] C tiles of cnt[1] k steps, then the epilogue.
                 for _ in range_(cnt[0]):
                     acc = out_c.acquire(1)
                     zero(acc)
                     for _ in range_(cnt[1]):
+                        skip_b(cnt[6])
                         for _ in range_(cnt[7]):
-                            in_b.acquire(1)
-                            in_b.release(1)
-                        for _ in range_(cnt[8]):
                             wb = in_b.acquire(1)
                             for _ in range_(4):
                                 xa = in_a.acquire(1)
                                 matmul(xa, wb, acc)
                                 in_a.release(1)
                             in_b.release(1)
-                        for _ in range_(cnt[9]):
-                            in_b.acquire(1)
-                            in_b.release(1)
-                    epi(acc)
+                        skip_b(cnt[8])
+                    epi(cnt, acc)
                     out_c.release(1)
-                # Row phases (norm, or qk-norm + RoPE for qkr; the kernel dispatches):
-                # Norm: the post-norm weight is the first A object of a block. Every core of a
-                # column sees each row; core q writes quarter q of [xn | x1] for 16 rows per C object.
-                for _ in range_(cnt[2]):
-                    w = in_a.acquire(1)
-                    for _ in range_(groups):
-                        o = out_c.acquire(1)
-                        rows16(o, lambda row, o: norm(w, row, o, q))
-                        out_c.release(1)
-                    in_a.release(1)
-                    skip_a(mtk // k * 4 - 1)
-                # Attention: per round, the group's four Q objects, then the round's KV objects.
+                rows(cnt[2], norm)
+                each_b(cnt[3], qkn)
+                rows(cnt[4], qkv)
                 for _ in range_(cnt[5]):
-                    for _ in range_(rounds):
-                        o = out_c.acquire(1)
-                        rnd(cnt, o, q, col)
-                        for _ in range_(4):
-                            qo = in_b.acquire(1)
-                            aq(qo, o, q)
-                            in_b.release(1)
-                        for _ in range_(cnt[6]):
-                            kv = in_b.acquire(1)
-                            akv(kv, o)
-                            in_b.release(1)
-                        aout(o)
-                        out_c.release(1)
+                    o = out_c.acquire(1)
+                    rnd(cnt, o)
+                    each_b(2, lambda x: aq(x, o))
+                    each_b(cnt[9], lambda x: akv(x, o))
+                    aout(o)
+                    out_c.release(1)
         return core_fn
 
-    workers = [Worker(make_core(row, col), [A_l2l1[row].cons(), B_l2l1[col].cons(), C_l1l2[row][col].prod(),
+    workers = [Worker(make_core(row, col), [A_l2l1[row * a_fifos // ROWS].cons(), B_l2l1[col].cons(), C_l1l2[row][col].prod(),
                                             Buffer(cnt_ty, name=f"cnt_{row}_{col}"), zero_k, matmul_k, next_k, epi_k,
-                                            norm_k, rnd_k, aq_k, akv_k, aout_k], stack_size=0x1140)
+                                            norm_k, qkn_k, qkv_k, rnd_k, aq_k, akv_k, aout_k], stack_size=0x1140)
                for row in range(ROWS) for col in range(COLS)]
 
     a_size, b_size, c_size = M * P.REC, plan.b_size, plan.c_size
@@ -177,190 +160,148 @@ def prefill(A: InOut, B: In, C: InOut, *, M: CompileTime[int] = 512):
     C_ty = np.ndarray[(c_size,), np.dtype[bfloat16]]
     TAP = TensorAccessPattern
 
-    def runtime_phases():
-        # The layer schedule is identical; only weight and scratch offsets
-        # advance. Keep it rolled while IRON builds and verifies the module.
-        yield plan.phases[0]
-        for layer in range_(P.LAYERS):
-            yield from plan.layer_phases(layer)
-
     def sequence(a, b, c, A_prods, B_prods, C_conses):
         size = {"a": a_size, "c": c_size}
         buf = {"a": a, "c": c}
 
-        def elementwise(a_fills, b_fills, drains):
+        def rows_phase(rows, first, out, then):
+            """Every row of a column's share of the prompt to its four cores;
+            `first`: an object before them; `out`: the drain of a column."""
+            src, off, stride = rows
             tg = TaskGroup()
-            for row, (src, off) in enumerate(a_fills):
-                A_prods[row].fill(buf[src], tap=TAP((size[src],), off, [1, 1, 1, P.ABLOCK], [0, 0, 0, 1]), group=tg, wait=False)
-            for col, (src, tap) in enumerate(b_fills):
-                B_prods[col].fill(buf[src], tap=TAP((size[src],), *tap), group=tg, wait=False)
-            for col, (dst, tap) in enumerate(drains):
+            for col in range(COLS):
+                if first is not None:
+                    B_prods[col].fill(c, tap=TAP((c_size,), first, [1, 1, 9, 512], [0, 0, 512, 1]), group=tg, wait=False)
+                B_prods[col].fill(buf[src], tap=TAP((size[src],), off + col * rows_per_col * stride,
+                                                    [1, rows_per_col, 9, 512], [0, stride, 512, 1]), group=tg, wait=False)
+            for col in range(COLS):
+                dst, tap = out(col)
                 C_conses[col].drain(buf[dst], tap=TAP((size[dst],), *tap), group=tg, wait=True)
+            early = then()
             tg.finish()
+            return early
 
-        def a_fill(row, tg, src, K, tr):
-            if src[0] == "rec":
-                row_base = src[1] if len(src) > 1 else 0
-                A_prods[row].fill(a, tap=TAP((a_size,), (row_base + tr * m) * P.REC, [1, K // mtk, m, mtk], [0, mtk, P.REC, 1]), group=tg, wait=False)
-            elif src[0] == "heads":
-                A_prods[row].fill(c, tap=TAP((c_size,), src[1] + tr * m * 128, [K // mtk, m, mtk // 128, 128],
-                                             [mtk // 128 * M * 128, 128, M * 128, 1]), group=tg, wait=False)
-            elif src[0] == "plain":
-                A_prods[row].fill(c, tap=TAP((c_size,), src[1] + tr * m * src[2], [1, K // mtk, m, mtk], [0, mtk, src[2], 1]), group=tg, wait=False)
-            else:  # half
-                A_prods[row].fill(c, tap=TAP((c_size,), src[1] + tr * m * src[2], [K // mtk, m, mtk // 64, 64], [mtk * 2, src[2], 128, 1]), group=tg, wait=False)
+        def tiles(ph):
+            """Column tiles per column and K step, and sweeps of a product."""
+            T = P.narrow_tiles(M, ph["N"]) or 1
+            return T, ph["N"] // n // COLS // T
 
-        def narrow_gemm(ph, K, N):
-            # M = 128 rows: every core row works on the same rows, core row r on tile r of
-            # the column's T tiles per K step (rows >= T idle and drain junk).
-            # M = 256 (pair): core row r works on row tile r // 2 and column tile r % 2
-            # of the column's T = 2 tiles per K step.
-            pair = M == 256
-            T = 2 if pair else P.narrow_tiles(N)
-            groups = N // n // COLS // T
-            # two groups in flight: a shim tile holds 16 buffer descriptors
-            slots, done = [None] * 2, [True] * 2
+        def weights(ph, g, tg):
+            K, N, (T, _) = ph["K"], ph["N"], tiles(ph)
+            for col in range(COLS):  # per k step an object of each column tile
+                B_prods[col].fill(b, tap=TAP((b_size,), ph["b"] + (g * COLS + col) * T * (n * K // 8),
+                                             [K // k, T, 8, n * k // 64], [n * k // 8, n * K // 8, n * k // 64, 1]),
+                                  group=tg, wait=False)
 
-            def fin(i):
-                if not done[i]:
-                    slots[i].finish()
-                    done[i] = True
-            for g in range(groups):
-                si = g % 2
-                fin(si)
-                tg = TaskGroup()
-                slots[si], done[si] = tg, False
-                for row in range(ROWS if pair else T):
-                    a_fill(row, tg, ph["a"], K, row // 2 if pair else 0)
+        def product(ph, early, then):
+            """`early`: the group of its first weights, which are on the way."""
+            N, wide, pair = ph["N"], M > 256, M == 256
+            T, n_ct = tiles(ph)
+            n_rt = -(-M // m // ROWS) if wide else 1
+
+            def a_tap(rt):
+                src, row = ph["a"], rt * m
+                # per k step of 64 columns its chunks of 16 rows
+                if src == "xn":
+                    return a, a_size, row * P.REC, [2, 16, m // 16, P.CHUNK], [1024, P.REC, 16 * P.REC, 1]
+                if src == "heads":
+                    return c, c_size, plan.ao + row * 128, [16, 2, m // 16, P.CHUNK], [M * 128, 1024, 16 * 128, 1]
+                # a whole k step of 128 rows from each tile of the SwiGLU
+                return c, c_size, plan.sw + rt * P.SW_TILES * P.PIECE, [1, P.SW_TILES, 9, 512], [0, P.PIECE, 512, 1]
+
+            def c_tap(rt, rts, ct, cts):
+                """Of `rts` row tiles or `cts` column tiles."""
+                if ph["c"] == "sw":
+                    return (c, c_size, plan.sw + (rt * P.SW_TILES + ct) * P.PIECE, [1, rts * cts, 16, 1024],
+                            [0, P.PIECE if rts == 1 else P.SW_TILES * P.PIECE, 1024, 1])
+                x, n_x, at, stride = (a, a_size, 2 * P.H, P.REC) if ph["c"] == "o" else (c, c_size, plan.qs, P.QKV_ROW)
+                return x, n_x, at + rt * m * stride + ct * n, [1, cts, rts * m, n], [0, n, stride, 1]
+
+            def start(rt, g):
+                tg = early if early and rt == g == 0 else TaskGroup()
+                if tg is not early:
+                    weights(ph, g, tg)
+                if wide:
+                    row_tiles = list(range(rt * ROWS, min((rt + 1) * ROWS, M // m)))
+                elif pair:
+                    row_tiles = [0, 1]
+                else:
+                    row_tiles = [0] * (2 if T > 2 else 1)
+                idle = ROWS - (len(row_tiles) if wide else 4 if pair else T)
+                for row, tile in enumerate(row_tiles):
+                    x, n_x, *tap = a_tap(tile)
+                    A_prods[row].fill(x, tap=TAP((n_x,), *tap), group=tg, wait=False)
                 for col in range(COLS):
-                    t0 = (g * COLS + col) * T
-                    # per K step the T tiles' objects (n k / 8 bfp blocks each, as 8 x 128)
-                    B_prods[col].fill(b, tap=TAP((b_size,), ph["b"] + t0 * (n * K // 8), [K // k, T, 8, n * k // 64],
-                                                 [n * k // 8, n * K // 8, n * k // 64, 1]), group=tg, wait=False)
-                for col in range(COLS):
-                    t0 = (g * COLS + col) * T
-                    dst = ph["c"]
-                    if pair:  # the joined object: (row tile 0, tiles t0, t0 + 1), then row tile 1
-                        for rt in range(2):
-                            if dst[0] == "o":
-                                C_conses[col].drain(a, tap=TAP((a_size,), rt * m * P.REC + 2 * P.H + t0 * n, [1, T, m, n],
-                                                               [0, n, P.REC, 1]), group=tg, wait=True)
-                            elif dst[0] == "plain":
-                                C_conses[col].drain(c, tap=TAP((c_size,), dst[1] + rt * m * dst[2] + t0 * n, [1, T, m, n],
-                                                               [0, n, dst[2], 1]), group=tg, wait=True)
-                            else:  # halves
-                                C_conses[col].drain(c, tap=TAP((c_size,), dst[1] + rt * m * dst[2] + t0 * 2 * n + 64,
-                                                               [T, m, 2, 64], [2 * n, dst[2], 128, 1]), group=tg, wait=True)
-                        continue
-                    if dst[0] == "o":
-                        C_conses[col].drain(a, tap=TAP((a_size,), 2 * P.H + t0 * n, [1, T, m, n], [0, n, P.REC, 1]), group=tg, wait=T == ROWS)
-                    elif dst[0] == "plain":
-                        C_conses[col].drain(c, tap=TAP((c_size,), dst[1] + t0 * n, [1, T, m, n], [0, n, dst[2], 1]), group=tg, wait=T == ROWS)
-                    else:  # halves
-                        C_conses[col].drain(c, tap=TAP((c_size,), dst[1] + t0 * 2 * n + 64, [T, m, 2, 64], [2 * n, dst[2], 128, 1]), group=tg, wait=T == ROWS)
-                    if T < ROWS:
-                        C_conses[col].drain(c, tap=TAP((c_size,), plan.junk, [1, 1, (ROWS - T) * m, n], [0, 0, n, 1]), group=tg, wait=True)
-            for i in range(2):
-                fin(i)
+                    ct = (g * COLS + col) * T
+                    parts = [(rt * ROWS, len(row_tiles), ct, 1)] if wide else [(tile, 1, ct, T) for tile in range(1 + pair)]
+                    for part in parts:
+                        x, n_x, *tap = c_tap(*part)
+                        C_conses[col].drain(x, tap=TAP((n_x,), *tap), group=tg, wait=not idle)
+                    if idle:  # what the idle core rows send
+                        C_conses[col].drain(c, tap=TAP((c_size,), plan.junk, [1, 1, idle * m, n], [0, 0, n, 1]),
+                                            group=tg, wait=True)
+                return tg
 
-        for ph in runtime_phases():
+            return in_flight([lambda rt=rt, g=g: start(rt, g) for rt in range(n_rt) for g in range(n_ct)], 2, then)
+
+        def in_flight(starts, count, then):
+            """Runs task groups, `count` at a time: a shim tile holds 16 buffer
+            descriptors, a channel's queue four tasks."""
+            groups = []
+            for i, start in enumerate(starts):
+                if i >= count:
+                    groups[i - count].finish()
+                groups.append(start())
+            for tg in groups[-count:-1]:
+                tg.finish()
+            early = then()
+            groups[-1].finish()
+            return early
+
+        def run_phase(ph, early, then):
+            """`then` starts what the next phase does not wait for."""
             if ph["kind"] == "norm":
-                elementwise(
-                    [("c", ph["w"])] * ROWS,
-                    # [x | o | 512 more] of each record, as 9 x 512
-                    [("a", (col * rows_per_col * P.REC + P.H, [1, rows_per_col, 9, 512], [0, P.REC, 512, 1])) for col in range(COLS)],
-                    [("a", (col * rows_per_col * P.REC, [groups, 4, 16, 1024], [16 * P.REC, 1024, P.REC, 1])) for col in range(COLS)])
-                continue
-            if ph["kind"] == "qkr":
-                per_col = rows_per_col // 16 * 4 * P.PIECE
-                elementwise(
-                    [("c", ph["w"])] * ROWS,
-                    [("c", (ph["qs"] + col * rows_per_col * P.QKV_ROW, [1, rows_per_col, 9, 512], [0, P.QKV_ROW, 512, 1]))
-                     for col in range(COLS)],
-                    # pieces in [column][16-token object][core] order
-                    [("c", (ph["piece"] + col * per_col, [1, 1, per_col // 1024, 1024], [0, 0, 1024, 1])) for col in range(COLS)])
-                continue
+                # [x | o | 512 more] of each record
+                return rows_phase(("a", P.H, P.REC), None, lambda col: ("a", (
+                    col * rows_per_col * P.REC, [groups, 4, 16, 1024], [16 * P.REC, 1024, P.REC, 1])), then)
+            if ph["kind"] == "qkv":
+                per_col = groups * 4 * P.PIECE
+                return rows_phase(("c", plan.qs, P.QKV_ROW), ph["norm"], lambda col: ("c", (
+                    ph["piece"] + col * per_col, [1, 1, per_col // 1024, 1024], [0, 0, 1024, 1])), then)
             if ph["kind"] == "attn":
-                oh = plan.oh
-                for r_ in range(rounds):
+                row16 = 4 * P.PIECE  # the pieces of 16 rows
+
+                def start(r_):
                     tg = TaskGroup()
                     for col in range(COLS):
-                        g, b_ = col % 4, 2 * r_ + col // 4
-                        k0 = max(0, (32 * b_ - 255) // 16) if ph["mode"] == 1 else 0
-                        # the group's four heads: [Q 16 tokens | gates] for both 16-token halves
-                        B_prods[col].fill(c, tap=TAP((c_size,), ph["piece"] + (2 * b_ * 4 + g) * P.PIECE, [4, 2, 9, 256],
-                                                     [2304, 4 * P.PIECE, 256, 1]), group=tg, wait=False)
-                        # KV objects: the two diagonal blocks first (they set the softmax offset), then k0 .. 2 b - 1
-                        spans = ((2 * b_, 2), (k0, 2 * b_ - k0))
-                        for kb0, n_ in spans:
-                            if n_:
-                                B_prods[col].fill(c, tap=TAP((c_size,), ph["piece"] + (kb0 * 4 + g) * P.PIECE + 9216, [1, n_, 9, 512],
-                                                             [0, 4 * P.PIECE, 512, 1]), group=tg, wait=False)
-                    for col in range(COLS):
-                        g, b_ = col % 4, 2 * r_ + col // 4
-                        # per core: three junk quarters (into the junk copies below the output), then
-                        # O [32 tokens][128]
-                        C_conses[col].drain(c, tap=TAP((c_size,), ph["ao"] + 4 * g * (M * 128) + b_ * 4096 - 3 * oh,
-                                                       [4, 4, 32, 128], [M * 128, oh, 128, 1]), group=tg, wait=True)
-                    tg.finish()
-                continue
-            K, N, mode = ph["K"], ph["N"], ph["mode"]
-            if ph["rows"] < P.HEAD_ROWS:
-                narrow_gemm(ph, K, N)
-                continue
-            n_rt, n_ct = ph["rows"] // m // ROWS, N // n // COLS
-            slots, done = [None] * 4, [True] * 4
+                        # the column's K/V head: both of its query heads, then the
+                        # keys and values up to the round's last row, 32 rows an object
+                        q0 = ph["piece"] + (col >> 1) * P.PIECE + (col & 1) * 4 * P.CHUNK
+                        for at, count in ((4 * r_ * row16, 4), (8 * P.CHUNK, 4 * r_ + 4)):
+                            B_prods[col].fill(c, tap=TAP((c_size,), q0 + at, [1, count, 4, P.CHUNK],
+                                                         [0, row16, P.CHUNK, 1]), group=tg, wait=False)
+                        # per core three junk quarters, then 32 rows of query head 2 col + q % 2
+                        for half in range(2):
+                            C_conses[col].drain(c, tap=TAP(
+                                (c_size,), plan.ao - 3 * plan.oh + 2 * col * M * 128 + (2 * r_ + half) * 4096,
+                                [2, 4, 4, 1024], [M * 128, plan.oh, 1024, 1]), group=tg, wait=True)
+                    return tg
 
-            def fin(i):
-                if not done[i]:
-                    slots[i].finish()
-                    done[i] = True
-            for g in range(n_rt * n_ct):
-                si = g % 4
-                fin(si)
-                tg = TaskGroup()
-                slots[si], done[si] = tg, False
-                rt = g // n_ct
-                for row in range(ROWS):
-                    tr = rt * ROWS + row
-                    src = ph["a"]
-                    if src[0] == "rec":
-                        row_base = src[1] if len(src) > 1 else 0
-                        A_prods[row].fill(a, tap=TAP((a_size,), (row_base + tr * m) * P.REC, [1, K // mtk, m, mtk], [0, mtk, P.REC, 1]), group=tg, wait=False)
-                    elif src[0] == "heads":
-                        A_prods[row].fill(c, tap=TAP((c_size,), src[1] + tr * m * 128, [K // mtk, m, mtk // 128, 128],
-                                                     [mtk // 128 * M * 128, 128, M * 128, 1]), group=tg, wait=False)
-                    elif src[0] == "plain":
-                        A_prods[row].fill(c, tap=TAP((c_size,), src[1] + tr * m * src[2], [1, K // mtk, m, mtk], [0, mtk, src[2], 1]), group=tg, wait=False)
-                    else:  # half
-                        A_prods[row].fill(c, tap=TAP((c_size,), src[1] + tr * m * src[2], [K // mtk, m, mtk // 64, 64], [mtk * 2, src[2], 128, 1]), group=tg, wait=False)
-                for col in range(COLS):
-                    ct = (g % n_ct) * COLS + col
-                    B_prods[col].fill(b, tap=TAP((b_size,), ph["b"] + ct * (n * K // 8), [1, 1, 1, n * K // 8], [0, 0, 0, 1]), group=tg, wait=False)
-                for col in range(COLS):
-                    ct = (g % n_ct) * COLS + col
-                    dst = ph["c"]
-                    row0 = rt * ROWS * m
-                    if dst[0] == "o":
-                        C_conses[col].drain(a, tap=TAP((a_size,), row0 * P.REC + 2 * P.H + ct * n, [1, 1, ROWS * m, n], [0, 0, P.REC, 1]), group=tg, wait=True)
-                    elif dst[0] == "plain":
-                        C_conses[col].drain(c, tap=TAP((c_size,), dst[1] + row0 * dst[2] + ct * n, [1, 1, ROWS * m, n], [0, 0, dst[2], 1]), group=tg, wait=True)
-                    else:  # halves: two 64-channel blocks into columns 64..127 of their 128
-                        C_conses[col].drain(c, tap=TAP((c_size,), dst[1] + row0 * dst[2] + ct * 2 * n + 64, [1, ROWS * m, 2, 64], [0, dst[2], 128, 1]), group=tg, wait=True)
-                if si == 1 and g != 1:
-                    fin(2)
-                    fin(3)
-                if si == 3:
-                    fin(0)
-                    fin(1)
-            for i in range(4):
-                fin(i)
+                return in_flight([lambda r_=r_: start(r_) for r_ in range(rounds)], 2, then)
+            return product(ph, early, then)
+
+        for run in plan.schedule(range_):
+            early = None
+            for ph, following in zip(run, run[1:] + [None]):
+                def then():
+                    if following and following["kind"] == "gemm":
+                        tg = TaskGroup()
+                        weights(following, 0, tg)
+                        return tg
+                early = run_phase(ph, early, then)
 
     rt = Runtime(sequence, [A_ty, B_ty, C_ty, [f.prod() for f in A_l3l2], [f.prod() for f in B_l3l2], [f.cons() for f in C_l2l3]])
     return Program(from_name("npu2", n_cols=None), rt, workers=workers).resolve_program()
-
-
-VARIANTS = (256, 512, 1024)
 
 
 def build(out, M):
@@ -394,6 +335,6 @@ if __name__ == "__main__":
         build(out, int(sys.argv[2]))
     else:  # every variant, in parallel processes
         import subprocess
-        procs = [subprocess.Popen([sys.executable, __file__, out, str(M)]) for M in VARIANTS]
+        procs = [subprocess.Popen([sys.executable, __file__, out, str(M)]) for M in P.VARIANTS]
         if any(p.wait() for p in procs):
             sys.exit(1)

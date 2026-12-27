@@ -1,0 +1,24 @@
+# Made: Linux without any graphics card.
+os Linux
+release 7.3.7
+hip_error hipErrorNoDevice
+== proc/cpuinfo
+processor	: 0
+vendor_id	: AuthenticAMD
+model name	: AMD RYZEN AI MAX+ 395 w/ Radeon 8060S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 1
+vendor_id	: AuthenticAMD
+model name	: AMD RYZEN AI MAX+ 395 w/ Radeon 8060S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+== proc/meminfo
+MemTotal:       129459796 kB
+MemFree:        26369232 kB
+MemAvailable:   79726796 kB
+Buffers:              56 kB
+Cached:         53389208 kB

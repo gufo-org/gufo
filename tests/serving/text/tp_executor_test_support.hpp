@@ -28,7 +28,6 @@
 #include "src/formats/json/cpp/json.hpp"
 #include "src/runtime/constraint/constraint_error.hpp"
 #include "src/serving/text/response_format.hpp"
-#include "src/serving/text/text_generation_scheduler.hpp"
 #include "src/serving/text/tp_bulk.hpp"
 #include "src/serving/text/tp_control.hpp"
 #include "src/serving/text/tp_executor.hpp"
@@ -36,6 +35,7 @@
 #include "tests/runtime/cache/fake_adapter.hpp"
 #include "tests/serving/text/fake_cache_resources.hpp"
 #include "tests/support/test_main.hpp"
+#include "tests/support/text/text_generation_scheduler.hpp"
 namespace {
 
 using gufo::server::ChatRequest;

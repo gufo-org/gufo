@@ -25,10 +25,10 @@
 #include "src/models/qwen/runner.hpp"
 #include "src/runtime/hip/hip_utils.hpp"
 #include "src/runtime/speculative/speculative_verifier.hpp"
-#include "src/serving/text/inference_backend.hpp"
 #include "tests/support/model_path.hpp"
 #include "tests/support/sampling_cases.hpp"
 #include "tests/support/temporary_directory.hpp"
+#include "tests/support/text/inference_backend.hpp"
 
 namespace {
 

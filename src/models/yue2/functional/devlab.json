@@ -55,7 +55,7 @@
         "src/ext/audio_generation*",
         "include/gufo/ext/experimental/audio_generation.hpp",
         "src/serving/api/router/src/media*",
-        "src/cli/dispatch/src/serve/media.rs",
+        "src/cli/src/serve/media.rs",
         "tests/functional/music_service.py",
         "src/serving/media/**",
         "src/ext/media_*",

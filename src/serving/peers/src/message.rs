@@ -30,10 +30,30 @@ pub struct Status {
     pub model: String,
     /// `loading`, `ready` or `stopping`; a later version may add others.
     pub state: String,
-    /// GPU memory the kernel counts for the process.
+    /// GPU and NPU memory the kernel counts for the process. The message has only
+    /// the GPU part under this name, see [`Status::json`].
     pub held_bytes: u64,
+    /// The part of it on the NPU. 0 from a version that does not tell it.
+    pub npu_bytes: u64,
     /// What it will probably take on top; an estimate while it loads.
     pub expected_bytes: u64,
+    /// What its model announced to hold once it is ready; 0 when it did not.
+    pub need_bytes: u64,
+    /// The part of the need that is managed memory; while it loads, what it has
+    /// taken if that is more. `held_bytes` never shows it. 0 when there is none.
+    pub managed_bytes: u64,
+    /// The part of the need on the NPU. 0 from a version that does not tell it.
+    pub need_npu_bytes: u64,
+    /// The largest error of that number measured in this setup; none when it was
+    /// never measured.
+    pub need_error_bytes: Option<u64>,
+    /// The peak of a default request beside `need_bytes`, for a model that
+    /// loads on demand. 0 for every other and from a version that does not tell
+    /// it.
+    pub later_bytes: u64,
+    /// The most its caches give back when the machine runs short of memory.
+    /// `None` from a version that does not tell it, which is not 0.
+    pub releasable_bytes: Option<u64>,
 }
 
 /// A process on the bus.
@@ -108,7 +128,22 @@ fn text(value: &str) -> Value {
 }
 
 impl Status {
-    /// The message, without the end of its line.
+    /// Its model still takes memory: it loads, or does so for a request.
+    pub(crate) fn takes_more(&self) -> bool {
+        self.state == "loading" || (self.state == "ready" && self.later_bytes != 0)
+    }
+
+    /// Its model told its need. One that loads on demand may need nothing yet.
+    pub(crate) fn has_need(&self) -> bool {
+        self.need_bytes != 0 || self.later_bytes != 0
+    }
+
+    /// The message, without the end of its line. A version that does not know NPU
+    /// memory compares `held_bytes` with the GPU memory of the machine, and
+    /// could warn of a shortage that is none if NPU memory were in it. So there it
+    /// is GPU memory only, and what the model needs on the NPU is in
+    /// `managed_bytes`, which such a version counts as taken beside the GPU.
+    /// [`Status::read`] puts both back.
     pub(crate) fn json(&self) -> String {
         let value = object(vec![
             ("type", text("status")),
@@ -119,8 +154,15 @@ impl Status {
             ("kind", text(&self.kind)),
             ("model", text(&self.model)),
             ("state", text(&self.state)),
-            ("held_bytes", number(self.held_bytes)),
+            ("held_bytes", number(self.held_bytes.saturating_sub(self.npu_bytes))),
+            ("npu_bytes", number(self.npu_bytes)),
             ("expected_bytes", number(self.expected_bytes)),
+            ("need_bytes", number(self.need_bytes)),
+            ("managed_bytes", number(self.managed_bytes.saturating_add(self.need_npu_bytes))),
+            ("need_npu_bytes", number(self.need_npu_bytes)),
+            ("need_error_bytes", self.need_error_bytes.map_or(Value::Null, number)),
+            ("later_bytes", number(self.later_bytes)),
+            ("releasable_bytes", self.releasable_bytes.map_or(Value::Null, number)),
         ]);
         dump(&value, Numbers::Canonical).unwrap_or_default()
     }
@@ -130,6 +172,8 @@ impl Status {
         if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return Err(Malformed);
         }
+        let npu_bytes = count(value.get("npu_bytes"));
+        let need_npu_bytes = count(value.get("need_npu_bytes"));
         Ok(Self {
             id: id.to_owned(),
             pid: count(value.get("pid")),
@@ -137,8 +181,21 @@ impl Status {
             kind: clean(value.get("kind")),
             model: clean(value.get("model")),
             state: clean(value.get("state")),
-            held_bytes: count(value.get("held_bytes")),
+            held_bytes: count(value.get("held_bytes")).saturating_add(npu_bytes),
+            npu_bytes,
             expected_bytes: count(value.get("expected_bytes")),
+            need_bytes: count(value.get("need_bytes")),
+            managed_bytes: count(value.get("managed_bytes")).saturating_sub(need_npu_bytes),
+            need_npu_bytes,
+            need_error_bytes: value
+                .get("need_error_bytes")
+                .filter(|error| error.as_number().is_some())
+                .map(|error| count(Some(error))),
+            later_bytes: count(value.get("later_bytes")),
+            releasable_bytes: value
+                .get("releasable_bytes")
+                .filter(|value| value.as_number().is_some())
+                .map(|value| count(Some(value))),
         })
     }
 }

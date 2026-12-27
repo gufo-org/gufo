@@ -30,12 +30,12 @@
 #include "gufo/ext/text.hpp"
 #include "src/families/qwen/config/qwen_config.hpp"
 #include "src/families/qwen/hip_common/execution_policy.hpp"
+#include "src/families/qwen/logit_compare/logit_comparator.hpp"
 #include "src/models/qwen/generator.hpp"
 #include "src/models/qwen/hip/dflash.hpp"
 #include "src/models/qwen/hip/executor.hpp"
 #include "src/models/qwen/hip/mtp.hpp"
 #include "src/models/qwen/hip/qwen_speculative_verifier.hpp"
-#include "src/tooling/logit_compare/logit_comparator.hpp"
 
 namespace gufo::models::qwen {
 namespace {

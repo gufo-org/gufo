@@ -1,15 +1,41 @@
 #include <linux/io_uring.h>
+#include <sys/resource.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <cstddef>
 #include <new>
 #include <vector>
 
 #include "src/platform/os/page_pin.hpp"
+#include "src/platform/os/pages.hpp"
 
 namespace gufo::platform {
+namespace {
+
+std::atomic<void (*)(const HostPinTrial&) noexcept> next_failure{nullptr};
+
+HostPinTrial Trial(std::size_t bytes, int error) noexcept {
+  HostPinTrial trial{
+      .bytes = bytes, .pinned = error == 0, .error = error, .limit_bytes = {}};
+  rlimit limit{};
+  if (getrlimit(RLIMIT_MEMLOCK, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY)
+    trial.limit_bytes = limit.rlim_cur;
+  return trial;
+}
+
+int Failed(std::size_t bytes, int error) noexcept {
+  if (const auto report = next_failure.exchange(nullptr))
+    report(Trial(bytes, error));
+  errno = error;
+  return -1;
+}
+
+}  // namespace
 
 int PinHostPages(void* data, std::size_t bytes) noexcept {
   if (data == nullptr || bytes == 0)
@@ -25,17 +51,18 @@ int PinHostPages(void* data, std::size_t bytes) noexcept {
       offset += length;
     }
   } catch (const std::bad_alloc&) {
-    return -1;
+    return Failed(bytes, ENOMEM);
   }
   io_uring_params parameters{};
   const int ring = syscall(SYS_io_uring_setup, 1, &parameters);
   if (ring < 0)
-    return -1;
+    return Failed(bytes, errno);
   if (syscall(SYS_io_uring_register, ring, IORING_REGISTER_BUFFERS,
               ranges.data(), ranges.size()) == 0)
     return ring;
+  const int error = errno;
   close(ring);
-  return -1;
+  return Failed(bytes, error);
 }
 
 void UnpinHostPages(int pin) noexcept {
@@ -44,6 +71,22 @@ void UnpinHostPages(int pin) noexcept {
                   nullptr, 0);
     close(pin);
   }
+}
+
+std::optional<HostPinTrial> TryPinHostPages(std::size_t bytes) noexcept {
+  void* data = CommitZeroedPages(bytes);
+  if (data == nullptr)
+    return std::nullopt;
+  const int pin = PinHostPages(data, bytes);
+  const auto trial = Trial(bytes, pin < 0 ? errno : 0);
+  UnpinHostPages(pin);
+  ReleaseCommittedPages(data, bytes);
+  return trial;
+}
+
+void ReportNextPinFailure(
+    void (*report)(const HostPinTrial&) noexcept) noexcept {
+  next_failure = report;
 }
 
 }  // namespace gufo::platform

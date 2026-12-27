@@ -1,5 +1,7 @@
 #include "src/models/qwen4_35b_a3b/traits.hpp"
 
+#include <cstdint>
+#include <optional>
 #include <string_view>
 
 namespace gufo::models::qwen4_35b_a3b {

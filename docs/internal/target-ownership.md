@@ -47,7 +47,6 @@ As of November 2026:
 | `src/models/qwen3_asr` | `gufo_qwen3_asr` | none | 8 |
 | `src/models/qwen3_tts` | `gufo_qwen3_tts` | none | 11 |
 | `src/models/qwen_image_21` | `gufo_qwen_image_21` | none | 5 |
-| `src/tooling/logit_compare` | `gufo_compare` | `gufo_llm_cli` | 5 |
 
 Models need no production consumer claim: the executable reaches them through
 the generated extension registry, not a direct link.
@@ -76,7 +75,7 @@ and only in a build without HIP. The library of an extension that
 never are.
 
 `gufo_serving` links `gufo_ext_runtime`, `gufo_logging`, `gufo_core`,
-`gufo_cache`, `gufo_sched` and, with HIP, `gufo_cache_hip` and `hip::host`. It
+`gufo_cache` and, with HIP, `gufo_cache_hip` and `hip::host`. It
 links no model. Some model test executables under `src/models/<model>/tests/`
 link `gufo_serving` to drive a real runner through the scheduler; that is the
 intended direction, and the root `CMakeLists.txt` registers them, since an

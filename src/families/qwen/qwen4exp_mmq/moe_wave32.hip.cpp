@@ -24,34 +24,6 @@ static __device__ __forceinline__ void load_q8_pair(
   }
 }
 
-static __device__ __forceinline__ float dot_q4k_preloaded(
-    const void* __restrict__ vbq, int kbx, int iqs, const int u[4],
-    const float d8[2], const int dot2[2]) {
-  const block_q4_K* bq4_K = static_cast<const block_q4_K*>(vbq) + kbx;
-  const int bq8_offset = QR4_K * ((iqs / 2) / (QI8_1 / 2));
-  const int* q4 = reinterpret_cast<const int*>(
-      bq4_K->qs + 16 * bq8_offset + 4 * ((iqs / 2) % 4));
-  const int v0 = q4[0];
-  const int v1 = q4[4];
-  uint16_t aux[2];
-  q4_K_scale_pair(bq4_K, bq8_offset / 2, aux);
-  const uint8_t* sc = reinterpret_cast<const uint8_t*>(aux);
-  const uint8_t* m = sc + 2;
-  float sumf_d = 0.0f;
-  float sumf_m = 0.0f;
-#pragma unroll
-  for (int i = 0; i < QR4_K; ++i) {
-    const int v0i = (v0 >> (4 * i)) & 0x0F0F0F0F;
-    const int v1i = (v1 >> (4 * i)) & 0x0F0F0F0F;
-    const int dot1 = ggml_hip_dp4a(v1i, u[2 * i + 1],
-                                   ggml_hip_dp4a(v0i, u[2 * i + 0], 0));
-    sumf_d += d8[i] * (dot1 * sc[i]);
-    sumf_m += d8[i] * (dot2[i] * m[i]);
-  }
-  const float2 dm4f = __half22float2(bq4_K->dm);
-  return dm4f.x * sumf_d - dm4f.y * sumf_m;
-}
-
 static __device__ __forceinline__ float dot_q4k_frag_preloaded(
     const Q4MoeFragment& frag, const int u[4], const float d8[2],
     const int dot2[2]) {

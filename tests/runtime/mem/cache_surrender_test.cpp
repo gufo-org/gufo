@@ -20,6 +20,7 @@
 #include "src/runtime/hip/state_page_pool.hpp"
 #include "src/runtime/mem/ledger.hpp"
 #include "src/runtime/mem/lendable.hpp"
+#include "src/runtime/mem/releasable.hpp"
 
 namespace {
 
@@ -191,11 +192,16 @@ int main() {
         host_ledger, gufo::hip::BackingPoolConfig{
                          capacity + metadata, kBlock, metadata, kSegment,
                          [](std::size_t) { return true; }, nullptr});
+    // What the servers tell each other follows the pinned segments.
+    const auto& releasable = gufo::mem::ReleasableMemory::Process();
+    assert(releasable.bytes() == 0);
     auto block =
         host->TryAcquire(ResourceCategory::kBackingAssigned, kPageBytes);
     assert(block);
     block.reset();
+    assert(releasable.bytes() == kSegment);
     assert(host->Surrender(capacity) == kSegment);
+    assert(releasable.bytes() == 0);
     // A full pool that gave units back grows ahead again: a restore's
     // prepare_capture brings them back off the serving thread.
     std::vector<gufo::hip::BackingBlock> all;
@@ -203,12 +209,15 @@ int main() {
                host->TryAcquire(ResourceCategory::kBackingAssigned, kPageBytes))
       all.push_back(std::move(*next));
     assert(host->CommittedBytes() == capacity && host->SurrenderedBytes() == 0);
+    assert(releasable.bytes() == capacity);
     all.clear();
     assert(host->Surrender(capacity) == capacity);
     host->GrowAhead(kSegment);
     host->WaitForGrowth();
     assert(host->SurrenderedBytes() == capacity - kSegment);
+    assert(releasable.bytes() == kSegment);
     host.reset();
+    assert(releasable.bytes() == 0);
     assert(hipGetLastError() == hipSuccess);
   }
   std::printf("mem_cache_surrender_test: ok (released %zu MiB)\n",

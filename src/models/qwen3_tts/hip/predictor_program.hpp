@@ -10,6 +10,11 @@
 #include "src/families/qwen/eager/decode_program.hpp"
 #include "src/families/qwen/eager/eager_ops.hpp"
 #include "src/families/qwen/eager/packed_rows.hpp"
+#include "src/families/qwen/eager/program_run.hpp"
+
+namespace gufo::hip {
+class BufferSink;
+}
 
 namespace gufo::models::qwen3_tts::hip {
 
@@ -57,8 +62,10 @@ public:
 
   /// Prepares the program on `stream` and waits. Returns false and holds
   /// nothing for a shape it does not cover or without the device memory.
+  /// With `counting` it only adds up the memory it would take.
   [[nodiscard]] bool Create(const PredictorProgramSource& source,
-                            hipStream_t stream);
+                            hipStream_t stream,
+                            gufo::hip::BufferSink* counting = nullptr);
 
   [[nodiscard]] explicit operator bool() const {
     return allocation_ != nullptr;
@@ -72,14 +79,27 @@ public:
   [[nodiscard]] float* input() const { return input_; }
 
   /// Selects the codes of `frames` frames whose inputs are at `input()`.
-  void Launch(std::size_t frames, hipStream_t stream) const;
+  void Launch(std::size_t frames, hipStream_t stream);
+
+  /// Once `stream` has completed the last launch: whether it ended before its
+  /// last item (see `ProgramRun`). If so, launches the rest, and whatever used
+  /// the codes must run again.
+  [[nodiscard]] bool Continue(hipStream_t stream) {
+    return run_.Continue(stream);
+  }
+
+  /// For tests: how launches wait, and how many the last run took.
+  void set_limits(const ::gufo::qwen::eager::ProgramLimits& limits) {
+    run_.set_limits(limits);
+  }
+  [[nodiscard]] std::uint32_t launches() const { return run_.launches(); }
 
 private:
   void Free();
 
   void* allocation_{nullptr};
   const void* program_{nullptr};
-  void* state_{nullptr};
+  ::gufo::qwen::eager::ProgramRun run_;
   float* input_{nullptr};
 };
 

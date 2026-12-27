@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <gufo/ext/experimental/buffer_sink.hpp>
 #include <gufo/ext/experimental/weight_upload.hpp>
 #include <gufo/ext/mapped_prefetch.hpp>
 #include <initializer_list>
@@ -69,7 +70,10 @@ template<typename Element>
 class DeviceBuffer {
 public:
   DeviceBuffer() = default;
-  explicit DeviceBuffer(std::size_t count) { Reset(count); }
+  explicit DeviceBuffer(std::size_t count,
+                        gufo::hip::BufferSink* counting = nullptr) {
+    Reset(count, counting);
+  }
   ~DeviceBuffer() {
     if (data_ != nullptr) {
       (void)hipFree(data_);
@@ -92,7 +96,8 @@ public:
     return *this;
   }
 
-  void Reset(std::size_t count) {
+  /// With `counting` the request is only added up and there is no memory.
+  void Reset(std::size_t count, gufo::hip::BufferSink* counting = nullptr) {
     if (data_ != nullptr) {
       RequireHip(hipFree(data_), "hipFree Qwen3-ASR text buffer");
       data_ = nullptr;
@@ -103,6 +108,11 @@ public:
     }
     if (count > std::numeric_limits<std::size_t>::max() / sizeof(Element)) {
       throw std::overflow_error("Qwen3-ASR text buffer size overflow");
+    }
+    if (counting != nullptr) {
+      (void)counting->Loose(&data_, count * sizeof(Element), "buffer");
+      count_ = count;
+      return;
     }
     RequireHip(
         hipMalloc(reinterpret_cast<void**>(&data_), count * sizeof(Element)),
@@ -136,14 +146,21 @@ public:
   /// fallback): its host pages must then stay resident.
   [[nodiscard]] bool host_mapped() const noexcept { return registered_; }
 
-  /// Sets device memory for `region` aside, for `Load` to fill.
-  void Reserve(MappedRegion region) {
+  /// Sets device memory for `region` aside, for `Load` to fill. With
+  /// `counting` there is none, and Resolve() gives the addresses in the file
+  /// for those on the device, to tell the tensors apart.
+  void Reserve(MappedRegion region, gufo::hip::BufferSink* counting = nullptr) {
     host_ = region.data;
     size_ = region.size;
     constexpr std::size_t kLoadAlignment = 16U;
     const std::size_t shift =
         (kLoadAlignment - (region.payload_offset % kLoadAlignment)) %
         kLoadAlignment;
+    if (counting != nullptr) {
+      (void)counting->Loose(&allocation_, size_ + shift, "weights");
+      device_ = const_cast<std::byte*>(host_);
+      return;
+    }
     if (hipMalloc(&allocation_, size_ + shift) != hipSuccess) {
       allocation_ = nullptr;
       return;
@@ -243,10 +260,12 @@ struct DeviceNorm {
 DeviceNorm UploadNorm(const TensorStore& store,
                       const std::vector<std::unique_ptr<DeviceRegion>>& regions,
                       std::string_view name, std::size_t size,
-                      hipStream_t stream) {
+                      hipStream_t stream, gufo::hip::BufferSink* counting) {
   const std::array<std::uint64_t, 1> shape{static_cast<std::uint64_t>(size)};
   const void* source = ResolveTensor(store, regions, name, shape);
-  DeviceNorm result{DeviceBuffer<float>(size)};
+  DeviceNorm result{DeviceBuffer<float>(size, counting)};
+  if (counting != nullptr)
+    return result;
   LaunchTextBfloat16ToFloat(source, result.values.get(), size, stream);
   return result;
 }
@@ -300,43 +319,65 @@ struct ExtraSlotCache {
 }  // namespace
 
 struct TextDecoderHipRuntime::Impl {
-  Impl(LoadResult loaded, std::size_t token_capacity)
-      : model(std::move(loaded)),
+  /// With `load_count` it goes through the load without a device and adds up
+  /// what the load would take. Such an object serves nothing else.
+  Impl(LoadResult loaded, std::size_t token_capacity,
+       gufo::hip::LoadCount* load_count = nullptr)
+      : count(load_count),
+        model(std::move(loaded)),
         maximum_tokens(token_capacity),
-        hidden(token_capacity * model.config.text.hidden_size),
+        hidden(token_capacity * model.config.text.hidden_size, BufferCount()),
         q(token_capacity * model.config.text.num_attention_heads *
-          model.config.text.head_dim),
+              model.config.text.head_dim,
+          BufferCount()),
         k(token_capacity * model.config.text.num_key_value_heads *
-          model.config.text.head_dim),
+              model.config.text.head_dim,
+          BufferCount()),
         v(token_capacity * model.config.text.num_key_value_heads *
-          model.config.text.head_dim),
-        attention(token_capacity * model.config.text.hidden_size),
-        projection(token_capacity * model.config.text.hidden_size),
-        gate(token_capacity * model.config.text.intermediate_size),
-        up(token_capacity * model.config.text.intermediate_size),
-        feed_forward(token_capacity * model.config.text.hidden_size),
+              model.config.text.head_dim,
+          BufferCount()),
+        attention(token_capacity * model.config.text.hidden_size,
+                  BufferCount()),
+        projection(token_capacity * model.config.text.hidden_size,
+                   BufferCount()),
+        gate(token_capacity * model.config.text.intermediate_size,
+             BufferCount()),
+        up(token_capacity * model.config.text.intermediate_size, BufferCount()),
+        feed_forward(token_capacity * model.config.text.hidden_size,
+                     BufferCount()),
         bfloat16_scratch(eager::TiledGemmTokenCapacity(token_capacity) *
-                         std::max(model.config.text.hidden_size,
-                                  model.config.text.intermediate_size)),
+                             std::max(model.config.text.hidden_size,
+                                      model.config.text.intermediate_size),
+                         BufferCount()),
         gemv_input(std::max(model.config.text.hidden_size,
-                            model.config.text.intermediate_size)),
+                            model.config.text.intermediate_size),
+                   BufferCount()),
         key_cache(
             static_cast<std::size_t>(model.config.text.num_hidden_layers) *
-            model.config.text.num_key_value_heads * token_capacity *
-            model.config.text.head_dim),
+                model.config.text.num_key_value_heads * token_capacity *
+                model.config.text.head_dim,
+            StateCount()),
         value_cache(
             static_cast<std::size_t>(model.config.text.num_hidden_layers) *
-            model.config.text.num_key_value_heads * token_capacity *
-            model.config.text.head_dim),
-        logits(model.config.text.vocab_size),
-        argmax_scratch(TextArgmaxScratchElements()),
-        token_ids(token_capacity),
-        selected_token(1U),
-        choices(kMaxBatchSlots),
-        choice_scratch(TextChoiceScratchElements(kMaxBatchSlots)) {
+                model.config.text.num_key_value_heads * token_capacity *
+                model.config.text.head_dim,
+            StateCount()),
+        logits(model.config.text.vocab_size, BufferCount()),
+        argmax_scratch(TextArgmaxScratchElements(), BufferCount()),
+        token_ids(token_capacity, BufferCount()),
+        selected_token(1U, BufferCount()),
+        choices(kMaxBatchSlots, BufferCount()),
+        choice_scratch(TextChoiceScratchElements(kMaxBatchSlots),
+                       BufferCount()) {
     if (maximum_tokens == 0U) {
       throw std::invalid_argument(
           "Qwen3-ASR maximum text token count must be positive");
+    }
+    if (count != nullptr) {
+      LoadRegions();
+      LoadWeights();
+      PrepareWeightLayouts();
+      return;
     }
     RequireHip(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking),
                "hipStreamCreate Qwen3-ASR text");
@@ -372,16 +413,22 @@ struct TextDecoderHipRuntime::Impl {
   /// there is none.
   void LoadRegions() {
     std::string error;
-    const auto upload = gufo::hip::WeightUpload::Create(
-        model.WeightUploadRegions(), &error,
-        gufo::hip::WeightUpload::Staging::kSmall);
+    const auto upload = count != nullptr
+                            ? nullptr
+                            : gufo::hip::WeightUpload::Create(
+                                  model.WeightUploadRegions(), &error,
+                                  gufo::hip::WeightUpload::Staging::kSmall);
     const auto reserve = [&](std::initializer_list<std::string_view> names) {
       for (const MappedRegion region : model.RegionsFor(names)) {
         weight_regions.push_back(std::make_unique<DeviceRegion>());
-        weight_regions.back()->Reserve(region);
+        weight_regions.back()->Reserve(region, WeightCount());
       }
     };
     reserve({"thinker.model.layers.", "thinker.model.norm."});
+    if (count != nullptr) {
+      CountTables();
+      return;
+    }
     if (upload == nullptr || !PackTables(*upload)) {
       reserve({"thinker.model.embed_tokens.", "thinker.lm_head."});
     }
@@ -390,6 +437,32 @@ struct TextDecoderHipRuntime::Impl {
         throw std::runtime_error(
             "cannot make Qwen3-ASR safetensors GPU-visible");
       }
+    }
+  }
+
+  [[nodiscard]] gufo::hip::BufferSink* WeightCount() const noexcept {
+    return count != nullptr ? &count->weights : nullptr;
+  }
+  [[nodiscard]] gufo::hip::BufferSink* BufferCount() const noexcept {
+    return count != nullptr ? &count->buffers : nullptr;
+  }
+  [[nodiscard]] gufo::hip::BufferSink* StateCount() const noexcept {
+    return count != nullptr ? &count->state : nullptr;
+  }
+
+  /// What PackTables() takes when the embedding is the head's matrix, as in
+  /// the published files.
+  void CountTables() {
+    const TextConfig& config = model.config.text;
+    const std::array<std::uint64_t, 2> shape{config.vocab_size,
+                                             config.hidden_size};
+    const Tensor& head =
+        RequireTensor(*model.store, "thinker.lm_head.weight", shape);
+    const eager::PackedSource source{head.data, config.vocab_size,
+                                     config.hidden_size};
+    if (packed_tables.Pack(std::span(&source, 1U), stream, WeightCount())) {
+      packed_head = *packed_tables.Find(head.data);
+      packed_embedding = packed_head;
     }
   }
 
@@ -480,21 +553,21 @@ struct TextDecoderHipRuntime::Impl {
                                        config.intermediate_size});
       weights.input_norm = UploadNorm(
           store, weight_regions, LayerName(layer, "input_layernorm.weight"),
-          config.hidden_size, stream);
+          config.hidden_size, stream, WeightCount());
       weights.q_norm = UploadNorm(store, weight_regions,
                                   LayerName(layer, "self_attn.q_norm.weight"),
-                                  config.head_dim, stream);
+                                  config.head_dim, stream, WeightCount());
       weights.k_norm = UploadNorm(store, weight_regions,
                                   LayerName(layer, "self_attn.k_norm.weight"),
-                                  config.head_dim, stream);
+                                  config.head_dim, stream, WeightCount());
       weights.post_norm =
           UploadNorm(store, weight_regions,
                      LayerName(layer, "post_attention_layernorm.weight"),
-                     config.hidden_size, stream);
+                     config.hidden_size, stream, WeightCount());
       layers.push_back(std::move(weights));
     }
     final_norm = UploadNorm(store, weight_regions, "thinker.model.norm.weight",
-                            config.hidden_size, stream);
+                            config.hidden_size, stream, WeightCount());
     if (packed_head.units != nullptr) {
       return;
     }
@@ -528,10 +601,14 @@ struct TextDecoderHipRuntime::Impl {
                                      {weights.down, hidden_size, wide}});
     }
     CreateDraftDecoder();
-    if (!packed_weights.Pack(sources, stream)) {
+    if (!packed_weights.Pack(sources, stream, WeightCount())) {
       return;
     }
     CreateDecodeProgram();
+    // Tiling happens in place.
+    if (count != nullptr) {
+      return;
+    }
     if (std::ranges::none_of(weight_regions, [](const auto& region) {
           return region->host_mapped();
         })) {
@@ -571,7 +648,7 @@ struct TextDecoderHipRuntime::Impl {
          .positions = static_cast<std::uint32_t>(maximum_tokens),
          .rope_theta = config.rope_theta,
          .epsilon = config.rms_norm_eps},
-        stream);
+        stream, BufferCount());
   }
 
   /// Copies the weights for the drafts, 0.7 GiB, while they still have rows.
@@ -606,7 +683,7 @@ struct TextDecoderHipRuntime::Impl {
          .head_dim = config.head_dim,
          .rope_theta = config.rope_theta,
          .epsilon = config.rms_norm_eps},
-        stream);
+        stream, WeightCount());
   }
 
   void DraftImpl(std::span<const std::size_t> slots,
@@ -631,7 +708,7 @@ struct TextDecoderHipRuntime::Impl {
           .token = input_tokens[i]};
     }
     draft_decoder.Draft(std::span(sequences).first(slots.size()), count, drafts,
-                        lengths, stream);
+                        lengths, stream, draft_dispatch);
   }
 
   /// `LaunchTextDecodeGemv` and its batched form, over the packed copies when
@@ -1405,12 +1482,15 @@ struct TextDecoderHipRuntime::Impl {
       EnsureBatchedLogits(batch);
       out_logits = batched_logits.get();
     }
-    LaunchHead(programmed ? static_cast<const hip_bfloat16*>(
-                                decode_program.normalized())
-                          : bfloat16_scratch.get(),
-               out_logits, batch);
-    Choose(out_logits, batch);
-    const std::vector<TextChoice> chosen = ReadChoices(batch);
+    std::vector<TextChoice> chosen;
+    do {
+      LaunchHead(programmed ? static_cast<const hip_bfloat16*>(
+                                  decode_program.normalized())
+                            : bfloat16_scratch.get(),
+                 out_logits, batch);
+      Choose(out_logits, batch);
+      chosen = ReadChoices(batch);
+    } while (programmed && decode_program.Continue(stream));
     std::ranges::transform(chosen, next_tokens.begin(), &TextChoice::token);
 
     for (std::size_t b = 0U; b < batch; ++b) {
@@ -1469,6 +1549,7 @@ struct TextDecoderHipRuntime::Impl {
     return next;
   }
 
+  gufo::hip::LoadCount* count{nullptr};
   LoadResult model;
   std::size_t maximum_tokens;
   CancellationCheck cancellation;
@@ -1486,6 +1567,7 @@ struct TextDecoderHipRuntime::Impl {
   eager::PackedWeights packed_weights;
   eager::DecodeProgram decode_program;
   DraftDecoder draft_decoder;
+  DraftDispatch draft_dispatch;
   eager::TiledWeights tiled_weights;
   hipStream_t stream{nullptr};
   hipblasHandle_t blas{nullptr};
@@ -1534,6 +1616,17 @@ std::unique_ptr<TextDecoderHipRuntime> TextDecoderHipRuntime::Create(
     SetError(error, exception.what());
     return nullptr;
   }
+}
+
+bool TextDecoderHipRuntime::Count(const std::string& model_root,
+                                  std::size_t maximum_tokens,
+                                  gufo::hip::LoadCount& count) {
+  LoadResult loaded = LoadModelDirectory(model_root);
+  if (!loaded.ok) {
+    return false;
+  }
+  const Impl planned(std::move(loaded), maximum_tokens, &count);
+  return true;
 }
 
 bool TextDecoderHipRuntime::Prefill(std::span<const std::uint32_t> prompt_ids,
@@ -1768,6 +1861,15 @@ bool TextDecoderHipRuntime::Draft(std::span<const std::size_t> slots,
   }
 }
 
+std::uint32_t TextDecoderHipRuntime::DraftStops() const noexcept {
+  return std::max(impl_->draft_decoder.launches(), 1U) - 1U;
+}
+
+void TextDecoderHipRuntime::SetDraftDispatch(
+    const DraftDispatch& dispatch) noexcept {
+  impl_->draft_dispatch = dispatch;
+}
+
 void TextDecoderHipRuntime::RewindSlot(std::size_t slot, std::size_t tokens) {
   std::size_t& cached = impl_->slot_cache_tokens.at(slot);
   cached -= std::min(tokens, cached);
@@ -1875,6 +1977,12 @@ bool TextDecoderHipRuntime::Draft(std::span<const std::size_t>,
                                   std::span<std::size_t>, std::string*) {
   return false;
 }
+
+std::uint32_t TextDecoderHipRuntime::DraftStops() const noexcept {
+  return 0U;
+}
+
+void TextDecoderHipRuntime::SetDraftDispatch(const DraftDispatch&) noexcept {}
 
 void TextDecoderHipRuntime::RewindSlot(std::size_t, std::size_t) {}
 

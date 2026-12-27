@@ -5,8 +5,7 @@
 #include <string>
 
 #include "gufo/ext/tts.hpp"
-#include "src/serving/audio/cpp/audio_service.hpp"
-#include "src/serving/audio/cpp/tts_service.hpp"
+#include "tests/support/audio_services.hpp"
 
 namespace gufo::test {
 
@@ -17,7 +16,7 @@ inline bool Synthesize(const server::TtsService& service,
                        const std::function<bool()>& cancelled,
                        ext::SynthesisResult* result, std::string* error) {
   const auto outcome = server::RunAudio(
-      service.rust_service(), cancelled,
+      service.get(), cancelled,
       [&](GufoAudioReport* report) {
         report->ok = service.Speak(request, cancelled, result, error);
         if (result == nullptr)

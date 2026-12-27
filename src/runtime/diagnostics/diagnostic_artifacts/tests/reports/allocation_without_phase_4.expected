@@ -1,0 +1,215 @@
+=== success 0
+=== json
+{
+  "schemaVersion": "1.0.0",
+  "artifactType": "hipAllocation",
+  "fingerprintId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "engineRevision": "abc1234",
+  "timestamp": "2026-01-02T03:04:05Z",
+  "summary": {
+    "allRequestedPathsReported": true,
+    "checksumsVerified": true,
+    "phasesSeparated": false,
+    "status": "failed"
+  },
+  "options": {
+    "warmup": 1,
+    "repetitions": 5,
+    "transferChunkBytes": 67108864,
+    "workingSetBytes": [67108864]
+  },
+  "machine": {
+    "kernelRelease": "7.3.7",
+    "rocmVersion": "10.1.0",
+    "gpuArchitecture": "gfx1151",
+    "gpuComputeUnits": 40,
+    "gpuPowerMode": "auto",
+    "gpuClockState": "un\"known",
+    "memoryTotalBytes": 132566831104,
+    "memoryAvailableBytes": 125070118912,
+    "memoryType": "LPDDR5X (Unified)",
+    "pageSizeBytes": 4096,
+    "hugePagesTotal": 0,
+    "hugePageSizeBytes": 2097152
+  },
+  "fingerprint": {
+  "schemaVersion": "1.0.0"
+}
+,
+  "paths": [
+    {
+      "pathName": "hip_malloc",
+      "allocationApi": "hipMalloc",
+      "flags": "0",
+      "workingSetBytes": 67108864,
+      "status": "completed",
+      "reason": "",
+      "pointerMemoryType": "device",
+      "managed": false,
+      "residencyEvidence": "HIP says \"device\"",
+      "placementInference": "No claim.",
+      "expectedChecksum": 18446744073709551615,
+      "cpuChecksum": 7,
+      "gpuChecksum": 7,
+      "checksumVerified": true,
+      "phases": [
+          {
+            "name": "allocation",
+            "operation": "hipMalloc",
+            "unit": "ms",
+            "status": "completed",
+            "reason": "",
+            "median": 1.5,
+            "p95": 2.25,
+            "minimum": 0.125,
+            "maximum": 2.25,
+            "minorFaults": 0,
+            "majorFaults": 0,
+            "rawRepetitions": [1.5, 2.25, 0.125]
+          },
+          {
+            "name": "first_gpu_touch_read",
+            "operation": "GPU read",
+            "unit": "ms",
+            "status": "completed",
+            "reason": "",
+            "median": 1.5,
+            "p95": 2.25,
+            "minimum": 0.125,
+            "maximum": 2.25,
+            "minorFaults": 1,
+            "majorFaults": 7,
+            "rawRepetitions": [1.5, 2.25, 0.125]
+          },
+          {
+            "name": "warm_gpu_read",
+            "operation": "GPU read",
+            "unit": "GB/s",
+            "status": "completed",
+            "reason": "",
+            "median": 1.5,
+            "p95": 2.25,
+            "minimum": 0.125,
+            "maximum": 2.25,
+            "minorFaults": 2,
+            "majorFaults": 14,
+            "rawRepetitions": [1.5, 2.25, 0.125]
+          },
+          {
+            "name": "warm_gpu_write",
+            "operation": "GPU write",
+            "unit": "GB/s",
+            "status": "completed",
+            "reason": "",
+            "median": 1.5,
+            "p95": 2.25,
+            "minimum": 0.125,
+            "maximum": 2.25,
+            "minorFaults": 3,
+            "majorFaults": 21,
+            "rawRepetitions": [1.5, 2.25, 0.125]
+          }
+      ]
+    },
+    {
+      "pathName": "b",
+      "allocationApi": "hipMalloc",
+      "flags": "0",
+      "workingSetBytes": 67108864,
+      "status": "unavailable",
+      "reason": "no HIP device found",
+      "pointerMemoryType": "device",
+      "managed": false,
+      "residencyEvidence": "HIP says \"device\"",
+      "placementInference": "No claim.",
+      "expectedChecksum": 18446744073709551615,
+      "cpuChecksum": 0,
+      "gpuChecksum": 7,
+      "checksumVerified": false,
+      "phases": [
+      ]
+    },
+    {
+      "pathName": "c",
+      "allocationApi": "hipMalloc",
+      "flags": "0",
+      "workingSetBytes": 67108864,
+      "status": "unavailable",
+      "reason": "no HIP device found",
+      "pointerMemoryType": "device",
+      "managed": false,
+      "residencyEvidence": "HIP says \"device\"",
+      "placementInference": "No claim.",
+      "expectedChecksum": 18446744073709551615,
+      "cpuChecksum": 0,
+      "gpuChecksum": 7,
+      "checksumVerified": false,
+      "phases": [
+      ]
+    },
+    {
+      "pathName": "d",
+      "allocationApi": "hipMalloc",
+      "flags": "0",
+      "workingSetBytes": 67108864,
+      "status": "unavailable",
+      "reason": "no HIP device found",
+      "pointerMemoryType": "device",
+      "managed": false,
+      "residencyEvidence": "HIP says \"device\"",
+      "placementInference": "No claim.",
+      "expectedChecksum": 18446744073709551615,
+      "cpuChecksum": 0,
+      "gpuChecksum": 7,
+      "checksumVerified": false,
+      "phases": [
+      ]
+    },
+    {
+      "pathName": "e",
+      "allocationApi": "hipMalloc",
+      "flags": "0",
+      "workingSetBytes": 67108864,
+      "status": "unavailable",
+      "reason": "no HIP device found",
+      "pointerMemoryType": "device",
+      "managed": false,
+      "residencyEvidence": "HIP says \"device\"",
+      "placementInference": "No claim.",
+      "expectedChecksum": 18446744073709551615,
+      "cpuChecksum": 0,
+      "gpuChecksum": 7,
+      "checksumVerified": false,
+      "phases": [
+      ]
+    }
+  ],
+  "limitations": ["First limit.", "Second \"limit\"."]
+}
+=== text
+=== HIP Allocation and Placement Diagnostic ===
+Status          : failed
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+Engine Revision : abc1234
+ROCm / Kernel   : 10.1.0 / 7.3.7
+GPU / Power     : gfx1151 / auto
+Pages           : 4096 B base, 0 huge pages @ 2097152 B
+
+hip_malloc @ 64 MiB: completed
+  api=hipMalloc flags=0 pointer=device checksum=verified
+    allocation                       1.500 ms  completed
+    first_gpu_touch_read             1.500 ms  completed
+    warm_gpu_read                    1.500 GB/s  completed
+    warm_gpu_write                   1.500 GB/s  completed
+b @ 64 MiB: unavailable (no HIP device found)
+  api=hipMalloc flags=0 pointer=device checksum=n/a
+c @ 64 MiB: unavailable (no HIP device found)
+  api=hipMalloc flags=0 pointer=device checksum=n/a
+d @ 64 MiB: unavailable (no HIP device found)
+  api=hipMalloc flags=0 pointer=device checksum=n/a
+e @ 64 MiB: unavailable (no HIP device found)
+  api=hipMalloc flags=0 pointer=device checksum=n/a
+
+Inference limits:
+  - First limit.
+  - Second "limit".

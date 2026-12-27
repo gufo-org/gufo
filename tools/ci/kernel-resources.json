@@ -418,9 +418,6 @@
   "_ZN4gufo3hip35SmallBatchKQuantExactFp32GEMMKernelILj16ELm7ELm3ELNS_4core8GgmlTypeE12ELm1ELj12ELm1ELb1ELm7ELj64ELj32ELb0ELb0ELb0EEEvPKvPKfPfmmm": {
    "max_scratch": 16
   },
-  "_ZN4gufo6models16embedding_gemma23hip12_GLOBAL__N_119WmmaAttentionKernelILi512EEEvPKtS6_S6_PtPKjS9_jjjjj": {
-   "max_scratch": 52
-  },
   "_ZN4gufo6models8inkling23hip12_GLOBAL__N_112conv_state_kEPKfPfii": {
    "max_scratch": 16
   },
@@ -463,11 +460,11 @@
   "_ZN4gufo6models9nemochonk4hipk12_GLOBAL__N_114MoeGroupKernelEPKiiibPiP15HIP_vector_typeIiLj4EES6_": {
    "max_scratch": 272
   },
-  "_ZN4gufo6models9nemochonk4hipk12_GLOBAL__N_120AttentionLanesKernelEPKfiNS2_9AttnLanesEPKiS8_iiPfS9_i": {
+  "_ZN4gufo6models9nemochonk4hipk12_GLOBAL__N_120AttentionLanesKernelEPKfiNS2_9AttnLanesEPKiS8_iiPfS9_iNS2_9WaitBoundE": {
    "max_scratch": 80,
    "reason": "Four vectors written to scratch and one read back, once per split block. Not a register spill."
   },
-  "_ZN4gufo6models9nemochonk4hipk12_GLOBAL__N_127AttentionSplitCombineKernelEPKfiPK6__halfS8_iPKiSA_iiPfSB_ii": {
+  "_ZN4gufo6models9nemochonk4hipk12_GLOBAL__N_127AttentionSplitCombineKernelEPKfiPK6__halfS8_iPKiSA_iiPfSB_iiNS2_9WaitBoundE": {
    "max_scratch": 80,
    "reason": "Four vectors written to scratch and one read back, once per split block. Not a register spill."
   }

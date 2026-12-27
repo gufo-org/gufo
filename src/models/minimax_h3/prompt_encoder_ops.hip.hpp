@@ -241,6 +241,9 @@ static __global__ void CausalGqaKernel(
     __syncthreads();
   }
   const float maximum = reductions[0];
+  // Every wave must read the maximum before the first one stores its sum in
+  // the same slot.
+  __syncthreads();
   float local_sum = 0.0F;
   for (std::uint32_t key_row = lane; key_row < key_count;
        key_row += blockDim.x) {
@@ -359,6 +362,9 @@ static __global__ void GroupedCausalGqaKernel(
       __syncthreads();
     }
     const float maximum = reductions[0];
+    // Every wave must read the maximum before the first one stores its sum in
+    // the same slot.
+    __syncthreads();
     for (std::uint32_t logical_lane = lane; logical_lane < kLogicalLanes;
          logical_lane += blockDim.x) {
       float local_sum = 0.0F;

@@ -1,7 +1,7 @@
 """Check project includes and reviewed CPU dependencies of a common package.
 
-The component cache (src/runtime/cache) and the scheduler policy (src/runtime/sched) are built
-without serving, model or HIP code. Usage:
+The component cache (src/runtime/cache) is built without serving, model or HIP
+code. Usage:
 
     package_boundary_test.py SOURCE_DIR LINK_METADATA [ALLOWED_LINK ...]
 """

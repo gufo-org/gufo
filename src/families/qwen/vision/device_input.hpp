@@ -53,6 +53,9 @@ public:
 
 private:
   friend class models::qwen::ContinuationAdapter;
+  /// Encodes image `first` with the images after it that fit one batch.
+  void Encode(std::size_t first);
+
   models::qwen::ContinuationHooks* continuation_hooks_{nullptr};
   RopeLayout layout_;
   std::shared_ptr<const Prompt> prompt_;

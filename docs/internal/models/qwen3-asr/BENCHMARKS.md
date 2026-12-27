@@ -86,7 +86,7 @@ before), and the text equals the offline transcript. Pieces of a long stream end
 where `SplitAudio` cuts a file. The final pass verifies the last hypothesis as
 drafts with a transformer prefill GEMM (and batched decode GEMV for `lm_head`), so
 a near tie can still resolve differently than offline decoding (seen with a forced
-German translation of the English test clip). NPU execution remains serialized.
+German translation of the English test clip). The NPU batches requests the same way.
 
 ## Loading and memory
 
@@ -122,21 +122,34 @@ Long-form corpus accuracy remains **TODO**.
 
 ## NPU
 
-Measured on November 13, 2026 with `gufo transcribe --npu`
-(`HIP_VISIBLE_DEVICES=-1`) against the GPU on the same build, on Linux. The GPU
-has become faster since; the NPU path is unchanged. The transcript
-of `tests/functional/fixtures/audio/clear-english-voice.wav` (10 s) and of a
-40 s clip made of four copies match the GPU exactly.
+Measured on December 25, 2026 with `gufo serve asr --npu`
+(`HIP_VISIBLE_DEVICES=-1`) against the GPU on the same build, on Linux, with
+`tests/functional/fixtures/audio/clear-english-voice.wav` (10 s) and four
+copies of it. The transcripts are the same.
 
 <!-- bench:devices -->
 | Workload | GPU Total (ms) | NPU Total (ms) | NPU / GPU |
 | --- | ---: | ---: | ---: |
-| 10 s clip, total | 586 | 1,270 | 46% |
-| 40 s clip, total | 2,447 | 4,748 | 52% |
+| 10 s clip, first text | 58 | 83 | 70% |
+| 10 s clip, total | 213 | 309 | 69% |
+| 40 s clip, total | 751 | 1,214 | 62% |
+| 8 clips of 10 s at once, total | 857 | 947 | 90% |
 <!-- /bench -->
 
-On the 10 s clip the audio encoder takes 77 ms (matrix products on
-`BfpGemm`), the 145-token prefill 165 ms and decoding 36.4 ms per token on the
-fused one-dispatch Qwen3 decoder (`src/families/qwen/npu/kernels/qwen3dec`), near the
-NPU's DRAM ceiling for 1.83 GB of Q8_0 weights per token. See
-[the NPU notes](../../npu.md).
+The version before, on the same day and machine, took 1,264 ms for the 10 s
+clip (first text after 332 ms), 5,002 ms for 40 s and 10,111 ms for eight clips
+at once. Its server held up to 12.7 GiB, this one 9.3 GiB. The CPU works more:
+1.6 instead of 0.6 CPU seconds for the 10 s clip.
+
+| 500 LibriSpeech test-clean utterances, 4 at once | Word errors of 9,485 | Same transcript as the GPU | Time |
+| --- | ---: | ---: | ---: |
+| GPU | 163 (1.72%) | - | 52 s |
+| NPU | 164 (1.73%) | 459 | 77 s |
+| NPU before | 164 (1.73%) | 464 | 599 s |
+
+A request's convolutions run on the CPU (7 ms for 10 s of audio), the encoder's
+layers and the prompt in one NPU dispatch each, and a decode pass takes 30 ms
+for up to 8 tokens, which the CPU drafts beside it. See
+[the NPU notes](../../npu.md). Without AVX-512 (Windows) the front end is
+slower and drafts run on the NPU: with those paths off, the 10 s clip took
+667 ms, its first text 186 ms.

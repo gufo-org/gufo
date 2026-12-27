@@ -1,22 +1,16 @@
 //! The WebSocket routes: the opening handshake and the sessions of
 //! `/v1/audio/speech/stream` and `/v1/realtime`. The sessions themselves are
-//! in `gufo-audio`; the models behind the realtime ones are C++.
+//! in `gufo-audio`.
 
 use crate::app::Call;
-use crate::ffi::{GUFO_API_LOG_INFO, GufoApiSocketModels};
-use crate::host::{Host, Raised, ask, view};
+use crate::ffi::GUFO_API_LOG_INFO;
+use crate::host::{Host, Raised};
 use crate::memory::{copy, no_memory};
 use crate::reply::{Answer, Answered, Socket, SocketFailed};
-use gufo_audio::{
-    GufoAudioConversation, GufoAudioService, GufoAudioTranscriber, SocketEnd, serve_conversation,
-    serve_speech, serve_transcription,
-};
+use gufo_audio::{Failure, SocketEnd, serve_conversation, serve_speech, serve_transcription};
 use gufo_http::request::{Lookup, has_token, query_param};
 use gufo_http_server::GufoWsSession;
 use gufo_websocket::{accept_key, is_key};
-use std::ffi::c_void;
-use std::mem::MaybeUninit;
-use std::ptr::NonNull;
 
 /// The close code of a session that failed.
 const INTERNAL_ERROR: u16 = 1011;
@@ -78,101 +72,8 @@ pub fn speech<'a>(host: &'a Host, call: &'a Call<'a>) -> Result<Answered<'a>, Ra
     })
 }
 
-/// The service that `/v1/realtime` listens with, and its models.
-#[derive(Clone, Copy)]
-pub struct Realtime<'a> {
-    pub service: &'a GufoAudioService,
-    pub models: &'a GufoApiSocketModels,
-}
-
-/// The C++ model behind one socket.
-struct Model<'a> {
-    models: &'a GufoApiSocketModels,
-    model: NonNull<c_void>,
-}
-
-// SAFETY of the calls: `Host::new` requires callbacks that accept the table's
-// context from any thread, and a model goes back to the table that opened it.
-#[allow(unsafe_code)]
-impl<'a> Model<'a> {
-    /// Opens a model whose callbacks `open` writes to its last argument.
-    fn open<T>(
-        models: &'a GufoApiSocketModels,
-        open: impl FnOnce(*mut T, &mut *mut c_void),
-    ) -> Result<(Self, T), SocketFailed> {
-        let mut callbacks = MaybeUninit::<T>::uninit();
-        let mut model = std::ptr::null_mut();
-        open(callbacks.as_mut_ptr(), &mut model);
-        // Only refused memory leaves a socket without a model.
-        let model = NonNull::new(model).ok_or_else(|| SocketFailed::Raised(no_memory()))?;
-        // SAFETY: a callback that returned a model has written its callbacks.
-        Ok((Self { models, model }, unsafe { callbacks.assume_init() }))
-    }
-
-    /// Ends the model, and says what its callbacks raised.
-    fn close(self) -> Result<(), SocketFailed> {
-        let model = self.model.as_ptr();
-        let close = self.models.close;
-        std::mem::forget(self);
-        let mut status = 0;
-        let closed = ask(&mut |(): &()| {}, |error, out| {
-            // SAFETY: as above.
-            status = close.map_or(1, |close| unsafe { close(model, error, out) });
-            status
-        });
-        match closed {
-            Err(raised) if status == -1 => Err(SocketFailed::Raised(raised)),
-            Err(_) => Err(SocketFailed::Unknown),
-            Ok(_) => Ok(()),
-        }
-    }
-}
-
-#[allow(unsafe_code)]
-impl Drop for Model<'_> {
-    fn drop(&mut self) {
-        if let Some(close) = self.models.close {
-            // SAFETY: as above; a null sink drops the message.
-            unsafe { close(self.model.as_ptr(), None, std::ptr::null_mut()) };
-        }
-    }
-}
-
-#[allow(unsafe_code)]
-impl Realtime<'_> {
-    fn transcribe(self, socket: &GufoWsSession, id: &str) -> Result<bool, SocketFailed> {
-        let (model, transcriber) = Model::open(self.models, |callbacks, model| {
-            // SAFETY: as above; the session lives until the model is closed.
-            *model = self.models.open_transcriber.map_or(std::ptr::null_mut(), |open| unsafe {
-                open(self.models.context, socket, view(id.as_bytes()), callbacks)
-            });
-        })?;
-        let transcriber: GufoAudioTranscriber = transcriber;
-        // SAFETY: the model keeps its callbacks until `close`.
-        let served = unsafe { serve_transcription(self.service, socket, id, &transcriber) };
-        model.close()?;
-        Ok(served)
-    }
-
-    fn converse(self, socket: &GufoWsSession, id: &str) -> Result<bool, SocketFailed> {
-        let (model, conversation) = Model::open(self.models, |callbacks, model| {
-            // SAFETY: as above.
-            *model = self.models.open_conversation.map_or(std::ptr::null_mut(), |open| unsafe {
-                open(self.models.context, view(id.as_bytes()), callbacks)
-            });
-        })?;
-        let conversation: GufoAudioConversation = conversation;
-        // SAFETY: as for `transcribe`.
-        let served = unsafe { serve_conversation(self.service, socket, id, &conversation) };
-        model.close()?;
-        Ok(served)
-    }
-}
-
 pub fn realtime<'a>(host: &'a Host, call: &'a Call<'a>) -> Result<Answered<'a>, Raised> {
-    let (Some(realtime), Some(transcriber)) = (host.realtime(), host.transcriber()) else {
-        return Ok(Answer::without_body(503));
-    };
+    let Some(transcriber) = host.transcriber() else { return Ok(Answer::without_body(503)) };
     let parameter = |name: &[u8]| match query_param(call.query.as_bytes(), name) {
         Lookup::Found(value) => Ok(value),
         Lookup::Missing => Ok(Vec::new()),
@@ -188,14 +89,24 @@ pub fn realtime<'a>(host: &'a Host, call: &'a Call<'a>) -> Result<Answered<'a>, 
         );
     }
     // Without an intent, models that hear and speak hold a conversation.
-    let converses = intent.is_empty() && realtime.models.converses;
+    let converses = intent.is_empty() && transcriber.converses();
     upgrade(call, move |socket| {
-        let served = if converses {
-            realtime.converse(socket, call.id)
-        } else {
-            realtime.transcribe(socket, call.id)
+        let log = |line: &str| {
+            let line = format!("request={} {line}", call.id);
+            host.log(GUFO_API_LOG_INFO, "asr", line.as_bytes());
         };
-        if !served? {
+        let served = if converses {
+            serve_conversation(transcriber, socket, call.id, &log)
+        } else {
+            serve_transcription(transcriber, socket, call.id, &log)
+        };
+        let served = served.map_err(|failure| match failure {
+            Failure::Failed(reason) | Failure::Threw(reason) => {
+                SocketFailed::Raised(Raised(reason.into_bytes()))
+            }
+            Failure::Raised => SocketFailed::Unknown,
+        })?;
+        if !served {
             socket.close(INTERNAL_ERROR);
         }
         Ok(())

@@ -37,6 +37,23 @@ void Totals() {
   assert(ledger.UnmappedBytes() == 0);
 }
 
+// A page on its way back to the driver leaves every budget at once, but is
+// still told as held until the driver has it.
+void Releasing() {
+  StateLedger ledger;
+  ledger.AddReserved(4 * kPageBytes);
+  ledger.AddPooled(3 * kPageBytes);
+  ledger.BeginRelease(2 * kPageBytes);
+  auto totals = ledger.Totals();
+  assert(totals.pooled_bytes == kPageBytes);
+  assert(totals.releasing_bytes == 2 * kPageBytes);
+  assert(totals.outstanding_bytes == 3 * kPageBytes);
+  ledger.EndRelease(2 * kPageBytes);
+  totals = ledger.Totals();
+  assert(totals.releasing_bytes == 0);
+  assert(totals.outstanding_bytes == 3 * kPageBytes);
+}
+
 void Meminfo() {
   assert(!ParseMeminfoAvailable("MemTotal: 100 kB\n"));
   assert(*ParseMeminfoAvailable("MemAvailable: 1000 kB\n") == 1000 * 1024);
@@ -426,6 +443,7 @@ int main() {
   Buddyinfo();
   Vmstat();
   Totals();
+  Releasing();
   Meminfo();
   Floor();
   HeapCover();

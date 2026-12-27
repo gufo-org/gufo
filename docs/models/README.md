@@ -80,7 +80,7 @@ each model page recommends. A machine needs this much free memory per model.
 | Qwen3.8 27B | Medium dense | 36-39 GiB | Q4, 256K context; Q8 53-63 GiB |
 | Qwen4 35B-A3B | Medium MoE | 35-39 GiB | Q4, 128K context; Q8 51-56 GiB |
 | Inkling 2 Mini | Medium MoE | 32-34 GiB | Q4, 128K context |
-| EmbeddingGemma 2 | Companion | 1.1 GiB | One text request |
+| EmbeddingGemma 2 | Companion | 0.9 GiB | One text request |
 | Qwen3-Reranker 0.6B | Companion | 3.0 GiB | 40 documents |
 | Qwen3-ASR 1.7B | Companion | 7.1 GiB | 1,024-token context, one clip, on Windows |
 | Qwen3-TTS 1.7B | Companion | 7.9 GiB | 4,096-token context, one request with a cloned voice, on Windows |
@@ -159,9 +159,10 @@ path to `--model`. `--json` reports `extensionStatus` and `downloadable`.
 Commands given an installed model's ID also load its installed draft model and
 image projector where they have an option for them, and print each one: the
 draft model turns on [speculative decoding](../speculative.md#run-it), the
-projector accepts images. An option you give wins, `--speculative off` leaves
-out the draft model and `--mmproj=` the projector, except for Qwen models, which
-load the projector they find beside the weights.
+projector accepts images. An option you give wins, and `--speculative off`
+leaves out the draft model. To leave out the projector, give `--model` the path
+of the weights instead of the ID; Qwen models still load the projector they find
+beside the weights.
 `gufo model install ID --component ROLE` adds an optional component. A path to
 `--model` still works for weights you download yourself, and adds no option.
 

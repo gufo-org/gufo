@@ -1,0 +1,21 @@
+{
+  "root": "src/families/qwen/eager",
+  "counted_by": "the speech and music engines, which pass a counting sink to Create and Pack",
+  "allowed": {
+    "decode_program.hip": {
+      "Create": [1, "the counted path itself: it adds up instead when asked to count"]
+    },
+    "packed_rows.hip": {
+      "Pack": [2, "the rows, the counted path itself: it adds up instead when asked to count; and the escapes, whose number only the packed weights tell and which are a few KiB"]
+    },
+    "program_run.cpp": {
+      "Create": [1, "four bytes of host memory: the flag with which a launch tells that it stopped"]
+    },
+    "prompt_program.hip": {
+      "Create": [1, "the counted path itself: it adds up instead when asked to count"]
+    },
+    "tiled_gemm.hip": {
+      "Tile": [1, "freed before the function returns"]
+    }
+  }
+}

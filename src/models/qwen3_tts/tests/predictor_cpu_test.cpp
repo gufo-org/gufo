@@ -1,6 +1,7 @@
 // CpuPredictor against a plain double-precision loop: two layers, random norm
 // weights, a prompt of two rows and then single rows up to kCapacity, a
-// different head per row, and the same bits for 1 and 4 threads.
+// different head per row, and the same bits for any number of threads and for
+// a sequence among others as alone.
 
 #include "src/models/qwen3_tts/npu/predictor_cpu.hpp"
 
@@ -171,7 +172,7 @@ int main() {
 
   int failures = 0;
   std::vector<float> first;
-  for (const int threads : {1, CpuPredictor::kThreads}) {
+  for (const int threads : {1, 4, CpuPredictor::kThreads}) {
     CpuPredictor predictor(kLayers, kRows - 1, kVocabulary, float(kEps),
                            float(kTheta), threads);
     for (int l = 0; l < kLayers; ++l) {
@@ -187,10 +188,10 @@ int main() {
     predictor.SetFinalNorm(final_norm.data());
     std::vector<float> logits(std::size_t(kRows) * kVocabulary);
     for (int frame = 0; frame < 3; ++frame)  // later frames start over
-      predictor.Frame([&] {
-        predictor.Run(x.data(), 2, 0, 0, logits.data() + kVocabulary);
+      predictor.Frame(1, [&] {
+        predictor.Run(x.data(), 1, 2, 0, 0, logits.data() + kVocabulary);
         for (int r = 2; r < kRows; ++r)
-          predictor.Run(x.data() + r * kH, 1, r, r - 1,
+          predictor.Run(x.data() + r * kH, 1, 1, r, r - 1,
                         logits.data() + r * kVocabulary);
       });
     double worst = 0;
@@ -208,6 +209,45 @@ int main() {
     if (first.empty())
       first = logits;
     failures += first != logits;
+
+    // Sequence s has the same rows, moved on by s: 0 is that from above.
+    const auto row = [&](int s, int r) {
+      return x.data() + (r + s) % kRows * kH;
+    };
+    const auto run = [&](const std::vector<int>& sequences) {
+      const int n = int(sequences.size());
+      std::vector<float> in(std::size_t(n) * 2 * kH),
+          out(std::size_t(n) * kVocabulary), all;
+      predictor.Frame(n, [&] {
+        for (int r = 0; r + 1 < kRows; ++r) {
+          const int rows = r == 0 ? 2 : 1, position = r == 0 ? 0 : r + 1;
+          for (int i = 0; i < n * rows; ++i)
+            std::copy_n(
+                row(sequences[std::size_t(i / rows)], position + i % rows), kH,
+                in.data() + i * kH);
+          predictor.Run(in.data(), n, rows, position, r, out.data());
+          all.insert(all.end(), out.begin(), out.end());
+        }
+      });
+      return all;  // [row][sequence][kVocabulary]
+    };
+    std::vector<std::vector<float>> alone;
+    for (int s = 0; s < CpuPredictor::kSequences; ++s)
+      alone.push_back(run({s}));
+    failures += !std::equal(alone[0].begin(), alone[0].end(),
+                            logits.begin() + kVocabulary);
+    for (const std::vector<int>& sequences :
+         {std::vector<int>{1, 0}, {4, 2, 6}, {0, 1, 2, 3, 4, 5, 6, 7}}) {
+      const std::vector<float> together = run(sequences);
+      for (std::size_t i = 0; i < sequences.size(); ++i)
+        for (int r = 0; r + 1 < kRows; ++r)
+          failures += !std::equal(
+              together.begin() +
+                  std::ptrdiff_t((r * sequences.size() + i) * kVocabulary),
+              together.begin() +
+                  std::ptrdiff_t((r * sequences.size() + i + 1) * kVocabulary),
+              alone[std::size_t(sequences[i])].begin() + r * kVocabulary);
+    }
   }
   // Positions past the cache and heads past the last one are refused, and
   // the predictor still runs afterwards.
@@ -225,8 +265,8 @@ int main() {
     std::vector<float> logits(kVocabulary);
     const auto refused = [&](int rows, int position, int head) {
       try {
-        predictor.Frame([&] {
-          predictor.Run(x.data(), rows, position, head, logits.data());
+        predictor.Frame(1, [&] {
+          predictor.Run(x.data(), 1, rows, position, head, logits.data());
         });
       } catch (const std::out_of_range&) {
         return true;

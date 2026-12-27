@@ -8,6 +8,7 @@
 #include <gufo/serve_host.h>
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
@@ -22,9 +23,8 @@
 namespace gufo::server {
 
 class ApiHost;
-class AsrService;
-class InferenceBackend;
-class TtsService;
+class AudioService;
+class TextModel;
 
 /// A model whose Rust service belongs to the serve command; its kind has the
 /// service.
@@ -48,9 +48,9 @@ struct OwnedModel {
 
 /// The services one modality loads; the server answers for whichever are set.
 struct ServeServices {
-  std::shared_ptr<InferenceBackend> backend;
-  std::shared_ptr<TtsService> tts;
-  std::shared_ptr<AsrService> asr;
+  std::shared_ptr<TextModel> backend;
+  std::shared_ptr<AudioService> tts;
+  std::shared_ptr<AudioService> asr;
   OwnedModel model;
   /// TP=2 rank 0: the watch that exits once the pair broke. It holds the
   /// backend only while it checks it; it ends first, after a normal stop in
@@ -80,6 +80,10 @@ public:
   }
   ServeServices& services() { return services_; }
 
+  /// Where the queue plan counts the GPU queues in use. A test sets it, as
+  /// other processes change the machine's count at any time.
+  void set_sys_root(std::filesystem::path root) { sys_root_ = std::move(root); }
+
   /// The provider options given on the command line, parsed against the
   /// registry; nullopt after reporting a usage error.
   std::optional<ext::ParsedOptions> ParseProviderOptions() const;
@@ -97,6 +101,7 @@ private:
   ServeServerConfig server_;
   ServeProviderOptions provider_options_;
   bool check_only_;
+  std::filesystem::path sys_root_{"/sys"};
   ServeServices services_;
   /// The routes of `Served`, which use the services.
   std::unique_ptr<ApiHost> routes_;

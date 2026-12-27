@@ -1,6 +1,9 @@
 //! The request being decoded. Nothing reaches C++ until the whole body is
 //! accepted; `Draft::emit` then replays it as builder steps.
 
+use crate::Defaults;
+use crate::chat::thinking_argument;
+use crate::compatibility::{Endpoint, check};
 use crate::error::Outcome;
 use crate::host::{self, Host, Op};
 
@@ -181,7 +184,7 @@ pub struct Draft {
     pub max_tokens: Option<u64>,
     pub stream: Option<bool>,
     pub include_usage: Option<bool>,
-    /// Chat: the alternatives per token, or none for no logprobs.
+    /// The alternatives per token, or none for no logprobs.
     pub logprobs: Option<Option<u32>>,
     pub stops: Vec<String>,
     pub cache_prompt: Option<bool>,
@@ -219,6 +222,20 @@ impl Draft {
     pub fn read_lora(&mut self, value: &gufo_json::Value, count: usize) -> Outcome<()> {
         self.lora = crate::lora::read(value, count)?;
         Ok(())
+    }
+
+    /// Refuses the options `endpoint` does not support, and reads the token
+    /// limit and the sampling options.
+    pub fn read_options(
+        &mut self,
+        body: &gufo_json::Value,
+        endpoint: Endpoint,
+        defaults: &Defaults,
+        host: &mut impl Host,
+    ) -> Outcome<()> {
+        let (max_tokens, sampling) = check(body, endpoint, |name| host.serves_model(name))?;
+        self.max_tokens = Some(max_tokens.map_or(defaults.max_tokens, u64::from));
+        host.sampling(thinking_argument(&self.reasoning), &sampling)
     }
 
     pub fn emit(&self, host: &mut impl Host) -> Outcome<()> {

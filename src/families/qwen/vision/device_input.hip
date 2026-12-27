@@ -109,7 +109,7 @@ void DeviceInput::Inject(float* hidden, std::uint32_t position,
     if (begin >= end)
       continue;
     if (!embeddings_[index])
-      embeddings_[index] = encoder_->Encode(*image.pixels, {}, is_cancelled_);
+      Encode(index);
     const auto& embedding = *embeddings_[index];
     if (embedding.width() != width ||
         embedding.rows() != image.grid.height * image.grid.width) {
@@ -122,5 +122,22 @@ void DeviceInput::Inject(float* hidden, std::uint32_t position,
         width, hc);
     Check(hipGetLastError());
   }
+}
+
+void DeviceInput::Encode(std::size_t first) {
+  // The following images are part of the same prompt. Small ones are faster
+  // together, but one that fills a batch would only delay this one.
+  std::vector<const core::Image*> images;
+  std::size_t patches = 0;
+  for (auto index = first; index < embeddings_.size() && !embeddings_[index];
+       ++index) {
+    const auto& image = prompt_->images[index];
+    patches += std::size_t{image.grid.height} * image.grid.width * 4;
+    if (index > first && patches > Encoder::kBatchPatches)
+      break;
+    images.push_back(image.pixels.get());
+  }
+  std::ranges::move(encoder_->Encode(images, is_cancelled_),
+                    embeddings_.begin() + static_cast<std::ptrdiff_t>(first));
 }
 }  // namespace gufo::models::qwen::vision

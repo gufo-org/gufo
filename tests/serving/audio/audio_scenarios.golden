@@ -725,6 +725,31 @@ everything:
   queues=declared
   serves
   ready=1 error='' id='first' backend=fake-backend tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases=[second][third] serves=011011000
+the last free queues:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=qwen3-asr-1.7b sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=1
+  serves
+  ready=1 error='' id='qwen3-asr-1.7b' backend=fake-backend tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases= serves=011000000
+no free queues:
+  warned: event=queue_budget_exceeded observed=7 budget=8 adds_at_least=2 detail=the GPU reports a busy engine at its top clock while idle, about 26 W above idle, until a process holding queues exits
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=qwen3-asr-1.7b sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=1
+  serves
+  ready=1 error='' id='qwen3-asr-1.7b' backend=fake-backend tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases= serves=011000000
 long names:
   | probe fake
   | [INFO] [gpu] event=queue_budget ...
@@ -1208,6 +1233,33 @@ everything:
   serves
   ready=1 error='' id='first' backend=native-hip rate=24000 variant=0 text_streaming=0
     conditioning=00211 default='voice-clone' voices=[voice-clone] aliases=[second][third] serves=01011000
+the last free queues:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | [INFO] [loader] event=load_completed kind=tts elapsed_ms=N monotonic_us=N model=qwen3-tts-12hz-1.7b-base sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=1
+  serves
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-base' backend=native-hip rate=24000 variant=0 text_streaming=0
+    conditioning=00211 default='voice-clone' voices=[voice-clone] aliases= serves=01100000
+no free queues:
+  warned: event=queue_budget_exceeded observed=7 budget=8 adds_at_least=2 detail=the GPU reports a busy engine at its top clock while idle, about 26 W above idle, until a process holding queues exits
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | [INFO] [loader] event=load_completed kind=tts elapsed_ms=N monotonic_us=N model=qwen3-tts-12hz-1.7b-base sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=1
+  serves
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-base' backend=native-hip rate=24000 variant=0 text_streaming=0
+    conditioning=00211 default='voice-clone' voices=[voice-clone] aliases= serves=01100000
 long names:
   | probe fake
   | [INFO] [gpu] event=queue_budget ...

@@ -369,11 +369,17 @@ int ds41_v41_hc_sinkhorn(const float* mixes, const float* scale,
                          const float* base, float* pre, float* post,
                          float* comb, uint32_t hc, uint32_t iters, float eps,
                          uint32_t n);
+/* The most tokens an `unordered` hc_mix takes. */
+#define DS41_V41_MIX_UNORDERED_ROWS 40u
 /* hc_mixes followed by hc_sinkhorn (iters, hc_eps); up to 16 tokens run as one
- * kernel, the only form that takes a stream (larger batches need a null one) or
- * `unordered`: a launch on the null stream that may start before the launches
- * ahead of it end. Its inputs must be complete when the launch right before it
- * starts; the next ordinary launch waits for both. */
+ * kernel, the only form that takes a stream (larger batches need a null one).
+ * `unordered` runs up to DS41_V41_MIX_UNORDERED_ROWS tokens as that kernel, in
+ * a launch on the null stream that may start before the launches ahead of it
+ * end. Its inputs must be complete when the launch right before it starts; the
+ * next ordinary launch waits for both. The kernel keeps its partial sums in
+ * memory that all launches on the null stream share: put an ordinary launch
+ * between two unordered ones. Mixes on a stream have their own: they may
+ * overlap the null stream's mixes, but not another stream's. */
 int ds41_v41_hc_mix(const float* fn, const float* h, const float* scale,
                     const float* base, float* mixes, float* pre, float* post,
                     float* comb, uint32_t hc, uint32_t dim, float eps,
@@ -383,7 +389,8 @@ int ds41_v41_hc_mix(const float* fn, const float* h, const float* scale,
 /* x[t, i] = sum_c pre[t, c] * h[t, c, i]; out[t] = weight * RMSNorm(x[t]). */
 int ds41_v41_hc_collapse_norm(const float* h, const float* pre,
                               const float* weight, float* out, uint32_t hc,
-                              uint32_t dim, float eps, uint32_t n);
+                              uint32_t dim, float eps, uint32_t n,
+                              hipStream_t stream = nullptr);
 /* Batched hc_mixes and hc_collapse_norm over one read of the state: with y,
  * the state is first ds41_v41_hc_expand_sum(x, y, rows, h, post, comb) and
  * stored to h_out, otherwise it is h. mixes come from fn, xn from pre and

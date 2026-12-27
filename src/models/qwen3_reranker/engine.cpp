@@ -10,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <gufo/ext/experimental/buffer_sink.hpp>
 #include <gufo/ext/experimental/device_error.hpp>
 #include <gufo/ext/safetensors.hpp>
 #include <stdexcept>
@@ -69,10 +70,16 @@ struct DevBuf {
     p = nullptr;
     n = 0;
   }
-  void Alloc(std::size_t count) {
+  /// With `counting` the request is only added up and `p` stays null.
+  void Alloc(std::size_t count, gufo::hip::BufferSink* counting = nullptr) {
     if (count <= n)
       return;
     Free();
+    if (counting != nullptr) {
+      (void)counting->Loose(&p, count * sizeof(T), "weights");
+      n = count;
+      return;
+    }
     QRR_HIP(hipMalloc(reinterpret_cast<void**>(&p), count * sizeof(T)));
     n = count;
   }
@@ -159,7 +166,10 @@ struct Engine::Impl {
     }
     return 0;
   }
-  void LoadWeights(const std::string& dir);
+  /// With `counting` it makes the same requests for memory there, and neither
+  /// reads a tensor nor touches the device.
+  void LoadWeights(const std::string& dir,
+                   gufo::hip::BufferSink* counting = nullptr);
   void Upload(DevBuf<std::uint16_t>& dst, std::size_t offset_elems,
               const char* src, std::size_t elems);
   // rows x cols matrix into dst at row `row0`, row pitch ld (elements).
@@ -187,7 +197,8 @@ void Engine::Impl::UploadRows(DevBuf<std::uint16_t>& dst, std::size_t row0,
                                     // return before the host buffer is consumed
 }
 
-void Engine::Impl::LoadWeights(const std::string& dir) {
+void Engine::Impl::LoadWeights(const std::string& dir,
+                               gufo::hip::BufferSink* counting) {
   const std::string path = dir + "/model.safetensors";
   std::ifstream f(path, std::ios::binary);
   if (!f)
@@ -230,19 +241,23 @@ void Engine::Impl::LoadWeights(const std::string& dir) {
     if (it->second.shape != shape)
       throw std::runtime_error("unexpected shape for " + name);
     const std::uint64_t n = it->second.e - it->second.b;
+    *elems = n / 2;
+    if (counting != nullptr)
+      return nullptr;
     staging.resize(n);
     f.seekg(static_cast<std::streamoff>(base + it->second.b));
     f.read(staging.data(), static_cast<std::streamsize>(n));
     if (!f)
       throw std::runtime_error("short read for " + name);
-    *elems = n / 2;
     return staging.data();
   };
   auto put = [&](DevBuf<std::uint16_t>& dst, const std::string& name,
                  const std::vector<std::uint64_t>& shape) {
     std::size_t e = 0;
     const char* p = read(name, shape, &e);
-    dst.Alloc(e);
+    dst.Alloc(e, counting);
+    if (counting != nullptr)
+      return;
     device_bytes += e * 2;
     Upload(dst, 0, p, e);
   };
@@ -270,7 +285,9 @@ void Engine::Impl::LoadWeights(const std::string& dir) {
                            std::uint64_t rows, std::uint64_t cols,
                            std::size_t ld) {
       const char* src = read(name, {rows, cols}, &e);
-      dst.Alloc(rows * ld);
+      dst.Alloc(rows * ld, counting);
+      if (counting != nullptr)
+        return;
       QRR_HIP(hipMemset(dst.p, 0, rows * ld * 2));
       device_bytes += rows * ld * 2;
       UploadRows(dst, 0, ld, src, rows, cols);
@@ -279,8 +296,10 @@ void Engine::Impl::LoadWeights(const std::string& dir) {
     put_pitched(w.wdown, p + "mlp.down_proj.weight", H, I, kLdI);
     // Fused projections: exact byte copies of the three (two) matrices, stacked
     // row-wise (row pitch k + 64).
-    w.wqkv.Alloc((QW + 2 * KW) * kLdH);
-    w.wgu.Alloc(2 * I * kLdH);
+    w.wqkv.Alloc((QW + 2 * KW) * kLdH, counting);
+    w.wgu.Alloc(2 * I * kLdH, counting);
+    if (counting != nullptr)
+      continue;
     QRR_HIP(hipMemset(w.wqkv.p, 0, (QW + 2 * KW) * kLdH * 2));
     QRR_HIP(hipMemset(w.wgu.p, 0, 2 * I * kLdH * 2));
     device_bytes += (QW + 2 * KW) * kLdH * 2 + 2 * I * kLdH * 2;
@@ -300,7 +319,9 @@ void Engine::Impl::LoadWeights(const std::string& dir) {
     inv[static_cast<std::size_t>(i)] = static_cast<float>(std::pow(
         cfg.rope_theta, -(2.0 * i) / static_cast<double>(cfg.head_dim)));
   }
-  inv_freq.Alloc(inv.size());
+  inv_freq.Alloc(inv.size(), counting);
+  if (counting != nullptr)
+    return;
   QRR_HIP(
       hipMemcpy(inv_freq.p, inv.data(), inv.size() * 4, hipMemcpyHostToDevice));
 }
@@ -336,10 +357,14 @@ void Engine::Impl::Capacity(int T, int P, const k::AttnPlan& full,
   grow(kf, nkt * 8 * 8 * 256);
   grow(vf, nkt * 8 * 8 * 256);
   grow(qf, ntiles * 16 * 8 * 256);
-  grow(xn, t * kLdH);
-  grow(xq, p * kLdH);
-  grow(ctx, t * kLdQ);
-  grow(hbuf, t * kLdI);
+  // GEMM inputs: the kernels read whole tiles of rows.
+  const auto tiled = [](std::size_t rows) {
+    return (rows + k::kRowPad - 1) / k::kRowPad * k::kRowPad;
+  };
+  grow(xn, tiled(t) * kLdH);
+  grow(xq, tiled(p) * kLdH);
+  grow(ctx, tiled(t) * kLdQ);
+  grow(hbuf, tiled(t) * kLdI);
   grow(d_lyes, p);
   grow(d_lno, p);
   grow(d_margin, p);
@@ -620,6 +645,20 @@ std::unique_ptr<Engine> Engine::Create(const std::string& model_dir,
     if (err)
       *err = e.what();
     return nullptr;
+  }
+}
+
+bool Engine::Count(const std::string& model_dir, gufo::hip::BufferSink& sink) {
+  try {
+    Impl impl;
+    std::string why;
+    if (!ReadModelConfig(model_dir, &impl.cfg, &why) ||
+        !SupportedShape(impl.cfg, &why))
+      return false;
+    impl.LoadWeights(model_dir, &sink);
+    return true;
+  } catch (const std::exception&) {
+    return false;
   }
 }
 

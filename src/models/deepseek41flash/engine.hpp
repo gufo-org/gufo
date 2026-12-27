@@ -42,6 +42,9 @@ struct ModelOptions {
   std::shared_ptr<gufo::distributed::TpCommunicator> tp;
   /// Sessions the caller will create (ds41_engine_options::sessions).
   std::uint32_t sessions = 1;
+  /// GPU memory the caller will take beside the model, for the announced need
+  /// (ds41_engine_options::beside_bytes).
+  std::uint64_t beside_bytes = 0;
 };
 
 class ContinuationAdapter;

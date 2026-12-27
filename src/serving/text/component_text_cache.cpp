@@ -30,9 +30,6 @@
 #include "src/serving/text/frontier_text.hpp"
 #include "src/serving/text/selection_partitions.hpp"
 #include "src/serving/text/text_model_runner.hpp"
-#if defined(ENGINE_ENABLE_HIP)
-#include "src/runtime/hip/expert_stream/store.hpp"
-#endif
 
 namespace gufo::server {
 namespace {
@@ -692,14 +689,14 @@ struct ComponentTextCache::Impl {
 
   // Sizes a streamed model's expert cache once the sessions exist and the
   // prompt cache committed its backing: what the cache holds plus the memory it
-  // may grow into (Store::AvailableBytes), less the runner's headroom and, in
-  // host memory, the prompt-cache budget still to commit (`pending`, logged
-  // with what the backing committed, which may be less than it prepared).
+  // may grow into (ExpertCache::AvailableBytes), less the runner's headroom
+  // and, in host memory, the prompt-cache budget still to commit (`pending`,
+  // logged with what the backing committed, which may be less than it
+  // prepared).
   void FitExpertCache(const TextRunnerExpertCacheClaim& claim,
                       std::size_t backing_bytes) const {
     if (!claim.store)
       return;
-#if defined(ENGINE_ENABLE_HIP)
     // Commit the whole budget before the grant. Where registered pages are
     // charged to the device heap, later growth must also leave the heap's
     // dispatch reserve, which the filled expert cache does not leave: a
@@ -721,8 +718,8 @@ struct ComponentTextCache::Impl {
     const std::uint64_t committed = resources->committed_backing_bytes
                                         ? resources->committed_backing_bytes()
                                         : prepared;
-    const std::uint64_t cached = claim.store->GetStats().cache_bytes;
-    const std::uint64_t available = claim.store->AvailableBytes();
+    const std::uint64_t cached = claim.store->CacheBytes();
+    const std::uint64_t available = claim.store->AvailableBytes(committed);
     const std::uint64_t keep =
         claim.headroom_bytes + (claim.store->InDeviceMemory() ? 0 : pending);
     const std::uint64_t grant =
@@ -739,14 +736,7 @@ struct ComponentTextCache::Impl {
             " prompt_cache_committed_bytes=" + std::to_string(committed) +
             " prompt_cache_pending_bytes=" + std::to_string(pending) +
             " grant_bytes=" + std::to_string(grant));
-    if (!claim.store->Fit(grant))
-      Logger::Warn("cache",
-                   "schema=component-cache-v1 event=expert_cache_fit_failed "
-                   "grant_bytes=" +
-                       std::to_string(grant));
-#else
-    (void)backing_bytes;
-#endif
+    CheckExpertFit(*runner, grant, claim.store->Fit(grant));
   }
 
   Impl(std::shared_ptr<TextModelRunner> runner, std::size_t count,

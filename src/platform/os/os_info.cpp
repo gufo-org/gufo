@@ -1,8 +1,12 @@
 #include "src/platform/os/os_info.hpp"
 
+#include <algorithm>
 #include <cstddef>
+#include <cstring>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -26,6 +30,56 @@
 #endif
 
 namespace gufo::platform {
+
+#if defined(_WIN32)
+namespace {
+// How far the page files can still grow, within the free space of their
+// volumes. No documented call reports a page file's maximum size.
+std::optional<std::uint64_t> PageFileGrowthBytes() {
+  struct PageFile {
+    ULONG next_offset, total_pages, pages_in_use, peak_pages;
+    USHORT name_bytes, name_capacity;
+    const wchar_t* name;
+    ULONG minimum_pages, maximum_pages;
+  };
+  constexpr int kSystemPageFileInformationEx = 144;
+  using QueryFn = LONG(WINAPI*)(int, void*, ULONG, ULONG*);
+  const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+  const auto query = ntdll == nullptr
+                         ? nullptr
+                         : reinterpret_cast<QueryFn>(GetProcAddress(
+                               ntdll, "NtQuerySystemInformation"));
+  alignas(PageFile) std::byte buffer[16 * 1024];
+  ULONG size = 0;
+  if (query == nullptr ||
+      query(kSystemPageFileInformationEx, buffer, sizeof(buffer), &size) < 0)
+    return std::nullopt;
+  std::uint64_t growth = 0;
+  for (std::size_t offset = 0; offset + sizeof(PageFile) <= size;) {
+    PageFile file;
+    std::memcpy(&file, buffer + offset, sizeof(file));
+    if (file.maximum_pages > file.total_pages) {
+      // The name is an NT path, "\??\C:\pagefile.sys".
+      std::wstring_view name(file.name, file.name_bytes / sizeof(wchar_t));
+      if (name.starts_with(L"\\??\\"))
+        name.remove_prefix(4);
+      std::error_code error;
+      const auto space = std::filesystem::space(
+          std::filesystem::path(name).root_path(), error);
+      if (!error)
+        growth += std::min<std::uint64_t>(
+            std::uint64_t{file.maximum_pages - file.total_pages} *
+                PageSizeBytes(),
+            space.available);
+    }
+    if (file.next_offset == 0)
+      break;
+    offset += file.next_offset;
+  }
+  return growth;
+}
+}  // namespace
+#endif
 
 std::size_t PageSizeBytes() {
 #if defined(_WIN32)
@@ -54,6 +108,17 @@ std::uint64_t AvailableMemoryBytes() {
              ? static_cast<std::uint64_t>(pages) * page_size
              : 0;
 #endif
+}
+
+std::optional<std::uint64_t> AvailableCommitBytes() {
+#if defined(_WIN32)
+  MEMORYSTATUSEX status{};
+  status.dwLength = sizeof(status);
+  if (const auto growth = PageFileGrowthBytes();
+      growth && GlobalMemoryStatusEx(&status))
+    return status.ullAvailPageFile + *growth;
+#endif
+  return std::nullopt;
 }
 
 int ProcessId() noexcept {

@@ -13,8 +13,11 @@ set(cargo_target_dir "${GUFO_CARGO_TARGET_DIR}")
 # assertions; shipped builds (BUILD_TESTING=OFF) use the unchecked profiles.
 if(BUILD_TESTING)
   set(cargo_optimized_profile checked)
+  # The C exports that only tests use, which no shipped build has.
+  set(cargo_features --features test-interface)
 else()
   set(cargo_optimized_profile relwithdebinfo)
+  set(cargo_features)
 endif()
 set(cargo_profile "$<IF:$<CONFIG:Debug>,dev,$<IF:$<CONFIG:RelWithDebInfo>,${cargo_optimized_profile},release>>")
 set(cargo_profile_dir "$<IF:$<CONFIG:Debug>,debug,$<IF:$<CONFIG:RelWithDebInfo>,${cargo_optimized_profile},release>>")
@@ -31,10 +34,29 @@ set_property(GLOBAL PROPERTY GUFO_CARGO_PROFILE "${cargo_profile}")
 # rebuild from sources, manifests and the toolchain. Unchanged builds stay cheap.
 add_custom_target(gufo_rust_cargo
   COMMAND ${cargo} "${CARGO_EXECUTABLE}" build --profile "${cargo_profile}" --locked
+    ${cargo_features}
   WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   BYPRODUCTS "${rust_library}"
   COMMENT "Building the Rust components (${cargo_profile})"
   VERBATIM)
+
+# Shell completions, written from the command lines gufo reads. The tool that
+# writes them is built after the library, whose compiled crates it shares.
+if(NOT WIN32)
+  set(completions "${CMAKE_CURRENT_BINARY_DIR}/completions")
+  add_custom_target(gufo_completions ALL
+    COMMAND ${cargo} "${CARGO_EXECUTABLE}" run --quiet --profile "${cargo_profile}" --locked
+      --package gufo-cli --features completions --bin gufo-completions -- "${completions}"
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    BYPRODUCTS "${completions}/gufo.bash" "${completions}/_gufo" "${completions}/gufo.fish"
+    COMMENT "Writing the shell completions"
+    VERBATIM)
+  add_dependencies(gufo_completions gufo_rust_cargo)
+  install(FILES "${completions}/gufo.bash"
+    DESTINATION share/bash-completion/completions RENAME gufo)
+  install(FILES "${completions}/_gufo" DESTINATION share/zsh/site-functions)
+  install(FILES "${completions}/gufo.fish" DESTINATION share/fish/vendor_completions.d)
+endif()
 
 add_library(gufo_rust STATIC IMPORTED GLOBAL)
 set_target_properties(gufo_rust PROPERTIES
@@ -42,7 +64,7 @@ set_target_properties(gufo_rust PROPERTIES
   IMPORTED_LOCATION_DEBUG "${cargo_target_dir}/debug/${rust_filename}"
   IMPORTED_LOCATION_RELWITHDEBINFO "${cargo_target_dir}/${cargo_optimized_profile}/${rust_filename}"
   INTERFACE_INCLUDE_DIRECTORIES
-    "${PROJECT_SOURCE_DIR}/src/serving/audio/include;${PROJECT_SOURCE_DIR}/src/serving/decision/include;${PROJECT_SOURCE_DIR}/src/serving/api/router/include;${PROJECT_SOURCE_DIR}/src/formats/audio_decode/include;${PROJECT_SOURCE_DIR}/src/formats/base64/include;${PROJECT_SOURCE_DIR}/src/runtime/cache/cache_manifest/include;${PROJECT_SOURCE_DIR}/src/protocol/chat_request/include;${PROJECT_SOURCE_DIR}/src/protocol/chat_response/include;${PROJECT_SOURCE_DIR}/src/cli/dispatch/include;${PROJECT_SOURCE_DIR}/src/platform/crypto/include;${PROJECT_SOURCE_DIR}/src/serving/embed/include;${PROJECT_SOURCE_DIR}/src/serving/launch/serve_host/include;${PROJECT_SOURCE_DIR}/src/protocol/embedding_request/include;${PROJECT_SOURCE_DIR}/src/ext/extension_manager/include;${PROJECT_SOURCE_DIR}/src/serving/text/generation_parse/include;${PROJECT_SOURCE_DIR}/src/serving/text/launch/include;${PROJECT_SOURCE_DIR}/src/serving/text/tp_pair/include;${PROJECT_SOURCE_DIR}/src/formats/gguf/include;${PROJECT_SOURCE_DIR}/src/formats/gzip/include;${PROJECT_SOURCE_DIR}/src/protocol/http_client/include;${PROJECT_SOURCE_DIR}/src/protocol/http_server/include;${PROJECT_SOURCE_DIR}/src/serving/vision/image_service/include;${PROJECT_SOURCE_DIR}/src/formats/jpeg_decode/include;${PROJECT_SOURCE_DIR}/src/formats/json/include;${PROJECT_SOURCE_DIR}/src/runtime/constraint/json_schema/include;${PROJECT_SOURCE_DIR}/src/runtime/sampling/logit_sampler/include;${PROJECT_SOURCE_DIR}/src/serving/media/media_service/include;${PROJECT_SOURCE_DIR}/src/serving/metrics/include;${PROJECT_SOURCE_DIR}/src/formats/png/include;${PROJECT_SOURCE_DIR}/src/formats/safetensors/include;${PROJECT_SOURCE_DIR}/src/protocol/speech_request/include;${PROJECT_SOURCE_DIR}/src/formats/tokenizer_json/include;${PROJECT_SOURCE_DIR}/src/protocol/tp_wire/include;${PROJECT_SOURCE_DIR}/src/serving/vision/video_jobs/include;${PROJECT_SOURCE_DIR}/src/ext/video_parameters/include")
+    "${PROJECT_SOURCE_DIR}/src/serving/audio/include;${PROJECT_SOURCE_DIR}/src/serving/audio/model/include;${PROJECT_SOURCE_DIR}/src/serving/decision/include;${PROJECT_SOURCE_DIR}/src/serving/api/router/include;${PROJECT_SOURCE_DIR}/src/formats/audio_decode/include;${PROJECT_SOURCE_DIR}/src/formats/base64/include;${PROJECT_SOURCE_DIR}/src/runtime/cache/cache_manifest/include;${PROJECT_SOURCE_DIR}/src/protocol/chat_request/include;${PROJECT_SOURCE_DIR}/src/platform/crypto/include;${PROJECT_SOURCE_DIR}/src/serving/embed/include;${PROJECT_SOURCE_DIR}/src/serving/launch/serve_host/include;${PROJECT_SOURCE_DIR}/src/protocol/embedding_request/include;${PROJECT_SOURCE_DIR}/src/ext/extension_manager/include;${PROJECT_SOURCE_DIR}/src/serving/text/generation_parse/include;${PROJECT_SOURCE_DIR}/src/serving/text/launch/include;${PROJECT_SOURCE_DIR}/src/serving/text/model_record/include;${PROJECT_SOURCE_DIR}/src/serving/text/scheduler/include;${PROJECT_SOURCE_DIR}/src/serving/text/tp_pair/include;${PROJECT_SOURCE_DIR}/src/formats/gguf/include;${PROJECT_SOURCE_DIR}/src/formats/gzip/include;${PROJECT_SOURCE_DIR}/src/protocol/http_server/include;${PROJECT_SOURCE_DIR}/src/serving/vision/image_service/include;${PROJECT_SOURCE_DIR}/src/formats/jpeg_decode/include;${PROJECT_SOURCE_DIR}/src/formats/json/include;${PROJECT_SOURCE_DIR}/src/formats/media_url/include;${PROJECT_SOURCE_DIR}/src/runtime/constraint/json_schema/include;${PROJECT_SOURCE_DIR}/src/runtime/diagnostics/machine_inventory/include;${PROJECT_SOURCE_DIR}/src/runtime/sampling/logit_sampler/include;${PROJECT_SOURCE_DIR}/src/serving/media/media_service/include;${PROJECT_SOURCE_DIR}/src/serving/metrics/include;${PROJECT_SOURCE_DIR}/src/formats/png/include;${PROJECT_SOURCE_DIR}/src/formats/safetensors/include;${PROJECT_SOURCE_DIR}/src/formats/tokenizer_json/include;${PROJECT_SOURCE_DIR}/src/protocol/tp_wire/include;${PROJECT_SOURCE_DIR}/src/serving/vision/video_jobs/include;${PROJECT_SOURCE_DIR}/src/ext/video_parameters/include;${PROJECT_SOURCE_DIR}/src/serving/text/backend/include;${PROJECT_SOURCE_DIR}/src/serving/program/model/include;${PROJECT_SOURCE_DIR}/src/tooling/eval/client_testing/include")
 add_dependencies(gufo_rust gufo_rust_cargo)
 # The audio decoder decodes Ogg Opus through libopus.
 find_package(PkgConfig REQUIRED)

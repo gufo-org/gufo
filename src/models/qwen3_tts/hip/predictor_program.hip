@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <gufo/ext/experimental/buffer_sink.hpp>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -18,6 +19,8 @@ namespace stages = ::gufo::qwen::eager::stages;
 using ::gufo::qwen::eager::DecodeProgramLayer;
 using ::gufo::qwen::eager::PackedMatrix;
 using ::gufo::qwen::eager::PredictorSampleParams;
+using ::gufo::qwen::eager::ProgramCounters;
+using ::gufo::qwen::eager::ProgramWait;
 using stages::Constant;
 using stages::kLanes;
 using stages::kThreads;
@@ -100,9 +103,6 @@ __device__ __forceinline__ std::uint32_t KindItems(std::uint32_t kind,
   }
 }
 
-constexpr std::uint32_t kMaxStages =
-    1 + kMaxPasses * (kMaxLayers * kLayerKinds + 2);
-
 struct Layer {
   /// Query, key, value.
   PackedMatrix projections[3];
@@ -117,14 +117,6 @@ struct Layer {
   const float* key_norm;
 };
 
-/// Counters the workgroups share, cleared before every launch.
-struct State {
-  std::uint32_t claimed;
-  std::uint32_t claimed_line[31];
-  /// The items of each stage that are complete.
-  std::uint32_t done[kMaxStages];
-};
-
 struct Program {
   Layer layers[kMaxLayers];
   PackedMatrix heads[kMaxPasses];
@@ -137,7 +129,7 @@ struct Program {
   std::uint32_t* codes;
   std::uint32_t* nonfinite;
 
-  State* state;
+  ProgramCounters* counters;
   // The vectors of a pass are `[token][frame]`.
   /// `[vector][hidden]`.
   float* hidden;
@@ -579,9 +571,6 @@ struct Place {
   std::uint32_t layer;
   std::uint32_t kind;
   std::uint32_t item;
-  std::uint32_t stage;
-  /// The items of the stage before.
-  std::uint32_t before;
 };
 
 template<std::uint32_t kFrames>
@@ -604,25 +593,18 @@ __device__ __forceinline__ Place Locate(std::uint32_t ticket,
     const bool head = rest < head_items;
     place.kind = head ? kHead : kSelect;
     place.item = head ? rest : rest - head_items;
-    place.before = head ? frames : head_items;
   } else {
     rest -= place.layer * layer_items;
     place.kind = 0;
-    // The frames' rows, or the ticket that starts the program.
-    place.before = place.pass + place.layer == 0 ? 1 : frames;
     while (place.kind < kAddDown) {
       const std::uint32_t items = KindItems<kFrames>(place.kind, frames);
       if (rest < items)
         break;
       rest -= items;
-      place.before = items;
       ++place.kind;
     }
     place.item = rest;
   }
-  place.stage = 1 + place.pass * (layers * kLayerKinds + 2) +
-                place.layer * kLayerKinds +
-                (place.layer < layers ? place.kind : place.kind - kHead);
   return place;
 }
 
@@ -789,10 +771,11 @@ __device__ __forceinline__ void RunItem(const Program& program,
 template<std::uint32_t kFrames>
 __launch_bounds__(kThreads) __global__
     void PredictorProgramKernel(const Program* __restrict__ device_program,
-                                std::uint32_t frames) {
+                                std::uint32_t frames,
+                                const ProgramWait wait) {
   __shared__ Local local;
   const Program& program = *device_program;
-  State* state = Constant(program.state);
+  ProgramCounters* const counters = Constant(program.counters);
   const std::uint32_t layers = Constant(program.layer_count);
   const std::uint32_t head_items =
       Constant(program.vocab) / RowsPerItem<kFrames>(kHidden);
@@ -801,18 +784,17 @@ __launch_bounds__(kThreads) __global__
   for (std::uint32_t kind = 0; kind < kLayerKinds; ++kind)
     pass_items += layers * KindItems<kFrames>(kind, frames);
   const std::uint32_t tickets = 1 + Constant(program.pass_count) * pass_items;
-  // The last stage this workgroup has seen complete.
+  // The first item of the last stage this workgroup has waited for.
   std::uint32_t known = 0;
   while (true) {
     if (threadIdx.x == 0)
       local.ticket = __hip_atomic_fetch_add(
-          &state->claimed, 1U, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+          &counters->claimed, 1U, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
     __syncthreads();
     const std::uint32_t ticket = WaveUniform(local.ticket);
     __syncthreads();
     if (ticket >= tickets)
       return;
-    std::uint32_t stage = 0;
     if (ticket == 0) {
       for (std::size_t v = 0; v < kFirstTokens * kFrames; ++v) {
         __syncthreads();
@@ -824,21 +806,18 @@ __launch_bounds__(kThreads) __global__
     } else {
       const Place place =
           Locate<kFrames>(ticket - 1, layers, head_items, frames);
-      stage = place.stage;
+      const std::uint32_t first = ticket - place.item;
       const auto ready = [&]() GUFO_INLINE {
-        if (known < stage)
-          stages::WaitFor(&state->done[stage - 1], place.before);
+        if (known < first)
+          stages::WaitFor(counters, first, wait);
       };
       if (place.pass == 0 && place.kind < kHead)
         RunItem<kFrames, kFirstTokens>(program, place, ready, local);
       else
         RunItem<kFrames, 1>(program, place, ready, local);
-      known = stage;
+      known = first;
     }
-    __syncthreads();
-    if (threadIdx.x == 0)
-      (void)__hip_atomic_fetch_add(&state->done[stage], 1U, __ATOMIC_RELEASE,
-                                   __HIP_MEMORY_SCOPE_AGENT);
+    stages::Complete(counters);
   }
 }
 
@@ -861,7 +840,8 @@ void PredictorProgram::Free() {
 }
 
 bool PredictorProgram::Create(const PredictorProgramSource& source,
-                              hipStream_t stream) {
+                              hipStream_t stream,
+                              gufo::hip::BufferSink* counting) {
   Free();
   const std::size_t layers = source.layers.size();
   const std::size_t passes = source.heads.size();
@@ -884,7 +864,7 @@ bool PredictorProgram::Create(const PredictorProgramSource& source,
   constexpr std::size_t kCaches = kMaxFrames * kMaxLayers * kKeyHeads *
                                   kPositions * kHeadDim * sizeof(std::uint16_t);
   const std::size_t program_at = reserve(sizeof(Program));
-  const std::size_t state_at = reserve(sizeof(State));
+  const std::size_t counters_at = reserve(sizeof(ProgramCounters));
   const std::size_t rotary_at =
       reserve(kPositions * (kHeadDim / 2) * sizeof(float2));
   const std::size_t hidden_at = reserve(kVectors * kHidden * sizeof(float));
@@ -901,6 +881,8 @@ bool PredictorProgram::Create(const PredictorProgramSource& source,
       reserve(kMaxFrames * kSpareWeights * sizeof(double));
   const std::size_t keys_at = reserve(kCaches);
   const std::size_t values_at = reserve(kCaches);
+  if (counting != nullptr)
+    return counting->Loose(&allocation_, total, "program");
   if (hipMalloc(&allocation_, total) != hipSuccess) {
     allocation_ = nullptr;
     return false;
@@ -937,7 +919,7 @@ bool PredictorProgram::Create(const PredictorProgramSource& source,
   float* rotary = nullptr;
   at(&rotary, rotary_at);
   program.rotary = reinterpret_cast<const float2*>(rotary);
-  at(&program.state, state_at);
+  at(&program.counters, counters_at);
   at(&program.hidden, hidden_at);
   at(&program.update, update_at);
   at(&program.normalized, normalized_at);
@@ -963,8 +945,11 @@ bool PredictorProgram::Create(const PredictorProgramSource& source,
              "upload");
   RequireHip(hipStreamSynchronize(stream), "prepare");
   RequireHip(hipGetLastError(), "prepare");
+  if (!run_.Create(program.counters)) {
+    Free();
+    return false;
+  }
   program_ = device_program;
-  state_ = program.state;
   input_ = program.hidden;
   return true;
 }
@@ -973,36 +958,37 @@ std::size_t PredictorProgram::Rows(std::size_t frames) {
   return frames == 5 || frames == 7 ? frames + 1 : frames;
 }
 
-void PredictorProgram::Launch(std::size_t frames, hipStream_t stream) const {
-  RequireHip(hipMemsetAsync(state_, 0, sizeof(State), stream), "clear state");
-  const auto launch = [&]<std::uint32_t kFrames>() {
-    PredictorProgramKernel<kFrames><<<kWorkgroups, kThreads, 0, stream>>>(
-        static_cast<const Program*>(program_),
-        static_cast<std::uint32_t>(frames));
-  };
-  switch (Rows(frames)) {
-    case 1:
-      launch.template operator()<1>();
-      break;
-    case 2:
-      launch.template operator()<2>();
-      break;
-    case 3:
-      launch.template operator()<3>();
-      break;
-    case 4:
-      launch.template operator()<4>();
-      break;
-    case 6:
-      launch.template operator()<6>();
-      break;
-    case 8:
-      launch.template operator()<8>();
-      break;
-    default:
-      throw std::invalid_argument(
-          "Qwen3-TTS predictor program: invalid number of frames");
-  }
+void PredictorProgram::Launch(std::size_t frames, hipStream_t stream) {
+  run_.Start([=, this](const ProgramWait& wait) {
+    const auto launch = [&]<std::uint32_t kFrames>() {
+      PredictorProgramKernel<kFrames><<<kWorkgroups, kThreads, 0, stream>>>(
+          static_cast<const Program*>(program_),
+          static_cast<std::uint32_t>(frames), wait);
+    };
+    switch (Rows(frames)) {
+      case 1:
+        launch.template operator()<1>();
+        break;
+      case 2:
+        launch.template operator()<2>();
+        break;
+      case 3:
+        launch.template operator()<3>();
+        break;
+      case 4:
+        launch.template operator()<4>();
+        break;
+      case 6:
+        launch.template operator()<6>();
+        break;
+      case 8:
+        launch.template operator()<8>();
+        break;
+      default:
+        throw std::invalid_argument(
+            "Qwen3-TTS predictor program: invalid number of frames");
+    }
+  }, stream);
 }
 
 }  // namespace gufo::models::qwen3_tts::hip

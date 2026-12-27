@@ -504,6 +504,13 @@ struct Encoder::Impl {
   std::unique_ptr<LtGemm> lt;
   bool uploaded{false};
 
+  /// The patch embedding goes to the device in BF16, the rest as it is.
+  static std::size_t DeviceBytes(const auto& tensor) {
+    const bool wide = tensor.type == core::GgmlType::kF32 &&
+                      tensor.name != "v.patch_embd.weight";
+    return tensor.ElementCount() * (wide ? 4 : 2);
+  }
+
   explicit Impl(const std::filesystem::path& path) {
     std::string error;
     reader = core::GgufReader::OpenFile(path, &error);
@@ -628,8 +635,7 @@ struct Encoder::Impl {
       // The patch embedding is converted below.
       if (tensor.name == "v.patch_embd.weight")
         continue;
-      const std::size_t bytes =
-          tensor.ElementCount() * (tensor.type == core::GgmlType::kF32 ? 4 : 2);
+      const std::size_t bytes = DeviceBytes(tensor);
       Allocation buffer = Allocation::Weight(bytes);
       upload.Copy(buffer.data, tensor.data, bytes);
       bytes_uploaded += bytes;
@@ -692,6 +698,13 @@ const std::string& Encoder::identity() const {
     impl_->identity = hash.FinishHex();
   });
   return impl_->identity;
+}
+
+std::size_t Encoder::WeightBytes() const {
+  std::size_t bytes = 0;
+  for (const auto& tensor : impl_->reader->GetTensors())
+    bytes += Impl::DeviceBytes(tensor);
+  return bytes;
 }
 
 std::size_t Encoder::ResidentBytes() const noexcept {

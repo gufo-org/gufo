@@ -45,4 +45,25 @@ std::vector<std::uint32_t> ReadCompressedInstructions(
   return words;
 }
 
+Instructions LoadCompressedInstructions(const Device& device,
+                                        const Program& program,
+                                        const std::filesystem::path& file) {
+  if (device.counting()) {
+    // The last four bytes; what is wrong with the file is the load's to say.
+    std::uint8_t size[4]{};
+    std::ifstream in(file, std::ios::binary);
+    in.seekg(-4, std::ios::end);
+    if (!in.read(reinterpret_cast<char*>(size), 4))
+      throw Error("cannot read NPU instruction stream " + file.string());
+    const std::size_t bytes = std::size_t{size[0]} | std::size_t{size[1]} << 8 |
+                              std::size_t{size[2]} << 16 |
+                              std::size_t{size[3]} << 24;
+    return program.AllocateInstructions(bytes / 4);
+  }
+  const auto words = ReadCompressedInstructions(file);
+  Instructions out = program.AllocateInstructions(words.size());
+  out.Assign(words);
+  return out;
+}
+
 }  // namespace gufo::npu

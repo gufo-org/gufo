@@ -1,12 +1,11 @@
 //! Token probabilities as Chat Completions and Responses write them.
 
-use crate::ffi::{GufoApiLogprob, GufoApiTokenLogprobs};
-use crate::generation::entries;
-use crate::host::{Raised, bytes};
+use crate::host::Raised;
 use crate::json::Json;
 use crate::memory::{copy, no_memory};
 use crate::utf8::Decoder;
 use gufo_generation_parse::Span;
+use gufo_text_backend::Logprob;
 
 /// The least that is written, for a token that cannot come.
 fn written(logprob: f64) -> f64 {
@@ -37,23 +36,23 @@ fn token<'t>(json: &mut Json, values: impl Iterator<Item = (&'t [u8], f64)> + Cl
     });
 }
 
-fn views(values: &[GufoApiLogprob]) -> impl Iterator<Item = (&[u8], f64)> + Clone {
-    values.iter().map(|value| (bytes(&value.token), value.logprob))
+fn views(values: &[Logprob]) -> impl Iterator<Item = (&[u8], f64)> + Clone {
+    values.iter().map(|value| (value.token.as_slice(), value.logprob))
 }
 
 /// Chat Completions' `logprobs` of one token.
-pub fn chat(values: &[GufoApiLogprob], count: u32) -> Result<Vec<u8>, Raised> {
+pub fn chat(values: &[Logprob], count: u32) -> Result<Vec<u8>, Raised> {
     crate::json::object(|json| {
         json.key("content").array(|json| token(json, views(values), count as usize));
     })
 }
 
 /// Chat Completions' `logprobs` of a whole text.
-pub fn chat_whole(tokens: &[GufoApiTokenLogprobs], count: u32) -> Result<Vec<u8>, Raised> {
+pub fn chat_whole(tokens: &[Vec<Logprob>], count: u32) -> Result<Vec<u8>, Raised> {
     crate::json::object(|json| {
         json.key("content").array(|json| {
             for values in tokens {
-                token(json, views(entries(values)), count as usize);
+                token(json, views(values), count as usize);
             }
         });
     })
@@ -62,7 +61,7 @@ pub fn chat_whole(tokens: &[GufoApiTokenLogprobs], count: u32) -> Result<Vec<u8>
 /// Completions' `logprobs` of `tokens`, whose text starts at character
 /// `offset`.
 pub fn completion<'t>(
-    tokens: impl Iterator<Item = &'t [GufoApiLogprob]> + Clone,
+    tokens: impl Iterator<Item = &'t [Logprob]> + Clone,
     offset: usize,
 ) -> Result<Vec<u8>, Raised> {
     let chosen = tokens.clone().filter_map(|values| views(values).next());
@@ -82,13 +81,12 @@ pub fn completion<'t>(
                 json.object(|json| {
                     // The last of equal texts counts, in the first one's place.
                     for (at, value) in values.iter().enumerate() {
-                        let same =
-                            |other: &&GufoApiLogprob| bytes(&other.token) == bytes(&value.token);
+                        let same = |other: &&Logprob| other.token == value.token;
                         if values[..at].iter().any(|other| same(&other)) {
                             continue;
                         }
                         let last = values.iter().rfind(same).unwrap_or(value);
-                        json.text_key(bytes(&value.token)).number(written(last.logprob));
+                        json.text_key(&value.token).number(written(last.logprob));
                     }
                 });
             }
@@ -150,7 +148,7 @@ impl Places {
     pub fn push(
         &mut self,
         piece: &[u8],
-        values: Option<&[GufoApiLogprob]>,
+        values: Option<&[Logprob]>,
         last: bool,
     ) -> Result<(), Raised> {
         if let Some(values) = values
@@ -252,10 +250,9 @@ impl Places {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host::view;
 
-    fn value(token: &[u8], logprob: f64) -> GufoApiLogprob {
-        GufoApiLogprob { token: view(token), logprob }
+    fn value(token: &[u8], logprob: f64) -> Logprob {
+        Logprob { token: token.to_vec(), logprob, id: 0 }
     }
 
     fn json(bytes: Vec<u8>) -> gufo_json::Value {

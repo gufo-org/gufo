@@ -2,9 +2,11 @@
 #define GUFO_MODELS_QWEN3_TTS_NPU_TALKER_NPU_HPP_
 
 // The Qwen3-TTS talker and code predictor for `serve tts --npu`, with the
-// GPU off: prompt prefill and text projection on the XDNA NPU
-// (gufo::npu::BfpGemm), decode steps and the operators between products on
-// the CPU (see talker_npu.cpp).
+// GPU off. The talker's layers run on the XDNA NPU, one dispatch for the
+// prompts of several requests (gufo::npu::Qwen3Prefill) and one for the next
+// frame of all of them (Qwen3Decoder); the predictor and what comes before and
+// after the layers run on the CPU. A request's codes do not depend on the
+// others it runs with.
 
 #include <cstddef>
 #include <memory>
@@ -41,12 +43,40 @@ public:
   [[nodiscard]] bool BuildVoiceClonePrompt(
       const hip::VoiceClonePromptInput& input, hip::TalkerPromptOutput* output,
       std::string* error = nullptr) override;
-  [[nodiscard]] bool Generate(
-      const hip::TalkerPromptOutput& prompt, std::size_t maximum_new_tokens,
-      const SamplingOptions& sampling, const CancellationCheck& is_cancelled,
-      hip::TalkerGenerationOutput* output, std::string* error = nullptr,
-      const std::function<bool(const hip::TalkerGenerationOutput&)>& on_codes =
-          {}) override;
+  [[nodiscard]] bool ProjectTextTokens(std::span<const std::uint32_t> token_ids,
+                                       std::vector<float>* embeddings,
+                                       std::string* error = nullptr) override;
+  [[nodiscard]] std::size_t MaxSlots() const noexcept override;
+  void Expect() override;
+  [[nodiscard]] std::size_t TalkerVocabSize() const noexcept override;
+  [[nodiscard]] std::size_t TalkerHiddenSize() const noexcept override;
+  [[nodiscard]] std::size_t TalkerCodeGroups() const noexcept override;
+  [[nodiscard]] std::uint32_t TalkerEosTokenId() const noexcept override;
+  std::size_t PrefillSlots(
+      std::span<hip::TalkerPrefillRequest> requests,
+      const std::function<bool(std::size_t)>& may_run) override;
+  void ReleaseExtraSlots() override;
+  [[nodiscard]] std::uint32_t SelectMainToken(
+      std::span<const float> logits,
+      std::span<const std::uint8_t> generated_first_codes, std::size_t step,
+      const SamplingOptions& sampling, std::mt19937* rng) override;
+  /// `talker_hiddens` are the outputs' last_hidden, here already projected
+  /// into the predictor.
+  [[nodiscard]] bool PredictCodeFramesBatch(
+      std::span<const std::size_t> slots,
+      std::span<const std::span<const float>> talker_hiddens,
+      std::span<const std::uint32_t> first_codes,
+      std::span<const SamplingOptions> samplings,
+      std::span<std::mt19937* const> rngs,
+      std::vector<std::vector<std::uint32_t>>* frames_out,
+      std::string* error = nullptr) override;
+  [[nodiscard]] bool DecodeCodeFramesBatch(
+      std::span<const std::size_t> slots,
+      std::span<const std::span<const std::uint32_t>> frames,
+      std::span<const std::span<const float>> text_embeddings,
+      std::vector<hip::TalkerPrefillOutput>* outputs,
+      std::string* error = nullptr,
+      const std::function<void()>& meanwhile = {}) override;
 
   struct Impl;
 

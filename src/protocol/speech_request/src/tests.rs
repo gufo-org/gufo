@@ -1,17 +1,10 @@
 //! What tests/serving/api/speech_request_test.cpp reaches poorly: number and
 //! size edges, the voice fallback and the order of the host's calls.
-#![allow(unsafe_code)]
 
 use super::*;
 
-fn texts(names: &[&'static str]) -> &'static [GufoSpeechText] {
-    let texts: Vec<_> = names.iter().map(|name| GufoSpeechText::new(name.as_bytes())).collect();
-    texts.leak()
-}
-
-fn voices(names: &[&'static str]) -> Voices<'static> {
-    // SAFETY: every entry borrows a static string.
-    unsafe { Voices::new(texts(names)) }.unwrap()
+fn voices(names: &[&str]) -> &'static [Vec<u8>] {
+    names.iter().map(|name| name.as_bytes().to_vec()).collect::<Vec<_>>().leak()
 }
 
 /// CustomVoice: a required voice out of two, no reference audio.
@@ -22,8 +15,8 @@ fn custom() -> Conditioning<'static> {
         unconditioned: true,
         require_voice: true,
         reference_presets: false,
-        reference_audio: UNSUPPORTED,
-        instructions: 1,
+        reference_audio: Mode::Unsupported,
+        instructions: Mode::Optional,
     }
 }
 
@@ -35,13 +28,13 @@ fn base() -> Conditioning<'static> {
         unconditioned: false,
         require_voice: false,
         reference_presets: true,
-        reference_audio: REQUIRED,
-        instructions: 1,
+        reference_audio: Mode::Required,
+        instructions: Mode::Optional,
     }
 }
 
-fn defaults() -> GufoSpeechOptions {
-    GufoSpeechOptions {
+fn defaults() -> Options {
+    Options {
         seed: 42,
         max_new_tokens: 3000,
         top_k: 50,
@@ -51,7 +44,7 @@ fn defaults() -> GufoSpeechOptions {
         predictor_temperature: 0.9,
         predictor_top_p: 1.0,
         repetition_penalty: 1.05,
-        ..GufoSpeechOptions::default()
+        ..Options::default()
     }
 }
 
@@ -61,41 +54,30 @@ struct Log {
     events: Vec<String>,
 }
 
-impl Host<'static> for Log {
-    fn serves_model(&mut self, name: &str) -> Outcome<'static, bool> {
+impl Host for Log {
+    fn serves_model(&mut self, name: &str) -> Outcome<bool> {
         self.events.push("model".into());
         Ok(name == "m")
     }
-    fn preset(&mut self, voice: &[u8]) -> Outcome<'static, bool> {
+    fn preset(&mut self, voice: &[u8]) -> Outcome<bool> {
         self.events.push("preset".into());
         Ok(matches!(voice, b"it" | b"emb"))
     }
-    fn reference_audio(&mut self, base64: &str) -> Outcome<'static, Result<(), &'static [u8]>> {
+    fn reference_audio(&mut self, base64: &str) -> Outcome<Result<(), Vec<u8>>> {
         self.events.push("audio".into());
-        Ok(if base64 == "bad" { Err(b"not a WAV") } else { Ok(()) })
+        Ok(if base64 == "bad" { Err(b"not a WAV".to_vec()) } else { Ok(()) })
     }
-    fn accept(&mut self, strings: &GufoSpeechStrings) -> Outcome<'static, ()> {
-        // SAFETY: the decoder lends valid ranges during the call.
-        let text =
-            |t| String::from_utf8_lossy(unsafe { GufoSpeechText::get(t) }.unwrap()).into_owned();
-        let event = [
-            strings.text,
-            strings.speaker,
-            strings.language,
-            strings.instruct,
-            strings.reference_text,
-        ]
-        .map(text)
-        .join("|");
+    fn accept(&mut self, strings: &Strings<'_>) -> Outcome<()> {
+        let Strings { text, speaker, language, instruct, reference_text } = *strings;
+        let event = [text, speaker, language, instruct, reference_text]
+            .map(|text| String::from_utf8_lossy(text).into_owned())
+            .join("|");
         self.events.push(event);
         Ok(())
     }
 }
 
-fn run(
-    body: &str,
-    conditioning: &Conditioning<'_>,
-) -> (Outcome<'static, GufoSpeechOptions>, Vec<String>) {
+fn run(body: &str, conditioning: &Conditioning<'_>) -> (Outcome<Options>, Vec<String>) {
     let mut log = Log::default();
     let result = decode(body.as_bytes(), conditioning, defaults(), &mut log);
     (result, log.events)
@@ -114,7 +96,7 @@ fn member(member: &str) -> String {
     format!(r#"{{"model":"m","input":"hi","voice":"ryan",{member}}}"#)
 }
 
-fn options(member_text: &str) -> Result<GufoSpeechOptions, &'static str> {
+fn options(member_text: &str) -> Result<Options, &'static str> {
     run(&member(member_text), &custom()).0.map_err(|failure| match failure {
         Failure::Rejected(rejection) => rejection.code,
         _ => "failed",
@@ -151,14 +133,14 @@ fn unsigned_numbers_are_bounded_integers() {
     assert_eq!(field("top_k", "4294967295").unwrap().top_k, u32::MAX as usize);
     assert_eq!(field("subtalker_top_k", "4294967296"), Err("invalid_sampling"));
     let greedy = field("greedy", "true").unwrap();
-    assert_eq!((greedy.sample, greedy.predictor_sample), (0, 0));
+    assert_eq!((greedy.sample, greedy.predictor_sample), (false, false));
     let greedy = options(r#""greedy":true,"subtalker_dosample":true"#).unwrap();
-    assert_eq!((greedy.sample, greedy.predictor_sample), (0, 1));
+    assert_eq!((greedy.sample, greedy.predictor_sample), (false, true));
 }
 
 #[test]
 fn the_fallback_voice_is_a_listed_default_or_the_first() {
-    let open = |default_voice: &'static [u8], names: &[&'static str]| Conditioning {
+    let open = |default_voice: &'static [u8], names: &[&str]| Conditioning {
         voices: voices(names),
         default_voice,
         require_voice: false,

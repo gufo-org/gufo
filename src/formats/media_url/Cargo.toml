@@ -1,0 +1,15 @@
+[package]
+name = "gufo-media-url"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+gufo-base64 = { path = "../base64" }
+gufo-ffi = { path = "../../platform/ffi" }
+gufo-http-client = { path = "../../protocol/http_client" }
+
+[dev-dependencies]
+gufo-testing = { path = "../../../tests/support/rust" }

@@ -49,6 +49,7 @@ add_library(gufo_qwen_qwen4exp_engine STATIC EXCLUDE_FROM_ALL
   drivers.cpp
   engine.cpp
   engine_batch.cpp
+  engine_draft_vocabulary.cpp
   engine_lora.cpp
   engine_plan.cpp
   engine_screen.cpp
@@ -76,6 +77,12 @@ set_source_files_properties(rocm/draft_head.hip.cpp
   TARGET_DIRECTORY gufo_qwen_qwen4exp_engine
   PROPERTIES COMPILE_OPTIONS
   "${GUFO_CLANG_OPTION}-fno-fast-math;${GUFO_CLANG_OPTION}-ffp-contract=off")
+# Test builds trap when a kernel leaves its LDS arrays.
+if (BUILD_TESTING)
+  set_source_files_properties(rocm/kernels_attention.hip.cpp
+    TARGET_DIRECTORY gufo_qwen_qwen4exp_engine
+    PROPERTIES COMPILE_DEFINITIONS GUFO_CHECK_KERNEL_BOUNDS)
+endif()
 set_target_properties(gufo_qwen_qwen4exp_engine PROPERTIES
   POSITION_INDEPENDENT_CODE ON)
 target_compile_options(gufo_qwen_qwen4exp_engine PRIVATE

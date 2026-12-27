@@ -3,9 +3,9 @@
 //! socket. An utterance whose text arrives while it is
 //! spoken has a thread of its own, which sends the audio.
 
-use crate::callback::model_thread;
+use crate::model_thread;
 use crate::pcm;
-use crate::speech::{Fault, Format, Listener, Reply, Speaker, Speech, Streamed};
+use crate::speech::{Fault, Flight, Format, Listener, Reply, Speaker, Speech, Streamed};
 use crate::text_queue::{Input, TextQueue, has_words};
 use gufo_ffi::guard;
 use gufo_http_server::GufoWsSession;
@@ -22,18 +22,9 @@ const INVALID_AUDIO: &str = "invalid_audio";
 const GENERATION_FAILED: &str = "generation_failed";
 const UNREAD_TEXT: &str = "speech ended before its text input";
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GufoAudioInput {
-    Text = 0,
-    Waiting = 1,
-    End = 2,
-    Cancelled = 3,
-}
-
 /// What the session and the thread that speaks an utterance share.
-#[derive(Default)]
 struct Utterance {
+    flight: Flight,
     text: TextQueue,
     /// The session ends the utterance itself and does not report how.
     stopping: AtomicBool,
@@ -42,10 +33,20 @@ struct Utterance {
 }
 
 impl Utterance {
+    fn new(flight: Flight) -> Self {
+        Self {
+            flight,
+            text: TextQueue::default(),
+            stopping: AtomicBool::new(false),
+            ended: OnceLock::new(),
+        }
+    }
+
     /// Speaks `request` to its end, on the utterance's own thread.
     fn speak(&self, socket: &GufoWsSession, request: &Speech<'_>) {
         let failed = Err(GENERATION_FAILED.to_owned());
-        let result = guard(failed, move || Speaking::new(socket, &self.text).run(request));
+        let result =
+            guard(failed, move || Speaking::new(socket, &self.text).run(&self.flight, request));
         if let Err(reason) = &result {
             self.report(socket, reason);
         }
@@ -75,8 +76,8 @@ impl<'a> Speaking<'a> {
         Self { socket, text, disconnected: AtomicBool::new(false), invalid: AtomicBool::new(false) }
     }
 
-    fn run(&self, request: &Speech<'_>) -> Result<(), String> {
-        let (code, reason) = match request.run_live(self) {
+    fn run(&self, flight: &Flight, request: &Speech<'_>) -> Result<(), String> {
+        let (code, reason) = match request.run_live(flight, self) {
             Ok(()) => return Ok(()),
             Err(Fault::Failed { code, message }) => (code, message),
             Err(Fault::Threw(message)) => ("", message),
@@ -118,6 +119,7 @@ impl Listener for Speaking<'_> {
         self.disconnected.load(Ordering::Acquire)
             || self.invalid.load(Ordering::Acquire)
             || self.socket.is_closed()
+            || self.text.is_cancelled()
     }
 }
 
@@ -136,6 +138,7 @@ struct SocketHost<'scope, 'env> {
     log: &'env dyn Fn(&str),
     /// The runner raised an exception without a message.
     raised: Cell<bool>,
+    spoken: RefCell<Option<Flight>>,
 }
 
 impl SocketHost<'_, '_> {
@@ -204,16 +207,19 @@ impl Host for SocketHost<'_, '_> {
             Ok(speech) => speech,
             Err(fault) => return self.answer(Err(fault)),
         };
+        let flight = speech.admit();
+        let told = flight.clone();
+        audio.on_delivered(move |whole| told.delivered(whole));
         if speech.format() != Format::Wav {
             audio.chunked = true;
             let mut take =
                 |piece: &[u8]| audio.take(piece, |bytes| socket.send_binary(bytes), cancelled);
-            return match speech.stream(&cancelled, &mut take) {
+            return match speech.stream(&flight, &cancelled, &mut take) {
                 Ok(Streamed { error: Some(code), .. }) => Call::Failed(code.into()),
                 ended => self.answer(ended.map(drop)),
             };
         }
-        self.answer(speech.whole(&cancelled).map(|spoken| {
+        self.answer(speech.whole(&flight, &cancelled).map(|spoken| {
             audio.take(&spoken.wav, |bytes| socket.send_binary(bytes), cancelled);
         }))
     }
@@ -224,7 +230,8 @@ impl Host for SocketHost<'_, '_> {
             Ok(request) => request,
             Err(fault) => return self.answer(Err(fault)),
         };
-        let (socket, utterance) = (self.socket, Arc::new(Utterance::default()));
+        let utterance = Arc::new(Utterance::new(request.admit()));
+        let socket = self.socket;
         let shared = Arc::clone(&utterance);
         let speak = move || shared.speak(socket, &request);
         match model_thread().spawn_scoped(self.threads, speak) {
@@ -262,9 +269,18 @@ impl Host for SocketHost<'_, '_> {
         match utterance.ended.get() {
             // Text pushed after the speech ended was never read.
             Some(Ok(())) if utterance.text.holds_words() => Call::Failed(UNREAD_TEXT.into()),
-            Some(Ok(())) => Call::Ok,
+            Some(Ok(())) => {
+                self.spoken.replace(Some(utterance.flight.clone()));
+                Call::Ok
+            }
             Some(Err(reason)) => Call::Failed(reason.clone()),
             None => Call::Failed(GENERATION_FAILED.into()),
+        }
+    }
+
+    fn dual_track_sent(&self, whole: bool) {
+        if let Some(flight) = self.spoken.take() {
+            flight.delivered(whole);
         }
     }
 }
@@ -293,6 +309,7 @@ pub fn serve_speech(speaker: Speaker<'_>, socket: &GufoWsSession, log: &dyn Fn(&
                 speaker,
                 log,
                 raised: Cell::new(false),
+                spoken: RefCell::default(),
             };
             let mut session = Session::new(speaker.facts());
             let mut close = KEEP_READING;

@@ -1,7 +1,7 @@
 //! `include/gufo/image_service.h`: its types, and the constructors for tests.
 
 use crate::Failure;
-use crate::adapters::{Adapter, Adapters};
+use crate::adapters::{Adapter, Adapters, Schedule};
 use crate::launch::{LaunchConfig, serve};
 use crate::model::GufoImageService;
 use crate::pixels::write_mask;
@@ -19,6 +19,7 @@ pub const GUFO_IMAGE_FAILED: c_int = 3;
 pub const GUFO_IMAGE_NOT_BASE64: c_int = 4;
 pub const GUFO_IMAGE_DEVICE_LOST: c_int = 5;
 pub const GUFO_IMAGE_UNKNOWN: c_int = 6;
+pub const GUFO_IMAGE_CANCELLED: c_int = 7;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -104,8 +105,7 @@ pub struct GufoImageModel {
     pub inpainting: bool,
     pub add_adapter: unsafe extern "C" fn(
         context: *mut c_void,
-        name: GufoServeBytes,
-        path: GufoServeBytes,
+        adapter: *const GufoImageAdapter,
         info: *mut GufoImageAdapterInfo,
         write: GufoServeWriteFn,
         write_ctx: *mut c_void,
@@ -173,6 +173,9 @@ pub struct GufoImageHost {
 pub struct GufoImageAdapter {
     pub name: GufoServeBytes,
     pub path: GufoServeBytes,
+    pub sigmas: *const f32,
+    pub sigmas_len: usize,
+    pub shift: bool,
 }
 
 #[repr(C)]
@@ -199,7 +202,13 @@ impl GufoImageServiceOptions {
             };
             let lora =
                 |lora: &GufoImageLora| Some(Lora { name: lora.name.get()?, scale: lora.scale });
-            let files = input(self.adapters, self.adapters_len)?.iter().map(file);
+            let schedule = |adapter: &GufoImageAdapter| {
+                let sigmas = input(adapter.sigmas, adapter.sigmas_len)?.to_vec();
+                Some((adapter.name.get()?.to_vec(), Schedule { sigmas, shift: adapter.shift }))
+            };
+            let adapters = input(self.adapters, self.adapters_len)?;
+            let files = adapters.iter().map(file);
+            let schedules = adapters.iter().filter(|adapter| adapter.sigmas_len != 0).map(schedule);
             let defaults = input(self.defaults, self.defaults_len)?.iter().map(lora);
             Some(LaunchConfig {
                 model,
@@ -207,6 +216,7 @@ impl GufoImageServiceOptions {
                 adapters: Adapters {
                     files: files.collect::<Option<_>>()?,
                     defaults: defaults.collect::<Option<_>>()?,
+                    schedules: schedules.collect::<Option<_>>()?,
                 },
                 steps_default: self.steps_default,
             })
@@ -269,7 +279,7 @@ pub unsafe extern "C" fn gufo_image_service_new(
             Err(Failure::NoGpuMemory(reason)) => (GUFO_IMAGE_NO_GPU_MEMORY, reason),
             Err(Failure::Failed(reason)) => (GUFO_IMAGE_FAILED, reason),
             Err(Failure::DeviceLost) => (GUFO_IMAGE_DEVICE_LOST, Vec::new()),
-            Err(Failure::Unknown) => return None,
+            Err(Failure::Cancelled | Failure::Unknown) => return None,
         };
         *status = code;
         // SAFETY: as above.

@@ -22,6 +22,13 @@ target_link_libraries(platform_executable_path_test PRIVATE
 add_test(NAME platform_executable_path_test COMMAND platform_executable_path_test)
 set_tests_properties(platform_executable_path_test PROPERTIES
   LABELS "cpu;platform")
+add_executable(platform_gpu_runtime_defaults_test
+  tests/platform/os/platform_gpu_runtime_defaults_test.cpp
+  src/platform/os/gpu_runtime_defaults.cpp src/platform/os/env.cpp)
+add_test(NAME platform_gpu_runtime_defaults_test
+  COMMAND platform_gpu_runtime_defaults_test)
+set_tests_properties(platform_gpu_runtime_defaults_test PROPERTIES
+  LABELS "cpu;platform")
 add_executable(platform_cpu_topology_test
   tests/platform/os/platform_cpu_topology_test.cpp src/platform/os/cpu_topology.cpp)
 add_test(NAME platform_cpu_topology_test COMMAND platform_cpu_topology_test)

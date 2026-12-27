@@ -55,7 +55,7 @@ too large: 400 Bad Request {Content-Type: application/json} {"error":{"message":
 not JSON: 400 Bad Request {Content-Type: application/json} {"error":{"message":"JSON parse error: expected object key string","type":"invalid_request_error","code":"invalid_request","param":null}}
 GET: 400 Bad Request {Content-Type: application/json} {"error":{"message":"image endpoints require POST","type":"invalid_request_error","code":"invalid_method","param":null}}
 text: 400 Bad Request {Content-Type: application/json} {"error":{"message":"image generations require application/json","type":"invalid_request_error","code":"invalid_request","param":null}}
-cancelled: 500 Internal Server Error {Content-Type: application/json} {"error":{"message":"image request cancelled","type":"server_error","code":"image_generation_failed","param":null}}
+cancelled: 499 Client Closed Request {Content-Type: application/json} {"error":{"message":"image request cancelled","type":"invalid_request_error","code":"cancelled","param":null}}
 edit: 200 OK {Content-Type: application/json} {"created":,"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAYAAABbNsX4AAAAAXNSR0IArs4c6QAAADdJREFUeF5tyEEJACAMAEBwaBbLWMYwig1EI2gFscIGSzAWYAV2zwPIpbZ5Hkrs637SNHZgh5sGOn0vGhXPFpYAAAAASUVORK5CYII="}]}
   runner prompt='a dog' negative='' size=1440x736 steps=12 seed=3 background=0 strength=1 guidance=none image=64x32:32b772fb46ad2375 lora=style:0.8 lora=solo:0
   | [INFO] [image] request=r1 event=generated mode=edit seed=3 size=1440x736 references=1 steps=8 loras=style:0.8 lora_ms=0.1 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <fstream>
 #include <future>
+#include <gufo/ext/memory_need.hpp>
 #include <gufo/ext/platform/os_info.hpp>
 #include <gufo/ext/sha256.hpp>
 #include <iomanip>
@@ -1076,6 +1077,20 @@ bool Generate(const GenerationRequest& request,
 
 }  // namespace
 #endif
+
+// What a job with the default size and preset, 512x512 and `exact`, holds in
+// the denoiser's phase: its weights, its workspace and the runtime's memory. A
+// request must name its duration; this is for five seconds, the shortest
+// regular one. Measured without the video decoder, which stays beside the
+// denoiser only while memory is free. A change to the denoiser can make the
+// number wrong: tests/functional/model_services.py compares it with a job.
+static constexpr std::uint64_t kDefaultJobBytes = std::uint64_t{39388} << 20;
+
+void AnnounceNeed() {
+  // Nothing is on the device before the first job.
+  ext::AnnounceNeed({.later_bytes = kDefaultJobBytes,
+                     .error_bytes = ext::kCountedNeedErrorBytes});
+}
 
 bool GenerateTextVideo(const GenerationRequest& request,
                        const CancellationToken* cancellation,

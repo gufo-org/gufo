@@ -25,6 +25,8 @@ struct LogMelFeatures {
   // Mel-major [kAudioMelBins, frames], matching WhisperFeatureExtractor.
   std::vector<float> values;
   std::size_t frames{0};
+  // What AudioEncoder::Prepare made of the values, for its EncodeDevice.
+  std::vector<std::uint16_t> prepared;
 };
 
 /// Decodes a recorded file: WAV, FLAC, MP3, Ogg, WebM or M4A, at most

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Check both Qwen3.8 vision encoders against pinned, unmodified HF operators.
+"""Check the Qwen vision encoder against pinned, unmodified HF operators.
 
 The same BF16 GGUF weights are used on both sides. This validates operator
 execution and binding, not the upstream GGUF conversion or language quantization.
+The operators run in FP32; their own BF16 run is a control.
 No model or source download is implicit. Run inside nix develop.
 """
 from __future__ import annotations
@@ -115,15 +116,15 @@ def source_model(source, output_width):
     return environment, prefix
 
 
-def load_weights(path, source):
+def load_weights(path, source, device):
     spec = importlib.util.spec_from_file_location("vision_gguf", ROOT / "tools/gufo/gguf.py")
     codec = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(codec)
     metadata = codec.parse_gguf(path)
     tensors = {tensor["name"]: tensor for tensor in metadata["tensors"]}
     width = metadata["user_kv"]["clip.vision.projection_dim"]
-    if width not in (2560, 5120):
-        raise ValueError("expected a Qwen3.8-27B or Flash-Next BF16 vision sidecar")
+    if width not in (2048, 2560, 5120):
+        raise ValueError("expected a Qwen3.8-27B, Flash-Next or Qwen4 BF16 vision sidecar")
     environment, prefix = source_model(source, width)
     config = SimpleNamespace(
         hidden_size=1152, intermediate_size=4304, hidden_act="gelu_pytorch_tanh",
@@ -146,7 +147,7 @@ def load_weights(path, source):
         value = torch.from_numpy(np.array(values))
         if dtype == np.uint16:
             value = value.view(torch.bfloat16)
-        return value.to(device="cuda", dtype=torch.bfloat16)
+        return value.to(device=device, dtype=torch.bfloat16)
 
     state = {}
     for name in model.state_dict():
@@ -168,7 +169,7 @@ def load_weights(path, source):
                 "merger.linear_fc1", "mm.0").replace("merger.linear_fc2", "mm.2")
         state[name] = read(key)
     model.load_state_dict(state, strict=True, assign=True)
-    model.rotary_pos_emb = environment[prefix + "VisionRotaryEmbedding"](config, device="cuda")
+    model.rotary_pos_emb = environment[prefix + "VisionRotaryEmbedding"](config, device=device)
     return model.eval(), environment
 
 
@@ -192,7 +193,7 @@ def compare(args):
         identity = hashlib.file_digest(source, "sha256").hexdigest()
     if (args.trace / "projector.sha256").read_text().strip() != identity:
         raise ValueError("projector fingerprint differs from SHA-256 of its contents")
-    model, environment = load_weights(args.mmproj, args.source)
+    model, environment = load_weights(args.mmproj, args.source, args.device)
     width, height = map(int, (args.trace / "shape.txt").read_text().split())
     original = np.array(ImageOps.exif_transpose(Image.open(args.image)).convert("RGB"))
     reference_rgb = tvf.resize(
@@ -201,12 +202,12 @@ def compare(args):
     actual_rgb = np.fromfile(args.trace / "resized.rgb", dtype=np.uint8).reshape(height, width, 3)
     if not np.array_equal(actual_rgb, reference_rgb):
         raise ValueError("decoded/resized pixels differ from Pillow/Torchvision")
-    pixels = torch.from_numpy(reference_rgb.copy()).permute(2, 0, 1)[None].cuda().float()
+    pixels = torch.from_numpy(reference_rgb.copy()).permute(2, 0, 1)[None].to(args.device).float()
     pixels = (pixels / 255 - 0.5) / 0.5
     patches, grid_h, grid_w = environment["patchify"](None, pixels, 16, 2, 2)
     patches = patches.flatten(0, 1)
-    grid = torch.tensor([[1, grid_h, grid_w]], device="cuda")
-    reports, handles, inputs = {}, [], {}
+    grid = torch.tensor([[1, grid_h, grid_w]], device=args.device)
+    stages, handles = {}, []
 
     def array(value):
         return value.float().cpu().numpy()
@@ -214,39 +215,24 @@ def compare(args):
     def trace(name):
         return np.fromfile(args.trace / f"{name}.f32", dtype=np.float32)
 
+    bf16 = array(model(patches, grid).pooler_output)
+    model.float()
     handles.append(model.blocks[0].register_forward_pre_hook(
-        lambda module, args: reports.update(patch=difference(trace("patch"), array(args[0])))))
+        lambda module, args: stages.update(patch=difference(trace("patch"), array(args[0])))))
     for index, block in enumerate(model.blocks):
         handles.append(block.register_forward_hook(
-            lambda module, args, output, i=index: reports.update(
+            lambda module, args, output, i=index: stages.update(
                 {f"layer{i}": difference(trace(f"layer{i}"), array(output))})))
-        if index in (0, 8, 26):
-            handles.append(block.register_forward_pre_hook(
-                lambda module, args, kwargs, i=index: inputs.update({i: kwargs}),
-                with_kwargs=True))
-    bf16 = array(model(patches, grid).pooler_output)
-    reports["embedding"] = difference(trace("embedding"), bf16)
+    fp32 = array(model(patches, grid).pooler_output)
     for handle in handles:
         handle.remove()
-    isolated = {}
-    for index, kwargs in inputs.items():
-        prior = "patch" if index == 0 else f"layer{index - 1}"
-        value = torch.from_numpy(trace(prior).reshape(-1, 1152)).cuda().bfloat16()
-        isolated[f"layer{index}"] = difference(
-            trace(f"layer{index}"), array(model.blocks[index](value, **kwargs)))
-    # An FP32 run provides an independent numerical control. Compare Gufo's
-    # distance from it with the original BF16 implementation's rounding error.
-    model.float()
-    fp32 = array(model(patches, grid).pooler_output)
     gufo_fp32 = difference(trace("embedding"), fp32)
     bf16_fp32 = difference(bf16, fp32)
-    passed = (
-        max(stage["relative_l2"] for stage in reports.values()) < 0.05
-        and max(stage["relative_l2"] for stage in isolated.values()) < 0.015
-        and gufo_fp32["relative_l2"] <= 1.25 * bf16_fp32["relative_l2"] + 0.001
-    )
-    return dict(passed=passed, source_revision=REVISION, pixel_exact=True,
-                stages=reports, isolated_layers=isolated,
+    stages["embedding"] = gufo_fp32
+    worst = max(stages, key=lambda name: stages[name]["relative_l2"])
+    return dict(passed=stages[worst]["relative_l2"] < 0.01, source_revision=REVISION,
+                pixel_exact=True, stages=stages,
+                worst_stage={worst: stages[worst]["relative_l2"]},
                 gufo_vs_fp32=gufo_fp32, upstream_bf16_vs_fp32=bf16_fp32)
 
 
@@ -257,12 +243,14 @@ def main():
     parser.add_argument("--image", type=Path, required=True)
     parser.add_argument("--trace", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--device", default="cuda", choices=("cuda", "cpu"))
     args = parser.parse_args()
-    torch.set_num_threads(4)
+    if args.device == "cuda":
+        torch.set_num_threads(4)
     report = compare(args)
     args.output.write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps({key: report[key] for key in (
-        "passed", "pixel_exact", "isolated_layers", "gufo_vs_fp32", "upstream_bf16_vs_fp32")}))
+        "passed", "pixel_exact", "worst_stage", "gufo_vs_fp32", "upstream_bf16_vs_fp32")}))
     if not report["passed"]:
         raise SystemExit("vision operator qualification failed")
 

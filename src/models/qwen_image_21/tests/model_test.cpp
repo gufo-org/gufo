@@ -513,6 +513,35 @@ int main(int argc, char** argv) {
   assert(turbo_half.size() == 5 &&
          std::equal(turbo_half.begin(), turbo_half.end(),
                     expected_turbo.end() - 5));
+  // Few-step LoRA schedules, against Diffusers' FlowMatchEulerDiscreteScheduler
+  // with `sigmas` and a null `shift_terminal`: dynamic shifting on, then off.
+  const SamplingConfig shifted{
+      .sample_sigmas = {},
+      .lora = {.sigmas = {1, 0.75F, 0.5F, 0.25F}, .shift = true}};
+  assert(shifted.ResolveSteps(0) == 4 && shifted.ResolveSteps(4) == 4);
+  for (const auto& [tokens, expected] :
+       {std::pair{256, std::vector<float>{1, 0.831824303F, 0.622459352F,
+                                          0.354661226F, 0}},
+        {4096, {1, 0.85719192F, 0.666755795F, 0.400096297F, 0}},
+        {8160, {1, 0.88048172F, 0.710617959F, 0.450110286F, 0}}}) {
+    const auto sigmas = shifted.Sigmas(0, tokens);
+    assert(sigmas.size() == expected.size());
+    for (std::size_t i = 0; i < sigmas.size(); ++i)
+      assert(std::abs(sigmas[i] - expected[i]) < 2e-7F);
+  }
+  const SamplingConfig fixed{.sample_sigmas = {},
+                             .lora = {.sigmas = {1, 0.5F}, .shift = false}};
+  assert((fixed.Sigmas(2, 4096) == std::vector<float>{1, 0.5F, 0}));
+  assert((fixed.DenoiseSigmas(0, 0.5, 4096) == std::vector<float>{0.5F, 0}));
+  for (const int steps : {3, 40}) {
+    bool rejected = false;
+    try {
+      (void)fixed.ResolveSteps(steps);
+    } catch (const std::invalid_argument&) {
+      rejected = true;
+    }
+    assert(rejected);
+  }
   // An omitted scale is unguided, also with a negative prompt, as the
   // Qwen-Image-2.1 pipeline's `true_cfg_scale` default of 1.
   assert(ResolveGuidance(Request{.prompt = "", .images = {}}) == 1);

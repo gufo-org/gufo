@@ -10,6 +10,7 @@
 
 mod anthropic;
 mod chat;
+mod compatibility;
 pub mod completion;
 mod content;
 mod draft;
@@ -64,6 +65,7 @@ pub struct GufoChatDefaults {
     pub model_id: GufoChatBytes,
     pub reasoning: GufoChatReasoning,
     pub lora_count: usize,
+    pub max_tokens: u64,
 }
 
 /// The decode's view of `GufoChatDefaults`.
@@ -72,6 +74,8 @@ pub struct Defaults {
     pub model_id: String,
     pub reasoning: Reasoning,
     pub lora_count: usize,
+    /// Responses and Messages: the limit of a request without one.
+    pub max_tokens: u64,
 }
 
 fn optional_bool(raw: i32) -> Option<Option<bool>> {
@@ -123,7 +127,12 @@ impl GufoChatDefaults {
                 Ok(model) => fields::copy(model)?,
                 Err(_) => String::from_utf8_lossy(model).into_owned(),
             };
-            Ok(Defaults { model_id, lora_count: self.lora_count, reasoning })
+            Ok(Defaults {
+                model_id,
+                lora_count: self.lora_count,
+                reasoning,
+                max_tokens: self.max_tokens,
+            })
         };
         Some(owned())
     }

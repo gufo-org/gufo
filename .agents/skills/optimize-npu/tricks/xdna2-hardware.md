@@ -12,6 +12,7 @@ Empirically verified hardware constraints for AMD XDNA2 NPUs (8×4 AIE2P array, 
   - Inner wrap dimensions (`d0`, `d1`) are at most **1023**.
   - Iteration repeat count is at most **64** (`queue repeat = s3 - 1`).
   - Only the **outermost (iteration) dimension** may have stride `0`.
+  - A step is at most **2^20 words** (4 MiB): repeats that lie further apart fail when the instructions are generated, so split them into jobs.
   - Offsets are **int32 words**, keeping single buffers under **2 GiB** (use multi-buffer or 4 GiB arena addressing carefully where supported).
 
 ## 2. DRAM bandwidth, contiguous bursts, and firmware limits
@@ -27,6 +28,7 @@ Empirically verified hardware constraints for AMD XDNA2 NPUs (8×4 AIE2P array, 
   - Queueing too many dispatches before `finish` (e.g., ~200 in-flight dispatches) exhausts the 64 MiB firmware heap. Cap in-flight dispatches (e.g., **32** in flight) to prevent `EAGAIN`.
 - **xclbin hardware context switching (~2–3 ms each way):**
   - One xclbin = one hardware context. Switching contexts mid-frame costs ~2–3 ms per direction — keep an entire inference phase inside one xclbin (e.g., all layers of prefill or decode, or concatenating all jobs of a phase into one `BfpGemm`/`Q8Gemm` run).
+  - A run of one operation that changes nothing does the whole switch (2.4 ms; 0.1 ms where the program is there already), so it can pass beside CPU work: `Program::Enter`. A wrong guess costs the next user two switches.
 - **Per-dispatch reconfiguration overhead:**
   - Cold invocation 0 reconfiguration costs ~25 µs + ~1.5 µs/KB of transaction (firmware `BLOCKWRITE` at ~0.65 GB/s; program memory is 50–65% of bytes). Repeat resident invocations drop from ~189 µs to ~48 µs, while dropping program-memory writes after a core reset hangs firmware (`state 8 = TIMEOUT`).
 

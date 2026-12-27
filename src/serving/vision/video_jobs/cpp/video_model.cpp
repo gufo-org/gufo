@@ -113,23 +113,27 @@ void Log(void* /*context*/, GufoVideoJobLogLevel level,
   }
 }
 
-/// The provider's runner; an empty one, with which every job fails, without.
-VideoModel::Runner CreateRunner(const std::filesystem::path& model_root) {
+/// The provider's runner; none, with which every job fails, without.
+std::shared_ptr<ext::VideoRunner> CreateRunner(
+    const std::filesystem::path& model_root) {
   const auto* provider = ext::FindVideoProvider("minimax-h3");
   if (provider == nullptr || !provider->create)
-    return {};
+    return nullptr;
   std::string error;
-  const std::shared_ptr<ext::VideoRunner> runner =
-      provider->create(model_root.string(), &error);
+  return provider->create(model_root.string(), &error);
+}
+
+VideoModel::Runner RunnerCall(std::shared_ptr<ext::VideoRunner> runner) {
   if (!runner)
     return {};
-  return [runner](const ext::VideoRequest& request,
-                  const ext::CancellationCheck& check,
-                  ext::VideoProgress progress, void* progress_opaque,
-                  ext::VideoTelemetry* telemetry, std::string* message) {
-    return runner->Generate(request, check, progress, progress_opaque,
-                            telemetry, message);
-  };
+  return
+      [runner = std::move(runner)](
+          const ext::VideoRequest& request, const ext::CancellationCheck& check,
+          ext::VideoProgress progress, void* progress_opaque,
+          ext::VideoTelemetry* telemetry, std::string* message) {
+        return runner->Generate(request, check, progress, progress_opaque,
+                                telemetry, message);
+      };
 }
 
 /// Why this build cannot run the model; empty when it can.
@@ -155,10 +159,12 @@ std::string Refusal([[maybe_unused]] const std::filesystem::path& model_root,
 }  // namespace
 
 VideoModel::VideoModel(std::filesystem::path model_root,
-                       std::filesystem::path source_manifest, Runner runner)
+                       std::filesystem::path source_manifest, Runner runner,
+                       std::function<bool()> lost)
     : model_root_(std::move(model_root)),
       source_manifest_(std::move(source_manifest)),
-      runner_(std::move(runner)) {}
+      runner_(std::move(runner)),
+      lost_(std::move(lost)) {}
 
 GufoVideoJobsHost VideoModel::calls() {
   return {
@@ -168,6 +174,14 @@ GufoVideoJobsHost VideoModel::calls() {
       .new_id = nullptr,
       .parameters_json = ParametersJson,
       .generate = Generate,
+      .device_lost = [](void* context) noexcept -> bool {
+        try {
+          const auto& lost = static_cast<const VideoModel*>(context)->lost_;
+          return lost && lost();
+        } catch (...) {
+          return false;
+        }
+      },
       .release = Release,
       .log = Log,
   };
@@ -223,6 +237,9 @@ bool VideoModel::Generate(void* context, void* opaque,
         Logger::Error("video", "event=telemetry_failed");
       }
     } else {
+      if (self.lost_ && self.lost_() && !self.loss_logged_.exchange(true))
+        Logger::Error("video",
+                      "event=device_lost remedy=restart reason=" + error);
       Write(set_error, error_ctx, error);
     }
     return success;
@@ -243,9 +260,10 @@ GufoVideoHost VideoLaunch::host() {
             };
             try {
               auto& self = *static_cast<VideoLaunch*>(context);
+              const auto runner = CreateRunner(self.model_root_);
               auto model = std::make_shared<VideoModel>(
-                  self.model_root_, self.source_manifest_,
-                  CreateRunner(self.model_root_));
+                  self.model_root_, self.source_manifest_, RunnerCall(runner),
+                  [runner] { return runner && runner->DeviceLost(); });
               const auto refusal =
                   Refusal(self.model_root_, self.source_manifest_);
               *calls = model->calls();

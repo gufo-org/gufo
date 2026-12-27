@@ -4,16 +4,12 @@
 #include <gufo/api.h>
 
 #include <memory>
-#include <mutex>
 #include <optional>
-#include <set>
 #include <stdexcept>
-#include <string_view>
 #include <utility>
 
-#include "src/serving/api/generation_host.hpp"
-#include "src/serving/api/text_runner_host.hpp"
 #include "tests/serving/api/route_answer.hpp"
+#include "tests/support/text/scripted_text.hpp"
 
 namespace gufo::test {
 
@@ -24,22 +20,12 @@ public:
   ChatRoute(server::TextGenerationBackend& backend, server::HttpRequest request,
             std::optional<server::DecodedChatRequest> decoded)
       : request_(std::move(request)),
-        decoded_(std::move(decoded)),
-        context_{.backend = &backend,
-                 .image_budget_bytes = request_.image_budget_bytes},
-        inner_(server::TextHost(context_)) {
+        // The caller keeps the backend.
+        text_({std::shared_ptr<void>(), &backend},
+              {.decoded = std::move(decoded), .keep_unread = true}) {
     CompleteHost(host_);
-    host_.text = inner_;
-    host_.text.context = this;
-    host_.text.start_chat = &ChatRoute::Start;
-    host_.text.release = &ChatRoute::Release;
-  }
-  ~ChatRoute() {
-    // A stream that nobody read still has its generation.
-    if (started_.generation != nullptr && !streamed_) {
-      Forget(started_.generation);
-      inner_.release(started_.generation);
-    }
+    host_.text = text_.get();
+    host_.image_budget_bytes = request_.image_budget_bytes;
   }
   ChatRoute(const ChatRoute&) = delete;
   ChatRoute& operator=(const ChatRoute&) = delete;
@@ -58,61 +44,9 @@ public:
   }
 
 private:
-  static void Start(void* context, const GufoApiCaller* caller,
-                    std::uint32_t api, GufoHttpSliceView body,
-                    GufoApiCancel cancel, GufoApiStarted* started,
-                    GufoApiTextEndedFn ended, void* out) {
-    auto& self = *static_cast<ChatRoute*>(context);
-    if (self.started_.generation != nullptr) {
-      *started = self.started_;
-      self.streamed_ = true;
-      const GufoApiTextEnded ok{};
-      return ended(out, &ok);
-    }
-    if (self.decoded_) {
-      *started = server::StartGeneration(*self.context_.backend, *caller, api,
-                                         *self.decoded_, cancel);
-      const GufoApiTextEnded ok{};
-      ended(out, &ok);
-    } else {
-      self.inner_.start_chat(&self.context_, caller, api, body, cancel, started,
-                             ended, out);
-    }
-    if (started->generation == nullptr || !started->stream)
-      return;
-    self.started_ = *started;
-    const std::scoped_lock lock(Mutex());
-    Kept().insert(started->generation);
-  }
-  /// The first call leaves its generation to the second one.
-  static void Release(GufoApiGeneration* generation) {
-    if (Forget(generation))
-      return;
-    GufoApiTextRunner runner{};
-    server::AddGenerationCalls(runner);
-    runner.release(generation);
-  }
-  static bool Forget(GufoApiGeneration* generation) {
-    const std::scoped_lock lock(Mutex());
-    return Kept().erase(generation) != 0;
-  }
-  static std::mutex& Mutex() {
-    static std::mutex mutex;
-    return mutex;
-  }
-  static std::set<GufoApiGeneration*>& Kept() {
-    static std::set<GufoApiGeneration*> kept;
-    return kept;
-  }
-
   server::HttpRequest request_;
-  std::optional<server::DecodedChatRequest> decoded_;
-  server::TextHostContext context_;
-  GufoApiTextRunner inner_;
+  server::ScriptedText text_;
   GufoApiHost host_{};
-  GufoApiStarted started_{};
-  /// The second call has the generation, and its route releases it.
-  bool streamed_{false};
 };
 
 /// Answers a Chat Completions request.

@@ -21,6 +21,7 @@ public:
                             hip::SpeechEncoderOutput* output,
                             std::string* error = nullptr,
                             hip::SpeechEncoderTrace* trace = nullptr) override;
+  [[nodiscard]] bool Independent() const noexcept override;
 
   struct Impl;
 

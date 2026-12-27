@@ -27,6 +27,13 @@ if(TARGET gufo_embedding_gemma2)
     ${GUFO_EXTENSION_BUILD_ROOT}
   )
 
+  # The features stay the same bits with every instruction set, and roots need
+  # no errno to run side by side.
+  set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/audio_processor.cpp
+    TARGET_DIRECTORY gufo_embedding_gemma2
+    PROPERTIES COMPILE_OPTIONS
+      "${GUFO_CLANG_OPTION}-ffp-contract=off;${GUFO_CLANG_OPTION}-fno-math-errno")
+
   # Video libraries load on the first video request; the manifest's packages
   # provide their headers and locations.
   set(video_libraries "")
@@ -73,25 +80,27 @@ endif()
 gufo_extension_target(
   NAME gufo_embedding_gemma2_hip
   SOURCES
-    hip/blas.cpp
     hip/encoder_runtime.cpp
     npu/audio_npu.cpp
+    npu/encoder_cpu.cpp
+    npu/patch_attention.cpp
+    npu/encoder_layers.cpp
     npu/encoder_npu.cpp
     npu/vision_npu.cpp
     provider.cpp
   LINK_LIBRARIES
     gufo_embedding_gemma2
+    gufo_qwen_npu
     hip::host
     roc::hipblas
-    roc::hipblaslt
-    roc::rocblas
 )
 
 if(TARGET gufo_embedding_gemma2_hip)
   gufo_extension_hip_sources(gufo_embedding_gemma2_hip
     SOURCES
       hip/audio_runtime.hip
-      hip/ops.hip
+      hip/projections.hip
+      hip/text_ops.hip
       hip/vision_ops.hip
   )
   target_include_directories(gufo_embedding_gemma2_hip PUBLIC
@@ -100,4 +109,24 @@ if(TARGET gufo_embedding_gemma2_hip)
     ${GUFO_EXTENSION_BUILD_ROOT}/hip
   )
   target_compile_definitions(gufo_embedding_gemma2_hip PUBLIC ENGINE_ENABLE_HIP=1)
+  # AVX-512, checked at run time; x86-64 Linux only (a stub elsewhere).
+  if(NOT WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+    set_source_files_properties(
+      ${CMAKE_CURRENT_LIST_DIR}/npu/encoder_cpu.cpp
+      ${CMAKE_CURRENT_LIST_DIR}/npu/patch_attention.cpp
+      TARGET_DIRECTORY gufo_embedding_gemma2_hip
+      PROPERTIES COMPILE_OPTIONS
+        "-mavx2;-mfma;-mavx512f;-mavx512bw;-mavx512dq;-mavx512vl;-mavx512bf16;-O3")
+  endif()
+endif()
+
+if(BUILD_TESTING)
+  # Every load-time buffer is counted by the announced memory need.
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME embedding_gemma2.uncounted_allocations
+    COMMAND ${Python3_EXECUTABLE}
+      ${PROJECT_SOURCE_DIR}/tests/runtime/hip/uncounted_allocations_test.py
+      ${CMAKE_CURRENT_LIST_DIR}/tests/uncounted_allocations.json)
+  set_tests_properties(embedding_gemma2.uncounted_allocations PROPERTIES
+    LABELS "cpu;repository;embedding-gemma2" TIMEOUT 30)
 endif()

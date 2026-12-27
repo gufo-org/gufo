@@ -189,7 +189,7 @@ test lines toward the category of the code they test.
 | [model](categories/model.md) | `src/models/`, `src/families/`, `tests/families/`, `docs/models/`, `docs/internal/models/`, `src/runtime/speculative/` | `feat(<model>)`, drafters | 36% |
 | [serving](categories/serving.md) | `src/protocol/`, `src/serving/`, `src/cli/serve`, `src/runtime/constraint/`, `src/runtime/sampling/`, tool and template parsing, `docs/server/` | `serve`, `server`, `tools`, `json`, `cli` | 35% |
 | [kernel-perf](categories/kernel-perf.md) | `*.hip`, `src/runtime/{hip,quant,sched}/`, kernels and executors inside models, `tools/{bench,prof}/` | `perf(...)` | 23% |
-| [infra](categories/infra.md) | `.github/`, `tools/ci/`, the `tests/functional/` harness, `cmake/`, `flake.*`, `src/cli/dispatch/src/bench*.rs`, `tools/gufo/`, docs only | `ci`, `build`, `test`, `bench`, `docs` | 18% |
+| [infra](categories/infra.md) | `.github/`, `tools/ci/`, the `tests/functional/` harness, `cmake/`, `flake.*`, `src/cli/src/bench/**`, `tools/gufo/`, docs only | `ci`, `build`, `test`, `bench`, `docs` | 18% |
 | [cache](categories/cache.md) | `src/runtime/{cache,mem}/`, `src/serving/text/component_text_cache.*`, cache tests, `docs/internal/cache.md`, checkpoints, continuation adapters | `cache`, `mem` | 18% |
 | [rust-port](categories/rust-port.md) | `*.rs`, `Cargo.*`, `src/platform/ffi/rust_bundle/` | `refactor(...)` into Rust | 8% |
 | [ext-api](categories/ext-api.md) | `include/gufo/ext/`, `src/ext/`, `tests/extensions/`, `extensions.lock` | `ext`, `extensions` | 8% |

@@ -19,6 +19,7 @@ pub use dataset::{AnswerKind, EvalCase, EvalSuite, build_user_prompt, load_eval_
 pub use extract::{
     ExtractionResult, ExtractionStatus, GradeResult, answer_matches, extract_answer, grade_answer,
 };
+pub use options::command;
 
 use std::ffi::OsString;
 use std::io::Write as _;

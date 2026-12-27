@@ -19,8 +19,8 @@
 #include "src/platform/os/shutdown_signal.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/serving/api/server_process.hpp"
-#include "src/serving/text/inference_backend.hpp"
 #include "src/serving/text/launch/cpp/text_serve_launch.hpp"
+#include "src/serving/text/model/cpp/text_model.hpp"
 #include "src/serving/text/tp_serve.hpp"
 
 namespace gufo::server {
@@ -165,7 +165,7 @@ std::shared_ptr<TpServePair> PairTp(const TextServeConfig& config) {
   return pair;
 }
 
-std::jthread WatchTpPair(std::weak_ptr<InferenceBackend> watched) {
+std::jthread WatchTpPair(std::weak_ptr<TextModel> watched) {
   return std::jthread([watched = std::move(watched)](std::stop_token stop) {
     std::mutex mutex;
     std::condition_variable_any wake;
@@ -202,7 +202,7 @@ std::jthread WatchTpPair(std::weak_ptr<InferenceBackend> watched) {
     }
   });
 }
-void RunTpWorker(InferenceBackend& backend) {
+void RunTpWorker(TextModel& backend) {
   // A signal from here on stops the worker loop (from this thread, not
   // the handler) so the store below is flushed.
   tp_worker_serving.store(true, std::memory_order_release);

@@ -36,6 +36,8 @@ gufo_extension_target(
     hip/speech_decoder_runtime.cpp
     hip/synthesis_runtime.cpp
     hip/talker_runtime.cpp
+    npu/codec_cpu.cpp
+    npu/encoders_cpu.cpp
     npu/predictor_cpu.cpp
     npu/speaker_encoder_npu.cpp
     npu/speech_decoder_npu.cpp
@@ -70,16 +72,32 @@ if(TARGET gufo_qwen3_tts_hip)
     TARGET_DIRECTORY gufo_qwen3_tts_hip
     PROPERTIES COMPILE_OPTIONS
       "$<IF:$<CXX_COMPILER_ID:MSVC>,/arch:AVX2,-mavx2;-mfma;-O3>")
-  # AVX-512, checked at run time; x86-64 Linux only (a stub elsewhere).
+  # AVX-512, checked at run time; x86-64 Linux only (stubs elsewhere).
   if(NOT WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
     set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/npu/predictor_cpu.cpp
       TARGET_DIRECTORY gufo_qwen3_tts_hip
       PROPERTIES COMPILE_OPTIONS
         "-mavx2;-mfma;-mavx512f;-mavx512bw;-mavx512dq;-mavx512vl;-mavx512vnni;-O3")
+    set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/npu/codec_cpu.cpp
+      ${CMAKE_CURRENT_LIST_DIR}/npu/encoders_cpu.cpp
+      TARGET_DIRECTORY gufo_qwen3_tts_hip
+      PROPERTIES COMPILE_OPTIONS
+        "-mavx2;-mfma;-mavx512f;-mavx512bw;-mavx512dq;-mavx512vl;-mavx512bf16;-O3")
   endif()
   target_include_directories(gufo_qwen3_tts_hip PUBLIC
     ${PROJECT_SOURCE_DIR}
     ${GUFO_EXTENSION_BUILD_ROOT}
     ${GUFO_EXTENSION_BUILD_ROOT}/hip
   )
+endif()
+
+if(BUILD_TESTING)
+  # Every load-time buffer is counted by the announced memory need.
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME qwen3_tts.uncounted_allocations
+    COMMAND ${Python3_EXECUTABLE}
+      ${PROJECT_SOURCE_DIR}/tests/runtime/hip/uncounted_allocations_test.py
+      ${CMAKE_CURRENT_LIST_DIR}/tests/uncounted_allocations.json)
+  set_tests_properties(qwen3_tts.uncounted_allocations PROPERTIES
+    LABELS "cpu;repository;qwen3-tts" TIMEOUT 30)
 endif()

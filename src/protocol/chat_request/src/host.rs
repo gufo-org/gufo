@@ -56,9 +56,7 @@ pub enum Op {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostField {
     ResponseFormat = 0,
-    ResponsesOptions = 4,
     TextFormat = 5,
-    MessagesOptions = 6,
 }
 
 /// `GufoChatRole`: `tokenization::ChatRole`.

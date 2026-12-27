@@ -38,6 +38,8 @@ public:
   ~NemoChonkVerifyShared();
   NemoChonkVerifyShared(const NemoChonkVerifyShared&) = delete;
   NemoChonkVerifyShared& operator=(const NemoChonkVerifyShared&) = delete;
+  /// Adds what an instance allocates to `sink`, without allocating.
+  static void Count(hip::CountingSink& sink);
 
   /// Accepts every pending verification (each keeps the rows its verifier
   /// committed, or all of them) and waits for the device.
@@ -60,6 +62,9 @@ public:
 
 private:
   friend class NemoChonkTargetExecutor;
+  /// Accepts these executors' pending verifications in one engine call (no
+  /// device wait).
+  void Settle(std::span<NemoChonkTargetExecutor* const> executors);
   Engine* engine_;
   const ::nemochonk::text::Tokenizer* tok_;
   float* verify_logits_{nullptr};
@@ -71,8 +76,9 @@ private:
 /// One session's target. Verification is accepted lazily: the core verifier
 /// reads the rows' logits after FinishVerification and only then names the
 /// rows it keeps (RestoreState + CommitVerificationChunk), so the engine's
-/// Accept runs when that is known (Settle, SettleAll, or this executor's
-/// next pass).
+/// Accept runs when that is known: for a batch, once every session of the
+/// pass has committed (Settle, SettleAll, or this executor's next pass
+/// settle earlier).
 class NemoChonkTargetExecutor final
     : public speculative::ISpeculativeTargetExecutor {
 public:

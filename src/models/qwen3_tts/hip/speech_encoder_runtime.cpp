@@ -10,6 +10,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <gufo/ext/experimental/buffer_sink.hpp>
 #include <limits>
 #include <span>
 #include <stdexcept>
@@ -119,12 +120,19 @@ struct Workspace {
 }  // namespace
 
 struct SpeechEncoderHipRuntime::Impl {
-  explicit Impl(LoadResult loaded)
-      : model(std::move(loaded)), weights(*model.store) {
+  /// With `load_count` it goes through the load without a device and adds up
+  /// what the load would take. Such an object serves nothing else.
+  explicit Impl(LoadResult loaded, gufo::hip::LoadCount* load_count = nullptr)
+      : model(std::move(loaded)), weights(*model.store, load_count) {
     if (model.config.variant != ModelVariant::kBase) {
       throw std::invalid_argument(
           "Qwen3-TTS speech encoding requires a Base model");
     }
+    if (load_count != nullptr) {
+      LoadWeights();
+      return;
+    }
+    gemm.emplace();
     RequireEncoderHip(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking),
                       "hipStreamCreate Qwen3-TTS speech encoder");
     LoadWeights();
@@ -268,8 +276,8 @@ struct SpeechEncoderHipRuntime::Impl {
                               output_length, conv.kernel, conv.stride,
                               conv.dilation, left_padding, conv.padding,
                               stream);
-    gemm.Run(conv.weight, columns, output, output_length, conv.output_channels,
-             conv.input_channels * conv.kernel, stream);
+    gemm->Run(conv.weight, columns, output, output_length, conv.output_channels,
+              conv.input_channels * conv.kernel, stream);
     if (conv.bias != nullptr) {
       LaunchAddBias(output, conv.bias, output_length, conv.output_channels,
                     stream);
@@ -280,8 +288,8 @@ struct SpeechEncoderHipRuntime::Impl {
 
   void RunLinear(const LinearWeights& linear, const float* input, float* output,
                  std::size_t rows) {
-    gemm.Run(linear.weight, input, output, rows, linear.output_columns,
-             linear.input_columns, stream);
+    gemm->Run(linear.weight, input, output, rows, linear.output_columns,
+              linear.input_columns, stream);
     LaunchRoundBfloat16(output, rows * linear.output_columns, stream);
   }
 
@@ -342,7 +350,7 @@ struct SpeechEncoderHipRuntime::Impl {
 
   LoadResult model;
   EncoderWeights weights;
-  EncoderF32Gemm gemm;
+  std::optional<EncoderF32Gemm> gemm;
   hipStream_t stream{nullptr};
   std::vector<ConvWeights> convolutions;
   std::vector<ResidualWeights> residuals;
@@ -377,6 +385,16 @@ std::unique_ptr<SpeechEncoderHipRuntime> SpeechEncoderHipRuntime::Create(
     SetError(error, exception.what());
     return nullptr;
   }
+}
+
+bool SpeechEncoderHipRuntime::Count(const std::string& model_root,
+                                    gufo::hip::LoadCount& count) {
+  LoadResult loaded = LoadModelDirectory(model_root);
+  if (!loaded.ok) {
+    return false;
+  }
+  const Impl planned(std::move(loaded), &count);
+  return true;
 }
 
 bool SpeechEncoderHipRuntime::Encode(const AudioBuffer& audio,

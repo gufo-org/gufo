@@ -99,6 +99,8 @@ typedef struct GufoVideoJobsHost {
                    const GufoVideoJobGeneration* generation,
                    GufoVideoJobsBytesFn telemetry, void* telemetry_ctx,
                    GufoVideoJobsBytesFn set_error, void* error_ctx);
+  /* Whether a failed job left the device unusable; from any thread. */
+  bool (*device_lost)(void* context);
   /* Wipes the job's prompt and frees it. */
   void (*release)(void* context, void* payload);
   /* `memory`: append the process memory status. */

@@ -64,6 +64,7 @@ fn decode(api: i32, body: &[u8]) -> GufoChatDecode {
             budget_tokens: 0,
         },
         lora_count: 0,
+        max_tokens: 0,
     };
     // SAFETY: every pointer is valid for the call; the callbacks ignore the
     // null context.

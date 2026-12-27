@@ -32,18 +32,17 @@
 #include "gufo/ext/scheduling.hpp"
 #include "gufo/ext/text_contracts.hpp"
 #include "src/runtime/cache/component_resources.hpp"
+#include "src/runtime/cache/expert_cache.hpp"
 #include "src/runtime/sampling/text_sampling_defaults.hpp"
 
 namespace gufo::mem {
 class StateAccount;
 }  // namespace gufo::mem
-namespace gufo::expert_stream {
-class Store;
-}  // namespace gufo::expert_stream
 
 namespace gufo::ext {
 
 using ComponentCacheResources = cache::ComponentCacheResources;
+using ExpertCache = cache::ExpertCache;
 using TextSchedulingProfile = sched::TextSchedulingProfile;
 using PrefillYield = sched::PrefillYield;
 using TextRunnerToken = ContinuationToken;
@@ -281,16 +280,16 @@ struct TextRunnerDescriptor {
   std::optional<std::uint32_t> draft_limit;
 };
 
-/// Experimental: a runner that streams mixture-of-experts weights through
-/// `expert_stream::Store` lets serving size its expert cache together with
-/// the prompt cache. Once the sessions and the prompt cache's backing exist,
-/// serving grants the store what it holds plus the host memory available,
-/// less `headroom_bytes` and the prompt-cache budget still to commit, and
-/// calls `Store::Fit` with it.
+/// Experimental: a runner that streams mixture-of-experts weights, through
+/// `expert_stream::Store` or its own `ExpertCache`, lets serving size its
+/// expert cache together with the prompt cache. Once the sessions and the
+/// prompt cache's backing exist, serving grants the cache what it holds plus
+/// the memory it may grow into, less `headroom_bytes` and the prompt-cache
+/// budget still to commit, and calls `ExpertCache::Fit` with it.
 struct TextRunnerExpertCacheClaim {
-  /// The store to size; it must outlive the runner's sessions. Null: the
+  /// The expert cache to size; it must outlive the runner's sessions. Null: the
   /// runner does not stream experts and the other fields are ignored.
-  expert_stream::Store* store{nullptr};
+  ExpertCache* store{nullptr};
   /// Host memory left free after the expert cache: buffers the first prompt
   /// still allocates, transient prefill peaks and margin against swap.
   std::size_t headroom_bytes{0};

@@ -1,11 +1,17 @@
 #include "src/serving/launch/serve_process.hpp"
 
+#include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <sstream>
+#include <string>
+#include <string_view>
 #include <utility>
 
-#include "src/runtime/diagnostics/linux_sysfs.hpp"
+#include "src/ext/memory_need.hpp"
+#include "src/ext/process_gtt.hpp"
+#include "src/runtime/diagnostics/machine_inventory.hpp"
+#include "src/runtime/hip/heap_placement.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/mem/ledger.hpp"
 
@@ -33,9 +39,54 @@ std::string GpuMemoryStatus() {
     (void)hipGetLastError();
   }
 #endif
-  if (const auto gtt = diagnostics::LinuxSysfs().QueryGtt()) {
+  if (const auto gtt = diagnostics::QueryGtt()) {
     out << " gtt_used_mib=" << gtt->used_bytes / (1024 * 1024)
         << " gtt_total_mib=" << gtt->total_bytes / (1024 * 1024);
+  }
+  return out.str();
+}
+
+/// Compares the need the model announced with what this process holds. The
+/// kernel counts the process alone, so servers beside it do not matter. Pages
+/// that follow the free memory and not the model are taken out: the state
+/// pool's and the ones the prompt cache can lend back. Empty when the model
+/// announced nothing or the kernel does not say. A model that loads on demand
+/// may hold nothing yet.
+std::string ModelNeedLine(std::string_view kind) {
+  const auto need = ext::AnnouncedNeed();
+  const std::uint64_t npu =
+      need && need->npu_bytes ? ext::ReadProcessNpuBytes() : 0;
+  const std::uint64_t held = ext::ReadProcessGttBytes() + npu;
+  if (!need || (need->npu_bytes && npu == 0) ||
+      (held == 0 && need->later_bytes == 0))
+    return {};
+  const auto state = mem::StateLedger::Process().Totals();
+  const std::uint64_t flexible =
+      state.pooled_bytes + state.releasing_bytes + state.lendable_bytes;
+  const std::uint64_t fixed = held > flexible ? held - flexible : 0;
+  const auto mib = [](std::uint64_t bytes) {
+    return static_cast<std::int64_t>(bytes / (1024 * 1024));
+  };
+  const std::uint64_t announced = need->gpu_bytes() + need->npu_bytes;
+  std::ostringstream out;
+  out << "event=model_need kind=" << kind << " announced_mib=" << mib(announced)
+      << " held_mib=" << mib(fixed)
+      << " difference_mib=" << mib(fixed) - mib(announced)
+      << " weights_mib=" << mib(need->weight_bytes)
+      << " managed_mib=" << mib(need->managed_bytes)
+      << " buffers_mib=" << mib(need->buffer_bytes)
+      << " state_mib=" << mib(need->state_bytes)
+      << " host_mib=" << mib(need->host_bytes)
+      << " npu_mib=" << mib(need->npu_bytes)
+      << " growth_mib=" << mib(need->growth_bytes)
+      << " later_mib=" << mib(need->later_bytes)
+      << " flexible_mib=" << mib(flexible);
+  if (need->error_bytes) {
+    out << " error_mib=" << mib(*need->error_bytes);
+    if ((fixed > announced ? fixed - announced : announced - fixed) >
+        *need->error_bytes)
+      out << " note=\"the count is further off than its error allows; the "
+             "model serves as usual\"";
   }
   return out.str();
 }
@@ -88,6 +139,9 @@ void ModelLoadLog::Complete(std::string_view details, bool gpu_loaded) {
   (void)gpu_loaded;
 #endif
   Logger::Info("loader", out.str());
+  ext::CorrectManaged(hip::ManagedBytes());
+  if (const auto line = ModelNeedLine(kind_); !line.empty())
+    Logger::Info("loader", line);
 }
 
 void ReportTerminationReason() {

@@ -1390,12 +1390,12 @@ Older Flash-Next disk checkpoints are rejected and rebuilt once.
 
 ## Vision
 
-**One Gufo encoder comparison fails:** relative L2 **6.47%** versus official
-Transformers BF16, above the **5%** limit, on a 1024×1024 synthetic texture.
-Both use the same converted GGUF weights. Against FP32, Gufo and Transformers
-BF16 differ by **7.83% / 8.10%**, respectively. This is numerical drift, not an
-image-answer score; **llama.cpp was not tested**. Optimizations retain native
-embedding bytes but do not resolve this gap. [Evidence](artifacts/vision-parity.json).
+December 26, 2026: on the 1024×1024 synthetic texture that failed before, the
+[shared encoder](../qwen3.8-27b/QUALITY.md#vision) is **0.35%** from the
+official Transformers operators in FP32 (relative L2, same converted GGUF
+weights), and every stage is within 0.36%. The earlier encoder was 7.83% away,
+and the official implementation in BF16 is 8.28% away. This is numerical drift,
+not an image-answer score. [Evidence](artifacts/vision-parity.json).
 
 ## Extended context (YaRN)
 

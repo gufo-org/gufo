@@ -35,6 +35,8 @@ typedef enum GufoImageStatus {
   GUFO_IMAGE_DEVICE_LOST = 5,
   /* An exception without a message. */
   GUFO_IMAGE_UNKNOWN = 6,
+  /* The runner gave up because the client left; only from `run`. */
+  GUFO_IMAGE_CANCELLED = 7,
 } GufoImageStatus;
 
 /* An adapter to apply, by name. */
@@ -114,6 +116,16 @@ typedef struct GufoImageCancel {
   void (*release)(const void* context);
 } GufoImageCancel;
 
+/* An adapter of --lora, with its --lora-sigmas (`sigmas_len` 0 without). */
+typedef struct GufoImageAdapter {
+  GufoServeBytes name;
+  GufoServeBytes path;
+  const float* sigmas;
+  size_t sigmas_len;
+  /* ext::ImageLoraSchedule::shift. */
+  bool shift;
+} GufoImageAdapter;
+
 /* A loaded model. Requests call it from threads of their own; `run` never
  * overlaps itself. */
 typedef struct GufoImageModel {
@@ -126,7 +138,7 @@ typedef struct GufoImageModel {
   bool image_to_image;
   bool inpainting;
   /* Registers an adapter, before any request. */
-  int (*add_adapter)(void* context, GufoServeBytes name, GufoServeBytes path,
+  int (*add_adapter)(void* context, const GufoImageAdapter* adapter,
                      GufoImageAdapterInfo* info, GufoServeWriteFn write,
                      void* write_ctx);
   /* Passes the adapters of the last image. */
@@ -176,12 +188,6 @@ bool gufo_image_service_write_mask(GufoServeBytes rgba, bool alpha,
                                    uint8_t* mask, size_t mask_len);
 
 /* ---- For tests ---- */
-
-/* An adapter of --lora. */
-typedef struct GufoImageAdapter {
-  GufoServeBytes name;
-  GufoServeBytes path;
-} GufoImageAdapter;
 
 typedef struct GufoImageServiceOptions {
   const GufoServeBytes* names;

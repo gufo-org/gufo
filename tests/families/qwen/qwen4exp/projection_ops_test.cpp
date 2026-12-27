@@ -166,14 +166,18 @@ void CheckSsmProjection(const void* w, const __half* x, float* projected,
   float* raw = buffers.Make(out_count);
   float* out = buffers.Make(out_count);
   float* fused = buffers.Make(reference.size() + 8);
-  auto consume = [&](float* qkvz, bool convolved) {
-    q::GatedDeltaNet(qkvz, m, qkvz + channels, m, ab, conv_w, a, dt, norm,
-                     conv_state, scratch, qn, kn, raw, state, out, nullptr, {},
-                     {}, batch, kh, vh, d, 4, true, convolved, 1e-6F, nullptr);
+  auto consume = [&](float* qkvz, bool convolved, std::uint32_t first,
+                     std::uint32_t tokens) {
+    float* const row = qkvz + std::size_t(first) * m;
+    q::GatedDeltaNet(
+        row, m, row + channels, m, ab + std::size_t(first) * 2 * vh, conv_w, a,
+        dt, norm, conv_state, scratch + std::size_t(first) * channels, qn, kn,
+        raw, state, out + std::size_t(first) * value_dim, nullptr, {}, {},
+        tokens, kh, vh, d, 4, true, convolved, 1e-6F, nullptr);
   };
   upload(conv_state, history);
   upload(state, initial_state);
-  consume(projected, false);
+  consume(projected, false, 0, batch);
   const auto expected_conv = download(scratch, conv_count);
   const auto expected_history = download(conv_state, history.size());
   const auto expected_state = download(state, state_count);
@@ -191,7 +195,11 @@ void CheckSsmProjection(const void* w, const __half* x, float* projected,
   CheckHip(hipStreamCreateWithFlags(&z_stream, hipStreamNonBlocking),
            "Z stream");
   CheckHip(hipEventCreateWithFlags(&z_start, hipEventDisableTiming), "Z event");
-  for (int replay = 0; replay < 3; ++replay) {
+  // Replay 3 runs the pass in two parts, as a long prefill does: the second
+  // part's convolution continues from the first part's raw rows, and the first
+  // part's history update must leave the second part's rows alone.
+  const std::uint32_t half = batch / 256 * 128;
+  for (int replay = 0; replay < (half >= 128 ? 4 : 3); ++replay) {
     upload(conv_state, history);
     upload(state, initial_state);
     CheckHip(hipMemset(fused, 0xFF, (reference.size() + 8) * sizeof(float)),
@@ -201,9 +209,20 @@ void CheckSsmProjection(const void* w, const __half* x, float* projected,
     // The poison and uploads ran on the legacy stream, which does not order
     // the non-blocking streams of replay 2.
     CheckHip(hipDeviceSynchronize(), "SSM inputs");
-    if (!q::DenseF16SsmGemm(w, x, conv_w, conv_state, fused, scratch, batch, m,
-                            k, channels, 4, replay == 2 ? main_stream : nullptr,
-                            {}, replay == 2 ? z_stream : nullptr, z_start)) {
+    if (replay == 3) {
+      float* const rest = fused + std::size_t(half) * m;
+      float* const rest_conv = scratch + std::size_t(half) * channels;
+      if (!q::DenseF16SsmGemm(w, x, conv_w, conv_state, fused, scratch, half, m,
+                              k, channels, 4, nullptr) ||
+          !q::DenseF16SsmGemm(w, x + std::size_t(half) * k, conv_w,
+                              rest - 3 * std::size_t(m), rest, rest_conv,
+                              batch - half, m, k, channels, 4, nullptr, {},
+                              nullptr, nullptr, 0, m))
+        throw std::runtime_error("SSM projection rejected a part");
+    } else if (!q::DenseF16SsmGemm(w, x, conv_w, conv_state, fused, scratch,
+                                   batch, m, k, channels, 4,
+                                   replay == 2 ? main_stream : nullptr, {},
+                                   replay == 2 ? z_stream : nullptr, z_start)) {
       throw std::runtime_error("SSM projection rejected the shape");
     }
     CheckHip(hipDeviceSynchronize(), "SSM projection");
@@ -222,7 +241,10 @@ void CheckSsmProjection(const void* w, const __half* x, float* projected,
         throw std::runtime_error("SSM projection overwrote its guard");
       }
     }
-    consume(fused, true);
+    if (replay == 3)
+      consume(fused, true, 0, half);
+    const std::uint32_t done = replay == 3 ? half : 0;
+    consume(fused, true, done, batch - done);
     exact(expected_history, conv_state, "history");
     exact(expected_state, state, "recurrent state");
     exact(expected_out, out, "output");

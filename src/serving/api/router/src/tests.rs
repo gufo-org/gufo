@@ -5,13 +5,10 @@ use crate::app::{Api, Call, Entry, Methods, answer_call, route_of, routes};
 use crate::ffi::{
     GUFO_API_RUN_INVALID, GUFO_API_RUN_OK, GufoApiCacheEvents, GufoApiCancel,
     GufoApiDecisionRunner, GufoApiFloats, GufoApiHost, GufoApiInputs, GufoApiModelFn,
-    GufoApiModelRunner, GufoApiReport, GufoApiRequestLog, GufoApiSocketModels, GufoApiSpeechRunner,
-    GufoApiTextRunner, GufoApiTranscriptionRunner,
+    GufoApiModelRunner, GufoApiReport, GufoApiRequestLog,
 };
 use crate::host::{Host, Raised, bytes, view};
 use crate::reply::{Answer, Answered};
-use gufo_audio::clip::GufoTranscriptionRunner;
-use gufo_audio::speech::GufoSpeechRunner;
 use gufo_decision::GufoDecisionService;
 use gufo_embed::{Capability, GufoEmbedService, Prompts, Service};
 use gufo_embedding_request::GufoEmbeddingOptions;
@@ -21,8 +18,9 @@ use gufo_http_server::{
     gufo_http_server_port, gufo_http_server_run, gufo_http_server_stop,
 };
 use gufo_image_service::{
-    GufoImage, GufoImageAdapterInfo, GufoImageCancel, GufoImageHost, GufoImageLoraFn,
-    GufoImageMetrics, GufoImageModel, GufoImageOptions, GufoImagePixels, GufoImageService,
+    GufoImage, GufoImageAdapter, GufoImageAdapterInfo, GufoImageCancel, GufoImageHost,
+    GufoImageLoraFn, GufoImageMetrics, GufoImageModel, GufoImageOptions, GufoImagePixels,
+    GufoImageService,
 };
 use gufo_serve_host::{GufoServeBytes, GufoServeWriteFn, ServedNames};
 use http::header::CONTENT_TYPE;
@@ -162,9 +160,6 @@ extern "C" fn gate_record(context: *mut c_void, _: *const GufoApiRequestLog) {
     }
 }
 
-pub const NO_SPEECH: GufoApiSpeechRunner =
-    GufoApiSpeechRunner { service: std::ptr::null(), runner: GufoSpeechRunner::NONE };
-
 const NO_MODEL: GufoApiModelRunner = GufoApiModelRunner {
     service: std::ptr::null(),
     context: std::ptr::null_mut(),
@@ -198,8 +193,6 @@ pub fn table(context: *mut c_void) -> GufoApiHost {
         device_lost: Some(device_lost),
         ready: Some(ready),
         models: Some(models),
-        props: None,
-        slots: None,
         metrics: None,
         embeddings: NO_MODEL,
         rerank: NO_MODEL,
@@ -215,12 +208,10 @@ pub fn table(context: *mut c_void) -> GufoApiHost {
         },
         media: std::ptr::null(),
         video: std::ptr::null(),
-        speech: NO_SPEECH,
-        transcription: GufoApiTranscriptionRunner {
-            service: std::ptr::null(),
-            runner: GufoTranscriptionRunner::NONE,
-        },
-        text: GufoApiTextRunner::NONE,
+        speech: std::ptr::null(),
+        transcription: std::ptr::null(),
+        text: std::ptr::null(),
+        image_budget_bytes: 0,
         trace_enabled: None,
         trace_request: None,
         trace_response: None,
@@ -229,14 +220,6 @@ pub fn table(context: *mut c_void) -> GufoApiHost {
         log: Some(log),
         log_request: Some(log_request),
         cache_events: NO_CACHE_EVENTS,
-        voice_page: false,
-        sockets: GufoApiSocketModels {
-            context: std::ptr::null_mut(),
-            converses: false,
-            open_transcriber: None,
-            open_conversation: None,
-            close: None,
-        },
     }
 }
 
@@ -974,8 +957,7 @@ unsafe extern "C" fn run_image(
 
 extern "C" fn no_adapter(
     _: *mut c_void,
-    _: GufoServeBytes,
-    _: GufoServeBytes,
+    _: *const GufoImageAdapter,
     _: *mut GufoImageAdapterInfo,
     _: GufoServeWriteFn,
     _: *mut c_void,
@@ -1073,7 +1055,7 @@ fn a_lost_device_comes_before_the_cancellation_of_an_image_request() {
         HeaderMap::from_iter([(CONTENT_TYPE, HeaderValue::from_static("application/json"))]);
     for (state, status, text) in [
         (lost as extern "C" fn(*mut c_void) -> bool, 503, "lost"),
-        (working, 500, "image request cancelled"),
+        (working, 499, "image request cancelled"),
     ] {
         let mut table = table(std::ptr::null_mut());
         let service = painter(state);

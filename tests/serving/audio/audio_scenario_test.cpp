@@ -30,17 +30,13 @@
 #include "gufo/ext/registry.hpp"
 #include "src/platform/os/env.hpp"
 #include "src/platform/os/os_info.hpp"
-#include "src/runtime/diagnostics/gpu_queues.hpp"
-#include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/audio_buffer.hpp"
-#include "src/serving/audio/cpp/speech_runner.hpp"
 #include "src/serving/audio/cpp/speech_serve_launch.hpp"
-#include "src/serving/audio/cpp/tts_service.hpp"
-#include "src/serving/launch/serve_host/cpp/serve_bytes.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
 #include "tests/serving/api/http_server_test_helpers.hpp"
 #include "tests/serving/api/route_answer.hpp"
 #include "tests/serving/audio/synthesize.hpp"
+#include "tests/support/audio_services.hpp"
 #include "tests/support/serve_scenario.hpp"
 
 namespace {
@@ -461,8 +457,7 @@ void Describe(const server::TtsService& service) {
   const auto& cond = service.conditioning();
   transcript << "  ready=" << service.ready() << " error='"
              << service.initialization_error() << "' id='" << service.model_id()
-             << "' backend="
-             << server::ServeText(server::SpeechRunner(service).backend)
+             << "' backend=" << service.backend_name()
              << " rate=" << service.sample_rate()
              << " variant=" << static_cast<int>(service.variant())
              << " text_streaming=" << service.supports_text_streaming()
@@ -1288,23 +1283,15 @@ void RegisterProviders() {
 
 constexpr const char* kQueueCap = "GPU_MAX_HW_QUEUES";
 /// Not the default of an audio launch, so that a launch which does not ask the
-/// provider shows wherever the GPU has this many queues free.
+/// provider shows. The launches count no queues in use, so it always fits.
 constexpr std::uint32_t kDeclaredQueues = 3;
-
-/// The cap a launch sets for the provider that declares its queues.
-std::string DeclaredCap() {
-  namespace diagnostics = gufo::diagnostics;
-  return std::to_string(
-      diagnostics::PlanQueues(diagnostics::QueueProfile::kAudio,
-                              diagnostics::QueryQueueCensus(), nullptr,
-                              kDeclaredQueues)
-          .cap);
-}
 
 struct Launched {
   server::ServeServerConfig shared{};
   bool check_only{false};
   std::vector<std::string> tokens{};
+  /// Compute queues other processes hold.
+  int queues_in_use{0};
 };
 
 /// Runs the launch and records its result, what it logged, in order, and the
@@ -1343,6 +1330,15 @@ void Serve(std::string_view name, server::SpeechServeConfig config,
           {.command = config.tts ? "serve tts" : "serve asr",
            .tokens = how.tokens},
           how.check_only);
+      const auto sys_root =
+          base / ("gpu-queues-" + std::to_string(how.queues_in_use));
+      for (int queue = 0; queue < how.queues_in_use; ++queue) {
+        const auto directory =
+            sys_root / "class/kfd/kfd/proc/1/queues" / std::to_string(queue);
+        fs::create_directories(directory);
+        std::ofstream(directory / "type") << 0;
+      }
+      context.set_sys_root(sys_root);
       try {
         const auto returned = server::LaunchSpeechServer(context, config);
         result = returned
@@ -1357,9 +1353,9 @@ void Serve(std::string_view name, server::SpeechServeConfig config,
         std::swap(transcript, outer);
         auto& services = context.services();
         if (services.asr)
-          Describe(*services.asr);
+          Describe(server::AsrService(services.asr));
         if (services.tts)
-          Describe(*services.tts);
+          Describe(server::TtsService(services.tts));
         if (use)
           use(services);
         std::swap(transcript, outer);
@@ -1370,12 +1366,17 @@ void Serve(std::string_view name, server::SpeechServeConfig config,
   }
   const char* queues = std::getenv(kQueueCap);
   const std::string cap = queues == nullptr ? "" : queues;
+  // RecordLog drops the warning, which depends on the machine elsewhere.
+  if (const auto at = log.find("event=queue_budget_exceeded");
+      at != std::string::npos)
+    transcript << "  warned: " << log.substr(at, log.find('\n', at) - at)
+               << '\n';
   RecordLog(std::move(log), base);
   if (config.model.filename() == "fake" || cap.empty())
     transcript << "  queues="
-               << (cap.empty()            ? "unset"
-                   : cap == DeclaredCap() ? "declared"
-                                          : cap)
+               << (cap.empty()                              ? "unset"
+                   : cap == std::to_string(kDeclaredQueues) ? "declared"
+                                                            : cap)
                << '\n';
   transcript << "  " << result << '\n' << after;
 }
@@ -1425,6 +1426,8 @@ void Launches(const fs::path& base, bool tts) {
   full.mmproj = base / "mmproj.gguf";
   full.served_model_names = {"first", "second", "third"};
   run("everything", full, {.tokens = {"--threads", "4"}});
+  run("the last free queues", model("fake"), {.queues_in_use = 6});
+  run("no free queues", model("fake"), {.queues_in_use = 7});
   auto long_names = model("fake");
   // Longer than a string keeps inside itself.
   long_names.served_model_names = {"a-long-primary-model-name",
@@ -1496,12 +1499,13 @@ void AsrLaunches(const fs::path& base) {
   provider.seconds = 1;
   Serve("a provider's own values", config, base, {},
         [](server::ServeServices& services) {
+          server::AsrService service(services.asr);
           const auto post = [&](std::string_view name, Fields fields,
                                 std::size_t samples = 1600) {
             fields.emplace_back("file", Wav(samples));
             Answer(name,
                    gufo::test::HandleAudioAsrApiRequest(Upload(fields, {}),
-                                                        *services.asr),
+                                                        service),
                    1000);
           };
           post("json", {});
@@ -1516,7 +1520,7 @@ void AsrLaunches(const fs::path& base) {
   provider = {};
   provider.sessions = true;
   Serve("sessions", config, base, {}, [](server::ServeServices& services) {
-    auto& service = *services.asr;
+    server::AsrService service(services.asr);
     Hears("a call", service);
     // A native runner admits its requests itself.
     std::vector<std::future<bool>> calls;

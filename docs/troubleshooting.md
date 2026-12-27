@@ -12,9 +12,9 @@ gufo diagnose --json               # for scripts and bug reports
 ```
 
 `diagnose` checks the driver, device permissions, memory and the extensions
-compiled in, without loading a model. It runs as a separate process, so it
-can't see the state of a server that is already running; use `/health` and
-`/ready` for that.
+compiled in, without loading a model. It also lists your
+[running servers](several-servers.md#what-gufo-diagnose-shows) and their memory.
+Whether one of them answers requests, `/health` and `/ready` tell you.
 
 ## The GPU isn't found
 
@@ -59,6 +59,23 @@ A GPU reset leaves the process unable to use the GPU again. Gufo returns 503
 instead of failing, `--stall-timeout-ms 120000` turns the hang into the same
 exit.
 
+On Windows, if this happens while a model loads or on its first request, set
+[Variable Graphics Memory](install/windows.md#memory-settings) to its largest
+value.
+
+## Loading fails with error 719 on Windows
+
+`hipErrorLaunchFailure` (719, "unspecified launch failure") while a model
+loads, with plenty of RAM free, means the GPU's **dedicated video memory** is
+full: the part of RAM the firmware reserves for the integrated GPU. Page
+tables for the model, the desktop and every open browser share it.
+
+- Gufo starts the HIP runtime with `GPU_MAX_SUBALLOC_SIZE=0`, so its small
+  buffers no longer need 64 MiB blocks there. If you set the variable
+  yourself, unset it or set it to `0`.
+- Close programs that draw with the GPU, or raise
+  [the dedicated graphics memory](install/windows.md#memory-settings).
+
 ## Requests fail with `out of memory`
 
 Check `/proc/meminfo`. A `CmaFree` above `CmaTotal` means the kernel keeps a
@@ -82,6 +99,13 @@ handover, boot with `kho=off` to give that memory back.
   runs:** the host has less than about 2 GiB of available memory. Gufo
   finishes running requests, then gives RAM-cache memory back (the log shows
   `event=host_pressure_release`); retry, or close the other program.
+- **The log says `cannot pin host memory`:** the kernel may move buffers the
+  GPU uses and pause GPU work meanwhile. Raise the locked-memory limit
+  (`LimitMEMLOCK=infinity` for a systemd service, `memlock unlimited` in
+  `/etc/security/limits.d/` for your user, then log in again, or
+  `--ulimit memlock=-1` for a container); see
+  [memory settings](install/host.md#memory-settings). When the line says the
+  system refuses it, see [container](install/container.md).
 - **The model file is on a hard disk:** models with an n-gram table, such as
   Qwen4-35B-A3B, read table rows from the model file for every token. When
   the file sits on a spinning disk, or on storage whose random reads take

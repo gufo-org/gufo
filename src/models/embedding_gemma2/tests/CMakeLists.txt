@@ -21,13 +21,33 @@ set_tests_properties(embedding_gemma2_loader_test PROPERTIES
   SKIP_RETURN_CODE 77)
 
 if (ENGINE_ENABLE_HIP AND TARGET gufo_embedding_gemma2_hip)
-  add_executable(embedding_gemma2_attention_hip_test attention_hip_test.cpp)
-  target_link_libraries(embedding_gemma2_attention_hip_test PRIVATE
+  add_executable(embedding_gemma2_text_ops_hip_test text_ops_hip_test.cpp)
+  target_link_libraries(embedding_gemma2_text_ops_hip_test PRIVATE
     gufo_embedding_gemma2_hip hip::host)
-  add_test(NAME embedding_gemma2_attention_hip_test
-    COMMAND embedding_gemma2_attention_hip_test)
-  set_tests_properties(embedding_gemma2_attention_hip_test PROPERTIES
+  add_test(NAME embedding_gemma2_text_ops_hip_test
+    COMMAND embedding_gemma2_text_ops_hip_test)
+  set_tests_properties(embedding_gemma2_text_ops_hip_test PROPERTIES
     LABELS "hip;gpu;models;embedding-gemma2;attention;quality;embedding-gemma2-gpu"
+    SKIP_RETURN_CODE 77
+    RUN_SERIAL TRUE)
+
+  add_executable(embedding_gemma2_vision_hip_test vision_hip_test.cpp)
+  target_link_libraries(embedding_gemma2_vision_hip_test PRIVATE
+    gufo_embedding_gemma2_hip hip::host)
+  add_test(NAME embedding_gemma2_vision_hip_test
+    COMMAND embedding_gemma2_vision_hip_test)
+  set_tests_properties(embedding_gemma2_vision_hip_test PROPERTIES
+    LABELS "hip;gpu;models;embedding-gemma2;vision;quality;embedding-gemma2-gpu"
+    SKIP_RETURN_CODE 77
+    RUN_SERIAL TRUE)
+
+  add_executable(embedding_gemma2_projections_hip_test projections_hip_test.cpp)
+  target_link_libraries(embedding_gemma2_projections_hip_test PRIVATE
+    gufo_embedding_gemma2_hip hip::host)
+  add_test(NAME embedding_gemma2_projections_hip_test
+    COMMAND embedding_gemma2_projections_hip_test)
+  set_tests_properties(embedding_gemma2_projections_hip_test PROPERTIES
+    LABELS "hip;gpu;models;embedding-gemma2;projections;quality;embedding-gemma2-gpu"
     SKIP_RETURN_CODE 77
     RUN_SERIAL TRUE)
 
@@ -53,16 +73,57 @@ if (ENGINE_ENABLE_HIP AND TARGET gufo_embedding_gemma2_hip)
     LABELS "hip;gpu;models;embedding-gemma2;embedding;quality;external-model;embedding-gemma2-gpu"
     SKIP_RETURN_CODE 77
     RUN_SERIAL TRUE)
+endif()
 
-  add_executable(embedding_gemma2_gemm_bench_hip_test gemm_bench_hip_test.cpp)
-  target_link_libraries(embedding_gemma2_gemm_bench_hip_test PRIVATE
-    gufo_embedding_gemma2_hip hip::host roc::hipblaslt)
-  add_test(NAME embedding_gemma2_gemm_bench_hip_test
-    COMMAND embedding_gemma2_gemm_bench_hip_test)
-  set_tests_properties(embedding_gemma2_gemm_bench_hip_test PROPERTIES
-    LABELS "hip;gpu;models;embedding-gemma2;benchmark;slow"
+# What --npu runs on the CPU. Built everywhere; without the AVX-512 flags below
+# its Supported() are false, and the test skips.
+set(npu_directory ${PROJECT_SOURCE_DIR}/src/models/embedding_gemma2/npu)
+gufo_add_test(embedding_gemma2_encoder_cpu_test
+  SOURCES encoder_cpu_test.cpp
+    ${npu_directory}/encoder_cpu.cpp
+    ${npu_directory}/encoder_layers.cpp
+    ${npu_directory}/patch_attention.cpp
+  LIBS gufo_embedding_gemma2_reference gufo_platform gufo_qwen_npu
+    Threads::Threads
+  LABELS cpu models embedding-gemma2 npu quality
+  SKIP_RETURN_CODE 77)
+if(NOT WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+  set_source_files_properties(
+    ${npu_directory}/encoder_cpu.cpp ${npu_directory}/patch_attention.cpp
+    PROPERTIES COMPILE_OPTIONS
+    "-mavx2;-mfma;-mavx512f;-mavx512bw;-mavx512dq;-mavx512vl;-mavx512bf16;-O3")
+endif()
+
+# The layers on the NPU, without the model (needs the NPU; label npu).
+if(TARGET npu_design_gemma2enc)
+  gufo_add_test(embedding_gemma2_npu_encoder_layers_device_test
+    SOURCES npu_encoder_layers_device_test.cpp
+      ${npu_directory}/encoder_layers.cpp
+    LIBS gufo_platform gufo_qwen_npu Threads::Threads
+    ARGS "${gemma2enc_NPU_DIR}"
+    LABELS cpu npu models embedding-gemma2 encoder
+    SKIP_RETURN_CODE 77 TIMEOUT 300
+    PROPERTIES RUN_SERIAL TRUE)
+  add_dependencies(embedding_gemma2_npu_encoder_layers_device_test
+    npu_design_gemma2enc)
+endif()
+
+# The encoder of --npu against the GPU's (needs both; label npu).
+if(ENGINE_ENABLE_HIP AND TARGET gufo_embedding_gemma2_hip)
+  add_executable(embedding_gemma2_npu_encoder_hip_test npu_encoder_hip_test.cpp)
+  target_link_libraries(embedding_gemma2_npu_encoder_hip_test PRIVATE
+    gufo_embedding_gemma2_hip hip::host)
+  add_test(NAME embedding_gemma2_npu_encoder_hip_test
+    COMMAND embedding_gemma2_npu_encoder_hip_test)
+  set_tests_properties(embedding_gemma2_npu_encoder_hip_test PROPERTIES
+    LABELS "npu;hip;gpu;models;embedding-gemma2;encoder;quality;external-model"
     SKIP_RETURN_CODE 77
     RUN_SERIAL TRUE)
+  foreach(design bfpgemm gemma2enc)
+    if(TARGET npu_design_${design})
+      add_dependencies(embedding_gemma2_npu_encoder_hip_test npu_design_${design})
+    endif()
+  endforeach()
 endif()
 
 add_executable(embedding_gemma2_batch_scheduler_test batch_scheduler_test.cpp)

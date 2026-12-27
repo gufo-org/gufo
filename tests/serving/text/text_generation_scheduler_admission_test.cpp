@@ -34,6 +34,28 @@ void TestLayeredPrefillBatchesDecodersPerRound(std::size_t width) {
   }
 }
 
+// Weights in managed memory use up RAM, not the GTT limit, so a refusal has to
+// show both beside the free number.
+TEST_CASE("TestSessionRefusalNamesGpuMemoryAndRam") {
+  auto control = std::make_shared<FakeControl>();
+  control->shared_full_sessions = 1;
+  control->shared_capacity_bytes = 0;
+  std::string error;
+  try {
+    (void)MakeScheduler(control, 1);
+  } catch (const std::invalid_argument& refused) {
+    error = refused.what();
+  }
+  Expect(error.find("but only 0 bytes (0.0 GiB) of GPU memory is available") !=
+             std::string::npos,
+         "a refusal names the free GPU memory: " + error);
+  Expect(error.find("; available RAM ") != std::string::npos,
+         "a refusal names the available RAM: " + error);
+  Expect(error.find("; no session fits at this context, reduce --context") !=
+             std::string::npos,
+         "a refusal still says what to change: " + error);
+}
+
 TEST_CASE("TestPromptCancelledInsideYield") {
   auto control = std::make_shared<FakeControl>();
   control->scheduling =
@@ -643,8 +665,10 @@ TEST_CASE("TestMetricsDuringCacheAdmission") {
   bool failed = false;
   try {
     (void)scheduler->Submit({3}, 1, 0.0F, {}, false, metadata).Wait();
-  } catch (const std::invalid_argument&) {
-    failed = true;
+  } catch (const std::runtime_error& error) {
+    // The request was admitted, so its context is not the client's error.
+    failed = std::string_view(error.what()) ==
+             "model does not support this prompt context";
   }
   Expect(failed, "unsupported prompt context fails during admission");
   Expect(metrics::RequestsProcessing() == 0 && metrics::RequestsDeferred() == 0,

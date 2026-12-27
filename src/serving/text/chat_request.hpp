@@ -9,9 +9,11 @@
 #include <string_view>
 #include <vector>
 
+#include "src/families/qwen/text/chat_template.hpp"
 #include "src/formats/image/image.hpp"
 #include "src/formats/json/cpp/json.hpp"
-#include "src/serving/text/text_generation_backend.hpp"
+#include "src/serving/text/model/cpp/text_defaults.hpp"
+#include "src/serving/text/model_record/cpp/model_record.hpp"
 
 namespace gufo::server {
 
@@ -24,8 +26,8 @@ struct RefusedRequest {
 /// The request bodies the Rust decoder (src/protocol/chat_request) reads.
 enum class ChatApi : std::uint8_t { kChat, kResponses, kMessages };
 
-/// What decoding needs from the server. ChatEnvironment fills it from a
-/// backend; tests replace the hooks.
+/// What decoding needs from the server. ChatEnvironment fills it for a
+/// served model; tests replace the hooks.
 struct ChatDecodeEnvironment {
   /// Chat: the name a request without "model" selects when one is optional.
   std::string model_id;
@@ -35,7 +37,7 @@ struct ChatDecodeEnvironment {
   std::size_t lora_count{};
   /// Chat merges these after parsing; Responses and Messages start from them.
   ReasoningOptions reasoning_defaults;
-  TextGenerationBackend::SamplingDefaults sampling_defaults;
+  SamplingDefaults sampling_defaults;
   std::function<bool(std::string_view)> serves_model;
   /// Throws std::exception with the message a client gets.
   std::function<std::vector<std::uint8_t>(std::string_view,
@@ -43,17 +45,13 @@ struct ChatDecodeEnvironment {
       read_image;
   /// Compiles a strict tool's parameters; throws std::exception.
   std::function<void(const json::Value&)> compile_schema;
-  /// Responses and Messages: ReadCompatibilityOptions (chat_decode_host.cpp) on
-  /// the body, with the thinking mode that resolves sampling defaults.
-  std::function<std::optional<RefusedRequest>(
-      ChatApi, const json::Value& body, std::optional<bool> thinking,
-      std::size_t* max_tokens, sampling::SamplingConfig* sampling)>
-      compatibility;
 };
 
-/// The backend's names, defaults, image reader and schema compiler, without
-/// a compatibility validator.
-ChatDecodeEnvironment ChatEnvironment(const TextGenerationBackend& backend);
+/// The served model's names and defaults, with the image reader and schema
+/// compiler.
+ChatDecodeEnvironment ChatEnvironment(const ModelRecord& served,
+                                      const ReasoningOptions& reasoning,
+                                      const SamplingDefaults& sampling);
 
 /// A decoded body: the request and the fields the endpoint handlers read.
 struct DecodedChatRequest {

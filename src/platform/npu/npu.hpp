@@ -57,6 +57,11 @@ enum class Memory {
   kCacheable,  ///< instruction streams: XRT `cacheable`
 };
 
+/// What the driver holds for a process beside the buffers (measured, 88 to
+/// 99 MiB): 64 MiB that ROCm has on the NPU, and the unused end of the heap for
+/// instruction streams, which grows by 64 MiB.
+inline constexpr std::uint64_t kDriverBytes = std::uint64_t{96} << 20;
+
 class Device;
 class Program;
 
@@ -205,6 +210,11 @@ public:
   [[nodiscard]] Instructions LoadInstructions(
       const std::filesystem::path& file) const;
 
+  /// Starts to make this the program on the array, as a run would, so that the
+  /// switch passes beside other work. Changes no result. A run that follows
+  /// reports what is wrong. From any thread.
+  void Enter() const;
+
   /// Starts `instructions` with `arguments` as kernel arguments 3, 4, ...
   /// A null entry passes no buffer for that argument.
   [[nodiscard]] Run Start(const Instructions& instructions,
@@ -226,6 +236,12 @@ class Device {
 public:
   /// Opens XRT device `index`. Throws Error without XRT or a usable device.
   static Device Open(unsigned index = 0);
+  /// A device that only adds up what is allocated on it. Programs load on it
+  /// without their xclbin and without XRT, and its buffers have a size but no
+  /// memory (data() is null). A loader that opens its programs on it first
+  /// learns what they take from the code that takes it; whatever writes into
+  /// buffers has to be left out then.
+  static Device Counting();
 
   Device();
   ~Device();
@@ -235,6 +251,14 @@ public:
   Device& operator=(const Device&) = delete;
 
   [[nodiscard]] std::string name() const;
+
+  [[nodiscard]] bool counting() const noexcept;
+  /// The bytes of all buffers so far, in whole pages. 0 unless counting().
+  [[nodiscard]] std::uint64_t counted_bytes() const noexcept;
+
+  /// Tells that a run comes soon, and returns at once. On Linux an idle NPU
+  /// sleeps and takes 110 ms to wake; it stays awake for 30 s after a run.
+  void Wake() const;
 
   struct Impl;
 

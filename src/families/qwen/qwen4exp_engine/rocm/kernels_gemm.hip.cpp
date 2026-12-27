@@ -1719,7 +1719,8 @@ bool DenseF16SsmGemmImpl(const void* w, const __half* x, const float* conv_w,
                          std::uint32_t k, std::uint32_t channels,
                          std::uint32_t kernel, hipStream_t stream,
                          PassCheckpoints checkpoints, hipStream_t z_stream,
-                         hipEvent_t z_start, std::size_t input_stride) {
+                         hipEvent_t z_start, std::size_t input_stride,
+                         std::uint32_t history_stride) {
   // Flash-Next [16384 = 10240 qkv + 6144 z, 2560], Qwen4-35B-A3B
   // [12288 = 8192 + 4096, 2048]; a TP2 rank holds half of the heads
   // (Flash-Next [8192 = 5120 + 3072, 2560]).
@@ -1766,7 +1767,7 @@ bool DenseF16SsmGemmImpl(const void* w, const __half* x, const float* conv_w,
       dim3(Blocks(channels / 4), (n_tokens + kSsmProjectionTileTokens - 1) /
                                      kSsmProjectionTileTokens),
       dim3(kThreads), 0, stream, qkvz, conv_w, history, convolved, n_tokens,
-      channels, m);
+      channels, m, history_stride != 0 ? history_stride : channels);
   return true;
 }
 
@@ -1776,10 +1777,10 @@ bool DenseF16SsmGemm(const void* w, const __half* x, const float* conv_w,
                      std::uint32_t channels, std::uint32_t kernel,
                      hipStream_t stream, PassCheckpoints checkpoints,
                      hipStream_t z_stream, hipEvent_t z_start,
-                     std::size_t input_stride) {
-  return DenseF16SsmGemmImpl<0>(w, x, conv_w, history, qkvz, convolved,
-                                n_tokens, m, k, channels, kernel, stream,
-                                checkpoints, z_stream, z_start, input_stride);
+                     std::size_t input_stride, std::uint32_t history_stride) {
+  return DenseF16SsmGemmImpl<0>(
+      w, x, conv_w, history, qkvz, convolved, n_tokens, m, k, channels, kernel,
+      stream, checkpoints, z_stream, z_start, input_stride, history_stride);
 }
 
 bool DenseF16SsmGemm(DenseWeights weights_format, const void* w,
@@ -1788,11 +1789,13 @@ bool DenseF16SsmGemm(DenseWeights weights_format, const void* w,
                      std::uint32_t m, std::uint32_t k, std::uint32_t channels,
                      std::uint32_t kernel, hipStream_t stream,
                      PassCheckpoints checkpoints, hipStream_t z_stream,
-                     hipEvent_t z_start, std::size_t input_stride) {
+                     hipEvent_t z_start, std::size_t input_stride,
+                     std::uint32_t history_stride) {
   return WithDenseWeights(weights_format, [&]<int kW>() {
-    return DenseF16SsmGemmImpl<kW>(
-        w, x, conv_w, history, qkvz, convolved, n_tokens, m, k, channels,
-        kernel, stream, checkpoints, z_stream, z_start, input_stride);
+    return DenseF16SsmGemmImpl<kW>(w, x, conv_w, history, qkvz, convolved,
+                                   n_tokens, m, k, channels, kernel, stream,
+                                   checkpoints, z_stream, z_start, input_stride,
+                                   history_stride);
   });
 }
 

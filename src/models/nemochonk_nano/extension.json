@@ -182,6 +182,13 @@
       ],
       "role": "test"
     },
+    "nemochonk_nano_restore_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
     "nemochonk_nano_vision_check": {
       "requires": [
         "hip",
@@ -210,6 +217,13 @@
       ],
       "role": "test"
     },
+    "nemochonk_nano_vision_kernels_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
     "nemochonk_nano_indexer_test": {
       "requires": [
         "hip",
@@ -218,6 +232,13 @@
       "role": "test"
     },
     "nemochonk_nano_recurrence_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
+    "nemochonk_nano_waits_test": {
       "requires": [
         "hip",
         "testing"

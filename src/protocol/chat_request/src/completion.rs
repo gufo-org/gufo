@@ -2,6 +2,7 @@
 //! `/tokenize`, and the options that these endpoints refuse.
 
 use crate::chat::parse_body;
+use crate::compatibility::{Endpoint, check};
 use crate::error::{Failure, Outcome, bad_request, compatibility, until_nul};
 use crate::fields::{copy, take_text};
 use crate::sampling::{GufoChatSampling, Members};
@@ -50,115 +51,6 @@ pub enum Api {
     LlamaServer,
     /// `/v1/completions`.
     OpenAi,
-}
-
-impl Api {
-    /// The members only `/v1/completions` reads.
-    fn reads(self, field: &str) -> bool {
-        self == Self::OpenAi && matches!(field, "stream_options" | "ignore_eos" | "logprobs")
-    }
-
-    fn token_field(self) -> &'static str {
-        match self {
-            Self::LlamaServer => "n_predict",
-            Self::OpenAi => "max_tokens",
-        }
-    }
-}
-
-/// Members whose effect `/completion` does not have.
-const UNSUPPORTED: [&str; 22] = [
-    "stream_options",
-    "ignore_eos",
-    "stop_sequences",
-    "logprobs",
-    "top_logprobs",
-    "suffix",
-    "tools",
-    "tool_choice",
-    "parallel_tool_calls",
-    "response_format",
-    "output_config",
-    "text",
-    "reasoning",
-    "reasoning_effort",
-    "thinking",
-    "chat_template_kwargs",
-    "previous_response_id",
-    "conversation",
-    "include",
-    "truncation",
-    "modalities",
-    "audio",
-];
-
-/// Refuses a client's request rather than answer another one. Returns the
-/// token limit and the sampling options.
-fn check(
-    body: &Value,
-    api: Api,
-    server: &mut impl Server,
-) -> Outcome<(Option<u32>, GufoChatSampling)> {
-    if body.as_object().is_none() {
-        return Err(compatibility("request body must be an object"));
-    }
-    if let Some(model) = body.get("model") {
-        let Some(name) = model.as_str() else {
-            return Err(compatibility("'model' must be a string"));
-        };
-        // An empty name selects the primary model, as a missing one does.
-        if !name.is_empty() && !server.serves_model(name)? {
-            let message = "requested model is not loaded";
-            return Err(bad_request("model_not_found", message).with_status(404));
-        }
-    }
-    for field in ["stream", "echo", "store", "background"] {
-        if field == "stream" && api == Api::OpenAi {
-            if !matches!(body.get(field), None | Some(Value::Null | Value::Bool(_))) {
-                return Err(compatibility("'stream' must be a boolean"));
-            }
-            continue;
-        }
-        // An explicit null leaves the flag unset, as on Chat Completions.
-        if !matches!(body.get(field), None | Some(Value::Null | Value::Bool(false))) {
-            return Err(compatibility(format!("'{field}' must be false")));
-        }
-    }
-    for field in ["n", "best_of"] {
-        if body.get(field).is_some_and(|value| gufo_json::access::number(value) != Some(1.0)) {
-            return Err(compatibility(format!("only '{field}=1' is supported")));
-        }
-    }
-    if let Some(field) =
-        UNSUPPORTED.iter().find(|field| !api.reads(field) && body.get(field).is_some())
-    {
-        let message = format!("request field '{field}' is not supported on this endpoint");
-        return Err(compatibility(message));
-    }
-    let token_field = api.token_field();
-    for field in ["max_tokens", "max_completion_tokens", "max_output_tokens", "n_predict"] {
-        if field != token_field && body.get(field).is_some() {
-            return Err(compatibility(format!("use '{token_field}' on this endpoint")));
-        }
-    }
-    let max_tokens = match body.get(token_field) {
-        None => None,
-        Some(value) => match gufo_json::access::number(value) {
-            Some(number)
-                if number.floor() == number && (1.0..=f64::from(u32::MAX)).contains(&number) =>
-            {
-                Some(number as u32)
-            }
-            _ => {
-                let maximum = u32::MAX;
-                let message = format!("'{token_field}' must be an integer between 1 and {maximum}");
-                return Err(compatibility(message));
-            }
-        },
-    };
-    let sampling = Members::of(body).sampling().map_err(until_nul)?;
-    server.check_sampling(&sampling).map_err(until_nul)?;
-    Ok((max_tokens, sampling))
 }
 
 fn flag(body: &Value, field: &str, default: bool) -> Outcome<bool> {
@@ -215,7 +107,12 @@ impl Completion {
     /// decides the error of a body with several.
     pub fn decode(body: &[u8], api: Api, server: &mut impl Server) -> Outcome<Self> {
         let mut body = parse_body(body)?;
-        let (max_tokens, sampling) = check(&body, api, server)?;
+        let endpoint = match api {
+            Api::LlamaServer => Endpoint::LlamaServer,
+            Api::OpenAi => Endpoint::Completions,
+        };
+        let (max_tokens, sampling) = check(&body, endpoint, |name| server.serves_model(name))?;
+        server.check_sampling(&sampling).map_err(until_nul)?;
         let model = match body.get("model").and_then(Value::as_str) {
             Some(name) if !name.is_empty() => Some(copy(name)?),
             _ => None,
@@ -321,5 +218,12 @@ mod tests {
         for count in ["0", "-1", "1.5", "4294967295.5", "4294967296", "null", r#""1""#] {
             assert!(limit(count).is_err(), "{count}");
         }
+    }
+
+    #[test]
+    fn only_completions_stream() {
+        let body = r#"{"prompt":"hi","stream":true}"#.as_bytes();
+        assert!(Completion::decode(body, Api::LlamaServer, &mut Plain).is_err());
+        assert!(Completion::decode(body, Api::OpenAi, &mut Plain).is_ok());
     }
 }
