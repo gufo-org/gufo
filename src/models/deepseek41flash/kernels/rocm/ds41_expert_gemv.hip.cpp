@@ -1376,67 +1376,143 @@ __device__ __forceinline__ float XorLane(float value) {
         v, v, 0xFEDCBA98u, 0x76543210u, false, false));
 }
 
-/* expert_gemv_kernel's fused MXFP4 gate and up, bit for bit, with the weights
- * read in their own order: a wave takes one row, four blocks at a time over
- * its 32 lanes, all of the gate row and then all of the up row. The other
- * kernel reads eight rows a wave side by side, which holds DRAM to 191-206
- * GB/s whatever the lanes compute (six experts of 768 rows 132 us, of 2,304
- * rows 364); this one reaches 220-225 (114 and 335). A down projection has too
- * few blocks a row to gain.
- *
- * A row's sum runs over its blocks in order, per sub-block t. The scale is a
+/* One token's MXFP4 experts read DRAM as fast as a plain read of their bytes
+ * (240 GB/s), with expert_gemv_kernel's results bit for bit:
+ * - A workgroup reads its rows' cache lines whole and once, and hands the
+ *   bytes to its lanes through LDS. Lanes that load their own 17 bytes split
+ *   lines between loads, which holds DRAM to 200-220 GB/s whatever the lanes
+ *   compute.
+ * - The activations come from LDS too. A vector load returns behind the loads
+ *   queued before it, so one that hits the L0 cache still waits for DRAM. */
+constexpr uint32_t kLine = 128;
+
+/* Reads `bytes` from `w` on into `lds`, whole lines, shared by a workgroup of
+ * kThreads (the caller synchronizes). Returns the offset of w's first byte. */
+template<uint32_t kThreads, uint32_t kBytes>
+__device__ __forceinline__ uint32_t ShareLines(const uint8_t* w, uint4* lds) {
+  constexpr uint32_t kSteps =
+      (kBytes + kLine + kThreads * 16 - 1) / (kThreads * 16);
+  const uint32_t lead = (uint32_t)((uintptr_t)w % kLine);
+  const uint32_t words = (lead + kBytes + kLine - 1) / kLine * (kLine / 16);
+  const ds41_gemv_tasks::OnceRead weights(w - lead);
+  uint4 v[kSteps];
+#pragma unroll
+  for (uint32_t s = 0; s < kSteps; ++s)
+    if (s * kThreads + threadIdx.x < words)
+      v[s] = weights.Words4((s * kThreads + threadIdx.x) * 16);
+#pragma unroll
+  for (uint32_t s = 0; s < kSteps; ++s)
+    if (s * kThreads + threadIdx.x < words)
+      lds[s * kThreads + threadIdx.x] = v[s];
+  return lead;
+}
+
+/* acc plus the MXFP4 block at byte `at` of `lds` times its 32 activations,
+ * kStride apart in fours. */
+template<int kStride>
+__device__ __forceinline__ float AddSharedBlock(float acc, const uint4* lds,
+                                                uint32_t at, const float4* x) {
+#pragma clang fp reassociate(off)
+  using F = Format<39>;
+  const uint32_t* const a = reinterpret_cast<const uint32_t*>(lds) + at / 4;
+  const uint32_t words[5] = {a[0], a[1], a[2], a[3], a[4]};
+  const F::Raw raw = F::Unpack(words, (int)(at % 4));
+  float dot = 0.0f;
+#pragma unroll
+  for (int l = 0; l < 4; ++l) {
+    float w[8];
+    if (l < 2)
+      Mxfp4Group<false>(raw.q[2 * l], raw.q[2 * l + 1], w);
+    else
+      Mxfp4Group<true>(raw.q[2 * (l - 2)], raw.q[2 * (l - 2) + 1], w);
+#pragma unroll
+    for (int h = 0; h < 2; ++h) {
+      const float4 v = x[(2 * l + h) * kStride];
+      dot = __builtin_fmaf(w[4 * h], v.x, dot);
+      dot = __builtin_fmaf(w[4 * h + 1], v.y, dot);
+      dot = __builtin_fmaf(w[4 * h + 2], v.z, dot);
+      dot = __builtin_fmaf(w[4 * h + 3], v.w, dot);
+    }
+  }
+  return __builtin_fmaf(F::Scale(raw.e), dot, acc);
+}
+
+/* This workgroup's expert of `ids`, or a negative id; waits for the ticket. */
+__device__ __forceinline__ int32_t SlotExpert(const int32_t* ids,
+                                              const uint32_t* done,
+                                              uint32_t count) {
+  if (!done)
+    return ids[blockIdx.y];
+  ds41_ticket_wait(done, count);
+  return __builtin_amdgcn_readfirstlane(__hip_atomic_load(
+      ids + blockIdx.y, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT));
+}
+
+/* The fused gate and up (k = kPairK): a wave takes one row, four blocks at a
+ * time over its 32 lanes, all of the gate row and then all of the up row. A
+ * row's sum runs over its blocks in order, per sub-block t. The scale is a
  * power of two, so scale * dot is exact, and lane (0, t) adds the four blocks'
  * products in turn. */
-constexpr uint32_t kRowBlocks = 4;
+constexpr uint32_t kPairK = 5120, kPairBlocks = 4;
 template<bool kTable>
-__global__ void __launch_bounds__(kWave* kWaves) expert_row_pair_kernel(
-    const uint8_t* __restrict__ w, const uint8_t* __restrict__ w_up,
-    const uint8_t* const* __restrict__ w_table,
-    const uint8_t* const* __restrict__ w_up_table,
-    const float* __restrict__ route_w, float limit, const float* __restrict__ x,
-    float* __restrict__ y, uint32_t m, uint32_t k,
-    const int32_t* __restrict__ ids, uint64_t expert_bytes, uint32_t x_slot,
-    uint32_t slots_per_x, int zero_dropped, const uint32_t* done,
-    uint32_t count, ds41_read_meter meter) {
-  using F = Format<39>;
+__global__ void __launch_bounds__(kWave* kWaves)
+    expert_row_pair_kernel(const uint8_t* __restrict__ w,
+                           const uint8_t* __restrict__ w_up,
+                           const uint8_t* const* __restrict__ w_table,
+                           const uint8_t* const* __restrict__ w_up_table,
+                           const float* __restrict__ route_w, float limit,
+                           const float* __restrict__ x, float* __restrict__ y,
+                           uint32_t m, const int32_t* __restrict__ ids,
+                           uint64_t expert_bytes, uint32_t x_slot,
+                           uint32_t slots_per_x, int zero_dropped,
+                           const uint32_t* done, uint32_t count,
+                           ds41_read_meter meter) {
+  constexpr uint32_t kRowBytes = kPairK / 256 * Format<39>::kBlockBytes;
+  constexpr uint32_t kBytes = kWaves * kRowBytes;
+  constexpr uint32_t kSteps = kPairK / 256 / kPairBlocks;
+  static_assert(kBytes % kLine == 0);
+  __shared__ uint4 rows[(kBytes + kLine) / 16];
+  __shared__ float4 xs[kPairK / 4];
   const uint32_t slot = blockIdx.y;
-  int32_t id;
-  if (!kTable && done) {
-    ds41_ticket_wait(done, count);
-    id = __builtin_amdgcn_readfirstlane(__hip_atomic_load(
-        ids + slot, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT));
-  } else {
-    id = ids[slot];
-  }
+  const int32_t id = SlotExpert(ids, done, count);
   ds41_meter_add(meter);
-  const int lane = threadIdx.x % kWave;
-  const uint32_t row = blockIdx.x * kWaves + threadIdx.x / kWave;
-  if (row >= m)
-    return;
-  y += (uint64_t)slot * m + row;
+  const uint32_t lane = threadIdx.x % kWave;
+  const uint32_t wave = threadIdx.x / kWave;
+  y += (uint64_t)slot * m + blockIdx.x * kWaves + wave;
   if (id < 0) {  // dropped slot, or one a grouped launch computes
     if (zero_dropped && id != kSkipSlot && lane == 0)
       *y = 0.0f;
     return;
   }
-  const int t = lane % 8;
-  const uint32_t block = lane / 8;
-  const uint32_t blocks_per_row = k / 256;
-  const uint32_t offset = row * blocks_per_row * F::kBlockBytes;
-  const float* xt = x + (uint64_t)(slot / slots_per_x) * x_slot + 32 * t;
-  const Iq2Tab tab{nullptr, nullptr};
+  /* Four i of the 32 activations that a lane takes in a step lie at
+   * step * 256 + i * 32 + lane: its wave's lanes then read banks of their own.
+   */
+  const auto* const from = reinterpret_cast<const float4*>(
+      x + (uint64_t)(slot / slots_per_x) * x_slot);
+#pragma unroll
+  for (uint32_t s = 0; s < kSteps; ++s)
+    xs[s * 256 + wave * kWave + lane] = from[s * 256 + lane * 8 + wave];
+  const uint64_t at = (uint64_t)blockIdx.x * kBytes;
   float sum[2];
 #pragma unroll
-  for (int s = 0; s < 2; ++s) {
-    const ds41_gemv_tasks::OnceRead weights(
-        kTable ? table_row(s ? w_up_table : w_table, id)
-               : (s ? w_up : w) + (uint64_t)id * expert_bytes);
+  for (int part = 0; part < 2; ++part) {
+    if (part)
+      __syncthreads();
+    const uint32_t row =
+        wave * kRowBytes +
+        ShareLines<kWave * kWaves, kBytes>(
+            (kTable ? table_row(part ? w_up_table : w_table, id)
+                    : (part ? w_up : w) + (uint64_t)id * expert_bytes) +
+                at,
+            rows);
+    __syncthreads();
     float acc = 0.0f;
-    for (uint32_t b = block; b < blocks_per_row; b += kRowBlocks) {
+    for (uint32_t s = 0; s < kSteps; ++s) {
 #pragma clang fp reassociate(off)
-      const float p =
-          F::Acc(0.0f, F::Load(weights, offset + b * F::kBlockBytes, t), t,
-                 xt + b * 256, nullptr, tab);
+      const float p = AddSharedBlock<kWave>(
+          0.0f, rows,
+          row + s * kPairBlocks * Format<39>::kBlockBytes + 17 * lane,
+          xs + s * 256 + lane);
       const float p1 = XorLane<8>(p);
       acc += p;
       acc += p1;
@@ -1446,7 +1522,7 @@ __global__ void __launch_bounds__(kWave* kWaves) expert_row_pair_kernel(
 #pragma unroll
     for (int o = 4; o > 0; o >>= 1)
       acc += __shfl_xor(acc, o, kWave);
-    sum[s] = acc;
+    sum[part] = acc;
   }
   if (lane != 0)
     return;
@@ -1461,6 +1537,59 @@ __global__ void __launch_bounds__(kWave* kWaves) expert_row_pair_kernel(
                                    __HIP_MEMORY_SCOPE_AGENT) *
                      h
                : h;
+}
+
+/* The down projection (k = kDownK), whose slots have activations of their own:
+ * a wave takes four rows, eight lanes a row. */
+constexpr uint32_t kDownK = 2304, kDownWaves = 2;
+constexpr uint32_t kDownRows = 4 * kDownWaves;
+template<bool kTable>
+__global__ void __launch_bounds__(kWave* kDownWaves)
+    expert_down_kernel(const uint8_t* __restrict__ w,
+                       const uint8_t* const* __restrict__ w_table,
+                       const float* __restrict__ x, float* __restrict__ y,
+                       uint32_t m, const int32_t* __restrict__ ids,
+                       uint64_t expert_bytes, uint32_t x_slot,
+                       uint32_t slots_per_x, int zero_dropped,
+                       const uint32_t* done, uint32_t count,
+                       ds41_read_meter meter) {
+  constexpr uint32_t kBlocks = kDownK / 256;
+  constexpr uint32_t kRowBytes = kBlocks * Format<39>::kBlockBytes;
+  constexpr uint32_t kBytes = kDownRows * kRowBytes;
+  __shared__ uint4 rows[(kBytes / kLine + 2) * (kLine / 16)];
+  __shared__ float4 xs[kDownK / 4];
+  const uint32_t slot = blockIdx.y;
+  const int32_t id = SlotExpert(ids, done, count);
+  ds41_meter_add(meter);
+  const uint32_t t = threadIdx.x % 8;
+  y += (uint64_t)slot * m + blockIdx.x * kDownRows + threadIdx.x / 8;
+  if (id < 0) {
+    if (zero_dropped && id != kSkipSlot && t == 0)
+      *y = 0.0f;
+    return;
+  }
+  /* Four i of block b's sub-block t at b * 64 + i * 8 + t. */
+  const auto* const from = reinterpret_cast<const float4*>(
+      x + (uint64_t)(slot / slots_per_x) * x_slot);
+#pragma unroll
+  for (uint32_t i = threadIdx.x; i < kDownK / 4; i += kWave * kDownWaves)
+    xs[i] = from[i / 64 * 64 + i % 8 * 8 + i / 8 % 8];
+  const uint32_t row =
+      threadIdx.x / 8 * kRowBytes +
+      ShareLines<kWave * kDownWaves, kBytes>(
+          (kTable ? table_row(w_table, id) : w + (uint64_t)id * expert_bytes) +
+              (uint64_t)blockIdx.x * kBytes,
+          rows);
+  __syncthreads();
+  float acc = 0.0f;
+  for (uint32_t b = 0; b < kBlocks; ++b)
+    acc = AddSharedBlock<8>(
+        acc, rows, row + b * Format<39>::kBlockBytes + 17 * t, xs + b * 64 + t);
+#pragma unroll
+  for (int o = 4; o > 0; o >>= 1)
+    acc += __shfl_xor(acc, o, kWave);
+  if (t == 0)
+    *y = acc;
 }
 
 /* ds41_v41_expert_plan: one block of kPlanSlots threads groups the slots of
@@ -2073,23 +2202,29 @@ int launch(const void* w, const void* w_up, const void* const* w_table,
                              (uint64_t)group_rows * (k / 256) *
                                  Format<kType>::kBlockBytes * (w_up ? 2 : 1));
   };
-  bool rows = false;
-  if constexpr (kType == 39)
-    rows = w_up && k % (256 * kRowBlocks) == 0;
-  if (rows) {
-    const dim3 blocks((m + kWaves - 1) / kWaves, slots), block(kWave * kWaves);
-    const auto* gate = static_cast<const uint8_t*>(w);
-    const auto* up = static_cast<const uint8_t*>(w_up);
-    const ds41_read_meter meter = metered(blocks, kWaves);
+  const auto start = [&](auto kernel, const dim3& blocks, const dim3& block,
+                         auto... args) {
     if (done)
-      (void)ds41_launch_unordered(
-          expert_row_pair_kernel<kTable>, blocks, block, gate, up, table,
-          table_up, route_w, limit, x, y, m, k, ids, expert_bytes, x_slot,
-          slots_per_x, zero_dropped, done, count, meter);
+      (void)ds41_launch_unordered(kernel, blocks, block, args...);
     else
-      expert_row_pair_kernel<kTable><<<blocks, block>>>(
-          gate, up, table, table_up, route_w, limit, x, y, m, k, ids,
-          expert_bytes, x_slot, slots_per_x, zero_dropped, nullptr, 0, meter);
+      kernel<<<blocks, block>>>(args...);
+  };
+  bool lines = false;
+  if constexpr (kType == 39)
+    lines = w_up ? k == kPairK && m % kWaves == 0
+                 : k == kDownK && m % kDownRows == 0;
+  if (lines && w_up) {
+    const dim3 blocks(m / kWaves, slots);
+    start(expert_row_pair_kernel<kTable>, blocks, dim3(kWave * kWaves),
+          static_cast<const uint8_t*>(w), static_cast<const uint8_t*>(w_up),
+          table, table_up, route_w, limit, x, y, m, ids, expert_bytes, x_slot,
+          slots_per_x, zero_dropped, done, count, metered(blocks, kWaves));
+  } else if (lines) {
+    const dim3 blocks(m / kDownRows, slots);
+    start(expert_down_kernel<kTable>, blocks, dim3(kWave * kDownWaves),
+          static_cast<const uint8_t*>(w), table, x, y, m, ids, expert_bytes,
+          x_slot, slots_per_x, zero_dropped, done, count,
+          metered(blocks, kDownRows));
   } else if (w_up) {
     constexpr int kTiles = kType == 19 ? 2 : 1;
     const dim3 blocks((m + kRows * kTiles - 1) / (kRows * kTiles), slots);
