@@ -707,9 +707,16 @@ public:
     std::string error{};
   };
   static constexpr std::size_t kMaxPackItems = 8;
-  /// Whether prompts can share a pass: the bits of a row must not depend on
-  /// the other rows of its experts. True for Q8_0 experts; the Q4_K kernels
-  /// sum in an order that follows a row's place among them.
+  /// Whether the bits of a row do not depend on the other rows of its experts.
+  /// True for Q8_0 experts; the Q4_K kernels sum in an order that follows a
+  /// row's place among them.
+  [[nodiscard]] static bool PacksExperts(const DeviceModel& model);
+  /// What `sessions` further ones of `context` tokens take, each with
+  /// `vision_bytes` for images; zero when prompts cannot share a pass.
+  [[nodiscard]] static std::uint64_t PackGrowthBytes(
+      const DeviceModel& planned, Options options, std::uint32_t sessions,
+      std::uint32_t context, std::uint64_t vision_bytes);
+  /// Whether prompts can share a pass.
   [[nodiscard]] bool CanPack() const;
   /// One prefill pass over up to kMaxPackItems prompts of narrow_batch() rows
   /// together, for their hidden rows alone. Every prompt gets the bits of a

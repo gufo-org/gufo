@@ -38,6 +38,9 @@ weights are read once for all of them. The heads follow one by one, oldest
 request first, and each request is answered after its own. A pack holds at most
 four requests of at most 600 tokens each and 1,750 together, and no request
 more than 1.5 times as long as the oldest. A request never waits for company.
+The first pack makes the sessions of its further requests, about 120 MiB each,
+which then stay; the announced memory need counts them from the start. Without
+memory for them the requests run one at a time.
 
 Every request keeps the bits it has alone, also when another one of its pack
 fails. That needs experts whose sums do not depend on a row's place among

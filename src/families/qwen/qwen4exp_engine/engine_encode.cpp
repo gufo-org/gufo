@@ -62,6 +62,14 @@ bool Model::CanPack() const {
   return executor_->CanPack();
 }
 
+std::size_t Model::VisionStateBytes(std::uint32_t context) const noexcept {
+  return vision_
+             ? std::size_t{context} * (config().hidden_size * sizeof(float) +
+                                       3 * sizeof(std::int32_t)) +
+                   64
+             : 0;
+}
+
 bool Session::EncodePack(std::span<EncodeItem> items, std::string* error_msg) {
   const auto fail = [&](const char* message) {
     if (error_msg)

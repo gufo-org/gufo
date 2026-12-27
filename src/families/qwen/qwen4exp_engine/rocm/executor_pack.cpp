@@ -45,16 +45,30 @@ bool Executor::ReadPackNgrams(std::span<const PackItem> items,
   return ple_pending_;
 }
 
-bool Executor::CanPack() const {
+bool Executor::PacksExperts(const DeviceModel& model) {
   const auto q8 = [](const DeviceTensor& w) {
     return w.format_state == nullptr && w.type == GgmlType::kQ8_0;
   };
+  return std::ranges::all_of(model.layers(), [&](const DeviceLayer& l) {
+    return q8(l.ffn_gate_exps) && q8(l.ffn_up_exps) && q8(l.ffn_down_exps);
+  });
+}
+
+std::uint64_t Executor::PackGrowthBytes(const DeviceModel& planned,
+                                        Options options, std::uint32_t sessions,
+                                        std::uint32_t context,
+                                        std::uint64_t vision_bytes) {
+  if (sessions == 0 || !PacksExperts(planned))
+    return 0;
+  options.max_context = context;
+  const auto need = Count(planned, options, core::SessionMode::kAutoregressive);
+  return sessions * (need.session_bytes + need.session_host_bytes +
+                     need.session_growth_bytes + vision_bytes);
+}
+
+bool Executor::CanPack() const {
   return pair_.scratch.res == nullptr && !dflash2() &&
-         (config().ple_layer < 0 || ngram_ != nullptr) &&
-         std::ranges::all_of(model_->layers(), [&](const DeviceLayer& l) {
-           return q8(l.ffn_gate_exps) && q8(l.ffn_up_exps) &&
-                  q8(l.ffn_down_exps);
-         });
+         (config().ple_layer < 0 || ngram_ != nullptr) && PacksExperts(*model_);
 }
 
 bool Executor::ForwardPack(std::span<PackItem> items,

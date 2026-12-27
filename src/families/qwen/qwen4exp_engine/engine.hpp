@@ -92,6 +92,10 @@ struct ModelOptions {
   /// Device memory the caller allocates beside this model, for the announced
   /// memory need only.
   std::uint64_t companion_bytes = 0;
+  /// Further sessions the caller creates for shared passes when `CanPack()`,
+  /// and their context, for the announced memory need only.
+  std::uint32_t pack_sessions = 0;
+  std::uint32_t pack_context = 0;
   /// Static YaRN scaling, derived by the caller (serve, bench) from the
   /// requested context via `RopeScalingForContext`. Empty leaves the
   /// artifact's own setting, which is always off: no GGUF metadata key sets

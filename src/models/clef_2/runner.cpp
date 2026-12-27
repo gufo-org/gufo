@@ -74,17 +74,20 @@ constexpr std::size_t kPackRequests = 4;
 constexpr std::size_t kPackRequestRows = 600;
 constexpr std::size_t kPackRows = 1750;
 
+/// The context of a pack's further sessions.
+std::uint32_t PackContext(std::uint32_t context) {
+  return std::min(context, static_cast<std::uint32_t>(kPackRequestRows));
+}
+
 class Runner final : public ext::DecisionRunner {
 public:
   Runner(std::unique_ptr<core::GgufReader> reader,
          std::shared_ptr<qwen4exp::Model> model,
          std::unique_ptr<qwen4exp::Session> session,
-         std::vector<std::unique_ptr<qwen4exp::Session>> more,
          std::unique_ptr<JointHead> head, std::uint32_t context)
       : reader_(std::move(reader)),
         model_(std::move(model)),
         session_(std::move(session)),
-        more_(std::move(more)),
         head_(std::move(head)),
         context_(context) {}
 
@@ -92,7 +95,9 @@ public:
     return Run(Prepare(request));
   }
 
-  std::size_t MaxBatch() const override { return 1 + more_.size(); }
+  std::size_t MaxBatch() const override {
+    return model_->CanPack() ? kPackRequests : 1;
+  }
 
   std::size_t DecideBatch(std::span<const json::Value* const> requests,
                           const BatchAnswer& answer) override {
@@ -118,7 +123,7 @@ public:
       rows += n;
       pack.push_back(std::move(*next));
     }
-    if (pack.size() > 1) {
+    if (pack.size() > 1 && AddSessions(pack.size() - 1)) {
       RunPack(pack, answer);
       return pack.size();
     }
@@ -178,6 +183,20 @@ private:
     const auto logits = head_->Finish();
     model_->ReleaseWidePasses();
     return Answer(*request.request, request.encoded, logits);
+  }
+
+  /// Makes the sessions of `count` further requests, once. Without memory for
+  /// them the requests run one at a time.
+  bool AddSessions(std::size_t count) {
+    while (more_.size() < count) {
+      std::string error;
+      auto session = model_->CreateSession(core::SessionMode::kAutoregressive,
+                                           PackContext(context_), &error);
+      if (!session)
+        return false;
+      more_.push_back(std::move(session));
+    }
+    return true;
   }
 
   /// Runs `pack` in one pass. The heads follow one by one,
@@ -262,8 +281,8 @@ private:
   std::unique_ptr<core::GgufReader> reader_;
   std::shared_ptr<qwen4exp::Model> model_;
   std::unique_ptr<qwen4exp::Session> session_;
-  /// Sessions of the further requests of a pack; none when the model's
-  /// experts do not allow packs.
+  /// Sessions of the further requests of a pack, made when the first pack
+  /// needs them.
   std::vector<std::unique_ptr<qwen4exp::Session>> more_;
   std::unique_ptr<JointHead> head_;
   std::uint32_t context_;
@@ -300,6 +319,8 @@ std::unique_ptr<ext::DecisionRunner> CreateRunner(
             .max_context = context,
             .vision_model_path = options.projector_path,
             .companion_bytes = JointHead::DeviceBytes(context),
+            .pack_sessions = kPackRequests - 1,
+            .pack_context = PackContext(context),
             .traits = &qwen4_35b_a3b::Traits(),
             .ops = &qwen4_35b_a3b::rocm::Ops(),
         },
@@ -313,30 +334,21 @@ std::unique_ptr<ext::DecisionRunner> CreateRunner(
     auto head = JointHead::Load(*reader, context, &reason);
     if (!head)
       return fail(reason);
-    const auto pack_context =
-        std::min(context, static_cast<std::uint32_t>(kPackRequestRows));
     model->PlaceNgramTable(
         gufo::mem::HostFreeFloorBytes() + model->DeferredScratchBytes() +
         model->SessionBytes(core::SessionMode::kAutoregressive, context) +
         (model->CanPack()
              ? (kPackRequests - 1) *
                    model->SessionBytes(core::SessionMode::kAutoregressive,
-                                       pack_context)
+                                       PackContext(context))
              : 0));
     auto session = model->CreateSession(core::SessionMode::kAutoregressive,
                                         context, &reason);
     if (!session)
       return fail(reason);
-    std::vector<std::unique_ptr<qwen4exp::Session>> more;
-    while (model->CanPack() && more.size() + 1 < kPackRequests) {
-      more.push_back(model->CreateSession(core::SessionMode::kAutoregressive,
-                                          pack_context, &reason));
-      if (!more.back())
-        return fail(reason);
-    }
     return std::make_unique<Runner>(std::move(reader), std::move(model),
-                                    std::move(session), std::move(more),
-                                    std::move(head), context);
+                                    std::move(session), std::move(head),
+                                    context);
   } catch (const std::exception& e) {
     return fail(e.what());
   }

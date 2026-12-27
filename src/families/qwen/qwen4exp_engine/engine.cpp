@@ -384,8 +384,12 @@ void Model::Announce(rocm::DeviceModel& planned,
       .state_bytes = sessions * (need.session_bytes + drafter_state.bytes()),
       .host_bytes = need.host_bytes + drafter.host_bytes() +
                     sessions * need.session_host_bytes,
-      .growth_bytes = sessions * (need.session_growth_bytes +
-                                  VisionStateBytes(options_.max_context))};
+      .growth_bytes =
+          sessions * (need.session_growth_bytes +
+                      VisionStateBytes(options_.max_context)) +
+          rocm::Executor::PackGrowthBytes(
+              planned, exec, options_.pack_sessions, options_.pack_context,
+              VisionStateBytes(options_.pack_context))};
   // The upload allocates by the decision that is announced here. Whatever else
   // finds the heap nearly full falls back to managed memory on its own, and
   // ext::CorrectManaged() tells it at ready.
@@ -568,14 +572,6 @@ void Model::PlaceNgramTable(std::uint64_t host_needed) {
 
 std::size_t Model::ResidentBytes() const noexcept {
   return device_->resident_bytes() + (vision_ ? vision_->ResidentBytes() : 0);
-}
-
-std::size_t Model::VisionStateBytes(std::uint32_t context) const noexcept {
-  return vision_
-             ? std::size_t{context} * (config().hidden_size * sizeof(float) +
-                                       3 * sizeof(std::int32_t)) +
-                   64
-             : 0;
 }
 
 std::size_t Model::SessionBytes(core::SessionMode mode,
