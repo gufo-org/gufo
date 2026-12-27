@@ -199,5 +199,26 @@ int main() {
   Expect(DedicatedFreeBytes(kMax, kMax, kMax - 1) == kMax - 1,
          "large figures do not overflow");
 
+  // Discrete-GPU GTT KV spillover capacity.
+  using gufo::hip::DiscreteGttSpillBytes;
+  constexpr std::uint64_t kGttReserve = gufo::hip::kDiscreteGttHostReserveBytes;
+  constexpr std::uint64_t kGttMax = gufo::hip::kDiscreteGttMaxSpillBytes;
+  Expect(DiscreteGttSpillBytes(0, 128 * kGiB) == 0,
+         "zero available RAM allows no GTT spill");
+  Expect(DiscreteGttSpillBytes(kGttReserve, 128 * kGiB) == 0,
+         "RAM equal to reserve allows no GTT spill");
+  Expect(DiscreteGttSpillBytes(kGttReserve - 1, 128 * kGiB) == 0,
+         "RAM below reserve must not wrap around");
+  Expect(DiscreteGttSpillBytes(64 * kGiB, 0) == 0,
+         "unknown total RAM allows no GTT spill");
+  Expect(DiscreteGttSpillBytes(90 * kGiB, 128 * kGiB) == kGttMax,
+         "128 GiB host with plenty of MemAvailable caps at max spill");
+  Expect(DiscreteGttSpillBytes(50 * kGiB, 64 * kGiB) == 32 * kGiB,
+         "half-RAM GTT cap binds on 64 GiB host");
+  Expect(DiscreteGttSpillBytes(26 * kGiB, 128 * kGiB) == 10 * kGiB,
+         "available RAM above reserve binds when tighter than GTT cap");
+  Expect(DiscreteGttSpillBytes(kMax, kMax) == kGttMax,
+         "large figures cap cleanly without overflow");
+
   std::cout << "Admission memory checks passed.\n";
 }

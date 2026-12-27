@@ -129,17 +129,63 @@ std::shared_ptr<Region> Region::Create(
   }
   // No virtual memory management, or no address range: the whole buffer,
   // zeroed like the demand-mapped pages and the buffers regions replace.
+  // On discrete GPUs, keep a 1 GiB VRAM reserve for graphs and scratch;
+  // overflow KV regions fall back to zero-copy GPU-L2-cached PCIe GTT memory.
   void* data = nullptr;
-  if (hipMalloc(&data, region->bytes_) != hipSuccess) {
-    (void)hipGetLastError();
-    SetError(error, "state region allocation failed");
-    return nullptr;
+  bool use_host_gtt = false;
+  int integrated = 1;
+  if (hipDeviceGetAttribute(&integrated, hipDeviceAttributeIntegrated,
+                            device) == hipSuccess &&
+      integrated == 0) {
+    constexpr std::size_t kDiscreteVramReserve = std::size_t{1} << 30;
+    std::size_t free_vram = 0;
+    std::size_t total_vram = 0;
+    if (hipMemGetInfo(&free_vram, &total_vram) == hipSuccess &&
+        (free_vram <= kDiscreteVramReserve ||
+         free_vram - kDiscreteVramReserve < region->bytes_)) {
+      use_host_gtt = true;
+    }
+  }
+  if (!use_host_gtt) {
+    if (hipMalloc(&data, region->bytes_) != hipSuccess) {
+      (void)hipGetLastError();
+      if (integrated == 0) {
+        use_host_gtt = true;
+      } else {
+        SetError(error, "state region allocation failed");
+        return nullptr;
+      }
+    }
+  }
+  if (use_host_gtt) {
+    unsigned host_flags = hipHostMallocMapped;
+#ifdef hipHostMallocNonCoherent
+    host_flags |= hipHostMallocNonCoherent;
+#endif
+    void* host_ptr = nullptr;
+    void* dev_ptr = nullptr;
+    if (hipHostMalloc(&host_ptr, region->bytes_, host_flags) != hipSuccess ||
+        hipHostGetDevicePointer(&dev_ptr, host_ptr, 0) != hipSuccess) {
+      (void)hipGetLastError();
+      if (host_ptr != nullptr)
+        (void)hipHostFree(host_ptr);
+      SetError(error, "state region GTT host-mapped allocation failed");
+      return nullptr;
+    }
+    region->host_base_ = host_ptr;
+    region->host_mapped_ = true;
+    data = dev_ptr;
   }
   // Finish the default-stream clear before a non-blocking stream can write.
   if (hipMemset(data, 0, region->bytes_) != hipSuccess ||
       hipStreamSynchronize(nullptr) != hipSuccess) {
     (void)hipGetLastError();
-    (void)hipFree(data);
+    if (region->host_mapped_)
+      (void)hipHostFree(region->host_base_);
+    else
+      (void)hipFree(data);
+    region->host_base_ = nullptr;
+    region->host_mapped_ = false;
     SetError(error, "state region clear failed");
     return nullptr;
   }
@@ -154,7 +200,10 @@ Region::~Region() {
   if (base_ == nullptr)
     return;
   if (!pool_) {
-    (void)hipFree(base_);
+    if (host_mapped_)
+      (void)hipHostFree(host_base_);
+    else
+      (void)hipFree(base_);
     return;
   }
   {

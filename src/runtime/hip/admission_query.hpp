@@ -4,10 +4,12 @@
 #if defined(ENGINE_ENABLE_HIP)
 #include <hip/hip_runtime.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -106,6 +108,25 @@ QueryDeviceLocalBudget() {
   memory.free_bytes = AdmissionFreeBytes(memory.hip_free_bytes, memory.local,
                                          memory.host_available_bytes,
                                          kAdmissionHostMarginBytes);
+  // Discrete GPUs keep weights and as much KV state as fits in VRAM, and spill
+  // overflow KV regions into host-mapped GTT (state_region.cpp) when context
+  // exceeds dedicated VRAM (e.g., 512K context on a single 32 GiB card).
+  int device = 0;
+  int integrated = 1;
+  if (detail::HipSucceeded(hipGetDevice(&device)) &&
+      detail::HipSucceeded(hipDeviceGetAttribute(
+          &integrated, hipDeviceAttributeIntegrated, device)) &&
+      integrated == 0) {
+    if (const auto host = platform::QueryHostMemory()) {
+      const std::uint64_t host_avail = mem::HostAvailableBytes();
+      const std::uint64_t spill =
+          DiscreteGttSpillBytes(host_avail, host->total_bytes);
+      const std::uint64_t max_u64 = std::numeric_limits<std::uint64_t>::max();
+      memory.free_bytes = spill > max_u64 - memory.free_bytes
+                              ? max_u64
+                              : memory.free_bytes + spill;
+    }
+  }
   return memory;
 }
 

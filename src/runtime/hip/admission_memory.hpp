@@ -89,6 +89,31 @@ namespace gufo::hip {
 inline constexpr std::uint64_t kAdmissionHostMarginBytes =
     (std::uint64_t{11} << 30) / 2;
 
+/// Host RAM kept free of discrete-GPU KV GTT spillover (OS, page cache, host
+/// buffers).
+inline constexpr std::uint64_t kDiscreteGttHostReserveBytes = std::uint64_t{16}
+                                                              << 30;
+
+/// Upper bound on overflow KV state bytes admitted into host-mapped GTT on a
+/// discrete GPU.
+inline constexpr std::uint64_t kDiscreteGttMaxSpillBytes = std::uint64_t{48}
+                                                           << 30;
+
+/// Host-pinned GTT bytes a discrete GPU may spill overflow KV state regions
+/// into once VRAM is full, leaving `host_reserve` of available host RAM and
+/// capping at half of physical RAM (Linux amdgpu's default GTT limit) and
+/// `max_spill`.
+[[nodiscard]] inline std::uint64_t DiscreteGttSpillBytes(
+    std::uint64_t host_available, std::uint64_t host_total,
+    std::uint64_t host_reserve = kDiscreteGttHostReserveBytes,
+    std::uint64_t max_spill = kDiscreteGttMaxSpillBytes) noexcept {
+  if (host_available <= host_reserve || host_total == 0)
+    return 0;
+  const std::uint64_t above_reserve = host_available - host_reserve;
+  const std::uint64_t gtt_cap = std::min(host_total / 2, max_spill);
+  return std::min(above_reserve, gtt_cap);
+}
+
 }  // namespace gufo::hip
 
 #endif  // GUFO_CORE_HIP_ADMISSION_MEMORY_HPP_

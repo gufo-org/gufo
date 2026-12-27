@@ -178,6 +178,8 @@ private:
   std::size_t bytes_{0};
   std::size_t reserved_bytes_{0};
   std::uint8_t* base_{nullptr};
+  void* host_base_{nullptr};
+  bool host_mapped_{false};
   mutable std::mutex mutex_;
   std::vector<hipMemGenericAllocationHandle_t> pages_;
   std::vector<bool> mapped_;
