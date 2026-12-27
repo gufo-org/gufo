@@ -4254,15 +4254,15 @@ extern "C" int ds41_v41_read_ahead(const ds41_v41_read_list* list,
  * matvec takes further rows (two looks at the meter agree), so they fill the
  * gaps between matvecs and leave DRAM to them otherwise, and only within
  * kOnLead bytes of the last row started, which is what the 32 MiB cache keeps
- * beside the rest. They leave out the last of every kOnOf chunks: the matvec
- * then has DRAM to read beside the cache and passes both rates. Parts a matvec
- * has reached are left to it. Reading every chunk, 3 of 4 or 1 of 2 was slower.
- */
+ * beside the rest. They leave out the last ones of every kOnOf chunks: the
+ * matvec then has DRAM to read beside the cache and passes both rates. Parts a
+ * matvec has reached are left to it. Reading every chunk, 3 of 4 or 1 of 2 was
+ * slower. */
 constexpr uint32_t kOnTeams = 12, kOnThreads = 256, kOnLine = 128;
 constexpr uint32_t kOnChunk = kOnThreads * kOnLine;
 constexpr uint32_t kOnPart = 32 * kOnLine;  // one wave's
-constexpr uint32_t kOnTake = 2, kOnOf = 3;
-constexpr int64_t kOnLead = 20ll << 20;
+constexpr uint32_t kOnTake = 3, kOnOf = 5;
+constexpr int64_t kOnLead = 24ll << 20;
 /* Looks at the meter, about a microsecond each, without a change until the
  * launch gives up: the host then waits for an expert's read or for the peer. */
 constexpr uint32_t kOnPatience = 4096;
