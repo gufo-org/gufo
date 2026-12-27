@@ -135,6 +135,19 @@ with or without a drafter:
 Drafts never change the output: the target draws every row with the
 request's sampler, and the first rejected draw becomes the next token.
 
+**Read-ahead.** While one token decodes, a kernel on a low-priority stream reads
+the weights of the coming matvecs into the last level cache
+(`ds41_v41_read_on`), up to 24 MiB ahead, so the memory stays busy while small
+kernels run. Every matvec adds the bytes it starts to read to a counter, and
+the kernel paces itself by it. `ReadOn` in `v41_decode.cpp` lists those
+matvecs in launch order: a counted matvec that is missing from the list, or out
+of place, puts the kernel off its position for the rest of the layer.
+
+**Packed `Q8_0`.** The loader packs a `Q8_0` matrix whose values came from FP8
+weights into 28 bytes per 32 values (`DS41_V41_Q8_LEVELS`,
+`kernels/rocm/ds41_q8_levels.hpp`), after it has checked that every value stays
+the same. The kernels take it wherever they take `Q8_0`.
+
 A decoded token reads about 10 GB (6.3 GB dense projections, 2.5 GB routed
 experts, 1.2 GB head and the rest), about 42 ms at the 240 GB/s read ceiling.
 Resident `UD-IQ2_XXS` runs at 44.7 ms per token (December 2026).
@@ -215,8 +228,11 @@ vocabulary. The rest (embeddings, `q_a`, KV, router, HC mix, Engram) is
 replicated. After each split product the ranks
 exchange their column blocks (`GatherColumns`), so both hold the full result
 with the same arithmetic as one host. A decode layer has four exchanges (oa,
-attention output, shared and routed mid in one region, sd): 161 per token, about
-5 ms of a 38 ms token (an exchange-free build decodes 30-31 tok/s). Prefill runs 8,192-row passes (the RAM cache's grid
+attention output, shared and routed mid in one region, sd): 161 per token. The
+hyper-connection mix and the [read-ahead](#decode) run while they cross the
+link, and the launch behind one waits for its rows on the device. Each rank
+picks its best token from its half of the head, and the ranks exchange those
+picks instead of the logits. Prefill runs 8,192-row passes (the RAM cache's grid
 checkpoints keep to their ends and halves) and overlaps each gather with the
 other half of its rows; the routed mid gather goes in parts of the
 expert-sorted rows, each part's gate/up and down running beside the other
@@ -241,8 +257,7 @@ read rate once while loading (`plan_tp_ranks`), so both compute the same plan
   at most 384 (half a pass's outputs must fit one exchange). Shared gate and up
   rows move back so that both ranks read about the same bytes per decoded token.
   For a 128 and a 192 GiB host with `UD-Q4_K_XL` that gives 768 + 1,536 routed,
-  2,176 + 128 shared and 2,560 + 2,560 down rows; with the drafter, on the larger
-  host, 896 + 1,408, 2,176 + 128 and 2,304 + 2,816.
+  2,304 + 0 shared and 2,560 + 2,560 down rows.
 - *Room.* A rank that holds all its experts keeps its counted pass buffers and
   sessions (`ds41_decoder_count`), a 1 GiB prompt cache, 1 GiB for the process
   and the host's reserve (`--cache-ram-reserve-bytes`, 4 GiB): below that reserve

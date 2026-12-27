@@ -85,10 +85,13 @@ Measured on ISTA-DASLab's `IQ1_M` build during development.
   bit-identical to their isolated evaluations.
 - **Token selection.** `deepseek41flash.head_screen` checks the sketch's bound
   on every row and the selected token against the whole head, greedy and
-  drawn by key. On one machine, a request sampled by temperature alone gives
-  the same text for a seed with and without DSpark; that text differs from the
-  one versions before December 24, 2026 gave. A pair draws by key without
-  DSpark and keeps the earlier draw with it, so there the two texts differ.
+  drawn by key. A request sampled by temperature alone gives the same text for
+  a seed on one machine and on a pair, with and without DSpark; that text
+  differs from the one versions before December 24, 2026 gave.
+- **Packed weights.** `deepseek41flash.q8_levels` checks that a packed `Q8_0`
+  matrix decodes to the same values and that every matvec and dense product
+  over it gives the bits of the `Q8_0` one. The loader makes the first check
+  for every matrix it packs.
 - **Drafter.** `dspark_reference.py` recomputes a draft on the CPU from the
   inputs `ds41_load_probe --dspark-dump` writes; the drafts match the GPU
   exactly, and the head logits agree to cosine 0.9995-0.9998.
