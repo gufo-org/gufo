@@ -134,10 +134,12 @@ int ds41_v41_gemv_chain(int type, const void* wa, const void* wa_up,
                         const ds41_v41_ticket* after = nullptr);
 /* Two matrices of one type and width k over the same x in one launch:
  * y1 = W1 x (m1 rows), y2 = W2 x (m2 rows), for n tokens of k floats (y1, y2
- * rows m1, m2 floats). */
+ * rows m1, m2 floats). `post` (one token): an ordinary launch whose workgroups
+ * count their steps there. */
 int ds41_v41_gemv_pair(int type, const void* w1, float* y1, uint32_t m1,
                        const void* w2, float* y2, uint32_t m2, const float* x,
-                       uint32_t k, int slices, uint32_t n);
+                       uint32_t k, int slices, uint32_t n,
+                       ds41_v41_ticket* post = nullptr);
 /* Gate and up matrices of the same type and shape over one x, fused with the
  * SwiGLU of ds41_v41_swiglu (no weight): y = silu(min(gate x, limit)) *
  * clamp(up x, +-limit), for n tokens of k floats (y rows m floats). */
@@ -403,12 +405,14 @@ int ds41_v41_fp4_store(const float* x, uint8_t* codes, uint8_t* scales,
                        uint32_t n, uint32_t block, int e4m3_scale);
 /* qr = RMSNorm(qa) * q_weight, and kvn = RMSNorm(kv) * kv_weight followed by
  * ds41_v41_rope_fp8 (token t at pos0 + t), for n tokens in one launch. With
- * qr_half set, qr is also stored there rounded to FP16 (q_dim per token). */
+ * qr_half set, qr is also stored there rounded to FP16 (q_dim per token). With
+ * a ticket, the launch is unordered behind its steps and adds its own. */
 int ds41_v41_q_kv_norm(const float* qa, const float* q_weight, float* qr,
                        uint16_t* qr_half, uint32_t q_dim, const float* kv,
                        const float* kv_weight, float* kvn, uint32_t kv_dim,
                        uint32_t rope_dim, const float* inv_freq, uint32_t pos0,
-                       uint32_t n, float eps);
+                       uint32_t n, float eps,
+                       ds41_v41_ticket* ticket = nullptr);
 /* Batched q_kv_norm over n_jobs contiguous chunks of rows_per_job tokens each,
  * where job j uses inv_freqs[j] and pos0s[j]. */
 int ds41_v41_q_kv_norm_batch(const float* qa, const float* q_weight, float* qr,
@@ -593,7 +597,9 @@ int ds41_v41_topk(const float* score, uint64_t score_stride, uint32_t* out,
  * that form takes out_half, which then receives the output rows as FP16 in
  * place of out (returns 1 for out_half on a batch of another form).
  * With ring_store (ring, writable; n <= window, head_dim 512), chunk's rows
- * then go to their slots, as the window ring's newest rows. */
+ * then go to their slots, as the window ring's newest rows. The `partial`
+ * form's second launch waits for the first's steps on `ticket` alone, if there
+ * is one; its own output is ready for the next ordinary launch. */
 #define DS41_V41_ATTN_SPLIT_TOKENS 8u
 #define DS41_V41_ATTN_SPLIT_MAX_TOKENS 16u
 #define DS41_V41_ATTN_PARTIAL_PER_HEAD (10u * 516u)
@@ -604,7 +610,8 @@ int ds41_v41_attention(float* q, const float* ring, const float* chunk,
                        float* partial, uint32_t pos0, uint32_t n,
                        uint32_t heads, uint32_t head_dim, float scale,
                        const float* inv_freq, uint32_t rope_dim,
-                       float* rope_scratch, float* ring_store);
+                       float* rope_scratch, float* ring_store,
+                       ds41_v41_ticket* ticket = nullptr);
 /* ds41_v41_attention's matrix-core form (n >= DS41_V41_ATTN_SPLIT_TOKENS,
  * D512, 64 rope dimensions) taking q as DS41_V41_DENSE_OUT_QROPE heads: the
  * same results as the FP32 rows, with 44% fewer Q bytes. */

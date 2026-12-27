@@ -686,7 +686,8 @@ __global__ void __launch_bounds__(kQkvThreads)
                      _Float16* qr_half, uint32_t q_dim, const float* kv,
                      const float* kv_weight, float* kvn, uint32_t kv_dim,
                      uint32_t rope_dim, const float* inv_freq, uint32_t pos0,
-                     float eps) {
+                     float eps, ds41_launch_steps steps) {
+  ds41_steps_wait(steps);
   const uint32_t token = blockIdx.y;
   const bool is_kv = blockIdx.x == 1;
   const uint32_t n = is_kv ? kv_dim : q_dim;
@@ -705,6 +706,7 @@ __global__ void __launch_bounds__(kQkvThreads)
       if (oh)
         oh[i] = static_cast<_Float16>(v);
     }
+    ds41_steps_post(steps);
     return;
   }
   __shared__ float row[kQkvMaxKv];
@@ -712,14 +714,15 @@ __global__ void __launch_bounds__(kQkvThreads)
     row[i] = weight[i] * (r[i] * scale);
   __syncthreads();
   const uint32_t col = threadIdx.x * 32;
-  if (col >= n)
-    return;
-  float b[32];
+  if (col < n) {
+    float b[32];
 #pragma unroll
-  for (int i = 0; i < 32; i++)
-    b[i] = row[col + i];
-  rope_fp8_block(b, kvn + (uint64_t)token * n + col, col, n, rope_dim, inv_freq,
-                 pos0 + token, 0);
+    for (int i = 0; i < 32; i++)
+      b[i] = row[col + i];
+    rope_fp8_block(b, kvn + (uint64_t)token * n + col, col, n, rope_dim,
+                   inv_freq, pos0 + token, 0);
+  }
+  ds41_steps_post(steps);
 }
 
 constexpr uint32_t kQkvBatchMaxJobs = 8;
@@ -3094,7 +3097,7 @@ __global__ __launch_bounds__(512) void attention_split_kernel(
     const float* q, const float* ring, const float* chunk, uint32_t window,
     uint32_t floor, ds41_fp4_rows comp, const uint32_t* all_idx, uint32_t k,
     uint32_t ratio, float* partial, uint32_t pos0, uint32_t heads, float scale,
-    const float* inv_freq) {
+    const float* inv_freq, ds41_launch_steps steps) {
   typedef _Float16 half2_t __attribute__((ext_vector_type(2)));
   constexpr uint32_t DIM = 512, STAGE = 16;
   const uint32_t token = blockIdx.z;
@@ -3253,6 +3256,7 @@ __global__ __launch_bounds__(512) void attention_split_kernel(
   out4[lane + 32] = o1;
   out4[lane + 64] = o2;
   out4[lane + 96] = o3;
+  ds41_steps_post(steps);
 }
 
 /* Block (head, token): out = sum_s exp(m_s - M) o_s / (exp(sink - M) + sum_s
@@ -3282,7 +3286,9 @@ __global__ void attention_combine_kernel(const float* partial,
                                          const float* sinks, float* out,
                                          uint32_t heads, const float* inv_freq,
                                          uint32_t pos0, float* ring_store,
-                                         const float* chunk, uint32_t window) {
+                                         const float* chunk, uint32_t window,
+                                         ds41_launch_steps steps) {
+  ds41_steps_wait(steps);
   const uint32_t head = blockIdx.x;
   const uint32_t token = blockIdx.y;
   if (ring_store && head == 0)
@@ -4617,15 +4623,17 @@ extern "C" int ds41_v41_q_kv_norm(const float* qa, const float* q_weight,
                                   const float* kv, const float* kv_weight,
                                   float* kvn, uint32_t kv_dim,
                                   uint32_t rope_dim, const float* inv_freq,
-                                  uint32_t pos0, uint32_t n, float eps) {
+                                  uint32_t pos0, uint32_t n, float eps,
+                                  ds41_v41_ticket* ticket) {
   if (kv_dim > kQkvMaxKv || kv_dim % 32 != 0 || rope_dim % 32 != 0 ||
       rope_dim > kv_dim)
     return 1;
   if (n == 0)
     return 0;
-  q_kv_norm_kernel<<<dim3(2, n), kQkvThreads>>>(
-      qa, q_weight, qr, reinterpret_cast<_Float16*>(qr_half), q_dim, kv,
-      kv_weight, kvn, kv_dim, rope_dim, inv_freq, pos0, eps);
+  ds41_launch_steps_on(ticket, q_kv_norm_kernel, dim3(2, n), dim3(kQkvThreads),
+                       qa, q_weight, qr, reinterpret_cast<_Float16*>(qr_half),
+                       q_dim, kv, kv_weight, kvn, kv_dim, rope_dim, inv_freq,
+                       pos0, eps);
   return launch_ok("q kv norm");
 }
 
@@ -5051,7 +5059,7 @@ extern "C" int ds41_v41_attention(
     uint32_t ratio, const float* sinks, float* out, uint16_t* out_half,
     float* partial, uint32_t pos0, uint32_t n, uint32_t heads,
     uint32_t head_dim, float scale, const float* inv_freq, uint32_t rope_dim,
-    float* rope_scratch, float* ring_store) {
+    float* rope_scratch, float* ring_store, ds41_v41_ticket* ticket) {
   static_assert(DS41_V41_ATTN_PARTIAL_PER_HEAD == kAttnSplits * kAttnPartial,
                 "partial layout");
   if (inv_freq && (rope_dim % 32 != 0 || rope_dim > head_dim))
@@ -5101,11 +5109,24 @@ extern "C" int ds41_v41_attention(
     attention_split_kernel<<<dim3(heads / kAttnSplitHeads, kAttnSplits, n),
                              32 * kAttnSplitHeads>>>(
         q, ring, chunk, window, floor, comp, idx, k, ratio, partial, pos0,
-        heads, scale, freq);
+        heads, scale, freq,
+        ds41_launch_steps{nullptr, 0, ticket ? ticket->done : nullptr});
     if (launch_ok("attention split"))
       return 1;
-    attention_combine_kernel<<<dim3(heads, n), 128>>>(
-        partial, sinks, out, heads, freq, pos0, ring_store, chunk, window);
+    ds41_launch_steps after{};
+    if (ticket) {
+      ticket->count += heads / kAttnSplitHeads * kAttnSplits * n;
+      after = {ticket->done, ticket->count, nullptr};
+    }
+    const auto combine = [&](auto... args) {
+      if (ticket)
+        (void)ds41_launch_unordered(attention_combine_kernel, dim3(heads, n),
+                                    dim3(128), args...);
+      else
+        attention_combine_kernel<<<dim3(heads, n), 128>>>(args...);
+    };
+    combine(partial, sinks, out, heads, freq, pos0, ring_store, chunk, window,
+            after);
     if (launch_ok("attention combine"))
       return 1;
     if (freq)

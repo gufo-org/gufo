@@ -257,15 +257,16 @@ __global__ void __launch_bounds__(kWave* kWaves)
                 float* __restrict__ y, uint32_t y_stride, uint32_t m,
                 uint32_t k, uint32_t rows_per_x, const uint8_t* __restrict__ w2,
                 float* __restrict__ y2, uint32_t m1, uint32_t n,
-                const uint32_t* after, uint32_t count, ds41_read_meter meter) {
+                ds41_launch_steps steps, ds41_read_meter meter) {
   if constexpr (kCols == 1) {
-    if (after)
-      ds41_ticket_wait(after, count);
+    ds41_steps_wait(steps);
     ds41_meter_add(meter);
   }
   gemv_rows<kType, S, kSwiGLU, kCols, kParts>(blockIdx.x, w, w_up, limit, x,
                                               x_stride, y, y_stride, m, k,
                                               rows_per_x, w2, y2, m1, n);
+  if constexpr (kCols == 1)
+    ds41_steps_post(steps);
 }
 
 /* One launch's counters of gemv_chain_kernel, a cache line. */
@@ -568,6 +569,8 @@ struct Tokens {
   uint32_t y_stride;
   /* One token's rows: launched unordered, waiting for these steps. */
   const ds41_v41_ticket* after = nullptr;
+  /* One token's rows: the launch's workgroups count their steps here. */
+  ds41_v41_ticket* post = nullptr;
 };
 
 template<int kType, int S, int kCols, int kParts = 1>
@@ -611,6 +614,9 @@ void launch(const void* w, const void* w_up, float limit, const float* x,
       kCols == 1 ? ds41_meter_launch(
                        blocks, kRows * RowBytes<kType>(k) * (w_up ? 2 : 1))
                  : ds41_read_meter{};
+  const ds41_launch_steps steps{tokens.after ? tokens.after->done : nullptr,
+                                tokens.after ? tokens.after->count : 0,
+                                tokens.post ? tokens.post->done : nullptr};
   if (kCols == 1 && tokens.after)
     (void)ds41_launch_unordered(
         w_up ? gemv_kernel<kType, S, true, kCols>
@@ -618,17 +624,19 @@ void launch(const void* w, const void* w_up, float limit, const float* x,
         dim3(blocks), dim3(kWave * kWaves), static_cast<const uint8_t*>(w),
         static_cast<const uint8_t*>(w_up), w_up ? limit : 0.0f, x,
         tokens.x_stride, y, tokens.y_stride, m, k, rows_per_x, w2, second.y,
-        second.m1, tokens.n, tokens.after->done, tokens.after->count, meter);
+        second.m1, tokens.n, steps, meter);
   else if (w_up)
     gemv_kernel<kType, S, true, kCols><<<blocks, kWave * kWaves>>>(
         static_cast<const uint8_t*>(w), static_cast<const uint8_t*>(w_up),
         limit, x, tokens.x_stride, y, tokens.y_stride, m, k, rows_per_x, w2,
-        second.y, second.m1, tokens.n, nullptr, 0, meter);
+        second.y, second.m1, tokens.n, steps, meter);
   else
     gemv_kernel<kType, S, false, kCols, kParts><<<blocks, kWave * kWaves>>>(
         static_cast<const uint8_t*>(w), nullptr, 0.0f, x, tokens.x_stride, y,
         tokens.y_stride, m, k, rows_per_x, w2, second.y, second.m1, tokens.n,
-        nullptr, 0, meter);
+        steps, meter);
+  if (tokens.post && hipPeekAtLastError() == hipSuccess)
+    tokens.post->count += blocks;
 }
 
 template<int kType, int kCols>
@@ -1007,12 +1015,13 @@ extern "C" int ds41_v41_pack_q8_0(void* w, uint32_t m, uint32_t k,
 extern "C" int ds41_v41_gemv_pair(int type, const void* w1, float* y1,
                                   uint32_t m1, const void* w2, float* y2,
                                   uint32_t m2, const float* x, uint32_t k,
-                                  int slices, uint32_t n) {
-  if (!w2 || m2 == 0)
+                                  int slices, uint32_t n,
+                                  ds41_v41_ticket* post) {
+  if (!w2 || m2 == 0 || (post && n != 1))
     return 1;
   return run_bridged(matrix_bytes(type, m1 + m2, k), type, w1, nullptr, 0.0f, x,
                      y1, m1 + m2, k, 0, slices, Second{w2, y2, m1},
-                     Tokens{n, k, m1});
+                     Tokens{n, k, m1, nullptr, post});
 }
 
 extern "C" int ds41_v41_gemv_swiglu(int type, const void* gate, const void* up,

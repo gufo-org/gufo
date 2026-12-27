@@ -1855,12 +1855,18 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
   const ds41_tensor* wkv = l->attn_kv;
   const bool pair = n <= d->decode_rows && wqa->type == wkv->type &&
                     wqa->dim[0] == wkv->dim[0] && gemv_type(wqa->type);
+  /* The small launch after one token's matvec or attention waits for the steps
+   * those count on the ticket: an ordinary launch starts some microseconds
+   * after the last store it needs. Adapters add launches between them. */
+  ds41_v41_ticket* const steps =
+      n == 1 && !joint && !d->lora && d->route_ticket.done ? &d->route_ticket
+                                                           : nullptr;
   if (pair) {
     const uint32_t k = (uint32_t)wqa->dim[0];
     const uint32_t m = (uint32_t)((wqa->elements + wkv->elements) / k);
     if (ds41_v41_gemv_pair((int)wqa->type, dev(d, wqa), d->qa, DS41_N_LORA_Q,
                            dev(d, wkv), d->kv, kHeadDim, d->xn, k,
-                           gemv_slices(wqa->type, m, k), n))
+                           gemv_slices(wqa->type, m, k), n, steps))
       return false;
   } else if (n > d->decode_rows && dense_f16_pair(wqa, wkv, n)) {
     /* FP16 rows of xn (rounded as the kernel would stage them), half the
@@ -1896,10 +1902,10 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
   const bool q_rope = qr16 != nullptr && n >= DS41_V41_ATTN_SPLIT_TOKENS &&
                       kHeadDim == 512 && kRot == 64 && n_heads(d) % 32 == 0;
   if (!each([&](ds41_decoder* e, uint32_t m) {
-        return ds41_v41_q_kv_norm(e->qa, f32(e, l->attn_q_a_norm), e->qr, qr16,
-                                  DS41_N_LORA_Q, e->kv,
-                                  f32(e, l->attn_kv_a_norm), e->kvn, kHeadDim,
-                                  kRot, freq, e->pos, m, eps) == 0;
+        return ds41_v41_q_kv_norm(
+                   e->qa, f32(e, l->attn_q_a_norm), e->qr, qr16, DS41_N_LORA_Q,
+                   e->kv, f32(e, l->attn_kv_a_norm), e->kvn, kHeadDim, kRot,
+                   freq, e->pos, m, eps, pair ? steps : nullptr) == 0;
       }))
     return false;
   /* The compressor and the indexer are chains of small launches that do not
@@ -2102,7 +2108,7 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
                          o_half ? reinterpret_cast<uint16_t*>(e->o) : nullptr,
                          partial, e->pos, m, heads, kHeadDim,
                          1.0f / sqrtf((float)kHeadDim), freq, kRot, e->rope,
-                         ring_store ? s.window : nullptr);
+                         ring_store ? s.window : nullptr, steps);
         return attn_rc == 0 &&
                (e->spec_eval
                     ? (windows.add(spec_rows(e, e->spec_window, il, 0), e->kvn,
