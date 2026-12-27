@@ -128,6 +128,9 @@ __global__ __launch_bounds__(32) void Attention(const std::uint16_t* query,
                                                 std::uint32_t patches) {
   constexpr int kColumns = 4, kGroups = 2, kParts = 3;
   constexpr float kLog2e = 1.4426950408889634F;
+  // Tiles of keys whose products are added up on the matrix cores.
+  constexpr std::uint32_t kShortSum = 8;
+  __shared__ Values sums[kGroups][kColumns][2][32];
   const std::uint32_t first = blockIdx.x * 32U, head = blockIdx.y;
   const std::uint32_t padded = VisionPaddedPatches(patches);
   const unsigned slot = threadIdx.x % 16, half = threadIdx.x / 16;
@@ -152,6 +155,25 @@ __global__ __launch_bounds__(32) void Attention(const std::uint16_t* query,
   }
   const std::uint16_t* k = key + base_offset;
   const std::uint16_t* v = value + base_offset;
+  const unsigned lane = threadIdx.x;
+  // The matrix cores drop the last bits of a product that is much smaller than
+  // the sum. So they only add up a few tiles, and these sums are then added as
+  // float32.
+  const auto add_sums = [&](bool begin) {
+#pragma unroll
+    for (int g = 0; g < kGroups; ++g)
+#pragma unroll
+      for (int c = 0; c < kColumns; ++c) {
+        Sums x = result[g][c];
+        if (!begin) {
+          x.s0123 += sums[g][c][0][lane];
+          x.s4567 += sums[g][c][1][lane];
+        }
+        sums[g][c][0][lane] = x.s0123;
+        sums[g][c][1][lane] = x.s4567;
+        result[g][c] = Sums{};
+      }
+  };
   // Only the last fragment of keys may have rows without a patch.
   const auto attend = [&](std::uint32_t tile, auto partial) {
     Sums score[kGroups] = {Sums{}, Sums{}};
@@ -183,8 +205,11 @@ __global__ __launch_bounds__(32) void Attention(const std::uint16_t* query,
         base[g] = top;
         total[g] *= scale;
 #pragma unroll
-        for (int c = 0; c < kColumns; ++c)
+        for (int c = 0; c < kColumns; ++c) {
           result[g][c] *= scale;
+          sums[g][c][0][lane] *= scale;
+          sums[g][c][1][lane] *= scale;
+        }
       }
       unsigned mine[kParts][4];
 #pragma unroll
@@ -230,10 +255,22 @@ __global__ __launch_bounds__(32) void Attention(const std::uint16_t* query,
   };
   std::uint32_t tile = 0;
 #pragma nounroll
-  for (; tile + 16U <= patches; tile += 16U)
+  for (; tile + 16U <= patches; tile += 16U) {
     attend(tile, std::false_type{});
+    if (tile / 16U % kShortSum == kShortSum - 1)
+      add_sums(tile / 16U == kShortSum - 1);
+  }
   if (tile < patches)
     attend(tile, std::true_type{});
+  if (patches >= kShortSum * 16U) {
+#pragma unroll
+    for (int g = 0; g < kGroups; ++g)
+#pragma unroll
+      for (int c = 0; c < kColumns; ++c) {
+        result[g][c].s0123 += sums[g][c][0][lane];
+        result[g][c].s4567 += sums[g][c][1][lane];
+      }
+  }
 #pragma unroll
   for (int g = 0; g < kGroups; ++g) {
     const std::uint32_t patch = first + g * 16U + slot;

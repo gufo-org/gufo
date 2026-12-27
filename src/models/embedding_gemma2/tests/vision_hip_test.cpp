@@ -143,7 +143,7 @@ bool Run(const Case& c, hipStream_t stream) {
     }
   }
   // Scores grow with the square of the norm, and their FP32 rounding with them.
-  const double bound = 4e-7 * std::max(16.0F, c.norm * c.norm);
+  const double bound = 4e-7 * c.norm * c.norm;
   std::cout << "n=" << n << " norm=" << c.norm << " error " << worst
             << " bound " << bound << '\n';
   return worst < bound;
@@ -162,11 +162,17 @@ int main() {
     return 1;
   bool passed = true;
   for (const Case& c :
-       {Case{1, 4.0F, false, false}, Case{15, 4.0F, false, false},
+       {// Small scores are nearly exact, so that the last bits of the weights
+        // decide: with two of their three BF16 parts these two cases fail.
+        Case{3, 1.0F, false, false}, Case{16, 1.0F, false, false},
+        Case{1, 4.0F, false, false}, Case{15, 4.0F, false, false},
         Case{16, 4.0F, false, false}, Case{17, 4.0F, false, false},
         Case{33, 4.0F, false, false}, Case{2394, 4.0F, false, false},
-        Case{9, 14.0F, true, false}, Case{200, 14.0F, true, false},
-        Case{200, 14.0F, false, true}})
+        // The largest image. One long sum on the matrix cores fails here.
+        Case{10080, 4.0F, false, false}, Case{9, 14.0F, true, false},
+        Case{200, 14.0F, true, false}, Case{200, 14.0F, false, true},
+        // The base moves at the last keys, after earlier sums were stored.
+        Case{160, 14.0F, false, true}})
     passed = Run(c, stream) && passed;
   (void)hipStreamDestroy(stream);
   return passed ? 0 : 1;
