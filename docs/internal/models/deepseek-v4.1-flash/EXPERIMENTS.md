@@ -246,6 +246,12 @@ Rejected or not taken:
   first half's oa is in flight (1,909-1,925 / 1,883-1,908). The
   attention-output section is link-bound (151 MB per 8,192 rows against
   ~8 ms of `o_a` and `o_b`), and rank 0 is the critical path.
+- **The closing state pass reads a pair's crossed sums straight from the
+  exchange window**, instead of joining both ranks' columns in memory first
+  (December 28, bit-identical): 7,379 tokens 2,544 (2,527-2,549) → 2,556
+  (2,503-2,572), 25,711 tokens 2,566 (2,551-2,571) → 2,570 (2,552-2,574)
+  tok/s, two alternated starts per build. The window is uncached, and its
+  reads take as long in the state pass as in the join.
 - **Driver parameters** (`dmabuf_poll_us/status_retry_us/busy_retry_us`, both
   hosts): 0/100/1000 (default), 25/20/100, 10/10/50 and 100/20/100 gave plain
   decode within 2% before the CPU placement fix (24.3-24.8 tok/s) and within
