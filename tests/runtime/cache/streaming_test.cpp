@@ -1154,15 +1154,13 @@ void FirstPromptAnchorSurvivesBehindUnspacedCheckpoint() {
 }
 // A demotion or a learned boundary skipped the disk spacing check, so the next
 // turn may not extend it. It must not replace the queued prompt checkpoint for
-// which its neighbours were refused, near or far (#2575). With no room it is
-// the one skipped, if it is a demotion.
+// which its neighbours were refused, near or far (#2575). With no room a
+// demotion is skipped, and a learned boundary displaces the oldest write.
 void UnspacedJobKeepsQueuedPrompts() {
   enum class Job { kSpaced, kDemoted, kLearned };
   for (const auto kind : {Job::kSpaced, Job::kDemoted, Job::kLearned})
     for (const unsigned depth : {49, 56})
       for (const bool full : {false, true}) {
-        if (full && kind == Job::kLearned)
-          continue;
         Directory dir;
         ResourceLedger ledger{{1 << 22, 1 << 21, 16, 8192}};
         DiskStore disk(ledger, dir.path, 1 << 20);
@@ -1192,15 +1190,18 @@ void UnspacedJobKeepsQueuedPrompts() {
         assert(queue.TrySubmit(PersistenceJob(ledger, Id(1002), prompt.manifest,
                                               prompt.Sources())));
         const bool spaced = kind == Job::kSpaced;
+        const bool accepted = !full || kind != Job::kDemoted;
+        const bool displaces = full && kind == Job::kLearned;
         assert(queue.TrySubmit(PersistenceJob(
                    ledger, Id(1003), latest.manifest, latest.Sources(), {},
-                   kind == Job::kDemoted)) == (spaced || !full));
-        assert(queue.Stats().superseded == spaced);
+                   kind == Job::kDemoted)) == accepted);
+        assert(queue.Stats().superseded == (spaced || displaces));
         idle = true;
         queue.Drain();
-        assert(disk.Open({1}) && disk.Open({2}));
+        assert(disk.Open({1}));
+        assert(bool(disk.Open({2})) == !displaces);
         assert(bool(disk.Open({3})) == !spaced);
-        assert(bool(disk.Open({4})) == (spaced || !full));
+        assert(bool(disk.Open({4})) == accepted);
       }
 }
 // A capture of `child` that inherits `parent`'s chunk files while the

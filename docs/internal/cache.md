@@ -1000,7 +1000,9 @@ end is not the one skipped. A writer that falls behind delays turn ends
 instead of dropping them.
 A newer prompt checkpoint at least one disk step deeper replaces a queued one
 of the same conversation, except the first. A demotion or a learned boundary
-never does: it bypassed the spacing check, and the next turn may not extend it.
+does not: it bypassed the spacing check, and the next turn may not extend it.
+In a full queue such a demotion is skipped, while a learned boundary takes the
+place of the oldest waiting write, which can be a prompt checkpoint.
 A prompt's end, for example, can render differently once it is history, so
 after a restart only the turn boundary just before it matches.
 A refused capture or full persistence queue can still leave an earlier fallback.

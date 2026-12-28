@@ -238,7 +238,8 @@ struct PersistenceQueueStats {
 // Keep the first pending boundary and coalesce later pending ancestors into
 // their newest descendant. A demoted or learned job skipped the disk spacing
 // check, so the next turn may not extend it (a prompt's end can render
-// differently as history): it never replaces a prompt checkpoint it extends.
+// differently as history): a prompt checkpoint never coalesces into it. With no
+// room, a demoted job that extends a queued prompt checkpoint is refused.
 // Generated frontiers coalesce only when the queue has
 // no room, keeping two newer ones. Under pressure, recent jobs
 // may replace the oldest pending non-learned job; active writes are untouched.
