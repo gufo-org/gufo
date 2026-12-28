@@ -113,19 +113,25 @@ int main() {
                .has_value(),
           "reject a down projection that does not match the split");
 
-  // The MTP block's experts count toward both totals, and its geometry must
-  // match the trunk's.
+  // The trunk is split, but every rank loads the whole MTP block. Give the
+  // draft a different down format so its byte count differs from the trunk's.
   {
     const ModelWeights trunk = OneLayer(gate, gate, down_q8);
     MtpWeights mtp;
     mtp.config.expert_ff = 640;
     mtp.block = trunk.layers[0];
-    const auto alone = PlanRoutedBytes(trunk, *second, nullptr, &error);
-    const auto with_mtp = PlanRoutedBytes(trunk, *second, &mtp, &error);
-    Require(alone.has_value() && with_mtp.has_value(), error.c_str());
-    Require(with_mtp->full_encoded_bytes == 2 * alone->full_encoded_bytes &&
-                with_mtp->local_encoded_bytes == 2 * alone->local_encoded_bytes,
-            "the MTP block's routed experts are counted");
+    mtp.block.ffn_down_exps = down_q5;
+    const std::size_t draft_bytes = 2 * gate_row * 640 * 4 + 24 * 20 * 2560 * 4;
+    for (const auto& split : {*single, *first, *second}) {
+      const auto alone = PlanRoutedBytes(trunk, split, nullptr, &error);
+      const auto with_mtp = PlanRoutedBytes(trunk, split, &mtp, &error);
+      Require(alone.has_value() && with_mtp.has_value(), error.c_str());
+      Require(with_mtp->full_encoded_bytes ==
+                      alone->full_encoded_bytes + draft_bytes &&
+                  with_mtp->local_encoded_bytes ==
+                      alone->local_encoded_bytes + draft_bytes,
+              "each rank holds a full copy of the routed MTP weights");
+    }
     mtp.config.expert_ff = 320;
     Require(!PlanRoutedBytes(trunk, *second, &mtp, &error).has_value(),
             "reject an MTP block whose intermediate size differs");
