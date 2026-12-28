@@ -537,12 +537,14 @@ fn servers_check(servers: &Result<Vec<Peer>, String>, machine: &Machine<'_>) -> 
                     0 => String::new(),
                     bytes => format!(", {} GiB of its need in managed memory", gib(bytes)),
                 },
-                // What a request already took is held, not to come.
+                // What a request already took is held, not to come. The server
+                // itself leaves out what is on the NPU.
                 match status.later_bytes.min(
                     status
                         .need_bytes
+                        .saturating_sub(status.need_npu_bytes)
                         .saturating_add(status.later_bytes)
-                        .saturating_sub(status.held_bytes),
+                        .saturating_sub(status.held_bytes.saturating_sub(status.npu_bytes)),
                 ) {
                     0 => String::new(),
                     bytes => format!(", {} GiB more at the peak of a request", gib(bytes)),
