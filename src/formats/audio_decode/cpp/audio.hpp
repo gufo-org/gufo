@@ -24,12 +24,14 @@ enum class AudioFormats : std::uint8_t {
   // 48 kHz) that is at least the header's input rate. WebM keeps the
   // encoder's end padding, which its DiscardPadding marks. MP4 (M4A, MOV)
   // AAC-LC, ALAC and Opus play the track's edit list as FFmpeg does, without
-  // the encoder delay and padding; without an edit, as in a fragmented file,
-  // every decoded frame plays. HE-AAC (v1 and v2) decodes its AAC-LC core
-  // at half the output rate, without SBR or parametric stereo. Raw AAC
-  // (ADTS) keeps every decoded frame. AAC with more than two channels is
-  // unsupported. MP4 fragments whose track runs declare more samples than
-  // the file has bytes, or point outside it, are malformed.
+  // the encoder delay and padding; an edit that outlasts the track's packets,
+  // as in a file cut with `ffmpeg -c copy`, plays the audio there is. Without
+  // an edit, as in a fragmented file, every decoded frame plays. HE-AAC (v1
+  // and v2) decodes its AAC-LC core at half the output rate, without SBR or
+  // parametric stereo. Raw AAC (ADTS) keeps every decoded frame. AAC with
+  // more than two channels is unsupported. MP4 fragments whose track runs
+  // declare more samples than the file has bytes, or point outside it, are
+  // malformed.
   kAll,
 };
 
@@ -65,7 +67,7 @@ enum class AudioStatus : std::uint8_t {
   // Longer than max_seconds, as declared or as decoded.
   kTooLong,
   // The data ends early, a packet fails to decode, or fewer frames decode
-  // than the container declares.
+  // than the container declares, except in an MP4 that has all its packets.
   kTruncated,
   // A NaN or infinite sample.
   kNonFinite,
@@ -93,9 +95,10 @@ struct DecodedAudio {
 };
 
 // Decodes `bytes` as one of limits.formats. An MPEG stream keeps the frames
-// that decode; every other input must hold the frames it declares.
-// should_stop is polled between packets (between blocks of frames for
-// kPcmWav); an exception it throws propagates. Throws AudioError.
+// that decode, and an MP4 its packets' frames within the edit; every other
+// input must hold the frames it declares. should_stop is polled between
+// packets (between blocks of frames for kPcmWav); an exception it throws
+// propagates. Throws AudioError.
 [[nodiscard]] DecodedAudio DecodeAudio(
     std::span<const std::byte> bytes, const AudioLimits& limits,
     const std::function<bool()>& should_stop = {});

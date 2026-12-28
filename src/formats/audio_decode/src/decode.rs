@@ -7,7 +7,8 @@
 //! read WebM's DiscardPadding, so WebM keeps the encoder's end padding. MP4
 //! (M4A, MOV) AAC-LC and ALAC decode through symphonia, and MP4 Opus through
 //! libopus, without the encoder delay and padding the track's edit list
-//! marks (src/mp4.rs), as FFmpeg plays them; HE-AAC decodes its AAC-LC core
+//! marks (src/mp4.rs), as FFmpeg plays them; an edit that outlasts the
+//! track's packets plays the audio there is. HE-AAC decodes its AAC-LC core
 //! (src/aac.rs). Raw AAC in ADTS keeps every decoded frame. WAV integer PCM,
 //! float, A-law and mu-law packets are converted to symphonia's floats here,
 //! without its PCM decoder.
@@ -51,7 +52,8 @@ pub enum Error {
     /// Longer than the limits allow, as declared or as decoded.
     TooLong,
     /// The data ends early, a packet fails to decode, or fewer frames decode
-    /// than declared.
+    /// than declared. An MP4 edit only bounds the frames: one that outlasts a
+    /// track whose every packet is there is not an error.
     Truncated,
     NonFinite,
     /// `stop` returned true, or the sink refused samples.
@@ -205,7 +207,7 @@ fn decode_all(
                 (Some(start), end)
             }
         };
-        let stream = OpusStream { head, pre_skip, declared };
+        let stream = OpusStream { head, pre_skip, declared, mp4 };
         return decode_opus(&mut *format, id, stream, limits, stop, sink);
     }
     // HE-AAC decodes its AAC-LC core, at the core's rate and channels.
@@ -264,13 +266,18 @@ fn decode_all(
     let mut info =
         Info { sample_rate: rate, channels: channels as u32, frames: declared.unwrap_or(0) };
     let mut frames = 0u64;
+    let mut cut = false;
     let mut block = Vec::new();
     loop {
         if stop() {
             return Err(Error::Stopped);
         }
-        let Some(packet) = next_packet(&mut *format, id)? else {
-            break;
+        let packet = match next_packet(&mut *format, id)? {
+            Next::Packet(packet) => packet,
+            end => {
+                cut = matches!(end, Next::Cut);
+                break;
+            }
         };
         let (decoded, float) = match pcm {
             Some(pcm) => (pcm.convert(&packet.data, channels, &mut block) as u64, pcm == Pcm::F32),
@@ -318,25 +325,38 @@ fn decode_all(
     if frames == 0 {
         return Err(Error::NoAudio);
     }
-    if declared.is_some_and(|declared| frames != declared) {
+    if declared.is_some_and(|declared| frames != declared) && (cut || !mp4) {
         return Err(Error::Truncated);
     }
     info.frames = frames;
     Ok(info)
 }
 
-/// The next packet of track `id`, or `None` at the end. A WAV, FLAC or Ogg
-/// stream that ends early ends in an IO error; the frame count reports it.
+/// What `next_packet` found.
+enum Next {
+    Packet(Packet),
+    /// The stream's end.
+    End,
+    /// The end of the data, inside the stream.
+    Cut,
+}
+
+/// The next packet of track `id`. A stream that ends early ends in an IO
+/// error, which some demuxers also give at a regular end: the caller compares
+/// the frame count. MP4 lists its packets, so there only missing data is
+/// `Cut`; its edit may outlast them, as after `ffmpeg -c copy` cuts a file or
+/// where the timestamps have a gap.
 /// Like libsndfile, stop at the first physical stream of a chained Ogg file.
-fn next_packet(format: &mut dyn FormatReader, id: u32) -> Result<Option<Packet>, Error> {
+fn next_packet(format: &mut dyn FormatReader, id: u32) -> Result<Next, Error> {
     loop {
         match untrusted(Error::Truncated, || format.next_packet())? {
-            Ok(Some(packet)) if packet.track_id == id => return Ok(Some(packet)),
+            Ok(Some(packet)) if packet.track_id == id => return Ok(Next::Packet(packet)),
             Ok(Some(_)) => {}
-            Ok(None) | Err(SymphoniaError::IoError(_)) => return Ok(None),
+            Ok(None) => return Ok(Next::End),
+            Err(SymphoniaError::IoError(_)) => return Ok(Next::Cut),
             // Ogg's demuxer signals the next physical stream with a reset.
             // The caller still checks the first stream's declared length.
-            Err(SymphoniaError::ResetRequired) => return Ok(None),
+            Err(SymphoniaError::ResetRequired) => return Ok(Next::End),
             Err(_) => return Err(Error::Truncated),
         }
     }
@@ -358,6 +378,8 @@ struct OpusStream {
     pre_skip: Option<u64>,
     /// 48 kHz samples from the stream's start, pre-skip included.
     declared: Option<u64>,
+    /// `declared` is an MP4 edit, which may outlast the packets.
+    mp4: bool,
 }
 
 /// Ogg Opus as libsndfile decodes it: at the rate the header's input rate
@@ -371,7 +393,7 @@ fn decode_opus(
     stop: &mut dyn FnMut() -> bool,
     sink: &mut dyn FnMut(&Info, &[f32]) -> bool,
 ) -> Result<Info, Error> {
-    let OpusStream { head, pre_skip, declared } = stream;
+    let OpusStream { head, pre_skip, declared, mp4 } = stream;
     let head = head.ok_or(Error::MalformedHeader)?;
     let factor = head.rate_factor();
     let rate = 48_000 / factor;
@@ -399,6 +421,7 @@ fn decode_opus(
     };
     let mut pcm = vec![0.0f32; opus::MAX_PACKET_FRAMES * channels];
     let mut frames = 0u64;
+    let mut cut = false;
     // The 48 kHz position of the next packet, from the stream's start.
     let mut position = 0u64;
     let factor = u64::from(factor);
@@ -406,8 +429,12 @@ fn decode_opus(
         if stop() {
             return Err(Error::Stopped);
         }
-        let Some(packet) = next_packet(&mut *format, id)? else {
-            break;
+        let packet = match next_packet(&mut *format, id)? {
+            Next::Packet(packet) => packet,
+            end => {
+                cut = matches!(end, Next::Cut);
+                break;
+            }
         };
         let decoded = decoder.decode(&packet.data, &mut pcm).ok_or(Error::Truncated)?;
         // The pre-skip and the end padding at the decoding rate, rounded as
@@ -432,7 +459,7 @@ fn decode_opus(
     if frames == 0 {
         return Err(Error::NoAudio);
     }
-    if expected.is_some_and(|expected| frames != expected) {
+    if expected.is_some_and(|expected| frames != expected) && (cut || !mp4) {
         return Err(Error::Truncated);
     }
     info.frames = frames;
