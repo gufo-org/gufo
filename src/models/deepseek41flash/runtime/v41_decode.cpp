@@ -1785,13 +1785,33 @@ bool keep_captures(ds41_decoder* d, uint32_t il, uint32_t n) {
   return rings.flush();
 }
 
+/* The rows of a pass whose per-row work this GPU does. A TP2 pair divides a
+ * prefill pass's rows for the work that both ranks would otherwise repeat, and
+ * exchanges the results: every such kernel's rows are independent, so they are
+ * the undivided pass's. Both ranks derive one split from n alone. */
+constexpr uint32_t kOverlapRows = 512;
+struct RowShare {
+  uint32_t first = 0, count = 0;
+  uint32_t split = 0;  // rank 0's rows
+  bool all = true;
+};
+RowShare row_share(const ds41_decoder* d, uint32_t n, const Joint* joint) {
+  const ds41_tp* tp = d->engine->tp;
+  if (!tp || joint || n < kOverlapRows || n <= d->decode_rows)
+    return {.first = 0, .count = n, .split = n, .all = true};
+  const uint32_t split = (n / 2 + 127) / 128 * 128;
+  return {.first = tp->rank == 0 ? 0 : split,
+          .count = tp->rank == 0 ? split : n - split,
+          .split = split,
+          .all = false};
+}
+
 /* A TP2 prefill pass's two gathers after attention (oa, then attn_out) in two
  * halves of rows, so each half's transfer runs while the GPU computes the
  * other half: o_a(A) o_a(B) o_b(A) o_b(B), each half's gather started after
  * its rows and finished before the next projection reads them. Every row's
  * arithmetic is the whole batch's: the halves start at multiples of 128
  * rows. */
-constexpr uint32_t kOverlapRows = 512;
 
 bool output_overlapped(ds41_decoder* d, const ds41_tensor* wo_a,
                        const uint8_t* wo_a_dev, const ds41_tensor* wo_b,
@@ -1954,6 +1974,7 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
         return false;
     return true;
   };
+  const RowShare mine = row_share(d, n, joint);
 
   /* q_a and kv share the input; one token takes both in one launch. */
   const ds41_tensor* wqa = l->attn_q_a;
@@ -1984,14 +2005,18 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
     const uint16_t* x16 = d->xn_half;
     if (!x16) {
       auto* half = reinterpret_cast<uint16_t*>(d->o);
-      if (ds41_v41_to_half(d->xn, half, (uint64_t)n * wqa->dim[0]))
+      if (ds41_v41_to_half(d->xn + (uint64_t)mine.first * kDim,
+                           half + (uint64_t)mine.first * kDim,
+                           (uint64_t)mine.count * kDim))
         return false;
       x16 = half;
     }
-    if (!run_dense_f16_pair(d, wqa, d->qa, wkv, d->kv, x16, n,
+    if (!run_dense_f16_pair(d, wqa, d->qa, wkv, d->kv,
+                            x16 + (uint64_t)mine.first * kDim, mine.count,
                             DS41_V41_DENSE_X_HALF))
       return false;
-  } else if (!linear_pair(d, wqa, d->qa, wkv, d->kv, d->xn, n)) {
+  } else if (!linear_pair(d, wqa, d->qa, wkv, d->kv,
+                          d->xn + (uint64_t)mine.first * kDim, mine.count)) {
     return false;
   }
   if (!mix_in_exchange(d, n) && !start_mix(d, ready))
@@ -2011,10 +2036,13 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
   const bool q_rope = qr16 != nullptr && n >= DS41_V41_ATTN_SPLIT_TOKENS &&
                       kHeadDim == 512 && kRot == 64 && n_heads(d) % 32 == 0;
   if (!each([&](ds41_decoder* e, uint32_t m) {
+        const uint64_t f = mine.first, qf = f * DS41_N_LORA_Q;
         return ds41_v41_q_kv_norm(
-                   e->qa, f32(e, l->attn_q_a_norm), e->qr, qr16, DS41_N_LORA_Q,
-                   e->kv, f32(e, l->attn_kv_a_norm), e->kvn, kHeadDim, kRot,
-                   freq, e->pos, m, eps, pair ? steps : nullptr) == 0;
+                   e->qa, f32(e, l->attn_q_a_norm), e->qr + qf,
+                   qr16 ? qr16 + qf : nullptr, DS41_N_LORA_Q, e->kv,
+                   f32(e, l->attn_kv_a_norm), e->kvn + f * kHeadDim, kHeadDim,
+                   kRot, freq, e->pos + mine.first, mine.all ? m : mine.count,
+                   eps, pair ? steps : nullptr) == 0;
       }))
     return false;
   const bool kv_source = ratio && ds41_layer_is_kv_source(il),
@@ -2027,15 +2055,58 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
   const ds41_v41_ticket* const normed = pair && steps ? &now : nullptr;
   const bool chained_q =
       normed && !kv_source && !index_source && gemv_type(wqb->type);
-  if (!beside &&
-      (qr16 ? !dev(d, wqb) || ds41_v41_dense_f16(
-                                  (int)wqb->type, dev(d, wqb), qr16, d->q,
-                                  qb_rows, n, qb_k, 1,
-                                  DS41_V41_DENSE_X_HALF |
-                                      (q_rope ? DS41_V41_DENSE_OUT_QROPE : 0))
-            : !linear(d, wqb, d->qr, d->q, n, normed,
-                      chained_q ? steps : nullptr)))
+  const auto compressor_inputs = [&] {
+    const float* x = d->xn + (uint64_t)mine.first * kDim;
+    const uint64_t at = (uint64_t)mine.first * kHeadDim;
+    return linear(d, l->attn_compressor_kv, x, d->ckv + at, mine.count) &&
+           (ratio == 1 ||
+            linear(d, l->attn_compressor_gate, x, d->cscore + at, mine.count));
+  };
+  /* q of m rows from row f on. */
+  const auto project_q = [&](uint64_t f, uint32_t m) {
+    if (!qr16)
+      return linear(d, wqb, d->qr + f * qb_k, d->q + f * qb_rows, m, normed,
+                    chained_q ? steps : nullptr);
+    const uint64_t row_bytes =
+        q_rope ? (uint64_t)n_heads(d) * DS41_V41_QROPE_HEAD_BYTES
+               : (uint64_t)qb_rows * sizeof(float);
+    return dev(d, wqb) &&
+           ds41_v41_dense_f16((int)wqb->type, dev(d, wqb), qr16 + f * qb_k,
+                              reinterpret_cast<char*>(d->q) + f * row_bytes,
+                              qb_rows, m, qb_k, 1,
+                              DS41_V41_DENSE_X_HALF |
+                                  (q_rope ? DS41_V41_DENSE_OUT_QROPE : 0)) == 0;
+  };
+  /* A divided pass projects its own rows while the normed rows, and a KV
+   * source's compressor inputs, cross the link, and the peer's rows once they
+   * are there. */
+  const uint32_t theirs = mine.first ? 0 : mine.split;
+  if (!mine.all) {
+    using gufo::distributed::RowArray;
+    RowArray arrays[4] = {qr16
+                              ? RowArray{qr16, DS41_N_LORA_Q * sizeof(uint16_t)}
+                              : RowArray{d->qr, DS41_N_LORA_Q * sizeof(float)},
+                          {d->kvn, kHeadDim * sizeof(float)}};
+    size_t count = 2;
+    if (kv_source) {
+      if (!compressor_inputs())
+        return false;
+      arrays[count++] = {d->ckv, kHeadDim * sizeof(float)};
+      if (ratio > 1)
+        arrays[count++] = {d->cscore, kHeadDim * sizeof(float)};
+    }
+    ds41_tp* tp = d->engine->tp;
+    gufo::distributed::StartedRows rows;
+    if (!gufo::distributed::StartRows(*tp->communicator, {arrays, count}, n,
+                                      mine.split, nullptr, &rows, &tp->error) ||
+        !project_q(mine.first, mine.count))
+      return false;
+    gufo::distributed::FinishRows(rows, nullptr);
+    if (!index_source && !project_q(theirs, n - mine.count))
+      return false;
+  } else if (!beside && !project_q(0, n)) {
     return false;
+  }
   const ds41_v41_ticket projected = d->route_ticket;
   /* The compressor and the indexer are chains of small launches that do not
    * read q, and little of the GPU's work: a decode batch's follow each other on
@@ -2046,9 +2117,7 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
 
   if (kv_source && !beside) {
     CopyQueue pending;
-    if (!linear(d, l->attn_compressor_kv, d->xn, d->ckv, n) ||
-        (ratio > 1 &&
-         !linear(d, l->attn_compressor_gate, d->xn, d->cscore, n)) ||
+    if ((mine.all && !compressor_inputs()) ||
         !each([&](ds41_decoder* e, uint32_t m) {
           LayerState& s = e->layer[il];
           /* Compressed rows r0 .. r0 + emitted - 1 complete inside this batch.
@@ -2083,24 +2152,31 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
   if (index_source) {
     const float w_scale = 1.0f / sqrtf((float)DS41_N_INDEXER_HEAD_DIM) /
                           sqrtf((float)DS41_N_INDEXER_HEAD);
-    if (!beside && (!linear(d, l->indexer_attn_q_b, d->qr, d->iq, n) ||
-                    !each([&](ds41_decoder* e, uint32_t m) {
-                      return ds41_v41_rope_tail(e->iq, m * DS41_N_INDEXER_HEAD,
-                                                DS41_N_INDEXER_HEAD_DIM, kRot,
-                                                freq, e->pos,
-                                                DS41_N_INDEXER_HEAD, 1, 0) == 0;
-                    }) ||
-                    ds41_v41_fp4_fake_quant(d->iq, n * kIndexQDim, 32, 0) ||
-                    !linear(d, l->indexer_proj, d->xn, d->iw, n)))
+    const uint64_t f = mine.first;
+    float* const iq = d->iq + f * kIndexQDim;
+    if (!beside &&
+        (!linear(d, l->indexer_attn_q_b, d->qr + f * DS41_N_LORA_Q, iq,
+                 mine.count) ||
+         !each([&](ds41_decoder* e, uint32_t m) {
+           return ds41_v41_rope_tail(
+                      e->iq + f * kIndexQDim,
+                      (mine.all ? m : mine.count) * DS41_N_INDEXER_HEAD,
+                      DS41_N_INDEXER_HEAD_DIM, kRot, freq, e->pos + mine.first,
+                      DS41_N_INDEXER_HEAD, 1, 0) == 0;
+         }) ||
+         ds41_v41_fp4_fake_quant(iq, mine.count * kIndexQDim, 32, 0) ||
+         !linear(d, l->indexer_proj, d->xn + f * kDim,
+                 d->iw + f * DS41_N_INDEXER_HEAD, mine.count)))
       return false;
-    const bool scored = each([&](ds41_decoder* e, uint32_t n) {
+    const bool scored = each([&](ds41_decoder* e, uint32_t m) {
+      const uint32_t n = mine.all ? m : mine.first + mine.count;
       const LayerState& source = e->layer[e->comp_layer];
       // Verification retains the FP32 score/reduction used by serial decode.
       // Prefill may use the wider WMMA scorer; grouping by at most four rows
       // also keeps compact candidate rescoring active for wider verifications.
       const uint32_t score_rows =
           e->spec_eval ? std::min(e->score_rows, 4u) : e->score_rows;
-      for (uint32_t t0 = 0; t0 < n; t0 += score_rows) {
+      for (uint32_t t0 = mine.first; t0 < n; t0 += score_rows) {
         const uint32_t m = std::min(score_rows, n - t0);
         const uint32_t p0 = e->pos + t0;
         uint32_t* mask = e->candidates + t0 * e->mask_words;
@@ -2156,6 +2232,18 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
     });
     if (!scored)
       return false;
+    if (!mine.all) {
+      ds41_tp* tp = d->engine->tp;
+      const gufo::distributed::RowArray picks{
+          d->topk, DS41_N_INDEXER_TOP_K * sizeof(uint32_t)};
+      gufo::distributed::StartedRows rows;
+      if (!gufo::distributed::StartRows(*tp->communicator, {&picks, 1}, n,
+                                        mine.split, nullptr, &rows,
+                                        &tp->error) ||
+          !project_q(theirs, n - mine.count))
+        return false;
+      gufo::distributed::FinishRows(rows, nullptr);
+    }
   }
   if (beside && !linear(d, wqb, d->qr, d->q, n, &now))
     return false;

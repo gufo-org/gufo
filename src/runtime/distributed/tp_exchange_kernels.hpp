@@ -61,6 +61,23 @@ struct ExchangeColumnsJob {
 };
 void ExchangeColumns(const ExchangeColumnsJob& job, hipStream_t stream);
 
+/// Up to kRowSpans copies made by one launch, in 16-byte vectors.
+inline constexpr std::uint32_t kRowSpans = 4;
+struct RowSpans {
+  struct Span {
+    const float4* from;
+    float4* to;
+    std::size_t vectors;
+  } spans[kRowSpans]{};
+  std::uint32_t count{0};
+};
+/// StagePartial for a partial that lies in several places: `spans` copy it
+/// into the send window.
+void StageRows(const RowSpans& spans, std::uint32_t* arrivals,
+               std::uint64_t* ready, const std::uint64_t* arrived,
+               std::uint64_t value, hipStream_t stream);
+void CopyRows(const RowSpans& spans, hipStream_t stream);
+
 /// Adds `count` floats of the peer's partial to this rank's in place. Both
 /// ranks add the same two operands, so their sums are bit-identical.
 void AddPeerPartial(const float* peer, float* data, std::size_t count,

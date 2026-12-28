@@ -28,10 +28,27 @@ __device__ __forceinline__ void SpinUntil(const std::uint64_t* flag,
   }
 }
 
-// Every thread's copies reach the system scope before its block is counted;
-// the last block to finish publishes `value`, so the host that reads it also
-// sees the whole partial. A failed communicator's window is left alone, and
-// its block counter no longer matters.
+// Publishes `value` once every block has staged its part: a thread's copies
+// reach the system scope before its block is counted, so the host that reads
+// `value` also sees the whole partial.
+__device__ __forceinline__ void PublishStaged(std::uint32_t* arrivals,
+                                              std::uint64_t* ready,
+                                              std::uint64_t value) {
+  __threadfence_system();
+  __syncthreads();
+  if (threadIdx.x == 0 && __hip_atomic_fetch_add(arrivals, 1u, __ATOMIC_ACQ_REL,
+                                                 __HIP_MEMORY_SCOPE_SYSTEM) +
+                                  1 ==
+                              gridDim.x) {
+    __hip_atomic_store(arrivals, 0u, __ATOMIC_RELAXED,
+                       __HIP_MEMORY_SCOPE_SYSTEM);
+    __hip_atomic_store(ready, value, __ATOMIC_RELEASE,
+                       __HIP_MEMORY_SCOPE_SYSTEM);
+  }
+}
+
+// A failed communicator's window is left alone, and its block counter no
+// longer matters.
 __global__ void StagePartialKernel(const float* __restrict__ partial,
                                    float* __restrict__ send, std::size_t count,
                                    std::uint32_t* arrivals,
@@ -57,17 +74,48 @@ __global__ void StagePartialKernel(const float* __restrict__ partial,
   for (std::size_t i = vectors * 4 + first; i < count; i += stride) {
     send[i] = partial[i];
   }
-  __threadfence_system();
-  __syncthreads();
-  if (threadIdx.x == 0 && __hip_atomic_fetch_add(arrivals, 1u, __ATOMIC_ACQ_REL,
-                                                 __HIP_MEMORY_SCOPE_SYSTEM) +
-                                  1 ==
-                              gridDim.x) {
-    __hip_atomic_store(arrivals, 0u, __ATOMIC_RELAXED,
-                       __HIP_MEMORY_SCOPE_SYSTEM);
-    __hip_atomic_store(ready, value, __ATOMIC_RELEASE,
-                       __HIP_MEMORY_SCOPE_SYSTEM);
+  PublishStaged(arrivals, ready, value);
+}
+
+__device__ __forceinline__ void CopySpans(const RowSpans& spans) {
+  const std::size_t stride = static_cast<std::size_t>(gridDim.x) * blockDim.x;
+  const std::size_t first =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  for (std::uint32_t s = 0; s < spans.count; ++s) {
+    const auto& span = spans.spans[s];
+    for (std::size_t i = first; i < span.vectors; i += stride) {
+      span.to[i] = span.from[i];
+    }
   }
+}
+
+__global__ void StageRowsKernel(RowSpans spans, std::uint32_t* arrivals,
+                                std::uint64_t* ready,
+                                const std::uint64_t* arrived,
+                                std::uint64_t value) {
+  __shared__ bool failed;
+  if (threadIdx.x == 0) {
+    failed = Failed(arrived);
+  }
+  __syncthreads();
+  if (failed) {
+    return;
+  }
+  CopySpans(spans);
+  PublishStaged(arrivals, ready, value);
+}
+
+__global__ void CopyRowsKernel(RowSpans spans) {
+  CopySpans(spans);
+}
+
+unsigned SpanBlocks(const RowSpans& spans) {
+  std::size_t vectors = 1;
+  for (std::uint32_t s = 0; s < spans.count; ++s) {
+    vectors = std::max(vectors, spans.spans[s].vectors);
+  }
+  return static_cast<unsigned>(
+      std::min<std::size_t>(1024, (vectors + kThreads - 1) / kThreads));
 }
 
 __global__ void WaitValueKernel(const std::uint64_t* flag, std::uint64_t value,
@@ -215,6 +263,18 @@ void GatherColumns(const void* own, const void* peer, void* out,
       rank == 0 ? mine : theirs, rank == 0 ? theirs : mine,
       static_cast<std::uint16_t*>(out), rows, cols0 * units, cols1 * units,
       (out_stride != 0 ? out_stride : cols0 + cols1) * units);
+}
+
+void StageRows(const RowSpans& spans, std::uint32_t* arrivals,
+               std::uint64_t* ready, const std::uint64_t* arrived,
+               std::uint64_t value, hipStream_t stream) {
+  hipLaunchKernelGGL(StageRowsKernel, dim3(SpanBlocks(spans)), dim3(kThreads),
+                     0, stream, spans, arrivals, ready, arrived, value);
+}
+
+void CopyRows(const RowSpans& spans, hipStream_t stream) {
+  hipLaunchKernelGGL(CopyRowsKernel, dim3(SpanBlocks(spans)), dim3(kThreads), 0,
+                     stream, spans);
 }
 
 void AddPeerPartial(const float* peer, float* data, std::size_t count,

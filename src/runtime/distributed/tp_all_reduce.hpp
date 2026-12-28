@@ -89,6 +89,32 @@ struct StartedGather {
                                StartedGather* started, std::string* error);
 void FinishGather(const StartedGather& started, hipStream_t stream);
 
+/// An array of rows that both ranks end up holding whole, while each computed
+/// a part of them. Rows take a multiple of 16 bytes and start on one.
+struct RowArray {
+  void* rows{nullptr};
+  std::size_t row_bytes{0};
+};
+/// The exchange of up to kRowArrays arrays' rows in one region, in the two
+/// halves of StartGather and FinishGather and under their rules: rank 0
+/// computed rows 0 to `split` of `rows`, rank 1 the rest. StartRows sends this
+/// rank's rows, FinishRows stores the peer's in place; between them this
+/// rank's rows may be read, and the peer's not touched.
+inline constexpr std::size_t kRowArrays = 4;
+struct StartedRows {
+  TpCommunicator::QueuedPartial queued;
+  RowArray arrays[kRowArrays]{};
+  std::size_t count{0};
+  std::size_t rows{0};
+  std::size_t split{0};
+  std::uint32_t rank{0};
+};
+[[nodiscard]] bool StartRows(TpCommunicator& communicator,
+                             std::span<const RowArray> arrays, std::size_t rows,
+                             std::size_t split, hipStream_t stream,
+                             StartedRows* started, std::string* error);
+void FinishRows(const StartedRows& started, hipStream_t stream);
+
 }  // namespace gufo::distributed
 
 #endif  // GUFO_RUNTIME_DISTRIBUTED_TP_ALL_REDUCE_HPP_

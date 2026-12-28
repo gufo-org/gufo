@@ -1,6 +1,7 @@
 #include "src/runtime/distributed/tp_all_reduce.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <deque>
 #include <string>
 #include <utility>
@@ -216,6 +217,68 @@ void FinishGather(const StartedGather& started, hipStream_t stream) {
                 reinterpret_cast<const char*>(q.peer), block.out, block.rows,
                 block.cols0, block.cols1, block.element_bytes, started.rank,
                 stream, block.out_stride);
+}
+
+bool StartRows(TpCommunicator& communicator, std::span<const RowArray> arrays,
+               std::size_t rows, std::size_t split, hipStream_t stream,
+               StartedRows* started, std::string* error) {
+  static_assert(kRowArrays <= kRowSpans);
+  constexpr std::size_t kVector = sizeof(float4);
+  std::size_t line = 0;
+  bool valid = !arrays.empty() && arrays.size() <= kRowArrays && split <= rows;
+  for (const RowArray& array : arrays) {
+    line += array.row_bytes;
+    valid = valid && array.row_bytes % kVector == 0 &&
+            reinterpret_cast<std::uintptr_t>(array.rows) % kVector == 0;
+  }
+  const std::size_t bytes = std::max(split, rows - split) * line;
+  if (!valid || bytes > communicator.MaxPartialBytes()) {
+    if (error != nullptr) {
+      *error = "TP exchange of " + std::to_string(bytes) +
+               " bytes of rows does not fit one exchange";
+    }
+    return false;
+  }
+  started->rows = rows;
+  started->split = split;
+  started->rank = communicator.rank();
+  started->count = arrays.size();
+  std::copy(arrays.begin(), arrays.end(), started->arrays);
+  if (!communicator.QueuePartial(bytes, &started->queued, error)) {
+    return false;
+  }
+  const auto& q = started->queued;
+  const std::size_t first = started->rank == 0 ? 0 : split;
+  const std::size_t own = started->rank == 0 ? split : rows - split;
+  RowSpans spans{.count = static_cast<std::uint32_t>(arrays.size())};
+  auto* send = reinterpret_cast<float4*>(q.send);
+  for (std::size_t i = 0; i < arrays.size(); ++i) {
+    const std::size_t vectors = arrays[i].row_bytes / kVector;
+    spans.spans[i] = {
+        static_cast<const float4*>(arrays[i].rows) + first * vectors, send,
+        own * vectors};
+    send += own * vectors;
+  }
+  StageRows(spans, q.arrivals, q.ready, q.arrived, q.value, stream);
+  return true;
+}
+
+void FinishRows(const StartedRows& started, hipStream_t stream) {
+  const auto& q = started.queued;
+  WaitValue(q.arrived, q.value, q.wait_ticks, q.timed_out, stream);
+  const std::size_t first = started.rank == 0 ? started.split : 0;
+  const std::size_t theirs =
+      started.rank == 0 ? started.rows - started.split : started.split;
+  RowSpans spans{.count = static_cast<std::uint32_t>(started.count)};
+  const auto* peer = reinterpret_cast<const float4*>(q.peer);
+  for (std::size_t i = 0; i < started.count; ++i) {
+    const std::size_t vectors = started.arrays[i].row_bytes / sizeof(float4);
+    spans.spans[i] = {
+        peer, static_cast<float4*>(started.arrays[i].rows) + first * vectors,
+        theirs * vectors};
+    peer += theirs * vectors;
+  }
+  CopyRows(spans, stream);
 }
 
 }  // namespace gufo::distributed

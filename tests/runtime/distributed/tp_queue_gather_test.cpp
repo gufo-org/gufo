@@ -7,6 +7,7 @@
 
 #include <hip/hip_runtime.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -283,6 +284,58 @@ int StartedPairCase(Loopback* shared, const Case (&cases)[2]) {
   return 0;
 }
 
+// Rows of three arrays computed by one rank each: both ranks end up with
+// every row.
+int StartedRowsCase(Loopback* shared, std::size_t rows, std::size_t split) {
+  constexpr std::size_t kArrays = 3;
+  constexpr std::size_t kRowBytes[kArrays] = {2560, 2048, 16};
+  LoopbackRank ranks[2] = {LoopbackRank(shared, 0), LoopbackRank(shared, 1)};
+  std::vector<std::uint8_t> expected[kArrays];
+  gufo::distributed::RowArray arrays[2][kArrays];
+  gufo::distributed::StartedRows started[2];
+  for (std::size_t a = 0; a < kArrays; ++a) {
+    expected[a].resize(rows * kRowBytes[a]);
+    for (std::size_t i = 0; i < expected[a].size(); ++i) {
+      expected[a][i] =
+          Byte(static_cast<int>(a), i / kRowBytes[a], i % kRowBytes[a], 0);
+    }
+    for (std::size_t rank = 0; rank < 2; ++rank) {
+      const std::size_t first = (rank == 0 ? 0 : split) * kRowBytes[a];
+      const std::size_t bytes =
+          (rank == 0 ? split : rows - split) * kRowBytes[a];
+      std::vector<std::uint8_t> own(expected[a].size(), 0xA5);
+      std::copy_n(expected[a].begin() + static_cast<std::ptrdiff_t>(first),
+                  bytes, own.begin() + static_cast<std::ptrdiff_t>(first));
+      void* p = nullptr;
+      CHECK_HIP(hipMalloc(&p, own.size()));
+      CHECK_HIP(hipMemcpy(p, own.data(), own.size(), hipMemcpyHostToDevice));
+      arrays[rank][a] = {.rows = p, .row_bytes = kRowBytes[a]};
+    }
+  }
+  for (std::uint32_t rank = 0; rank < 2; ++rank) {
+    std::string error;
+    if (!gufo::distributed::StartRows(ranks[rank], arrays[rank], rows, split,
+                                      nullptr, &started[rank], &error)) {
+      std::fprintf(stderr, "StartRows: %s\n", error.c_str());
+      return 1;
+    }
+  }
+  CHECK_HIP(hipDeviceSynchronize());
+  for (const auto& exchange : started) {
+    gufo::distributed::FinishRows(exchange, nullptr);
+  }
+  CHECK_HIP(hipDeviceSynchronize());
+  for (std::uint32_t rank = 0; rank < 2; ++rank) {
+    for (std::size_t a = 0; a < kArrays; ++a) {
+      if (Check("StartRows", rank, arrays[rank][a].rows, expected[a]) != 0) {
+        return 1;
+      }
+      CHECK_HIP(hipFree(arrays[rank][a].rows));
+    }
+  }
+  return 0;
+}
+
 int Run() {
   Loopback shared;
   for (std::uint32_t rank = 0; rank < 2; ++rank) {
@@ -326,6 +379,12 @@ int Run() {
   // FP16 o_a, then F32 output rows.
   const Case pair[2] = {{64, 4096, 4096, 2}, {48, 2560, 2560, 4}};
   if (StartedPairCase(&shared, pair) != 0) {
+    return 1;
+  }
+  // Even and uneven shares, and one rank without rows.
+  if (StartedRowsCase(&shared, 256, 128) != 0 ||
+      StartedRowsCase(&shared, 77, 50) != 0 ||
+      StartedRowsCase(&shared, 9, 9) != 0) {
     return 1;
   }
   std::uint32_t timed_out = 0;
