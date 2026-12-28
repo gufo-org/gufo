@@ -1881,49 +1881,46 @@ bool output_overlapped(ds41_decoder* d, const ds41_tensor* wo_a,
   const uint32_t first[2] = {0, h}, count[2] = {h, n - h};
   const uint64_t qd = q_dim(d);
   const uint64_t x_bytes = o_half ? sizeof(uint16_t) : sizeof(float);
-  const uint32_t oa_rows = groups * DS41_N_LORA_O;
   const uint64_t oa_full = (uint64_t)DS41_N_OUT_GROUP * DS41_N_LORA_O;
   const uint32_t ob_rows = (uint32_t)(wo_b->elements / wo_b->dim[0]);
-  char* own = static_cast<char*>(tp_own(d));
-  /* A started gather's join reads this rank's rows when it finishes, so o_b
-   * writes its rows past the oa rows (tp_own holds both). */
-  const uint64_t ob_offset =
-      ((uint64_t)n * oa_rows * sizeof(uint16_t) + 255) / 256 * 256;
+  /* Both projections write this rank's columns where the joined rows need
+   * them. */
+  auto* const oa_full_rows = reinterpret_cast<uint16_t*>(d->oa);
+  const uint64_t oa_first = tp->rank == 0 ? 0 : ds41_tp_split::kOutputARows;
+  const uint64_t ob_first = tp->rank == 0 ? 0 : ds41_tp_split::kDimRows;
   StartedGather oa[2], out[2];
   for (int i = 0; i < 2; i++) {
-    char* rows = own + (uint64_t)first[i] * oa_rows * sizeof(uint16_t);
+    uint16_t* rows = oa_full_rows + first[i] * oa_full;
     if (ds41_v41_dense_f16(
             (int)wo_a->type, wo_a_dev,
-            reinterpret_cast<const char*>(d->o) + first[i] * qd * x_bytes, rows,
-            DS41_N_LORA_O, count[i], kGroupDim, groups,
-            (o_half ? DS41_V41_DENSE_X_HALF : 0) | DS41_V41_DENSE_OUT_HALF))
+            reinterpret_cast<const char*>(d->o) + first[i] * qd * x_bytes,
+            rows + oa_first, DS41_N_LORA_O, count[i], kGroupDim, groups,
+            (o_half ? DS41_V41_DENSE_X_HALF : 0) | DS41_V41_DENSE_OUT_HALF,
+            (uint32_t)oa_full))
       return false;
-    const GatherBlock block{.out = reinterpret_cast<char*>(d->oa) +
-                                   first[i] * oa_full * sizeof(uint16_t),
+    const GatherBlock block{.out = rows,
                             .rows = count[i],
                             .cols0 = ds41_tp_split::kOutputARows,
                             .cols1 = oa_full - ds41_tp_split::kOutputARows,
                             .element_bytes = sizeof(uint16_t)};
-    if (!StartGather(*tp->communicator, rows, block, nullptr, &oa[i],
+    if (!StartGather(*tp->communicator, nullptr, block, nullptr, &oa[i],
                      &tp->error))
       return false;
   }
   for (int i = 0; i < 2; i++) {
     FinishGather(oa[i], nullptr);
-    /* After the oa rows, which the other half's join still reads. */
-    char* rows = own + ob_offset + (uint64_t)first[i] * ob_rows * sizeof(float);
+    float* rows = d->attn_out + (uint64_t)first[i] * kDim;
     if (ds41_v41_dense_f16((int)wo_b->type, wo_b_dev,
-                           reinterpret_cast<const char*>(d->oa) +
-                               first[i] * oa_full * sizeof(uint16_t),
-                           rows, ob_rows, count[i], (uint32_t)wo_b->dim[0], 1,
-                           DS41_V41_DENSE_X_HALF))
+                           oa_full_rows + first[i] * oa_full, rows + ob_first,
+                           ob_rows, count[i], (uint32_t)wo_b->dim[0], 1,
+                           DS41_V41_DENSE_X_HALF, kDim))
       return false;
-    const GatherBlock block{.out = d->attn_out + (uint64_t)first[i] * kDim,
+    const GatherBlock block{.out = rows,
                             .rows = count[i],
                             .cols0 = ds41_tp_split::kDimRows,
                             .cols1 = kDim - ds41_tp_split::kDimRows,
                             .element_bytes = sizeof(float)};
-    if (!StartGather(*tp->communicator, rows, block, nullptr, &out[i],
+    if (!StartGather(*tp->communicator, nullptr, block, nullptr, &out[i],
                      &tp->error))
       return false;
   }
@@ -1949,13 +1946,13 @@ bool output_divided(ds41_decoder* d, const ds41_tensor* wo_a,
     return false;
   const uint64_t qd = q_dim(d);
   const uint64_t x_bytes = o_half ? sizeof(uint16_t) : sizeof(float);
-  const uint32_t oa_rows = groups * DS41_N_LORA_O;
   const uint64_t oa_full = (uint64_t)DS41_N_OUT_GROUP * DS41_N_LORA_O;
   const uint32_t ob_rows = (uint32_t)(wo_b->elements / wo_b->dim[0]);
-  auto* const own_a = static_cast<uint16_t*>(tp_own(d));
-  auto* const own_b = reinterpret_cast<float*>(
-      reinterpret_cast<char*>(own_a) +
-      ((uint64_t)n * oa_rows * sizeof(uint16_t) + 255) / 256 * 256);
+  /* Columns that this rank needs itself are written where the joined rows
+   * need them; o_b's for the peer's rows only leave. */
+  const uint64_t oa_first = tp->rank == 0 ? 0 : ds41_tp_split::kOutputARows;
+  const uint64_t ob_first = tp->rank == 0 ? 0 : ds41_tp_split::kDimRows;
+  auto* const own_b = static_cast<float*>(tp_own(d));
   auto* const oa = reinterpret_cast<uint16_t*>(d->oa);
   const uint32_t theirs = mine.first ? 0 : mine.split;
   const uint32_t others = n - mine.count;
@@ -1964,24 +1961,25 @@ bool output_divided(ds41_decoder* d, const ds41_tensor* wo_a,
     return ds41_v41_dense_f16(
                (int)wo_a->type, wo_a_dev,
                reinterpret_cast<const char*>(d->o) + f * qd * x_bytes,
-               own_a + f * oa_rows, DS41_N_LORA_O, m, kGroupDim, groups,
-               (o_half ? DS41_V41_DENSE_X_HALF : 0) |
-                   DS41_V41_DENSE_OUT_HALF) == 0;
+               oa + f * oa_full + oa_first, DS41_N_LORA_O, m, kGroupDim, groups,
+               (o_half ? DS41_V41_DENSE_X_HALF : 0) | DS41_V41_DENSE_OUT_HALF,
+               (uint32_t)oa_full) == 0;
   };
-  const auto project_b = [&](uint64_t f, uint32_t m) {
-    return ds41_v41_dense_f16((int)wo_b->type, wo_b_dev, oa + f * oa_full,
-                              own_b + f * ob_rows, ob_rows, m,
-                              (uint32_t)wo_b->dim[0], 1,
-                              DS41_V41_DENSE_X_HALF) == 0;
+  const auto project_b = [&](uint64_t f, uint32_t m, float* out,
+                             uint32_t stride) {
+    return ds41_v41_dense_f16((int)wo_b->type, wo_b_dev, oa + f * oa_full, out,
+                              ob_rows, m, (uint32_t)wo_b->dim[0], 1,
+                              DS41_V41_DENSE_X_HALF, stride) == 0;
   };
   const auto start_a = [&](uint64_t send, uint64_t keep, size_t rows0,
                            size_t rows1, StartedCross* started) {
-    return StartCross(*tp->communicator, own_a + send * oa_rows,
+    return StartCross(*tp->communicator, oa + send * oa_full + oa_first,
                       {.out = oa + keep * oa_full,
                        .rows = {rows0, rows1},
                        .cols = {ds41_tp_split::kOutputARows,
                                 oa_full - ds41_tp_split::kOutputARows},
-                       .element_bytes = sizeof(uint16_t)},
+                       .element_bytes = sizeof(uint16_t),
+                       .send_stride = oa_full},
                       nullptr, started, &tp->error);
   };
   StartedCross a[2], b;
@@ -1990,20 +1988,21 @@ bool output_divided(ds41_decoder* d, const ds41_tensor* wo_a,
       !project_a(theirs, others) ||
       !start_a(theirs, mine.first, rest, split, &a[1]))
     return false;
-  FinishCross(a[0], own_a + (uint64_t)theirs * oa_rows, nullptr);
-  if (!project_b(theirs, others) ||
+  FinishCross(a[0], nullptr, nullptr);
+  if (!project_b(theirs, others, own_b, 0) ||
       !StartCross(
-          *tp->communicator, own_b + (uint64_t)theirs * ob_rows,
+          *tp->communicator, own_b,
           {.out = d->attn_out + (uint64_t)mine.first * kDim,
            .rows = {rest, split},
            .cols = {ds41_tp_split::kDimRows, kDim - ds41_tp_split::kDimRows},
            .element_bytes = sizeof(float)},
           nullptr, &b, &tp->error))
     return false;
-  FinishCross(a[1], own_a + (uint64_t)mine.first * oa_rows, nullptr);
-  if (!project_b(mine.first, mine.count))
+  FinishCross(a[1], nullptr, nullptr);
+  if (!project_b(mine.first, mine.count,
+                 d->attn_out + (uint64_t)mine.first * kDim + ob_first, kDim))
     return false;
-  FinishCross(b, own_b + (uint64_t)mine.first * ob_rows, nullptr);
+  FinishCross(b, nullptr, nullptr);
   return true;
 }
 
@@ -3117,7 +3116,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   /* A TP2 rank computes its rows of every expert: ff of the intermediate
    * rows (gate, up) and dim_out of the output rows (down). Its SwiGLU rows
    * land packed in its scratch (mid, or mid16_own as FP16) and the pair
-   * gathers the full rows into mid6 or mid16 before the down projection. */
+   * gathers the full rows into mid6 or mid16 before the down projection; an
+   * overlapped pass writes them into mid16 directly. */
   ds41_tp* tp = d->engine->tp;
   const uint32_t ff = (uint32_t)l->ffn_gate_exps->dim[1];
   const uint32_t dim_out = (uint32_t)l->ffn_down_exps->dim[1];
@@ -3668,7 +3668,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
    * when they fit one, and runs the shared expert's down projection. */
   if (overlap) {
     /* The routed rows in parts that fit one exchange, in the plan's expert
-     * order (sorted): each part's gate/up runs while the previous part is in
+     * order (sorted), this rank's columns written into the joined rows: each
+     * part's gate/up runs while the previous part is in
      * flight, and each part's down projection while the later ones are. The
      * shared rows' gather finishes, and the shared down projection runs,
      * after the first part. At most two gathers are started and unfinished.
@@ -3696,8 +3697,9 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
       if (ds41_v41_routed_f16_range(
               gate_type, gate, up, gu_bytes, x16, (uint32_t)used, plan_rows,
               plan_bounds, plan_tiles, n_tiles, tile_slots, d->route_w,
-              kSwigluLimit, mid16_own, 1, ff, kDim, gate_table, up_table,
-              (int32_t)bound[i], (int32_t)bound[i + 1], 1))
+              kSwigluLimit, mid16 + (tp->rank == 0 ? 0 : tp->rows.routed), 1,
+              ff, kDim, gate_table, up_table, (int32_t)bound[i],
+              (int32_t)bound[i + 1], 1, DS41_N_FF_EXP))
         return false;
       if (i >= 2) {
         gufo::distributed::FinishGather(chunk[i - 2], nullptr);
@@ -3707,7 +3709,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
       }
       const uint64_t r = bound[i], m = bound[i + 1] - bound[i];
       if (!gufo::distributed::StartGather(
-              *tp->communicator, mid16_own + r * ff,
+              *tp->communicator, nullptr,
               {.out = mid16 + r * DS41_N_FF_EXP,
                .rows = m,
                .cols0 = tp->rows.routed,

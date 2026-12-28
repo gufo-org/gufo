@@ -77,6 +77,69 @@ __global__ void StagePartialKernel(const float* __restrict__ partial,
   PublishStaged(arrivals, ready, value);
 }
 
+// `count` elements of rows of `cols`, from rows `from_line` apart to rows
+// `to_line` apart.
+template<typename T>
+__device__ __forceinline__ void CopyColumns(const T* from, T* to,
+                                            std::uint32_t count,
+                                            std::uint32_t cols,
+                                            std::uint32_t from_line,
+                                            std::uint32_t to_line) {
+  const std::uint32_t stride = gridDim.x * blockDim.x;
+  for (std::uint32_t i = blockIdx.x * blockDim.x + threadIdx.x; i < count;
+       i += stride) {
+    const std::uint32_t row = i / cols;
+    const std::uint32_t column = i - row * cols;
+    to[static_cast<std::size_t>(row) * to_line + column] =
+        from[static_cast<std::size_t>(row) * from_line + column];
+  }
+}
+
+template<typename T>
+__global__ void StageColumnsKernel(
+    const T* __restrict__ from, T* __restrict__ send, std::uint32_t count,
+    std::uint32_t cols, std::uint32_t from_line, std::uint32_t* arrivals,
+    std::uint64_t* ready, const std::uint64_t* arrived, std::uint64_t value) {
+  __shared__ bool failed;
+  if (threadIdx.x == 0) {
+    failed = Failed(arrived);
+  }
+  __syncthreads();
+  if (failed) {
+    return;
+  }
+  CopyColumns(from, send, count, cols, from_line, cols);
+  PublishStaged(arrivals, ready, value);
+}
+
+template<typename T>
+__global__ void PlaceColumnsKernel(const T* __restrict__ from,
+                                   T* __restrict__ to, std::uint32_t count,
+                                   std::uint32_t cols, std::uint32_t to_line) {
+  CopyColumns(from, to, count, cols, cols, to_line);
+}
+
+unsigned ElementBlocks(std::size_t count) {
+  return static_cast<unsigned>(
+      std::clamp<std::size_t>((count + kThreads - 1) / kThreads, 1, 1024));
+}
+
+// Calls `launch` with the element type that copies `cols` columns of 2-byte
+// units between rows `line` units apart: 16-byte vectors when all is whole.
+template<typename Launch>
+void WithColumnType(const void* a, const void* b, std::size_t cols,
+                    std::size_t line, const Launch& launch) {
+  constexpr std::size_t kUnits = sizeof(float4) / 2;
+  const auto address =
+      reinterpret_cast<std::uintptr_t>(a) | reinterpret_cast<std::uintptr_t>(b);
+  if (cols % kUnits == 0 && line % kUnits == 0 &&
+      address % sizeof(float4) == 0) {
+    launch.template operator()<float4>(kUnits);
+  } else {
+    launch.template operator()<std::uint16_t>(1);
+  }
+}
+
 __device__ __forceinline__ void CopySpans(const RowSpans& spans) {
   const std::size_t stride = static_cast<std::size_t>(gridDim.x) * blockDim.x;
   const std::size_t first =
@@ -271,6 +334,24 @@ void GatherColumns(const void* own, const void* peer, void* out,
   if (count == 0) {
     return;
   }
+  if (own == nullptr) {
+    const std::size_t cols = (rank == 0 ? cols1 : cols0) * units;
+    const std::size_t line =
+        (out_stride != 0 ? out_stride : cols0 + cols1) * units;
+    void* const to =
+        static_cast<std::uint16_t*>(out) + (rank == 0 ? cols0 * units : 0);
+    if (cols != 0) {
+      WithColumnType(peer, to, cols, line, [&]<typename T>(std::size_t unit) {
+        hipLaunchKernelGGL(
+            PlaceColumnsKernel<T>, dim3(ElementBlocks(rows * cols / unit)),
+            dim3(kThreads), 0, stream, static_cast<const T*>(peer),
+            static_cast<T*>(to), static_cast<std::uint32_t>(rows * cols / unit),
+            static_cast<std::uint32_t>(cols / unit),
+            static_cast<std::uint32_t>(line / unit));
+      });
+    }
+    return;
+  }
   const auto* mine = static_cast<const std::uint16_t*>(own);
   const auto* theirs = static_cast<const std::uint16_t*>(peer);
   // 2-byte units of a vector.
@@ -344,6 +425,27 @@ void StagePartial(const float* partial, float* send, std::size_t count,
   hipLaunchKernelGGL(StagePartialKernel, dim3(blocks), dim3(kThreads), 0,
                      stream, partial, send, count, arrivals, ready, arrived,
                      value, vectorized);
+}
+
+void StageColumns(const void* columns, float* send, std::size_t rows,
+                  std::size_t cols, std::size_t stride,
+                  std::size_t element_bytes, std::uint32_t* arrivals,
+                  std::uint64_t* ready, const std::uint64_t* arrived,
+                  std::uint64_t value, hipStream_t stream) {
+  const std::size_t units = element_bytes / 2;
+  WithColumnType(columns, send, cols * units, stride * units,
+                 [&]<typename T>(std::size_t unit) {
+                   const std::size_t width = cols * units / unit;
+                   hipLaunchKernelGGL(
+                       StageColumnsKernel<T>, dim3(ElementBlocks(rows * width)),
+                       dim3(kThreads), 0, stream,
+                       static_cast<const T*>(columns),
+                       reinterpret_cast<T*>(send),
+                       static_cast<std::uint32_t>(rows * width),
+                       static_cast<std::uint32_t>(width),
+                       static_cast<std::uint32_t>(stride * units / unit),
+                       arrivals, ready, arrived, value);
+                 });
 }
 
 void WaitValue(const std::uint64_t* flag, std::uint64_t value,

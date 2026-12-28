@@ -1155,6 +1155,26 @@ bool DenseF16Case(const TypeCase& t, int M, int N, int K, int groups,
                t.type, dw, x16, y16, M, N, K, groups,
                DS41_V41_DENSE_X_HALF | DS41_V41_DENSE_OUT_HALF) == 0 &&
            half_out();
+    /* Rows further apart hold the same values, and the gaps stay as they
+     * were (a TP2 rank's columns of the joined rows). */
+    if (same) {
+      const std::size_t width = static_cast<std::size_t>(groups) * M;
+      const std::size_t line = width + 256;
+      std::vector<uint16_t> want_wide(N * line, 0x7B7B), wide(N * line);
+      for (int row = 0; row < N; ++row)
+        std::copy_n(&ref16[row * width], width, &want_wide[row * line]);
+      uint16_t* yw = nullptr;
+      same =
+          Alloc(&yw, sizeof(uint16_t) * wide.size()) == hipSuccess &&
+          hipMemset(yw, 0x7B, sizeof(uint16_t) * wide.size()) == hipSuccess &&
+          ds41_v41_dense_f16(t.type, dw, x16, yw, M, N, K, groups,
+                             DS41_V41_DENSE_X_HALF | DS41_V41_DENSE_OUT_HALF,
+                             static_cast<uint32_t>(line)) == 0;
+      (void)hipMemcpy(wide.data(), yw, wide.size() * sizeof(uint16_t),
+                      hipMemcpyDeviceToHost);
+      same = same && wide == want_wide;
+      (void)hipFree(yw);
+    }
     /* QROPE heads: the first 448 rows of each 512 rounded as above, the
      * rope rows the floats. */
     if (same && groups == 1 && M % 512 == 0) {
@@ -1456,6 +1476,29 @@ bool RoutedF16Case(const TypeCase& t, int M, int K, int n_tokens, int n_experts,
                    std::memcmp(&sorted[static_cast<std::size_t>(pos) * M],
                                &full[static_cast<std::size_t>(order[pos]) * M],
                                M * sizeof(uint16_t)) == 0;
+        /* The same rows further apart, the gaps untouched. */
+        const std::size_t line = static_cast<std::size_t>(M) + 256;
+        std::vector<uint16_t> want_wide(rows * line, 0x7B7B), wide(rows * line);
+        for (int pos = 0; pos < rows; ++pos)
+          std::copy_n(&sorted[static_cast<std::size_t>(pos) * M], M,
+                      &want_wide[pos * line]);
+        uint16_t* yw = nullptr;
+        ranged =
+            ranged &&
+            Alloc(&yw, sizeof(uint16_t) * wide.size()) == hipSuccess &&
+            hipMemset(yw, 0x7B, sizeof(uint16_t) * wide.size()) == hipSuccess;
+        for (int i = 0; ranged && i < 3; ++i)
+          ranged = ds41_v41_routed_f16_range(
+                       t.type, dg, du, expert_bytes, x16, used, dplan, dbounds,
+                       dbounds + n_experts + 1, n_tiles, tile_slots, droute,
+                       kLimit, yw, 1, M, K, nullptr, nullptr, cut[i],
+                       cut[i + 1], 1, static_cast<uint32_t>(line)) == 0;
+        if (ranged) {
+          (void)hipMemcpy(wide.data(), yw, wide.size() * sizeof(uint16_t),
+                          hipMemcpyDeviceToHost);
+          ranged = wide == want_wide;
+        }
+        (void)hipFree(yw);
       }
       (void)hipFree(ys);
     } else {

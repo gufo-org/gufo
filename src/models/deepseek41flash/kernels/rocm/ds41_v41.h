@@ -316,15 +316,16 @@ int ds41_v41_gemv_experts_grouped(
  * m a multiple of 512) each 512-row head of a token is stored in
  * DS41_V41_QROPE_HEAD_BYTES: its first 448 rows as FP16 (rounded from the
  * floats), then its 64 rope rows as the floats, for ds41_v41_attention_qrope.
- * Returns 1 for other types, m not a multiple of 256 or k not a multiple of
- * 256. */
+ * Rows of out lie out_stride values apart (0: packed), except with
+ * DS41_V41_DENSE_OUT_QROPE. Returns 1 for other types, m not a multiple of 256
+ * or k not a multiple of 256. */
 #define DS41_V41_DENSE_X_HALF 1u
 #define DS41_V41_DENSE_OUT_HALF 2u
 #define DS41_V41_DENSE_OUT_QROPE 4u
 #define DS41_V41_QROPE_HEAD_BYTES (448u * 2u + 64u * 4u)
 int ds41_v41_dense_f16(int type, const void* w, const void* x, void* out,
                        uint32_t m, uint32_t n, uint32_t k, uint32_t groups,
-                       uint32_t io);
+                       uint32_t io, uint32_t out_stride = 0);
 /* out1 = W1 x and out2 = W2 x in one launch, as two ds41_v41_dense_f16
  * calls of one group (the same results): W1 [m1][k] and W2 [m2][k] of one
  * type share the x rows. m2 must be a multiple of 256 as well. */
@@ -364,14 +365,18 @@ int ds41_v41_routed_f16(int type, const void* w, const void* w_up,
  * gate/up pair stores the row of position p at y row p, and a single
  * projection reads position p's activations from x row p (the sorted pair's
  * output); results are the unranged call's. A gate/up pair needs FP16
- * output (y_half) for a ranged or sorted call. */
-int ds41_v41_routed_f16_range(
-    int type, const void* w, const void* w_up, uint64_t expert_bytes,
-    const uint16_t* x, uint32_t x_div, const int32_t* rows,
-    const int32_t* bounds, const int32_t* tiles, uint32_t n_tiles,
-    uint32_t tile_slots, const float* route_w, float limit, void* y, int y_half,
-    uint32_t m, uint32_t k, const void* const* w_table,
-    const void* const* w_up_table, int32_t lo, int32_t hi, int sorted);
+ * output (y_half) for a ranged or sorted call, whose rows may lie y_stride
+ * values apart (0: packed). */
+int ds41_v41_routed_f16_range(int type, const void* w, const void* w_up,
+                              uint64_t expert_bytes, const uint16_t* x,
+                              uint32_t x_div, const int32_t* rows,
+                              const int32_t* bounds, const int32_t* tiles,
+                              uint32_t n_tiles, uint32_t tile_slots,
+                              const float* route_w, float limit, void* y,
+                              int y_half, uint32_t m, uint32_t k,
+                              const void* const* w_table,
+                              const void* const* w_up_table, int32_t lo,
+                              int32_t hi, int sorted, uint32_t y_stride = 0);
 /* y[0:n] = x[0:n] rounded to FP16 (bits). */
 int ds41_v41_to_half(const float* x, uint16_t* y, uint64_t n);
 /* Host side: rows[slots], bounds[n_experts + 1] and tiles (at most

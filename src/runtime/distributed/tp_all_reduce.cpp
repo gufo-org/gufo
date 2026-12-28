@@ -204,6 +204,15 @@ bool StartGather(TpCommunicator& communicator, const void* own,
     return false;
   }
   const auto& q = started->queued;
+  if (own == nullptr) {
+    StageColumns(
+        static_cast<const char*>(block.out) +
+            (rank == 0 ? 0 : block.cols0) * block.element_bytes,
+        q.send, block.rows, rank == 0 ? block.cols0 : block.cols1,
+        block.out_stride != 0 ? block.out_stride : block.cols0 + block.cols1,
+        block.element_bytes, q.arrivals, q.ready, q.arrived, q.value, stream);
+    return true;
+  }
   StagePartial(static_cast<const float*>(own), q.send, bytes / sizeof(float),
                q.arrivals, q.ready, q.arrived, q.value, stream);
   return true;
@@ -243,6 +252,12 @@ bool StartCross(TpCommunicator& communicator, const void* send,
     return false;
   }
   const auto& q = started->queued;
+  if (gather.send_stride != 0) {
+    StageColumns(send, q.send, gather.rows[rank], gather.cols[rank],
+                 gather.send_stride, gather.element_bytes, q.arrivals, q.ready,
+                 q.arrived, q.value, stream);
+    return true;
+  }
   StagePartial(static_cast<const float*>(send), q.send,
                sent[rank] / sizeof(float), q.arrivals, q.ready, q.arrived,
                q.value, stream);

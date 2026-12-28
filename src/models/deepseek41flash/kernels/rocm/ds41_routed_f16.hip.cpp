@@ -754,7 +754,7 @@ __global__ __launch_bounds__(256) void routed_f16_kernel(
     const int32_t* __restrict__ rows, const int32_t* __restrict__ bounds,
     const int32_t* __restrict__ tiles, const float* __restrict__ route_w,
     float limit, void* __restrict__ y, uint32_t m, uint32_t k, int32_t lo,
-    int32_t hi, int sorted) {
+    int32_t hi, int sorted, uint32_t y_stride) {
   using F = Format<kType>;
   using Block = Raw<F::kWords>;
   constexpr int kTiles = kSlots / 16;         // 16-slot product tiles per tile
@@ -956,7 +956,8 @@ __global__ __launch_bounds__(256) void routed_f16_kernel(
                         (1.0f + __builtin_amdgcn_exp2f(0x1.715476p+0f * -g)) *
                         u * route_w[slot];
         if constexpr (kHalfOut)
-          static_cast<_Float16*>(y)[y_row * m + r] = static_cast<_Float16>(v);
+          static_cast<_Float16*>(y)[y_row * (kRanged ? y_stride : m) + r] =
+              static_cast<_Float16>(v);
         else
           static_cast<float*>(y)[y_row * m + r] = v;
       } else {
@@ -978,7 +979,7 @@ void launch_routed(const uint8_t* w, const uint8_t* w_up,
                    const int32_t* bounds, const int32_t* tiles,
                    uint32_t n_tiles, const float* route_w, float limit, void* y,
                    int y_half, uint32_t m, uint32_t k, int32_t lo, int32_t hi,
-                   int sorted) {
+                   int sorted, uint32_t y_stride) {
   /* IQ3_S serves down projections only: ds41_v41_routed_f16 refuses it a
    * w_up. A full-range, unsorted call runs the one-host build. */
   const bool ranged = lo > 0 || hi < INT32_MAX || sorted;
@@ -986,27 +987,27 @@ void launch_routed(const uint8_t* w, const uint8_t* w_up,
     routed_f16_kernel<kType, kSlots, true, true, true>
         <<<dim3((m + 127) / 128, n_tiles), 256>>>(
             w, w_up, w_table, w_up_table, expert_bytes, x, x_div, rows, bounds,
-            tiles, route_w, limit, y, m, k, lo, hi, sorted);
+            tiles, route_w, limit, y, m, k, lo, hi, sorted, y_stride);
   else if (w_up && y_half)
     routed_f16_kernel<kType, kSlots, true, true, false>
         <<<dim3((m + 127) / 128, n_tiles), 256>>>(
             w, w_up, w_table, w_up_table, expert_bytes, x, x_div, rows, bounds,
-            tiles, route_w, limit, y, m, k, lo, hi, sorted);
+            tiles, route_w, limit, y, m, k, lo, hi, sorted, y_stride);
   else if (w_up)
     routed_f16_kernel<kType, kSlots, true, false, false>
         <<<dim3((m + 127) / 128, n_tiles), 256>>>(
             w, w_up, w_table, w_up_table, expert_bytes, x, x_div, rows, bounds,
-            tiles, route_w, limit, y, m, k, lo, hi, sorted);
+            tiles, route_w, limit, y, m, k, lo, hi, sorted, y_stride);
   else if (ranged)
     routed_f16_kernel<kType, kSlots, false, false, true>
         <<<dim3((m + 255) / 256, n_tiles), 256>>>(
             w, nullptr, w_table, w_up_table, expert_bytes, x, x_div, rows,
-            bounds, tiles, nullptr, 0.0f, y, m, k, lo, hi, sorted);
+            bounds, tiles, nullptr, 0.0f, y, m, k, lo, hi, sorted, y_stride);
   else
     routed_f16_kernel<kType, kSlots, false, false, false>
         <<<dim3((m + 255) / 256, n_tiles), 256>>>(
             w, nullptr, w_table, w_up_table, expert_bytes, x, x_div, rows,
-            bounds, tiles, nullptr, 0.0f, y, m, k, lo, hi, sorted);
+            bounds, tiles, nullptr, 0.0f, y, m, k, lo, hi, sorted, y_stride);
 }
 
 template<int kType>
@@ -1017,15 +1018,15 @@ void launch_routed(uint32_t tile_slots, const uint8_t* w, const uint8_t* w_up,
                    const int32_t* bounds, const int32_t* tiles,
                    uint32_t n_tiles, const float* route_w, float limit, void* y,
                    int y_half, uint32_t m, uint32_t k, int32_t lo, int32_t hi,
-                   int sorted) {
+                   int sorted, uint32_t y_stride) {
   if (tile_slots == 128)
     launch_routed<kType, 128>(w, w_up, w_table, w_up_table, expert_bytes, x,
                               x_div, rows, bounds, tiles, n_tiles, route_w,
-                              limit, y, y_half, m, k, lo, hi, sorted);
+                              limit, y, y_half, m, k, lo, hi, sorted, y_stride);
   else
     launch_routed<kType, 64>(w, w_up, w_table, w_up_table, expert_bytes, x,
                              x_div, rows, bounds, tiles, n_tiles, route_w,
-                             limit, y, y_half, m, k, lo, hi, sorted);
+                             limit, y, y_half, m, k, lo, hi, sorted, y_stride);
 }
 
 }  // namespace
@@ -1036,9 +1037,14 @@ extern "C" int ds41_v41_routed_f16_range(
     const int32_t* bounds, const int32_t* tiles, uint32_t n_tiles,
     uint32_t tile_slots, const float* route_w, float limit, void* y, int y_half,
     uint32_t m, uint32_t k, const void* const* w_table,
-    const void* const* w_up_table, int32_t lo, int32_t hi, int sorted) {
+    const void* const* w_up_table, int32_t lo, int32_t hi, int sorted,
+    uint32_t y_stride) {
   /* A gate/up pair with FP32 output has no ranged build. */
   const bool ranged = lo > 0 || hi < INT32_MAX || sorted;
+  if (y_stride != 0 && (y_stride < m || !ranged || w_up == nullptr))
+    return 1;
+  if (y_stride == 0)
+    y_stride = m;
   if (k % 256 != 0 || n_tiles == 0 || x_div == 0 || lo >= hi ||
       (ranged && w_up != nullptr && !y_half) ||
       (tile_slots != 64 && tile_slots != 128))
@@ -1051,56 +1057,56 @@ extern "C" int ds41_v41_routed_f16_range(
     case 19:
       launch_routed<19>(tile_slots, a, b, ta, tb, expert_bytes, x, x_div, rows,
                         bounds, tiles, n_tiles, route_w, limit, y, y_half, m, k,
-                        lo, hi, sorted);
+                        lo, hi, sorted, y_stride);
       break;
     case 29:
       launch_routed<29>(tile_slots, a, b, ta, tb, expert_bytes, x, x_div, rows,
                         bounds, tiles, n_tiles, route_w, limit, y, y_half, m, k,
-                        lo, hi, sorted);
+                        lo, hi, sorted, y_stride);
       break;
     case 16:
       launch_routed<16>(tile_slots, a, b, ta, tb, expert_bytes, x, x_div, rows,
                         bounds, tiles, n_tiles, route_w, limit, y, y_half, m, k,
-                        lo, hi, sorted);
+                        lo, hi, sorted, y_stride);
       break;
     case 17:
       launch_routed<17>(tile_slots, a, b, ta, tb, expert_bytes, x, x_div, rows,
                         bounds, tiles, n_tiles, route_w, limit, y, y_half, m, k,
-                        lo, hi, sorted);
+                        lo, hi, sorted, y_stride);
       break;
     case 22:
       launch_routed<22>(tile_slots, a, b, ta, tb, expert_bytes, x, x_div, rows,
                         bounds, tiles, n_tiles, route_w, limit, y, y_half, m, k,
-                        lo, hi, sorted);
+                        lo, hi, sorted, y_stride);
       break;
     case 18:
       launch_routed<18>(tile_slots, a, b, ta, tb, expert_bytes, x, x_div, rows,
                         bounds, tiles, n_tiles, route_w, limit, y, y_half, m, k,
-                        lo, hi, sorted);
+                        lo, hi, sorted, y_stride);
       break;
     case 21:
       if (b)
         return 1;
       launch_routed<21>(tile_slots, a, b, ta, tb, expert_bytes, x, x_div, rows,
                         bounds, tiles, n_tiles, route_w, limit, y, y_half, m, k,
-                        lo, hi, sorted);
+                        lo, hi, sorted, y_stride);
       break;
     case 10:
       launch_routed<10>(tile_slots, a, b, ta, tb, expert_bytes, x, x_div, rows,
                         bounds, tiles, n_tiles, route_w, limit, y, y_half, m, k,
-                        lo, hi, sorted);
+                        lo, hi, sorted, y_stride);
       break;
     case 39:
       launch_routed<39>(tile_slots, a, b, ta, tb, expert_bytes, x, x_div, rows,
                         bounds, tiles, n_tiles, route_w, limit, y, y_half, m, k,
-                        lo, hi, sorted);
+                        lo, hi, sorted, y_stride);
       break;
     case DS41_V41_MXFP4_ROWS:
       if (k > DS41_V41_MXFP4_ROWS_K)
         return 1;
       launch_routed<DS41_V41_MXFP4_ROWS>(
           tile_slots, a, b, ta, tb, expert_bytes, x, x_div, rows, bounds, tiles,
-          n_tiles, route_w, limit, y, y_half, m, k, lo, hi, sorted);
+          n_tiles, route_w, limit, y, y_half, m, k, lo, hi, sorted, y_stride);
       break;
     default:
       return 1;

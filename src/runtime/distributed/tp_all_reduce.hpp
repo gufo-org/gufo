@@ -77,7 +77,9 @@ struct GatherStep {
 /// at `own` and the block's output unread and unwritten, including one more
 /// StartGather on the same communicator (QueuePartial's rule) or gathers on
 /// another communicator. Finish every started gather, in order per
-/// communicator, before CheckQueued.
+/// communicator, before CheckQueued. A null `own` says that this rank's
+/// columns are in the block's output already: they are sent from there, may be
+/// read before the finish, and only the peer's are stored.
 struct StartedGather {
   TpCommunicator::QueuedPartial queued;
   const void* own{nullptr};
@@ -94,11 +96,15 @@ void FinishGather(const StartedGather& started, hipStream_t stream);
 /// `rows[1 - r]` ones it keeps itself. StartCross sends this rank's packed
 /// block at `send`; FinishCross joins `own`, its packed block of the rows it
 /// keeps, with the peer's into `out`. StartGather's rules hold for both blocks.
+/// Rows at `send` lie `send_stride` elements apart (0: packed), so a rank can
+/// send columns from the full rows it wrote them to; a null `own` says that its
+/// columns of the kept rows are in `out` already.
 struct CrossGather {
   void* out{nullptr};
   std::size_t rows[2]{};
   std::size_t cols[2]{};
   std::size_t element_bytes{4};
+  std::size_t send_stride{0};
 };
 struct StartedCross {
   TpCommunicator::QueuedPartial queued;
