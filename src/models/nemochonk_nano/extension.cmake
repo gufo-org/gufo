@@ -7,6 +7,8 @@ gufo_extension_target(
   NAME gufo_nemochonk_nano
   SOURCES
     nemochonk_config.cpp
+    nemochonk_lora_adapter.cpp
+    nemochonk_lora_sites.cpp
     nemochonk_weights.cpp
     nemochonk_probe.cpp
     nemochonk_extension.cpp
@@ -104,6 +106,7 @@ gufo_extension_target(
     nemochonk_cache_adapter.cpp
     nemochonk_coupled.cpp
     nemochonk_engine.cpp
+    nemochonk_lora.cpp
     nemochonk_provider.cpp
     nemochonk_runner.cpp
     nemochonk_speculative.cpp
@@ -135,6 +138,7 @@ if(TARGET gufo_nemochonk_nano_hip)
       hip/nemochonk_prefetch.hip
       hip/nemochonk_prefill.hip
       hip/nemochonk_sparse_gemv.hip
+      nemochonk_lora_kernel.hip
       vision/nemochonk_vision_encoder.hip
       vision/nemochonk_vision_kernels.hip
   )

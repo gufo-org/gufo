@@ -11,6 +11,7 @@
 
 #include "src/families/qwen/hip_common/rope.hpp"
 #include "src/families/qwen/qwen4exp_engine/mtp_sampling.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/c11_weights.hpp"
 #include "src/families/qwen/qwen4exp_kernels/hc_mix.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
@@ -566,6 +567,14 @@ bool SmallGemmC12Pair(const C12Weights& a, const C12Weights& b, const float* x,
                       float* out_a, float* out_b, std::uint32_t n_tokens,
                       std::uint32_t m_a, std::uint32_t m_b, std::uint32_t k,
                       hipStream_t stream);
+
+/// SmallGemmC12 of up to C11MaxRows(k) token rows over a projection's
+/// entropy-coded copy: the same outputs at 11% fewer bytes read. `claims` is a
+/// zeroed device word that launches on one stream share; it is zero again after
+/// each. Returns false (launching nothing) for other shapes.
+bool SmallGemmC11(const C11Weights& w, const float* x, float* out,
+                  std::uint32_t n_tokens, std::uint32_t m, std::uint32_t k,
+                  std::uint32_t* claims, hipStream_t stream);
 
 /// F32/BF16/F16 projection in groups of up to eight token rows. Each token
 /// keeps the same accumulation order at every batch width.

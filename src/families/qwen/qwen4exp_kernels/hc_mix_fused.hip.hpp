@@ -216,6 +216,7 @@ struct HcFusedState {
   unsigned done[3];   ///< combine rows, down tiles and MoE epilogue chunks
                       ///< finished
   unsigned exited;    ///< blocks finished
+  unsigned loading;   ///< down tiles whose weight loads are issued
   unsigned parts[kFusedParts];  ///< mix units finished per inject part
   float down[kFusedMaxTokens * kFusedRank];  ///< down projection outputs
   /// Epilogue wave sums [t][o][unit], totalled per part of eight units.
@@ -337,6 +338,9 @@ __launch_bounds__(kThreads) __global__
   __shared__ unsigned item;
   __shared__ unsigned last;
   __shared__ Q8_1Block lo_s[kTokens * kFusedRankBlocks];
+  // One token's down input, staged by each block that takes a down tile.
+  __shared__ Q8_1Block xn_s[kTokens == 1 ? kFusedDimBlocks : 1];
+  bool xn_ready = false;
   __shared__ float gate_s[kTokens][kFusedStreams][32];
   const auto* down = static_cast<const Q8_0Block*>(a.down);
   const auto* up = static_cast<const Q8_0Block*>(a.up);
@@ -446,14 +450,77 @@ __launch_bounds__(kThreads) __global__
   // ahead, the MMVQ products and FMA chain.
   for (unsigned tile;
        (tile = FusedTake(&st->taken[1], &item)) < kFusedDownTiles;) {
-    // One row keeps four iterations of loads in flight: its down tiles
-    // are latency bound (320 waves). Wider batches hold more registers.
-    constexpr int kPrefetch = kTokens == 1 ? 4 : 2;
+    constexpr int kPrefetch = 2;
     const unsigned row = tile * kFusedWaves + wave;
     const auto* input = static_cast<const Q8_1Block*>(a.xn_q8);
     const int part = (lane & 3) * 2;
+    if constexpr (kTokens == 1) {
+      // One token's row loads its weights (up to 32 steps) before the
+      // combine is done, ahead of the up rows', and takes its input from
+      // LDS: any read, cached or not, waits some 10 us behind the weights.
+      constexpr int kSteps = static_cast<int>(kFusedDimBlocks) / 8;
+      constexpr int kHeld = kSteps < 32 ? kSteps : 32;
+      static_assert(kSteps % 4 == 0);
+      const Q8_0Block* weights = down + row * kFusedDimBlocks + lane / 4;
+      int v[kHeld][2];
+      __half dw[kHeld];
+      const auto load = [&](int j) {
+        dw[j % kHeld] = weights[8 * j].d;
+        FusedCodes(weights[8 * j].qs, part, v[j % kHeld]);
+      };
+#pragma unroll
+      for (int j = 0; j < kHeld; ++j)
+        load(j);
+      if (threadIdx.x == 0)
+        __hip_atomic_fetch_add(&st->loading, 1u, __ATOMIC_RELAXED,
+                               __HIP_MEMORY_SCOPE_AGENT);
+      FusedWait(&st->done[0], kRows);
+      if (!xn_ready) {
+        for (unsigned k = threadIdx.x; k < kFusedDimBlocks; k += kThreads)
+          xn_s[k] = input[k];
+        __syncthreads();
+        xn_ready = true;
+      }
+      float sum = 0.0f;
+#pragma unroll
+      for (int first = 0; first < kSteps; first += 4) {
+        int u[4][2];
+        __half dx[4];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+          const Q8_1Block& x = xn_s[8 * (first + j) + lane / 4];
+          dx[j] = __low2half(x.ds);
+          FusedCodes(x.qs, part, u[j]);
+        }
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+          const int h = (first + j) % kHeld;
+          int dot =
+              __builtin_amdgcn_sudot4(true, v[h][0], true, u[j][0], 0, false);
+          dot =
+              __builtin_amdgcn_sudot4(true, v[h][1], true, u[j][1], dot, false);
+          // What fast-math compiles qwen4exp_q8_hc_down_kernel<1>'s
+          // sum + (dw * dx) * dot to, spelled out: one accumulator,
+          // fma(dw * dot, dx, sum) in block order.
+          const float product =
+              __fmul_rn(__half2float(dw[h]), static_cast<float>(dot));
+          sum = __fmaf_rn(product, __half2float(dx[j]), sum);
+          asm volatile("" : "+v"(sum));
+        }
+#pragma unroll
+        for (int j = first; j < first + 4; ++j) {
+          if (j + kHeld < kSteps)
+            load(j + kHeld);
+        }
+      }
+      sum = WaveSum(sum);
+      if (lane == 0)
+        st->down[row] = sum;
+      FusedDone(&st->done[1]);
+      continue;
+    }
     // The first iteration's weights do not depend on the combine: they load
-    // while it runs (one token: tg128 +0.2%, +0.3% at depth 8,192).
+    // while it runs.
     int v[kPrefetch][2];
     __half dw[kPrefetch];
     const auto load_weights = [&](int first) {
@@ -492,19 +559,9 @@ __launch_bounds__(kThreads) __global__
                                             false);
           dot = __builtin_amdgcn_sudot4(true, v[j][1], true, u[j][t][1], dot,
                                         false);
-          if constexpr (kTokens == 1) {
-            // What fast-math compiles qwen4exp_q8_hc_down_kernel<1>'s
-            // sum + (dw * dx) * dot to, spelled out: one accumulator,
-            // fma(dw * dot, dx, sum) in block order.
-            const float product =
-                __fmul_rn(__half2float(dw[j]), static_cast<float>(dot));
-            sum[t] = __fmaf_rn(product, __half2float(dx[j][t]), sum[t]);
-            asm volatile("" : "+v"(sum[t]));
-          } else {
-            const float product =
-                __fmul_rn(__half2float(dw[j]), static_cast<float>(dot));
-            sum[t] = __fmaf_rn(__half2float(dx[j][t]), product, sum[t]);
-          }
+          const float product =
+              __fmul_rn(__half2float(dw[j]), static_cast<float>(dot));
+          sum[t] = __fmaf_rn(__half2float(dx[j][t]), product, sum[t]);
         }
       }
     }
@@ -559,6 +616,9 @@ __launch_bounds__(kThreads) __global__
         }
       }
     };
+    // The down rows' weights are needed first.
+    if (kTokens == 1)
+      FusedWait(&st->loading, kFusedDownTiles);
     load(0);
     FusedWait(&st->done[0], kRows);
     // The epilogue's operands: wave t's norm and inject weights.
@@ -783,6 +843,7 @@ __launch_bounds__(kThreads) __global__
     for (unsigned& counter : st->done) {
       FusedClear(&counter);
     }
+    FusedClear(&st->loading);
     FusedClear(&st->exited);
   }
 }

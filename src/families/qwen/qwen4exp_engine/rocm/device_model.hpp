@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "src/families/qwen/qwen4exp_engine/primitives.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/c11_weights.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
@@ -39,15 +40,21 @@ struct DeviceTensor {
   const void* format_state{nullptr};
   /// A BF16 projection uploaded as F16 rows (UD-Q8_K_XL; see
   /// Uploader::HalfProjection): the dense F16 WMMA routes take it as they
-  /// take Q8_0 weights, with F16 rows in place of the decoded codes.
+  /// take Q8_0 weights, with F16 rows in place of the decoded codes. `data`
+  /// is null where the C12 copy replaces those rows (DeviceModel::RowUse).
   bool f16_projection{false};
-  /// The same F16 projection in 12.25 bits per weight, for one to eight token
-  /// rows (C12Weights in kernels.hpp); null where its K or its blocks do not
-  /// allow it.
+  /// The same F16 projection in 12.25 bits per weight (C12Weights in
+  /// kernels.hpp); null where its K or its blocks do not allow it.
   void* c12{nullptr};
   void* c12_side{nullptr};
+  /// Its entropy-coded copy, for one token row (SmallGemmC11); no data where
+  /// the projection is too small to gain or does not fit the format.
+  C11Weights c11;
+  std::size_t c11_bytes{0};  ///< table, headers and data, in this order
 
-  [[nodiscard]] bool empty() const noexcept { return data == nullptr; }
+  [[nodiscard]] bool empty() const noexcept {
+    return data == nullptr && c12 == nullptr;
+  }
   [[nodiscard]] const float* f32() const noexcept {
     return static_cast<const float*>(data);
   }
@@ -173,7 +180,14 @@ public:
   DeviceModel(const DeviceModel&) = delete;
   DeviceModel& operator=(const DeviceModel&) = delete;
 
-  /// Streams tensors from the same open files used to bind their metadata.
+  /// Who reads the uploaded weights. An extension's stages or weight source
+  /// may read any tensor's plain rows (DeviceTensor::data); the built-in
+  /// stages read a BF16 projection's C12 copy alone, and its F16 rows are
+  /// not uploaded for them.
+  enum class RowUse : std::uint8_t { kExtension, kBuiltinStages };
+
+  /// Streams tensors from the same open files used to bind their metadata,
+  /// for the built-in stages.
   [[nodiscard]] static std::unique_ptr<DeviceModel> Upload(
       const ModelWeights& weights, const core::GgufReader& reader,
       const MtpWeights* mtp, const core::GgufReader* mtp_reader,
@@ -189,7 +203,7 @@ public:
       ext::qwen::qwen4exp::WeightSource& source,
       std::string* error_msg = nullptr,
       const distributed::TpPartition* partition = nullptr,
-      const MeasuredFn& measured = {});
+      const MeasuredFn& measured = {}, RowUse row_use = RowUse::kExtension);
 
   const Config& config() const noexcept { return config_; }
   const DeviceTensor& token_embd() const noexcept { return token_embd_; }
@@ -240,6 +254,9 @@ public:
     std::vector<std::uint32_t> offsets{0};
     core::GgmlType type{};
     std::size_t row_bytes{0};
+    /// A two-bit sketch of Q4_K rows; its launches use draft_sketch()'s
+    /// counters.
+    DraftSketch sketch;
   };
   const DraftExtensionRows& draft_extension() const noexcept {
     return draft_extension_;
@@ -285,7 +302,7 @@ public:
   /// its screen scans. After every load-time copy of its rows.
   [[nodiscard]] bool MakeHeadPlanar(std::string* error_msg);
   [[nodiscard]] bool head_planar() const noexcept { return head_planar_; }
-  /// The planar head's two-bit sketch, which its screen scans; null when the
+  /// The planar head's sketch, which its screen scans; null when the
   /// head has none.
   [[nodiscard]] const void* head_sketch() const noexcept {
     return head_sketch_;
@@ -334,7 +351,8 @@ private:
       const ModelWeights& weights, const MtpWeights* mtp,
       std::vector<core::GgufMappedRegion> shards, std::uint32_t trunk_shards,
       ext::qwen::qwen4exp::WeightSource* source, std::string* error_msg,
-      const distributed::TpPartition* partition, const MeasuredFn& on_measured);
+      const distributed::TpPartition* partition, const MeasuredFn& on_measured,
+      RowUse row_use);
 
   Config config_;
   DeviceTensor token_embd_;
@@ -363,6 +381,11 @@ private:
   [[nodiscard]] bool FillDraftExtension(
       const std::vector<std::int32_t>& ids_host, void* rows, void* ids,
       std::string* error_msg) const;
+  /// Keeps a two-bit sketch of `rows` Q4_K rows, with counters or without.
+  [[nodiscard]] bool KeepDraftSketch(const void* q4k, std::uint32_t rows,
+                                     std::uint32_t cols, bool counters_too,
+                                     DraftSketch* sketch,
+                                     std::string* error_msg);
   /// The shapes of the output head a planned model would have.
   void PlanHead(const ModelWeights& w, bool mtp);
   /// The model MeasuredFn receives: sizes and shapes, never storage.

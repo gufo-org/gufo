@@ -75,6 +75,13 @@ struct Fake {
     telemetry_fails: AtomicBool,
     /// Reports wait for `release_reports` while set.
     report_blocks: AtomicBool,
+    /// Generations unwind once released or cancelled while set, leaving
+    /// their output.
+    generation_panics: AtomicBool,
+    /// The worker's next look at the clock unwinds once set.
+    worker_clock_panics: AtomicBool,
+    /// Logging a job's end unwinds while set.
+    finished_log_panics: AtomicBool,
     next_id: AtomicUsize,
     ids: Mutex<VecDeque<Vec<u8>>>,
     gate: Mutex<Gate>,
@@ -91,6 +98,9 @@ impl Fake {
             report_fails: AtomicBool::new(false),
             telemetry_fails: AtomicBool::new(false),
             report_blocks: AtomicBool::new(false),
+            generation_panics: AtomicBool::new(false),
+            worker_clock_panics: AtomicBool::new(false),
+            finished_log_panics: AtomicBool::new(false),
             next_id: AtomicUsize::new(0),
             ids: Mutex::new(VecDeque::new()),
             gate: Mutex::new(Gate::default()),
@@ -130,10 +140,20 @@ impl Fake {
     }
 }
 
+/// Panics without the hook's message on stderr.
+fn unwind() -> ! {
+    std::panic::resume_unwind(Box::new("test"))
+}
+
 impl Host for Arc<Fake> {
     type Payload = Payload;
 
     fn now(&self) -> Result<i64, HostFailed> {
+        if std::thread::current().name() == Some("video-jobs")
+            && self.worker_clock_panics.swap(false, Ordering::SeqCst)
+        {
+            unwind();
+        }
         let now = self.now.load(Ordering::SeqCst);
         if now == 0 { Err(HostFailed) } else { Ok(now) }
     }
@@ -192,6 +212,10 @@ impl Host for Arc<Fake> {
             }
             gate.outcomes.pop_front()
         };
+        if self.generation_panics.load(Ordering::SeqCst) {
+            fs::write(generation.output_path, b"half").unwrap();
+            unwind();
+        }
         if signals.cancelled() {
             return Err("cancelled".into());
         }
@@ -214,6 +238,9 @@ impl Host for Arc<Fake> {
     }
 
     fn log(&self, _: LogLevel, text: &str, _: bool) {
+        if text.contains("event=finished") && self.finished_log_panics.load(Ordering::SeqCst) {
+            unwind();
+        }
         self.logs.lock().unwrap().push(text.to_owned());
     }
 }
@@ -980,4 +1007,83 @@ fn the_worker_finishes_on_system_time_when_the_clock_fails() {
             as i64;
     assert_eq!(finished.status, Status::Completed);
     assert!((system - finished.completed_at).abs() < 60, "{}", finished.completed_at);
+}
+
+// A panic on the worker fails the job it ran and the worker goes on: otherwise
+// the job stays in progress and the queue stuck.
+#[test]
+fn a_panic_fails_the_running_job_and_the_worker_goes_on() {
+    let fixture = Fixture::new("panic", 1);
+    let host = &fixture.host;
+    host.generation_panics.store(true, Ordering::SeqCst);
+    fixture.create(video()).unwrap();
+    host.wait_calls(1);
+    fixture.create(video()).unwrap();
+    host.release(Outcome::Succeed);
+    // The next job runs. By then the failed one is persisted, its prompt
+    // wiped and its output gone.
+    host.wait_calls(2);
+    let failed = fixture.service().get(id(1).as_bytes()).unwrap();
+    assert_eq!(
+        (failed.status, &*failed.error_code, failed.progress),
+        (Status::Failed, "generation_failed", 45)
+    );
+    assert_eq!(failed.expires_at, failed.completed_at + 60);
+    assert_eq!(fixture.released.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.service().counts(), (0, 1));
+    let stored = |number| fs::read_to_string(fixture.root.join(id(number)).join("job.json"));
+    assert!(!fixture.root.join(id(1)).join("output.mp4").exists());
+    assert!(stored(1).unwrap().contains("\"status\":\"failed\""));
+    assert!(host.logs.lock().unwrap().contains(&format!("job={} event=worker_panicked", id(1))));
+
+    // Finishing a job can panic too, after its output is in place.
+    fixture.create(video()).unwrap();
+    host.generation_panics.store(false, Ordering::SeqCst);
+    host.worker_clock_panics.store(true, Ordering::SeqCst);
+    host.release(Outcome::Succeed);
+    host.wait_calls(3);
+    let failed = fixture.service().get(id(2).as_bytes()).unwrap();
+    assert_eq!((failed.status, &*failed.error_code), (Status::Failed, "generation_failed"));
+    assert!(!fixture.root.join(id(2)).join("output.mp4").exists());
+    assert!(stored(2).unwrap().contains("\"status\":\"failed\""));
+
+    host.release(Outcome::Succeed);
+    assert_eq!(fixture.finish(&id(3)).status, Status::Completed);
+    assert_eq!(fixture.service().counts(), (0, 0));
+}
+
+#[test]
+fn a_job_deleted_before_its_generation_panics_leaves_nothing() {
+    let fixture = Fixture::new("panic-deleted", 1);
+    fixture.host.generation_panics.store(true, Ordering::SeqCst);
+    fixture.create_with(video(), b"first image").unwrap();
+    fixture.host.wait_calls(1);
+    fixture.service().delete(id(1).as_bytes()).unwrap();
+    // The worker starts the next job once it is done with the deleted one.
+    fixture.create(video()).unwrap();
+    fixture.host.wait_calls(2);
+    assert!(!fixture.root.join(id(1)).exists());
+    assert_eq!(fixture.service().get(id(1).as_bytes()).unwrap_err().kind, Refusal::NotFound);
+    assert_eq!(fixture.released.load(Ordering::SeqCst), 1);
+    fixture.service().delete(id(2).as_bytes()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fixture.service().counts() != (0, 0) {
+        assert!(Instant::now() < deadline, "the deleted job still counts");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn a_panic_after_a_job_ended_changes_nothing() {
+    let fixture = Fixture::new("panic-ended", 1);
+    fixture.host.finished_log_panics.store(true, Ordering::SeqCst);
+    fixture.create(video()).unwrap();
+    fixture.host.release(Outcome::Succeed);
+    assert_eq!(fixture.finish(&id(1)).status, Status::Completed);
+    // The worker starts the next job once it is done with the first.
+    fixture.create(video()).unwrap();
+    fixture.host.wait_calls(2);
+    let ended = fixture.service().get(id(1).as_bytes()).unwrap();
+    assert_eq!((ended.status, ended.progress), (Status::Completed, 100));
+    assert_eq!(fixture.service().content(id(1).as_bytes()).unwrap().bytes, 3);
 }

@@ -399,8 +399,10 @@ NemoChonkTargetExecutor::ForwardVerificationBatch(
     const auto m = executors[i]->VerifyScreen();
     screen = m ? std::optional<float>(std::min(*screen, *m)) : std::nullopt;
   }
-  shared_->engine().VerifyBatch(sessions, spans, shared_->verify_logits(),
-                                screen);
+  std::array<bool, Engine::kMaxVerifyBatch> lora_failed{};
+  shared_->engine().VerifyBatch(
+      sessions, spans, shared_->verify_logits(), screen,
+      std::span<bool>(lora_failed.data(), items.size()));
   // Every session's picks in one launch of each kind (guided ones choose on
   // the host, row by row).
   std::vector<CoupledPicker::Row> coupled;
@@ -408,12 +410,12 @@ NemoChonkTargetExecutor::ForwardVerificationBatch(
   for (std::size_t i = 0, row = 0; i < items.size(); ++i) {
     const auto* x = executors[i];
     for (std::size_t r = 0; r < ids[i].size(); ++r, ++row)
-      if (!x->guided_ && x->coupled_)
+      if (!lora_failed[i] && !x->guided_ && x->coupled_)
         coupled.push_back(
             {static_cast<int>(row),
              items[i].position + 1 + static_cast<std::uint32_t>(r),
              &*x->coupled_});
-    plain = plain || (!x->guided_ && !x->coupled_);
+    plain = plain || (!lora_failed[i] && !x->guided_ && !x->coupled_);
   }
   std::int32_t picked[Engine::kMaxBatchRows];
   float values[Engine::kMaxBatchRows];
@@ -434,16 +436,20 @@ NemoChonkTargetExecutor::ForwardVerificationBatch(
   for (std::size_t i = 0; i < items.size(); ++i) {
     auto* x = executors[i];
     const int n = static_cast<int>(items[i].tokens.size());
-    x->pending_ = Pending{.pos0 = items[i].position,
-                          .rows = n,
-                          .row0 = row0,
-                          .keep = 0,
-                          .screened = screen.has_value()};
-    x->last_row0_ = row0;
-    shared_->pending_.push_back(x);
+    if (lora_failed[i]) {
+      hip::ReportNonfiniteLora(items[i].failure);
+    } else {
+      x->pending_ = Pending{.pos0 = items[i].position,
+                            .rows = n,
+                            .row0 = row0,
+                            .keep = 0,
+                            .screened = screen.has_value()};
+      x->last_row0_ = row0;
+      shared_->pending_.push_back(x);
+    }
     row0 += n;
   }
-  ListRows(*shared_, executors);
+  ListRows(*shared_, shared_->pending_);
   speculative::TargetVerificationBatch result;
   result.physical_width = items.size();
   row0 = 0;
@@ -451,6 +457,10 @@ NemoChonkTargetExecutor::ForwardVerificationBatch(
     auto* x = executors[i];
     const int n = static_cast<int>(items[i].tokens.size());
     auto& chunk = result.chunks.emplace_back();
+    if (lora_failed[i]) {
+      row0 += n;
+      continue;
+    }
     try {
       const float* logits =
           shared_->verify_logits() + static_cast<std::size_t>(row0) * kVocabRow;
@@ -458,6 +468,11 @@ NemoChonkTargetExecutor::ForwardVerificationBatch(
           x->guided_ ? x->RowPredictions(logits, ids[i], items[i].position)
                      : x->CheckedPicks(logits, n, picked + row0, values + row0);
     } catch (const sampling::NonfiniteLogits&) {
+      // VerifyBatch recorded this lane before picking failed. Remove both
+      // records, or the next pass will wait for an Accept that cannot come.
+      shared_->engine().RejectVerification(x->session());
+      x->pending_.reset();
+      std::erase(shared_->pending_, x);
       if (items[i].failure == nullptr)
         throw;
       *items[i].failure = std::current_exception();

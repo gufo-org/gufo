@@ -52,22 +52,34 @@ Attention, indexer, DeltaNet head and PLE n-gram shapes are the same.
   projections in BF16 (routed experts, head and embeddings are Q8_0). The HC
   mixers are re-encoded as Q8_0, as above (mean KL against the F32 oracle
   0.0380 with F16 HC up rows, 0.0435 with Q8_0, for tg 32.0 -> 34.6). The
-  upload narrows the others to F16 rows (`DeviceTensor::f16_projection`), stacked
+  upload narrows the others to F16 (`DeviceTensor::f16_projection`), stacked
   as `attn_qkv` and `ssm_in` like the Q8_0 ones: exact from 2^-14 to 65504,
-  F16 subnormals below (0.2% of these weights; 1e-6 flush to zero). Prefill
-  runs them on the Q8_0 F16 WMMA routes with F16 rows in place of decoded
-  codes (`DenseWeights::kF16`; `qwen4exp.f16_projection_ops` checks the two
-  give the same bytes), decode on the F16 GEMV with a lane's whole row in
-  flight. The indexer and PLE stay BF16, as on Q4.
-- The Q8_0 routed experts of UD-Q8_K_XL have their own paired gate/up kernel in
-  wide prefill, `RoutedPairQ8F16Kernel`: 128 output rows of both projections
-  and the SwiGLU in one launch.
+  F16 subnormals below (0.2% of these weights; 1e-6 flush to zero). The GPU
+  holds them in one or two lossless forms instead of plain F16 rows:
+  - `DeviceTensor::c12`, 12.25 bits per weight, for every pass the other form
+    doesn't take. Prefill runs it on the F16 WMMA routes of the Q8_0 weights
+    (`qwen4exp.f16_projection_ops` checks that both give the same bytes).
+  - `DeviceTensor::c11`, about 10.9 bits per weight, for decode passes of up to
+    eight rows, or four where a weight row is 4,096 wide (`SmallGemmC11`). It Huffman-codes the exponents, after
+    [DFloat11](https://arxiv.org/abs/2504.11651); `c11_weights.hpp` describes
+    the format. Projections with fewer than 2,048 rows don't get one.
+
+  A tensor that doesn't fit the 12.25-bit form keeps its F16 rows, and so does
+  every tensor when an extension supplies the stages or the weights. The
+  indexer and PLE stay BF16, as on Q4.
+- The Q8_0 routed experts of UD-Q8_K_XL have kernels of their own. In wide
+  prefill `RoutedPairQ8F16Kernel` computes 128 output rows of both projections
+  and the SwiGLU in one launch. For one to eight decode rows
+  `mul_mat_vec_moe_fused_q8` computes the gate, up and down projections of
+  every row's eight experts in one launch and reads an expert that rows share
+  once. Its 16 workgroups, 24 from five rows on, wait for each other, so all of
+  them have to fit on the GPU at once.
 - The model file's MTP block of UD-Q8_K_XL is BF16, routed experts and HC
   mixers too; those are re-encoded as Q8_0 at upload.
 - The Q6_K output head keeps its codes, stored with the upper four bits apart.
   Whole rows run `qwen4exp_mmq_q6_K_dense_vec_preq` in launches of up to eight
   rows, so a row's logits do not depend on the batch width; screened rows get
-  the same logits for the tokens the two-bit sketch (`head_sketch.hpp`) lets
+  the same logits for the tokens the sketch (`head_sketch.hpp`) lets
   through. A Q8_0 re-encoding of it feeds
   only the MTP draft-vocabulary tables.
 
@@ -204,7 +216,9 @@ draft steps fall back to the full head.
 token groups. A request's table takes a group in whole once the request
 commits one of the group's trigger tokens. The rows are held once on the
 device, in Q4_K for a Q8_0 head like the prefix copy, and every extended
-table scores them in place. Qwen4-35B-A3B uses `ScriptDraftExtension`
+table scores them in place. Like the prefix, they are read through a two-bit
+sketch, and only rows near the largest logit of both get their exact one.
+Qwen4-35B-A3B uses `ScriptDraftExtension`
 (`script_extension.cpp`), one group per writing system:
 
 - **Groups.** Latin holds every non-special token above the prefix that is
@@ -219,7 +233,7 @@ table scores them in place. Qwen4-35B-A3B uses `ScriptDraftExtension`
 - **Size.** In Qwen4-35B-A3B's vocabulary the groups hold 148,649 tokens:
   Latin 48,313, Han 51,158, Cyrillic 18,064, Arabic 8,718, Hangul 6,541,
   Thai 5,683, Kana 5,303 and fewer than 2,600 for each of the others. The
-  shared rows take about 163 MiB.
+  shared rows take about 163 MiB and their two-bit sketch 82 MiB.
 
 The rule reads only token text, so it needs no corpus. I also tried two
 data-driven alternatives offline: k-means clusters of the `output.weight`

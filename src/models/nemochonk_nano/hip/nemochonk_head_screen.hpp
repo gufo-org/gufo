@@ -79,6 +79,6 @@ inline constexpr int kScreenRows = 16;
 /// it of the row's maximum (0: those that can be the maximum).
 void ScreenHead(hipStream_t s, const Q8Matrix& w, const ScreenMatrix& screen,
                 const float* x, int ldx, float* logits, int ldy, int rows,
-                void* scratch, float margin);
+                void* scratch, float margin, const float* delta = nullptr);
 
 }  // namespace gufo::models::nemochonk::hipk

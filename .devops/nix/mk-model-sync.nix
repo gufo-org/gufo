@@ -23,7 +23,7 @@ let
 in
 assert lib.assertMsg (lib.all builtins.isString models) "gufo model sync: models must be strings";
 assert lib.assertMsg (
-  unknown == [ ]
+  lib.filter (model: !(lib.hasPrefix "loom-fun/" model)) unknown == [ ]
 ) "gufo model sync: the Gufo package offers no models ${lib.concatStringsSep ", " unknown}; it offers ${lib.concatStringsSep ", " known}";
 assert lib.assertMsg (lib.hasPrefix "/" directory) "gufo model sync: directory must be absolute";
 assert lib.assertMsg (builtins.isBool clean) "gufo model sync: clean must be a boolean";
