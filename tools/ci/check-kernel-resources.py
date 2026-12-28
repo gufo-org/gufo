@@ -21,7 +21,11 @@ Modes:
   check-kernel-resources.py BINARY --compare BASE_BINARY
       Compare two builds, for example two compilers. List each kernel that
       has more scratch, more spilled VGPRs or less VGPR occupancy than in
-      BASE_BINARY. Exit status 1 if the scratch of a kernel increases.
+      BASE_BINARY. A kernel whose parameters changed is compared with the
+      kernel of the same function name and template arguments. Kernels that
+      stay without a partner are listed if they use scratch. Exit status 1 if
+      the scratch of a kernel increases, or if a kernel without a partner in
+      BASE_BINARY uses scratch.
 
 The allowances use the mangled kernel names. The Itanium ABI keeps these names
 the same across compilers. The tool removes the version from the rocPRIM
@@ -287,8 +291,12 @@ def find_bundler(explicit: str | None) -> str | None:
     return shutil.which("clang-offload-bundler")
 
 
+def find_demangler() -> str | None:
+    return shutil.which("c++filt") or shutil.which("llvm-cxxfilt")
+
+
 def demangle(names):
-    tool = shutil.which("c++filt") or shutil.which("llvm-cxxfilt")
+    tool = find_demangler()
     if not tool or not names:
         return {n: n for n in names}
     out = subprocess.run([tool], input="\n".join(names), capture_output=True, text=True).stdout
@@ -304,13 +312,44 @@ def waves(vgpr: int) -> int:
     return min(16, 1536 // granule)
 
 
+def function_name(demangled: str) -> str:
+    """Return the function name and the template arguments, without the parameters."""
+    if not demangled.endswith(")"):
+        return demangled
+    depth = 0
+    for i in range(len(demangled) - 1, -1, -1):
+        depth += (demangled[i] == ")") - (demangled[i] == "(")
+        if depth == 0:
+            # The demangler gives the return type of a template, and a kernel returns void.
+            return demangled[:i].removeprefix("void ")
+    return demangled
+
+
+def pair_kernels(base: dict, cand: dict) -> tuple[list[tuple[str, str]], list[str], list[str]]:
+    """Return (base name, candidate name) pairs and the names left over on each side.
+
+    The mangled name of a kernel includes its parameters. Kernels without an
+    equal name are paired by function name and template arguments, if that
+    gives one kernel on each side. Overloads stay unpaired: no guess is safe.
+    """
+    pairs = [(n, n) for n in base if n in cand]
+    gone, new = [n for n in base if n not in cand], [n for n in cand if n not in base]
+    dm = demangle(gone + new)
+    groups: dict[str, tuple[list[str], list[str]]] = {}
+    for side, names in enumerate((gone, new)):
+        for n in names:
+            groups.setdefault(function_name(dm[n]), ([], []))[side].append(n)
+    matched = [(b[0], c[0]) for b, c in groups.values() if len(b) == len(c) == 1]
+    paired = {n for pair in matched for n in pair}
+    return (pairs + matched, [n for n in gone if n not in paired],
+            [n for n in new if n not in paired])
+
+
 def compare(base: dict, cand: dict) -> int:
-    rows, counts = [], {"worse": 0, "better": 0, "same": 0, "one side only": 0}
-    for n in sorted(set(base) | set(cand)):
-        b, c = base.get(n), cand.get(n)
-        if not b or not c:
-            counts["one side only"] += 1
-            continue
+    rows, counts = [], {"worse": 0, "better": 0, "same": 0}
+    pairs, gone, new = pair_kernels(base, cand)
+    for base_name, n in sorted(pairs, key=lambda pair: pair[1]):
+        b, c = base[base_name], cand[n]
         worse = (c["scratch"] > b["scratch"] or c["vgpr_spill"] > b["vgpr_spill"]
                  or waves(c["vgpr"]) < waves(b["vgpr"]))
         better = (c["scratch"] < b["scratch"] or c["vgpr_spill"] < b["vgpr_spill"]
@@ -318,15 +357,26 @@ def compare(base: dict, cand: dict) -> int:
         counts["worse" if worse else "better" if better else "same"] += 1
         if worse:
             rows.append((n, b, c))
-    dm = demangle([n for n, _, _ in rows])
+    new_scratch = [(n, cand[n]) for n in sorted(new) if cand[n]["scratch"]]
+    gone_scratch = [(n, base[n]) for n in sorted(gone) if base[n]["scratch"]]
+    dm = demangle([n for n, *_ in rows + new_scratch + gone_scratch])
     grew = 0
     for n, b, c in sorted(rows, key=lambda r: -(r[2]["scratch"] - r[1]["scratch"])):
         grew += c["scratch"] > b["scratch"]
         print(f"{b['vgpr']:3d} vgpr {b['vgpr_spill']:4d} spill {b['scratch']:4d} B {waves(b['vgpr']):2d}w"
               f"  ->  {c['vgpr']:3d} vgpr {c['vgpr_spill']:4d} spill {c['scratch']:4d} B {waves(c['vgpr']):2d}w"
               f"  {dm[n]}")
-    print(", ".join(f"{v} {k}" for k, v in counts.items()) + f"; scratch increased in {grew}")
-    return 1 if grew else 0
+    for label, kernels in (("no partner in base", new_scratch), ("only in base", gone_scratch)):
+        for n, k in sorted(kernels, key=lambda r: -r[1]["scratch"]):
+            print(f"{label}: {k['vgpr']:3d} vgpr {k['vgpr_spill']:4d} spill {k['scratch']:4d} B"
+                  f" {waves(k['vgpr']):2d}w  {dm[n]}")
+    if gone and new and not find_demangler():
+        print("note: no c++filt or llvm-cxxfilt, so kernels with changed parameters stay without a partner")
+    counts["paired by function name"] = sum(b != c for b, c in pairs)
+    counts["one side only"] = len(gone) + len(new)
+    print(", ".join(f"{v} {k}" for k, v in counts.items()) + f"; scratch increased in {grew}"
+          f", {len(new_scratch)} without a partner in base use scratch")
+    return 1 if grew or new_scratch else 0
 
 
 def main() -> int:
