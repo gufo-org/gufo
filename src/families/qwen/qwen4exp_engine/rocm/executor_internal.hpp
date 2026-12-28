@@ -106,7 +106,7 @@ static_assert(kScreenRows <= kVecBatch);
 inline constexpr std::uint32_t kSelectDeepRows = 1024;
 /// Rows of a decode batch's fused HC mixer (HcMixQ8Fused's widest launch).
 inline constexpr std::uint32_t kFusedMixerRows = 12;
-/// Rows of one draft head projection: a batch drafts at most eight sessions.
+/// Rows per draft projection launch, not the number of sessions.
 inline constexpr std::uint32_t kDraftHeadRows = 8;
 // Keep prompt arithmetic independent of chunk width: every prefill pass, even
 // a resumed tail of a few rows, keeps the BF16 residual and the paired routed
