@@ -14,21 +14,26 @@ def sync(binary, models, clean=False):
     errors = []
     for model in models:
         row = rows.get(model)
-        if row is None:
-            errors.append(f"{model}: not in gufo model list")
-        elif row.get("extensionStatus") not in ("built-in", "installed"):
-            errors.append(f"{model}: requires extension {row['extension']}; "
-                          f"run gufo extension install {row['extension']} as the sync user")
-        elif not row.get("downloadable", False):
-            errors.append(f"{model}: extension {row['extension']} has no pinned download metadata")
+        if not model.startswith("loom-fun/"):
+            if row is None:
+                errors.append(f"{model}: not in gufo model list")
+            elif row.get("extensionStatus") not in ("built-in", "installed"):
+                errors.append(f"{model}: requires extension {row['extension']}; "
+                              f"run gufo extension install {row['extension']} as the sync user")
+            elif not row.get("downloadable", False):
+                errors.append(f"{model}: extension {row['extension']} has no pinned download metadata")
     if errors:
         raise RuntimeError("\n".join(errors))
     failed = False
     for model in models:
-        row = rows[model]
-        command = "update" if "path" in row else "install"
+        if not model.startswith("loom-fun/"):
+            row = rows[model]
+            command = "update" if "path" in row else "install"
+        else:
+            command = "install"
         result = subprocess.run([binary, "model", command, model], check=False)
         failed = result.returncode != 0 or failed
+
     # A run with a failure deletes nothing: the store may be mid-change.
     if clean and not failed:
         keep = [argument for model in models for argument in ("--keep", model)]
