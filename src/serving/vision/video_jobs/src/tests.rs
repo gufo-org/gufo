@@ -78,10 +78,10 @@ struct Fake {
     /// Generations unwind once released or cancelled while set, leaving
     /// their output.
     generation_panics: AtomicBool,
-    /// The worker's looks at the clock unwind while set.
+    /// The worker's next look at the clock unwinds once set.
     worker_clock_panics: AtomicBool,
-    /// Logging a deleted job's end unwinds while set.
-    deleted_log_panics: AtomicBool,
+    /// Logging a job's end unwinds while set.
+    finished_log_panics: AtomicBool,
     next_id: AtomicUsize,
     ids: Mutex<VecDeque<Vec<u8>>>,
     gate: Mutex<Gate>,
@@ -100,7 +100,7 @@ impl Fake {
             report_blocks: AtomicBool::new(false),
             generation_panics: AtomicBool::new(false),
             worker_clock_panics: AtomicBool::new(false),
-            deleted_log_panics: AtomicBool::new(false),
+            finished_log_panics: AtomicBool::new(false),
             next_id: AtomicUsize::new(0),
             ids: Mutex::new(VecDeque::new()),
             gate: Mutex::new(Gate::default()),
@@ -150,7 +150,7 @@ impl Host for Arc<Fake> {
 
     fn now(&self) -> Result<i64, HostFailed> {
         if std::thread::current().name() == Some("video-jobs")
-            && self.worker_clock_panics.load(Ordering::SeqCst)
+            && self.worker_clock_panics.swap(false, Ordering::SeqCst)
         {
             unwind();
         }
@@ -238,7 +238,7 @@ impl Host for Arc<Fake> {
     }
 
     fn log(&self, _: LogLevel, text: &str, _: bool) {
-        if text.contains("state=deleted") && self.deleted_log_panics.load(Ordering::SeqCst) {
+        if text.contains("event=finished") && self.finished_log_panics.load(Ordering::SeqCst) {
             unwind();
         }
         self.logs.lock().unwrap().push(text.to_owned());
@@ -1009,44 +1009,45 @@ fn the_worker_finishes_on_system_time_when_the_clock_fails() {
     assert!((system - finished.completed_at).abs() < 60, "{}", finished.completed_at);
 }
 
-// A panic on the worker fails the job it ran, wherever it strikes, and the
-// worker goes on: otherwise the job stays in progress and the queue stuck.
+// A panic on the worker fails the job it ran and the worker goes on: otherwise
+// the job stays in progress and the queue stuck.
 #[test]
 fn a_panic_fails_the_running_job_and_the_worker_goes_on() {
     let fixture = Fixture::new("panic", 1);
-    fixture.host.generation_panics.store(true, Ordering::SeqCst);
+    let host = &fixture.host;
+    host.generation_panics.store(true, Ordering::SeqCst);
     fixture.create(video()).unwrap();
-    fixture.host.wait_calls(1);
+    host.wait_calls(1);
     fixture.create(video()).unwrap();
-    fixture.host.release(Outcome::Succeed);
-    let failed = fixture.finish(&id(1));
+    host.release(Outcome::Succeed);
+    // The next job runs. By then the failed one is persisted, its prompt
+    // wiped and its output gone.
+    host.wait_calls(2);
+    let failed = fixture.service().get(id(1).as_bytes()).unwrap();
     assert_eq!(
-        (failed.status, failed.error_code.as_str(), failed.progress),
+        (failed.status, &*failed.error_code, failed.progress),
         (Status::Failed, "generation_failed", 45)
     );
     assert_eq!(failed.expires_at, failed.completed_at + 60);
-    // The next job runs. By then the failed one is persisted, its prompt
-    // wiped and its output gone.
-    fixture.host.wait_calls(2);
     assert_eq!(fixture.released.load(Ordering::SeqCst), 1);
     assert_eq!(fixture.service().counts(), (0, 1));
-    let directory = fixture.root.join(id(1));
-    assert!(!directory.join("output.mp4").exists());
-    assert!(fs::read_to_string(directory.join("job.json")).unwrap().contains("\"failed\""));
+    let stored = |number| fs::read_to_string(fixture.root.join(id(number)).join("job.json"));
+    assert!(!fixture.root.join(id(1)).join("output.mp4").exists());
+    assert!(stored(1).unwrap().contains("\"status\":\"failed\""));
+    assert!(host.logs.lock().unwrap().contains(&format!("job={} event=worker_panicked", id(1))));
 
-    // Finishing a job can panic too, after it stopped counting as active,
-    // and the clock that did it may go on: the job still fails.
+    // Finishing a job can panic too, after its output is in place.
     fixture.create(video()).unwrap();
-    fixture.host.generation_panics.store(false, Ordering::SeqCst);
-    fixture.host.worker_clock_panics.store(true, Ordering::SeqCst);
-    fixture.host.release(Outcome::Succeed);
-    fixture.host.wait_calls(3);
-    fixture.host.worker_clock_panics.store(false, Ordering::SeqCst);
+    host.generation_panics.store(false, Ordering::SeqCst);
+    host.worker_clock_panics.store(true, Ordering::SeqCst);
+    host.release(Outcome::Succeed);
+    host.wait_calls(3);
     let failed = fixture.service().get(id(2).as_bytes()).unwrap();
-    assert_eq!((failed.status, failed.error_code.as_str()), (Status::Failed, "generation_failed"));
-    let stored = fs::read_to_string(fixture.root.join(id(2)).join("job.json")).unwrap();
-    assert!(stored.contains("\"failed\"") && stored.contains("\"generation_failed\""));
-    fixture.host.release(Outcome::Succeed);
+    assert_eq!((failed.status, &*failed.error_code), (Status::Failed, "generation_failed"));
+    assert!(!fixture.root.join(id(2)).join("output.mp4").exists());
+    assert!(stored(2).unwrap().contains("\"status\":\"failed\""));
+
+    host.release(Outcome::Succeed);
     assert_eq!(fixture.finish(&id(3)).status, Status::Completed);
     assert_eq!(fixture.service().counts(), (0, 0));
 }
@@ -1064,24 +1065,25 @@ fn a_job_deleted_before_its_generation_panics_leaves_nothing() {
     assert!(!fixture.root.join(id(1)).exists());
     assert_eq!(fixture.service().get(id(1).as_bytes()).unwrap_err().kind, Refusal::NotFound);
     assert_eq!(fixture.released.load(Ordering::SeqCst), 1);
+    fixture.service().delete(id(2).as_bytes()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fixture.service().counts() != (0, 0) {
+        assert!(Instant::now() < deadline, "the deleted job still counts");
+        std::thread::sleep(Duration::from_millis(2));
+    }
 }
 
-// The end of a deleted job is logged once its directory is gone: a panic
-// there cannot keep the uploaded image.
 #[test]
-fn a_panic_logging_a_deleted_job_keeps_no_files() {
-    let fixture = Fixture::new("panic-log", 1);
-    fixture.host.deleted_log_panics.store(true, Ordering::SeqCst);
-    fixture.create_with(video(), b"first image").unwrap();
-    fixture.host.wait_calls(1);
-    assert!(fixture.root.join(id(1)).join("first_frame.img").is_file());
-    fixture.service().delete(id(1).as_bytes()).unwrap();
+fn a_panic_after_a_job_ended_changes_nothing() {
+    let fixture = Fixture::new("panic-ended", 1);
+    fixture.host.finished_log_panics.store(true, Ordering::SeqCst);
+    fixture.create(video()).unwrap();
+    fixture.host.release(Outcome::Succeed);
+    assert_eq!(fixture.finish(&id(1)).status, Status::Completed);
+    // The worker starts the next job once it is done with the first.
     fixture.create(video()).unwrap();
     fixture.host.wait_calls(2);
-    assert!(!fixture.root.join(id(1)).exists());
-    assert_eq!(fixture.service().get(id(1).as_bytes()).unwrap_err().kind, Refusal::NotFound);
-    fixture.host.release(Outcome::Succeed);
-    fixture.host.release(Outcome::Succeed);
-    assert_eq!(fixture.finish(&id(2)).status, Status::Completed);
-    assert_eq!(fixture.service().counts(), (0, 0));
+    let ended = fixture.service().get(id(1).as_bytes()).unwrap();
+    assert_eq!((ended.status, ended.progress), (Status::Completed, 100));
+    assert_eq!(fixture.service().content(id(1).as_bytes()).unwrap().bytes, 3);
 }

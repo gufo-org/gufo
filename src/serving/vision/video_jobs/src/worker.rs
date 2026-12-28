@@ -25,49 +25,38 @@ struct Started<P> {
     flags: Arc<Flags>,
 }
 
-/// Runs jobs until the service stops. A panic fails the job it struck and
-/// not the worker, which the queued jobs need.
+/// Runs jobs until the service stops. A panic fails the job it struck and not
+/// the worker, which the queued jobs need.
 pub(crate) fn run<H: Host>(shared: &Shared<H>) {
-    loop {
-        let ran = catch_unwind(AssertUnwindSafe(|| {
-            next(shared).map(|started| process(shared, started)).is_some()
-        }));
-        match ran {
-            Ok(true) => {}
-            Ok(false) => return,
-            Err(_) => {
-                let _ = catch_unwind(AssertUnwindSafe(|| abandon(shared)));
-            }
+    while let Some(started) = next(shared) {
+        let (id, directory) = (started.id.clone(), started.directory.clone());
+        if catch_unwind(AssertUnwindSafe(|| process(shared, started))).is_err() {
+            abandon(shared, &id, &directory);
         }
         shared.wake.notify_all();
     }
 }
 
-/// Fails the job a panic interrupted. The worker runs one at a time, so it is
-/// the one in progress, also when it no longer counts as active. The panic
-/// may be the host's, so the job fails without asking it for the time, and
-/// the log comes last.
-fn abandon<H: Host>(shared: &Shared<H>) {
+/// Ends the job `id`, whose processing panicked. One that had already ended
+/// stays as it is.
+fn abandon<H: Host>(shared: &Shared<H>, id: &str, directory: &Path) {
     let mut state = shared.lock();
-    let interrupted = state
-        .jobs
-        .iter()
-        .find(|(_, job)| job.snapshot.status == Status::InProgress)
-        .map(|(id, job)| (id.clone(), job.snapshot.clone()));
-    let Some((id, snapshot)) = interrupted else {
-        // Finished already, or deleted while it ran: then its directory goes.
-        let deleted = state.active.take().filter(|id| !state.jobs.contains_key(id));
-        shared.publish_counts(&state);
-        drop(state);
-        if let Some(id) = deleted {
-            crate::os::remove_all(&shared.storage_root.join(id));
+    let snapshot = state.jobs.get(id).map(|job| job.snapshot.clone());
+    match snapshot {
+        Some(snapshot) if snapshot.status == Status::InProgress => {
+            let message = "video generation failed";
+            shared.fail(&mut state, id, snapshot, "generation_failed", message);
+            drop(state);
+            remove_outputs(directory);
         }
-        return;
-    };
-    let message = "video generation failed";
-    shared.fail(&mut state, &id, snapshot, crate::os::unix_now(), "generation_failed", message);
-    drop(state);
-    remove_outputs(&shared.storage_root.join(&id));
+        Some(_) => drop(state),
+        // Deleted while it ran: its directory goes as at the end.
+        None => {
+            drop(shared.ending(&mut state));
+            drop(state);
+            crate::os::remove_all(directory);
+        }
+    }
     shared.log(LogLevel::Error, &format!("job={id} event=worker_panicked"), true);
 }
 
@@ -105,8 +94,7 @@ fn next<H: Host>(shared: &Shared<H>) -> Option<Started<H::Payload>> {
         shared.publish_counts(&state);
         if shared.persist(&snapshot).is_err() {
             let message = "cannot persist video job transition";
-            let now = shared.now_or_system();
-            shared.fail(&mut state, &id, snapshot, now, "storage_error", message);
+            shared.fail(&mut state, &id, snapshot, "storage_error", message);
             shared.wake.notify_all();
             continue;
         }
@@ -197,9 +185,7 @@ fn process<H: Host>(shared: &Shared<H>, started: Started<H::Payload>) {
             if !written {
                 drop(payload);
                 let message = "cannot persist video job parameters";
-                let now = shared.now_or_system();
-                let kept =
-                    shared.fail(&mut shared.lock(), &id, snapshot, now, "storage_error", message);
+                let kept = shared.fail(&mut shared.lock(), &id, snapshot, "storage_error", message);
                 // Deleted while it ran: its directory goes as at the end.
                 if !kept {
                     crate::os::remove_all(&directory);
@@ -302,12 +288,6 @@ fn process<H: Host>(shared: &Shared<H>, started: Started<H::Payload>) {
             }
         }
     };
-    // Before the log, so that nothing the host does there keeps the files.
-    if deleted {
-        crate::os::remove_all(&directory);
-    } else if finished.status != Status::Completed {
-        remove_outputs(&directory);
-    }
     let state = if deleted { "deleted" } else { finished.status.name() };
     let level = if finished.status == Status::Failed { LogLevel::Error } else { LogLevel::Info };
     shared.log(
@@ -319,4 +299,9 @@ fn process<H: Host>(shared: &Shared<H>, started: Started<H::Payload>) {
         ),
         true,
     );
+    if deleted {
+        crate::os::remove_all(&directory);
+    } else if finished.status != Status::Completed {
+        remove_outputs(&directory);
+    }
 }
