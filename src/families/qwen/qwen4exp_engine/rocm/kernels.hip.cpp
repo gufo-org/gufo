@@ -1608,8 +1608,8 @@ __launch_bounds__(kThreads) __global__ void IndexerDecodeFusedKernel(
       if (i < d) {
         for (std::uint32_t r = 0; r < ratio; ++r) {
           const std::uint32_t row = (b * ratio + r) & (capacity - 1);
-          mean = Materialize(
-              mean + ring[static_cast<std::size_t>(row) * d + i]);
+          mean =
+              Materialize(mean + ring[static_cast<std::size_t>(row) * d + i]);
         }
         mean /= static_cast<float>(ratio);
       }
