@@ -83,3 +83,12 @@ set_property(
     ${CMAKE_CURRENT_SOURCE_DIR}/bf16_prefill_wave64.hip
   TARGET_DIRECTORY gufo_qwen_kernels
   APPEND PROPERTY COMPILE_OPTIONS ${GUFO_CLANG_OPTION}-fno-slp-vectorize)
+# SLP also causes register spills in the small-batch GEMM and recurrent
+# decode kernels used by multi-session DFlash2 on gfx1151.
+set_property(
+  SOURCE
+    ${CMAKE_CURRENT_SOURCE_DIR}/small_batch_quant16_wave64.hip
+    ${CMAKE_CURRENT_SOURCE_DIR}/small_batch_wave64.hip
+    ${CMAKE_CURRENT_SOURCE_DIR}/ssm_decode_recurrence.hip
+  TARGET_DIRECTORY gufo_qwen_kernels
+  APPEND PROPERTY COMPILE_OPTIONS ${GUFO_CLANG_OPTION}-fno-slp-vectorize)
