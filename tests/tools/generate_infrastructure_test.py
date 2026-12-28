@@ -27,6 +27,7 @@ class GenerateInfrastructureTest(unittest.TestCase):
         manifests = GEN.load_manifests(ROOT)
         names = [m["name"] for m in manifests]
         expected = [
+            "clef_2",
             "deepseek41flash",
             "embedding_gemma2",
             "inkling2",

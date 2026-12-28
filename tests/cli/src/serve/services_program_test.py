@@ -375,6 +375,8 @@ def starts(program, kind, directory):
                   ("prompts", "--default-prompt-name", "query")]
     if kind == "decision":
         lines.append(("model", "--mmproj", "side.gguf", "--context", "4096"))
+        # A model with a default context of its own.
+        lines += [("long",), ("long", "--context", "4096")]
     out = ""
     for name, *options in lines:
         server = Server(program, kind, directory, *options, model=name)
@@ -401,6 +403,9 @@ def decide(program, directory):
             (("decide", "--model", f"{directory}/unknown"), "{}"),
             (("decide", "--model", f"{directory}/incomplete"), "{}"),
             ((*model, "--mmproj", "side.gguf", "--context", "77"), "{}"),
+            (("decide", "--model", f"{directory}/long"), "{}"),
+            (("decide", "--model", f"{directory}/long", "--context", "77"),
+             "{}"),
             (model, '{"text":"caf\\u00e9","n":[1,2.5,-0.0,1e300],"o":{"a":null}}'),
             (("decide", "--model", f"{directory}/broken"), "{}")))
 
@@ -461,7 +466,7 @@ def compare(actual, golden):
 def main():
     program = os.path.abspath(sys.argv[1])
     with tempfile.TemporaryDirectory() as directory:
-        for name in ("model", "unnamed", "refused", "unknown", "incomplete",
+        for name in ("model", "unnamed", "long", "refused", "unknown", "incomplete",
                      "broken"):
             Path(directory, name).mkdir()
         for name, text in (*WRONG_PROMPTS.items(), *PROMPTS.items()):

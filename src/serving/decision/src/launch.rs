@@ -8,15 +8,20 @@ use gufo_serve_host::{Exit, LaunchHost, OpenFailure, ServedNames, prepare};
 pub struct LaunchConfig<'a> {
     pub model: &'a [u8],
     pub served_model_names: ServedNames,
-    /// Longest complete decision prompt.
-    pub context_tokens: usize,
+    /// Longest complete decision prompt; `None` is the model's own default.
+    pub context_tokens: Option<usize>,
 }
 
 /// Loads the model and returns the service to start, or the exit status
-/// after the error was reported.
-pub fn launch(host: &impl LaunchHost, config: LaunchConfig<'_>) -> Result<Service, Exit> {
+/// after the error was reported. `loaded_context` is the longest prompt of the
+/// runner `host` opened.
+pub fn launch(
+    host: &impl LaunchHost,
+    config: LaunchConfig<'_>,
+    loaded_context: impl FnOnce() -> usize,
+) -> Result<Service, Exit> {
     prepare(host, "decision")?;
-    if config.model.is_empty() || config.context_tokens == 0 {
+    if config.model.is_empty() || config.context_tokens == Some(0) {
         host.print_error(
             b"Error: --model and a positive --context are required for decision server",
         );
@@ -33,7 +38,7 @@ pub fn launch(host: &impl LaunchHost, config: LaunchConfig<'_>) -> Result<Servic
         }
     })?;
     let service = Service::new(config.served_model_names, runner_name);
-    let context = format!(" context_tokens={}", config.context_tokens);
+    let context = format!(" context_tokens={}", loaded_context());
     let details = [b"model=", &service.names().primary[..], context.as_bytes()].concat();
     host.load_completed(&details, true);
     Ok(service)

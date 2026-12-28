@@ -24,8 +24,8 @@ speech, images, video, reranking and decisions.
 - **Decisions:** `gufo serve decision --model PATH` answers at
   `POST /v1/systemone`, and `gufo decide --model PATH --request request.json`
   (or `--jsonl` on standard input) answers without HTTP. `--context` limits
-  the whole prompt, 8192 tokens by default. The model defines the request and
-  response shapes.
+  the whole prompt; the default comes from the model and is 8192 tokens unless
+  its page says otherwise. The model defines the request and response shapes.
 
 ## Speech in the terminal
 

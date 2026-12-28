@@ -1,3 +1,10 @@
+#include <atomic>
+#include <chrono>
+#include <future>
+#include <semaphore>
+#include <span>
+#include <thread>
+
 #include "tests/serving/api/http_server_test_helpers.hpp"
 #include "tests/support/doctest.hpp"
 #include "tests/support/image_service.hpp"
@@ -175,6 +182,12 @@ TEST_CASE("TestDecisionService") {
       return gufo::json::parse(
           R"({"answers":{"refund":{"type":"noul","noul":0.9}},"usage":{"input_tokens":38,"output_tokens":0}})");
     }
+    // A runner that says nothing of batches gets single requests only.
+    std::size_t DecideBatch(std::span<const gufo::json::Value* const>,
+                            const BatchAnswer&) override {
+      assert(false);
+      return 1;
+    }
     bool Multimodal() const override { return true; }
     int* calls;
   };
@@ -213,6 +226,98 @@ TEST_CASE("TestDecisionService") {
     assert(reply.find("d1-test") != std::string::npos);
     // Only servers that run jobs report a queue.
     assert(reply.find("jobs_queued") == std::string::npos);
+  }
+  server.stop();
+}
+
+// Requests that wait for a runner with batches reach it together, and each
+// gets its own answer.
+TEST_CASE("TestDecisionBatches") {
+  struct Runner : gufo::ext::DecisionRunner {
+    gufo::json::Value Decide(const gufo::json::Value& request) override {
+      const auto* id = request.find("id");
+      if (id == nullptr)
+        throw std::invalid_argument("id required");
+      if (id->as_size() == 7)
+        throw std::runtime_error("seven failed");
+      gufo::json::Value answer = gufo::json::parse("{}");
+      answer["id"] = *id;
+      return answer;
+    }
+    std::size_t MaxBatch() const override { return 3; }
+    // Takes two of at most three: the third waits again.
+    std::size_t DecideBatch(std::span<const gufo::json::Value* const> requests,
+                            const BatchAnswer& answer) override {
+      largest = std::max(largest.load(), requests.size());
+      if (first.exchange(false)) {
+        entered.release();
+        go.acquire();
+      }
+      const auto taken = std::min<std::size_t>(requests.size(), 2);
+      for (std::size_t i = 0; i < taken; ++i) {
+        DecisionRunner::DecideBatch(
+            requests.subspan(i, 1), [&](std::size_t, gufo::json::Value value,
+                                        std::exception_ptr failure) {
+              answer(i, std::move(value), std::move(failure));
+            });
+      }
+      return taken;
+    }
+    std::atomic<std::size_t> largest{0};
+    std::atomic<bool> first{true};
+    std::binary_semaphore entered{0};
+    std::binary_semaphore go{0};
+  };
+  auto owned = std::make_unique<Runner>();
+  auto& runner = *owned;
+  auto service = std::make_shared<gufo::server::DecisionService>(
+      std::move(owned), "runner", "batch-test", std::vector<std::string>{});
+  HttpServer server("127.0.0.1", 0, nullptr, nullptr, nullptr, nullptr,
+                    gufo::server::HttpServerOptions{}, nullptr, nullptr,
+                    service);
+  std::string error;
+  assert(server.start(&error));
+  std::jthread worker([&] { server.run(false); });
+  const auto post = [&](std::string body) {
+    return std::async(std::launch::async, [port = server.port(), body] {
+      return EmbeddingPost(port, body, {}, "/v1/systemone");
+    });
+  };
+  auto first = post(R"({"id":1})");
+  runner.entered.acquire();
+  auto second = post(R"({"id":2})");
+  auto invalid = post("{}");
+  auto failed = post(R"({"id":7})");
+  auto last = post(R"({"id":3})");
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  runner.go.release();
+  for (auto* reply : {&first, &second, &last}) {
+    const auto text = reply->get();
+    ExpectStatus(text, 200);
+    const auto* id = reply == &first    ? "\"id\":1"
+                     : reply == &second ? "\"id\":2"
+                                        : "\"id\":3";
+    assert(text.find(id) != std::string::npos);
+    assert(text.find("\"model\":\"batch-test\"") != std::string::npos);
+  }
+  ExpectStatus(invalid.get(), 400);
+  const auto text = failed.get();
+  ExpectStatus(text, 500);
+  assert(text.find("seven failed") != std::string::npos);
+  assert(runner.largest <= 3);
+  // Requests that wait together reach the runner together. How long they take
+  // to arrive depends on the machine, so a round that came too late repeats.
+  for (std::chrono::milliseconds wait{50}; runner.largest < 2; wait *= 2) {
+    assert(wait < std::chrono::seconds(10));
+    runner.first = true;
+    auto front = post(R"({"id":1})");
+    runner.entered.acquire();
+    auto left = post(R"({"id":2})");
+    auto right = post(R"({"id":3})");
+    std::this_thread::sleep_for(wait);
+    runner.go.release();
+    for (auto* reply : {&front, &left, &right})
+      ExpectStatus(reply->get(), 200);
   }
   server.stop();
 }

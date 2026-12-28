@@ -16,6 +16,13 @@ extern "C" {
 
 typedef struct GufoDecisionService GufoDecisionService;
 
+/* The modality of a decision launch's GufoServeHost. */
+typedef struct GufoDecisionLaunch {
+  /* Longest complete prompt of the runner that open_runner loaded: the command
+   * line's --context, or the model's own default. */
+  size_t context_tokens;
+} GufoDecisionLaunch;
+
 /* `names` holds the primary name first, then the aliases; `runner_name`
  * replaces an empty primary name. Null after an internal failure. */
 GufoDecisionService* gufo_decision_service_new(const GufoServeBytes* names,

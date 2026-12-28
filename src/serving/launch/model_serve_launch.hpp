@@ -26,6 +26,7 @@ struct ModelServeConfig {
   std::string served_model_name;
   /// Of a decision model.
   std::string projector;
+  /// 0 without --context: the model's own default.
   std::size_t context = 0;
   /// Of a video model.
   std::filesystem::path manifest;

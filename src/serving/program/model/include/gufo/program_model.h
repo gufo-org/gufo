@@ -139,6 +139,7 @@ typedef struct GufoCliSampling {
 typedef struct GufoCliDecideRequest {
   GufoCliBytes model;
   GufoCliBytes mmproj;
+  /* 0 without --context: the model's own default. */
   uint64_t context;
   const GufoCliBytes* provider_options;
   size_t provider_option_count;
@@ -446,7 +447,7 @@ typedef struct GufoCliServeModel {
   GufoCliBytes model;
   /* The first --served-model-name; empty without one. */
   GufoCliBytes served_model_name;
-  /* Of a decision model. */
+  /* Of a decision model; a context of 0 is the model's own default. */
   GufoCliBytes mmproj;
   size_t context;
   /* Of a video model; the pinned source manifest unless set. */
