@@ -127,20 +127,28 @@ fn the_servers_are_summed_beside_the_real_memory() {
         peer.responding = responding;
         peer
     };
-    let servers =
-        Ok(vec![server("a", 80, 3, true), server("b", 1, 9, false), server("c", 4, 0, false)]);
+    // It took 1 of 2 GiB on the NPU for a request and tells the rest.
+    let mut on_npu = server("d", 3, 0, true);
+    (on_npu.status.npu_bytes, on_npu.status.later_bytes) = (3 * GIB, GIB);
+    (on_npu.status.need_bytes, on_npu.status.need_npu_bytes) = (2 * GIB, 2 * GIB);
+    let servers = Ok(vec![
+        server("a", 80, 3, true),
+        server("b", 1, 9, false),
+        server("c", 4, 0, false),
+        on_npu,
+    ]);
     let machine = Machine { servers: Some(servers), ..strix_halo() };
     let report = Report::new(&machine, b"all");
     let check = report.checks.last().unwrap();
     assert_eq!((check.name, check.status), ("servers", Status::Pass));
     assert_eq!(
         text(&check.message),
-        "3 gufo server(s) running, which report 85.0 GiB of GPU and NPU memory held and 3.0 GiB more \
+        "4 gufo server(s) running, which report 88.0 GiB of GPU and NPU memory held and 3.0 GiB more \
          expected; 100.0 of 128.0 GiB RAM are available"
     );
     let expected = [
         ("expectedBytes", "3221225472"),
-        ("heldBytes", "91268055040"),
+        ("heldBytes", "94489280512"),
         ("llm a (7)", "ready, 80.0 GiB held, 2.0 GiB in caches, 3.0 GiB expected"),
         (
             "llm b (7)",
@@ -150,6 +158,11 @@ fn the_servers_are_summed_beside_the_real_memory() {
         (
             "llm c (7)",
             "not responding, 4.0 GiB held, 0.0 GiB expected, 1.0 GiB more at the peak of a request",
+        ),
+        (
+            "llm d (7)",
+            "ready, 3.0 GiB held, 2.0 GiB in caches, 0.0 GiB expected, 1.0 GiB more at the peak of \
+             a request",
         ),
     ];
     assert_eq!(details(check), expected.map(|(key, value)| (key.to_owned(), value.to_owned())));

@@ -240,7 +240,9 @@ GufoApiModelRunner RerankHost(ext::RerankRunner* runner,
 GufoApiDecisionRunner DecisionHost(ext::DecisionRunner* runner) {
   GufoApiDecisionRunner host{};
   host.context = runner;
-  host.multimodal = runner->Multimodal();
+  const auto media = runner->Media();
+  host.images = media.images;
+  host.audio = media.audio;
   host.parse = [](GufoHttpSliceView body, GufoApiDecision** request,
                   GufoHttpBytesSink error, void* out) noexcept -> int {
     return Ask(error, out, [&] {

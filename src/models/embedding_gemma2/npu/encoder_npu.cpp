@@ -226,7 +226,7 @@ struct Encoder::Impl {
     return gemm.UploadBf16(int(2 * n), int(k), rows);
   }
 
-  void Load(const std::string& model_dir, bool per_product) {
+  void Load(const std::string& model_dir, bool per_product, npu::Media usable) {
     loaded = LoadModelDirectory(model_dir, false, false);
     if (!loaded.ok)
       throw std::runtime_error(loaded.error);
@@ -245,9 +245,21 @@ struct Encoder::Impl {
       (void)OpenLayers(counting);
     else
       (void)OpenGemm(counting, kTowerBytes + kTextBytes);
-    gufo::ext::AnnounceNeed(
-        {.npu_bytes = counting.counted_bytes() + gufo::npu::kDriverBytes,
-         .error_bytes = gufo::ext::kCountedNeedErrorBytes});
+    const std::uint64_t at_ready = counting.counted_bytes();
+    // The products are opened for the first media then. Two images go through
+    // the tower at once, and one clip.
+    const bool images = usable.images && loaded.config.supported_vision,
+               clips = usable.audio && loaded.config.supported_audio;
+    if (with_layers && (images || clips)) {
+      try {
+        (void)OpenGemm(counting, kTowerBytes, images ? 2 : 1);
+      } catch (const gufo::npu::Error&) {
+        // Without that design only media fail, with their first request.
+      }
+    }
+    gufo::ext::AnnounceNeed({.npu_bytes = at_ready + gufo::npu::kDriverBytes,
+                             .later_bytes = counting.counted_bytes() - at_ready,
+                             .error_bytes = gufo::ext::kCountedNeedErrorBytes});
     device = gufo::npu::Device::Open();
     if (with_layers)
       LoadLayers();
@@ -257,9 +269,9 @@ struct Encoder::Impl {
   }
 
   static gufo::npu::BfpGemm OpenGemm(gufo::npu::Device& on,
-                                     std::size_t arena_bytes) {
+                                     std::size_t arena_bytes, int lanes = 1) {
     return gufo::npu::BfpGemm::Open(on, gufo::npu::FindDesign("bfpgemm"),
-                                    arena_bytes);
+                                    arena_bytes, lanes);
   }
 
   void OpenProducts(std::size_t arena_bytes) {
@@ -1368,10 +1380,11 @@ const ModelConfig& Encoder::config() const {
 Encoder::~Encoder() = default;
 
 std::unique_ptr<Encoder> Encoder::Create(const std::string& model_dir,
-                                         std::string* error, bool per_product) {
+                                         std::string* error, bool per_product,
+                                         npu::Media media) {
   std::unique_ptr<Encoder> encoder(new Encoder());
   try {
-    encoder->impl_->Load(model_dir, per_product);
+    encoder->impl_->Load(model_dir, per_product, media);
   } catch (const std::exception& e) {
     if (error)
       *error = std::string("NPU encoder: ") + e.what();

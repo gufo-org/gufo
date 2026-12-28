@@ -421,7 +421,11 @@ std::unique_ptr<ext::EmbeddingRunner> CreateRunner(
   (void)ValidateVideoProcessor(model_root, &video_processor_error);
 
   if (use_npu) {
-    auto npu_encoder = npu::Encoder::Create(model_root, &load_err);
+    auto npu_encoder =
+        npu::Encoder::Create(model_root, &load_err, /*per_product=*/false,
+                             {.images = image_processor_error.empty() ||
+                                        video_processor_error.empty(),
+                              .audio = audio_processor_error.empty()});
     if (!tokenizer_loaded()) {
       return nullptr;
     }

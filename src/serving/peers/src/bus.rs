@@ -153,7 +153,11 @@ impl Bus {
         // comes and goes.
         let taken = if state == State::Loading { memory.managed_bytes } else { 0 };
         let (need, managed) = memory.need.map_or(((0, None, 0), 0), |need| {
-            ((need.bytes, need.error_bytes, need.later_bytes), need.managed_bytes.max(taken))
+            // The others compare what is to come with the GPU memory held, which
+            // does not show what a request took on the NPU.
+            let on_npu = memory.npu_bytes.saturating_sub(need.npu_bytes);
+            let later = need.later_bytes.saturating_sub(on_npu);
+            ((need.bytes, need.error_bytes, later), need.managed_bytes.max(taken))
         });
         self.own.send_if_modified(|own| {
             let moved = own.held_bytes.abs_diff(memory.held_bytes) >= STEP_BYTES

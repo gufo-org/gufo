@@ -433,6 +433,17 @@ fn host_managed_and_npu_memory_count_against_the_cgroup() {
 }
 
 #[test]
+fn what_a_request_takes_counts_against_the_cgroup_only_on_the_npu() {
+    let media = Need { npu_bytes: 10 * GIB, later_bytes: 5 * GIB, ..hosted(0) };
+    let found = cgroup_shortage(&media, room(12.0)).unwrap();
+    assert_eq!((found.charged_bytes, found.missing_bytes), (15 * GIB, 3 * GIB));
+    assert_eq!(cgroup_shortage(&media, room(15.0)), None);
+    // An image or video model takes it on the GPU.
+    let on_gpu = Need { later_bytes: 50 * GIB, ..hosted(10) };
+    assert_eq!(cgroup_shortage(&on_gpu, room(12.0)), None);
+}
+
+#[test]
 fn a_need_without_an_error_says_nothing_of_the_cgroup() {
     assert_eq!(cgroup_shortage(&Need { error_bytes: None, ..hosted(40) }, room(1.0)), None);
     // The error is a gate and not a size.

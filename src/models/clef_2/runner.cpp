@@ -175,6 +175,7 @@ public:
   bool Multimodal() const override {
     return model_->VisionEncoder() != nullptr;
   }
+  ext::DecisionMedia Media() const override { return {.images = Multimodal()}; }
   std::string ModelId() const override { return "clef-2"; }
 
 private:

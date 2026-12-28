@@ -140,6 +140,10 @@ int main() {
   std::ranges::sort(short_requests, std::greater{},
                     &std::pair<std::size_t, const Value*>::first);
 
+  // The media that /v1/models lists.
+  if (runner->Media().images != (projector != nullptr) || runner->Media().audio)
+    fail("it takes images with a projector, and never audio");
+
   // Requests that arrive together get the same answers. An invalid one gets
   // its own error and takes nothing from the others.
   const Value invalid = Value::object();

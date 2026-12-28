@@ -626,6 +626,25 @@ fn a_model_that_loads_on_demand_is_read_while_alone() {
     }
 }
 
+/// What a request took on the NPU is not to come any more. It is in the memory
+/// held, but the others take only the GPU's from what they expect.
+#[test]
+fn what_a_request_took_on_the_npu_is_no_longer_to_come() {
+    let base = TempDir::new("peers");
+    let process = Process::new(&base, "media", BEAT);
+    process.announce(Need { npu_bytes: 2 * GIB, later_bytes: GIB, ..need(2) });
+    process.set_state(State::Ready);
+    for (held, later) in [(2, 1), (3, 0), (4, 0), (2, 1)] {
+        process.npu.store(held * GIB, Ordering::Relaxed);
+        process.held.store(held * GIB, Ordering::Relaxed);
+        until(&base, |list| {
+            list.peers.values().any(|peer| {
+                peer.status.npu_bytes == held * GIB && peer.status.later_bytes == later * GIB
+            })
+        });
+    }
+}
+
 /// The driver books a large allocation at once, before its pages are taken.
 /// Memory booked right after the announcement is not memory to get back.
 #[test]

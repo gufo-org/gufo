@@ -2,9 +2,7 @@
 
 use crate::cache_events::Log;
 use crate::decision::Decider;
-use crate::ffi::{
-    GUFO_API_AUDIO, GUFO_API_IMAGE, GUFO_API_TEXT, GufoApiHost, GufoApiModel, GufoApiRequestLog,
-};
+use crate::ffi::{GUFO_API_IMAGE, GUFO_API_TEXT, GufoApiHost, GufoApiModel, GufoApiRequestLog};
 use crate::memory::copy;
 use crate::painter::Painter;
 use crate::reply::Answer;
@@ -326,8 +324,7 @@ impl Host {
             list(model.service.names(), "gufo", "rerank", b"", 0);
         }
         if let Some(decider) = self.decisions() {
-            let media = if decider.multimodal() { GUFO_API_IMAGE | GUFO_API_AUDIO } else { 0 };
-            list(decider.names(), "gufo", "decision", b"", GUFO_API_TEXT | media);
+            list(decider.names(), "gufo", "decision", b"", decider.modalities());
         }
         if let Some(media) = self.media() {
             let facts = media.facts();

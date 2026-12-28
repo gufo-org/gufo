@@ -228,10 +228,17 @@ pub(crate) fn shortage<'a>(
 
 /// The host memory, managed memory and NPU buffers of the need are charged to
 /// the cgroup; the three do not overlap. Host memory has no stated error: the
-/// error of a need is only the sign that its engine counted it.
+/// error of a need is only the sign that its engine counted it. What an engine on
+/// the NPU takes later is charged too; for others that is GPU memory, which is
+/// not.
 pub(crate) fn cgroup_shortage(need: &Need, room: CgroupRoom) -> Option<CgroupShortage> {
     need.error_bytes?;
-    let charged = need.host_bytes.saturating_add(need.managed_bytes).saturating_add(need.npu_bytes);
+    let later = if need.npu_bytes > 0 { need.later_bytes } else { 0 };
+    let charged = need
+        .host_bytes
+        .saturating_add(need.managed_bytes)
+        .saturating_add(need.npu_bytes)
+        .saturating_add(later);
     let missing = charged.saturating_sub(room.room_bytes);
     (missing >= LEAST_BYTES).then_some(CgroupShortage {
         charged_bytes: charged,

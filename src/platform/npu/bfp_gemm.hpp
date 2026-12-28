@@ -51,9 +51,12 @@ public:
 
   /// Loads `dir`/bfpgemm.xclbin and `dir`/bfpgemm_dispatch.so (.dll on
   /// Windows). The weight arena holds `arena_bytes` of packed matrices, at
-  /// most 2 GiB (the design's weight tensor).
+  /// most 2 GiB (the design's weight tensor). The staging buffers of the first
+  /// `lanes` concurrent calls have their full size at once, those of others
+  /// grow with their calls.
   static BfpGemm Open(Device& device, const std::filesystem::path& dir,
-                      std::size_t arena_bytes = std::size_t(1) << 30);
+                      std::size_t arena_bytes = std::size_t(1) << 30,
+                      int lanes = 1);
 
   BfpGemm();
   ~BfpGemm();

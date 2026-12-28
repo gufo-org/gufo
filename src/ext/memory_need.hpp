@@ -42,8 +42,9 @@ struct MemoryNeed {
   /// the ready part. A default request leaves every option at its default. The
   /// peak has the weights and buffers of the stage that holds most, and no
   /// memory that is only kept to save time and given back when it is short. A
-  /// request with more or larger inputs may take more. 0: a request takes no
-  /// more than its buffers.
+  /// request with more or larger inputs may take more. Also what an engine on
+  /// the NPU opens at the first request that needs it, at its largest. 0: a
+  /// request takes no more than its buffers.
   std::uint64_t later_bytes{};
   /// How far gpu_bytes() and npu_bytes may be from the memory held at ready,
   /// and peak_bytes() from the most held in the first default request:

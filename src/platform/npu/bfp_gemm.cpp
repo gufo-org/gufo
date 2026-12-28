@@ -895,7 +895,7 @@ struct BfpGemm::Impl {
 };
 
 BfpGemm BfpGemm::Open(Device& device, const std::filesystem::path& dir,
-                      std::size_t arena_bytes) {
+                      std::size_t arena_bytes, int lanes) {
   BfpGemm g;
   g.impl_ = std::make_unique<Impl>();
   auto& m = *g.impl_;
@@ -919,7 +919,8 @@ BfpGemm BfpGemm::Open(Device& device, const std::filesystem::path& dir,
       if (m.modes[i].loaded)
         lane.ins[i] = m.modes[i].program.AllocateInstructions(kLaneWords);
   }
-  m.Stage(m.lanes[0], kABytes, kCBytes);
+  for (Lane& lane : std::span(m.lanes).first(std::size_t(lanes)))
+    m.Stage(lane, kABytes, kCBytes);
   if (arena_bytes > kMaxArenaBytes)
     throw Error("BfpGemm: the weight arena exceeds the design's 2 GiB");
   m.arena = m.modes[0].program.Allocate(arena_bytes, kArgW);

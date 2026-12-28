@@ -182,16 +182,23 @@ def drm_bytes(pid, driver="amdgpu", figure="drm-total-gtt"):
 
 
 class PeakMemory:
-    """The most GPU memory a server holds while the block runs, in MiB."""
+    """The most GPU memory a server holds while the block runs, in MiB.
 
-    def __init__(self, pid):
-        self.pid, self.mib = pid, 0
+    `npu`: with the buffers of the NPU driver, which are its shared memory.
+    """
+
+    def __init__(self, pid, npu=False):
+        self.pid, self.npu, self.mib = pid, npu, 0
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._watch, daemon=True)
 
     def _watch(self):
         while not self._stop.wait(.02):
-            self.mib = max(self.mib, drm_bytes(self.pid) >> 20)
+            held = drm_bytes(self.pid)
+            if self.npu:
+                status = Path(f"/proc/{self.pid}/status").read_text()
+                held += int(re.search(r"RssShmem:\s+(\d+)", status)[1]) * 1024
+            self.mib = max(self.mib, held >> 20)
 
     def __enter__(self):
         self._thread.start()

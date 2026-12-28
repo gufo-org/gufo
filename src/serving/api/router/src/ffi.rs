@@ -188,7 +188,8 @@ pub type GufoApiDecisionSink = Option<
 pub struct GufoApiDecisionRunner {
     pub service: *const GufoDecisionService,
     pub context: *mut c_void,
-    pub multimodal: bool,
+    pub images: bool,
+    pub audio: bool,
     pub parse: Option<
         unsafe extern "C" fn(
             body: GufoHttpSliceView,
