@@ -2714,8 +2714,8 @@ needs more. The 9.2 GiB of the video decoder are not in it: the server keeps the
 beside the transformer only while memory is free. For EmbeddingGemma 2 with
 `--npu` it is the most that images, video and audio take on the NPU, whose
 programs for them open with the first such request; 0 when the model's files
-allow neither. It is 0 for all others. `growth_mib` of speech synthesis with
-`--npu` is the cache of its talker at eight long outputs at once.
+allow none of them. It is 0 for all others. `growth_mib` of speech synthesis
+with `--npu` is the cache of its talker at eight long outputs at once.
 `error_mib` is how far the need may be off: 1 GiB for every engine that counts
 its need with the code that allocates. It is absent where the
 need cannot be relied on, for example with adapters, whose memory it does not

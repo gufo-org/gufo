@@ -250,8 +250,13 @@ struct Encoder::Impl {
     // the tower at once, and one clip.
     const bool images = usable.images && loaded.config.supported_vision,
                clips = usable.audio && loaded.config.supported_audio;
-    if (with_layers && (images || clips))
-      (void)OpenGemm(counting, kTowerBytes, images ? 2 : 1);
+    if (with_layers && (images || clips)) {
+      try {
+        (void)OpenGemm(counting, kTowerBytes, images ? 2 : 1);
+      } catch (const gufo::npu::Error&) {
+        // Without that design only media fail, with their first request.
+      }
+    }
     gufo::ext::AnnounceNeed({.npu_bytes = at_ready + gufo::npu::kDriverBytes,
                              .later_bytes = counting.counted_bytes() - at_ready,
                              .error_bytes = gufo::ext::kCountedNeedErrorBytes});
