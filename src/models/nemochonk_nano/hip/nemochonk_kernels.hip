@@ -2310,9 +2310,6 @@ constexpr int kMoeUpWaves = 2, kMoeUpGroupWaves = 1, kMoeDownWaves = 16;
 /// Most (row, slot) entries of one expert a grouped MoE block runs.
 constexpr int kMoeGroup = 8;
 
-/// Most entries of a grouped MoE launch: kUsed experts of 16 rows.
-constexpr int kMoeEntries = 160;
-
 /// The entries of ids[0..n) (n <= kMoeEntries) a grouped MoE block runs, to
 /// `entry` (LDS): block `y` leads when entry y is occurrence 0, kMoeGroup,
 /// 2 kMoeGroup, ... of its expert, and then takes that occurrence and the
@@ -2518,7 +2515,8 @@ __device__ inline void MoeRowDotGroup(
 
 /// MoeUpKernel over the entries grouped by expert: grid (4096 / 32,
 /// rows * 10), block y the group MoeGroupEntries gives it.
-template<int M = kMoeGroup, bool kE2 = false, bool kRaw = false>
+template<int M = kMoeGroup, bool kE2 = false, bool kRaw = false,
+         bool kRelu = true>
 __global__ __launch_bounds__(kMoeUpGroupWaves* kWave) void MoeUpGroupKernel(
     const std::uint8_t* __restrict__ qs, const std::uint8_t* __restrict__ ex,
     const uint2* __restrict__ e2, const float* __restrict__ latent,
@@ -2546,11 +2544,11 @@ __global__ __launch_bounds__(kMoeUpGroupWaves* kWave) void MoeUpGroupKernel(
   if (threadIdx.x < kWave)
     for (int p = 0; p < m; ++p)
       h[static_cast<std::size_t>(entry[p]) * kExpertFf + row0 + threadIdx.x] =
-          Relu2(v[p]);
+          kRelu ? Relu2(v[p]) : v[p];
 }
 
 /// grid (4096 / 32, 10, rows), kMoeUpWaves waves.
-template<bool kE2 = false, bool kRaw = false>
+template<bool kE2 = false, bool kRaw = false, bool kRelu = true>
 __global__ __launch_bounds__(kMoeUpWaves* kWave) void MoeUpKernel(
     const std::uint8_t* __restrict__ qs, const std::uint8_t* __restrict__ ex,
     const uint2* __restrict__ e2, const float* __restrict__ latent,
@@ -2567,7 +2565,7 @@ __global__ __launch_bounds__(kMoeUpWaves* kWave) void MoeUpKernel(
       table);
   if (threadIdx.x < kWave)
     h[(static_cast<std::size_t>(t) * kUsed + slot) * kExpertFf + row0 +
-      threadIdx.x] = Relu2(v);
+      threadIdx.x] = kRelu ? Relu2(v) : v;
 }
 
 /// Rows of a decode down block: 4 per lane, read as one word per pair plane.
@@ -3790,51 +3788,60 @@ void RouterSelect(hipStream_t s, const float* logits, const float* bias,
 }
 
 void MoeUp(hipStream_t s, const Mxfp4Experts& up, const float* latent,
-           const std::int32_t* ids, float* h, int rows) {
-  const auto grp = [&]<int M>() {
-    if (up.table != nullptr)
-      MoeUpGroupKernel<M, false, true><<<dim3(kExpertFf / kWave, kUsed * rows),
-                                         kMoeUpGroupWaves * kWave, 0, s>>>(
-          nullptr, nullptr, nullptr, latent, ids, kUsed * rows, h, up.table);
-    else if (up.e2 != nullptr)
-      MoeUpGroupKernel<M, true>
-          <<<dim3(kExpertFf / kWave, kUsed * rows), kMoeUpGroupWaves * kWave, 0,
-             s>>>(up.qs, up.e, up.e2, latent, ids, kUsed * rows, h, nullptr);
-    else
-      MoeUpGroupKernel<M, false>
-          <<<dim3(kExpertFf / kWave, kUsed * rows), kMoeUpGroupWaves * kWave, 0,
-             s>>>(up.qs, up.e, nullptr, latent, ids, kUsed * rows, h, nullptr);
-  };
-  switch (rows) {
-    case 0:
-      break;
-    case 1:
+           const std::int32_t* ids, float* h, int rows, bool relu) {
+  const auto run = [&]<bool kRelu>() {
+    const auto grp = [&]<int M>() {
       if (up.table != nullptr)
-        MoeUpKernel<false, true>
-            <<<dim3(kExpertFf / kWave, kUsed, rows), kMoeUpWaves * kWave, 0,
-               s>>>(nullptr, nullptr, nullptr, latent, ids, h, up.table);
+        MoeUpGroupKernel<M, false, true, kRelu>
+            <<<dim3(kExpertFf / kWave, kUsed * rows), kMoeUpGroupWaves * kWave,
+               0, s>>>(nullptr, nullptr, nullptr, latent, ids, kUsed * rows, h,
+                       up.table);
       else if (up.e2 != nullptr)
-        MoeUpKernel<true>
-            <<<dim3(kExpertFf / kWave, kUsed, rows), kMoeUpWaves * kWave, 0,
-               s>>>(up.qs, up.e, up.e2, latent, ids, h, nullptr);
+        MoeUpGroupKernel<M, true, false, kRelu>
+            <<<dim3(kExpertFf / kWave, kUsed * rows), kMoeUpGroupWaves * kWave,
+               0, s>>>(up.qs, up.e, up.e2, latent, ids, kUsed * rows, h,
+                       nullptr);
       else
-        MoeUpKernel<false>
-            <<<dim3(kExpertFf / kWave, kUsed, rows), kMoeUpWaves * kWave, 0,
-               s>>>(up.qs, up.e, nullptr, latent, ids, h, nullptr);
-      break;
-    case 2:
-      grp.template operator()<2>();
-      break;
-    case 3:
-      grp.template operator()<3>();
-      break;
-    case 4:
-      grp.template operator()<4>();
-      break;
-    default:
-      grp.template operator()<kMoeGroup>();
-      break;
-  }
+        MoeUpGroupKernel<M, false, false, kRelu>
+            <<<dim3(kExpertFf / kWave, kUsed * rows), kMoeUpGroupWaves * kWave,
+               0, s>>>(up.qs, up.e, nullptr, latent, ids, kUsed * rows, h,
+                       nullptr);
+    };
+    switch (rows) {
+      case 0:
+        break;
+      case 1:
+        if (up.table != nullptr)
+          MoeUpKernel<false, true, kRelu>
+              <<<dim3(kExpertFf / kWave, kUsed, rows), kMoeUpWaves * kWave, 0,
+                 s>>>(nullptr, nullptr, nullptr, latent, ids, h, up.table);
+        else if (up.e2 != nullptr)
+          MoeUpKernel<true, false, kRelu>
+              <<<dim3(kExpertFf / kWave, kUsed, rows), kMoeUpWaves * kWave, 0,
+                 s>>>(up.qs, up.e, up.e2, latent, ids, h, nullptr);
+        else
+          MoeUpKernel<false, false, kRelu>
+              <<<dim3(kExpertFf / kWave, kUsed, rows), kMoeUpWaves * kWave, 0,
+                 s>>>(up.qs, up.e, nullptr, latent, ids, h, nullptr);
+        break;
+      case 2:
+        grp.template operator()<2>();
+        break;
+      case 3:
+        grp.template operator()<3>();
+        break;
+      case 4:
+        grp.template operator()<4>();
+        break;
+      default:
+        grp.template operator()<kMoeGroup>();
+        break;
+    }
+  };
+  if (relu)
+    run.template operator()<true>();
+  else
+    run.template operator()<false>();
 }
 
 void MoeDownSlots(hipStream_t s, const Mxfp4Experts& down, const float* h,

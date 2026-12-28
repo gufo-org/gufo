@@ -140,6 +140,8 @@ public:
                                                    cache::Stream&) override;
   [[nodiscard]] bool Validate(
       cache::Slot&, std::span<const cache::ComponentPosition>) override;
+  /// Checked reset for selection changes. Propagates device failures.
+  void ResetSlot(cache::Slot&);
   [[nodiscard]] bool Invalidate(cache::Slot&) noexcept override;
 
 private:

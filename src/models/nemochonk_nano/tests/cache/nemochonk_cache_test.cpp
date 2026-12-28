@@ -690,6 +690,8 @@ int main(int argc, char** argv) {
     h.Prefill(*slot_x, std::span<const std::int32_t>(ids.data() + 100, 700),
               nc::Engine::kPassRows);
     const auto old = h.Capture(*slot_x);
+    auto& sx = adapter.AsSlot(*slot_x);
+    REQUIRE(sx.session().history().size() == 700, "missing old draft history");
     const std::size_t before = guard.overwrites;
     guard.calls.clear();
     guard.slot = slot_x.get();
@@ -697,6 +699,8 @@ int main(int argc, char** argv) {
     guard.expect = &old;
     guard.inside_captures = guard.inside_mismatches = 0;
     adapter.BeginRestore(*slot_x, cp.positions);
+    REQUIRE(sx.session().history().empty() && !sx.has_logits && !sx.IsValid(),
+            "restore exposed the old frontier or draft history");
     guard.capture_inside = false;
     guard.expect = nullptr;
     guard.slot = nullptr;
@@ -732,8 +736,9 @@ int main(int argc, char** argv) {
                 guard.resets - resets == 1,
             "Invalidate released %zu ranges, reset %zu times",
             guard.releases - releases, guard.resets - resets);
-    auto& sx = adapter.AsSlot(*slot_x);
-    REQUIRE(sx.session().position() == 0 && !sx.has_logits,
+    REQUIRE(sx.session().position() == 0 && !sx.has_logits && sx.IsValid() &&
+                sx.session().history().empty() &&
+                !sx.session().logits_screened(),
             "slot not empty after Invalidate");
     // And runs a new sequence from scratch like a fresh one.
     h.Prefill(*slot_x, prompt, nc::Engine::kPassRows);

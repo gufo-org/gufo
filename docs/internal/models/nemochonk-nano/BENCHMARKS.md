@@ -208,6 +208,45 @@ The 18 GiB rows ran with all but 43 GiB of the host's memory held by another
 process. With two sessions and a 22.8 GiB cache, an 8,372-token prompt that
 arrives while a chat decodes answers after 22.1 s instead of 44.8 s.
 
+## Text LoRA on Strix Halo (December 28, 2026)
+
+Does adding LoRA support change stock throughput? On the same host in the
+`quiet` profile, all stock decode rates differed by less than 1% between
+`main` (`761e3558`) and the LoRA build (`07564bb3`) with no adapter loaded.
+These are [paired build measurements](QUALITY.md#text-lora), one warmed sample
+per point, not a comparison with the `performance` profile above.
+
+Single user, MTP, mixed text, in tok/s. Both builds returned the same output
+at every depth. Here pp is for mixed text alone, not the faster of two inputs.
+
+| Cached tokens | Main pp | LoRA build pp | Main decode | LoRA build decode |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 2032.86 | 2036.45 | 81.51 | 81.44 |
+| 4,096 | 1968.68 | 1970.49 | 74.79 | 74.76 |
+| 8,192 | 1947.98 | 1950.74 | 72.96 | 72.84 |
+| 16,384 | 1921.75 | 1923.54 | 76.22 | 76.20 |
+| 32,768 | 1856.81 | 1876.30 | 72.59 | 72.57 |
+| 65,536 | 1747.80 | 1724.91 | 74.31 | 74.33 |
+| 131,072 | 1640.04 | 1636.87 | 70.47 | 70.45 |
+
+Multiple users, mixed text, sum of active decode rates in tok/s after
+prefilling every session. **Stock** and **scale 1** use the same LoRA build,
+without an adapter and with the rank-3 adapter active, respectively. The
+one-user row here uses a prepared session, unlike the depth sweep.
+
+| Users | Main AR | Stock AR | Scale 1 AR | Main MTP | Stock MTP | Scale 1 MTP |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 51.51 | 51.25 | 41.06 | 91.85 | 91.84 | 70.87 |
+| 2 | 92.32 | 92.30 | 75.82 | 153.78 | 153.61 | 124.52 |
+| 4 | 157.53 | 157.95 | 134.99 | 227.57 | 227.91 | 189.79 |
+| 6 | 191.79 | 192.20 | 170.08 | 239.77 | 240.52 | 210.24 |
+| 8 | 233.65 | 235.58 | 209.99 | 276.76 | 277.47 | 240.66 |
+
+The adapter changed the output and draft acceptance. At depth zero, MTP
+decode changed from 81.44 to 66.74 tok/s on mixed text and from 75.67 to
+83.86 tok/s on repetitive text. These rates include the effect of generating
+different text. They do not isolate the cost of the LoRA kernels.
+
 ## Gorgon Halo (`gfx1151`, Radeon 8065S)
 
 These tables come from a Gorgon Halo host: Ryzen AI Max+ PRO 495, Radeon

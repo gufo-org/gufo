@@ -412,12 +412,17 @@ void Attention(hipStream_t s, const float* q, int ldq, const __half* k_cache,
 void RouterSelect(hipStream_t s, const float* logits, const float* bias,
                   float scale, std::int32_t* ids, float* weights, int rows);
 
+/// Maximum number of (row, slot) pairs in one MoeUp or MoeDownSlots
+/// launch. MoeGroupEntries scans only this many entries, even in prefill.
+inline constexpr int kMoeEntries = 160;
+
 /// h[t][j][n] = relu2(W_up[ids[t][j]] latent[t]) for the 10 slots. Streamed
 /// experts (Mxfp4Experts::table) skip the slots whose id is -1, here and in
 /// MoeDownSlots: launches over disjoint slots fill the rows one launch over
-/// all of them does.
+/// all of them does. With relu=false, leave the projection unactivated so
+/// LoRA can add to it before the squared ReLU.
 void MoeUp(hipStream_t s, const Mxfp4Experts& up, const float* latent,
-           const std::int32_t* ids, float* h, int rows);
+           const std::int32_t* ids, float* h, int rows, bool relu = true);
 
 /// yslot[t][j][m] = W_down[ids[t][j]] h[t][j].
 void MoeDownSlots(hipStream_t s, const Mxfp4Experts& down, const float* h,

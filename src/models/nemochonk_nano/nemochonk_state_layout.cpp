@@ -2,6 +2,7 @@
 
 #include <hip/hip_runtime.h>
 
+#include <gufo/ext/experimental/device_error.hpp>
 #include <gufo/ext/snapshot_copy.hpp>
 #include <gufo/ext/transfer_pool.hpp>
 #include <stdexcept>
@@ -111,8 +112,9 @@ void Check(hipError_t e, const char* what) {
   if (e != hipSuccess) {
     // Clear it: the next launch check on this thread would report it.
     (void)hipGetLastError();
-    throw std::runtime_error(std::string("nemochonk state copy: ") + what +
-                             ": " + hipGetErrorString(e));
+    throw hip::DeviceError(std::string("nemochonk state copy: ") + what + ": " +
+                               hipGetErrorString(e),
+                           hip::IsDeviceLoss(e));
   }
 }
 // Copies on the null stream are waited for (after a failed submission too:
@@ -294,7 +296,11 @@ void SessionStateAccess::PrivateIn(Session& s, const StateComponent& c,
 void SessionStateAccess::PrepareRestore(Session& s, std::size_t rows) {
   s.SettleRollback(true);
   std::string error;
+  // Checkpoints do not contain the draft lookup history. Even a restore
+  // to the same position can replace the entire prefix.
+  s.history_.clear();
   s.logits_screened_ = false;  // a restore writes whole logits
+  s.logits_margin_ = 0.0F;
   for (const auto& region : s.regions_)
     (void)region->Restore({}, rows);
   if (!s.regions_.empty() && !s.regions_.front()->SettleRemaps(&error))
@@ -324,6 +330,9 @@ void SessionStateAccess::ResetRecurrent(Session& s, void* stream) {
   Check(hipStreamSynchronize(st), "state reset");
   s.set_position(0);
   s.set_mtp_rows(0);
+  s.history_.clear();
+  s.logits_screened_ = false;
+  s.logits_margin_ = 0.0F;
 }
 
 }  // namespace gufo::models::nemochonk
