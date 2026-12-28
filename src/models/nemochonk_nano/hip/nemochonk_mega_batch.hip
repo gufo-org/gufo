@@ -350,7 +350,7 @@ bool GdpBatchMega(hipStream_t s, const GdpBatchArgs& a) {
 
 namespace {
 
-constexpr int kSThreads = 1024;
+constexpr int kSThreads = kSignChunk / 2;
 constexpr int kSWords = kSignDims / 32;  // sign words of a row
 // The sign table: 96 words' groups (8 a word) of 16 patterns.
 constexpr int kSLutFloats = 96 * 128;
@@ -494,7 +494,7 @@ __global__ __launch_bounds__(kSThreads, 1) void SignChunkTopLanesKernel(
         if (lane == 0) {
           const int pick = bi < n ? bi : base;
           ids[static_cast<std::size_t>(wave) * ld_ids + chunk * k + round] =
-              pick;
+              SignRow(pick, n);
           s_pick[wave] = pick;
         }
       }

@@ -23,29 +23,33 @@ __device__ inline float WaveSum(float v) {
 /// One thread per column.
 __global__ __launch_bounds__(256) void ColumnEnergyKernel(
     const std::int8_t* __restrict__ qs, const __half* __restrict__ d, int n,
-    int k, int ldq, float* __restrict__ energy) {
+    int k, int ldq, float* __restrict__ energy, float* __restrict__ sum) {
   const int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= k)
     return;
-  float e = 0.0f;
+  float e = 0.0f, m = 0.0f;
   for (int row = 0; row < n; row += 16) {
     const float v =
         static_cast<float>(qs[static_cast<std::size_t>(row) * ldq + i]) *
         __half2float(d[static_cast<std::size_t>(row) * (k / 32) + i / 32]);
     e = fmaf(v, v, e);
+    m += v;
   }
   energy[i] = e;
+  if (sum != nullptr)
+    sum[i] = m;
 }
 
-/// One wave per row: lane l takes the row's words l, l + 32, ...
+/// One wave per slot: lane l takes the row's words l, l + 32, ...
 __global__ __launch_bounds__(256) void BuildSignKernel(
     const std::int8_t* __restrict__ qs, const __half* __restrict__ d, int n,
     int k, int ldq, const std::int32_t* __restrict__ dims,
     std::uint32_t* __restrict__ bits, float* __restrict__ scale) {
   const int lane = threadIdx.x % kWave;
-  const int row = blockIdx.x * (blockDim.x / kWave) + threadIdx.x / kWave;
-  if (row >= n)
+  const int slot = blockIdx.x * (blockDim.x / kWave) + threadIdx.x / kWave;
+  if (slot >= n)
     return;
+  const int row = SignRow(slot, n);
   const std::int8_t* q = qs + static_cast<std::size_t>(row) * ldq;
   const __half* dr = d + static_cast<std::size_t>(row) * (k / 32);
   float sum = 0.0f;
@@ -58,15 +62,15 @@ __global__ __launch_bounds__(256) void BuildSignKernel(
       word |= (v >= 0.0f ? 1u : 0u) << i;
       a += fabsf(v);
     }
-    bits[static_cast<std::size_t>(w) * n + row] = word;
+    bits[static_cast<std::size_t>(w) * n + slot] = word;
     sum += a;
   }
   sum = WaveSum(sum);
   if (lane == 0)
-    scale[row] = sum / static_cast<float>(kSignDims);
+    scale[slot] = sum / static_cast<float>(kSignDims);
 }
 
-constexpr int kSignThreads = 1024;
+constexpr int kSignThreads = kSignChunk / 2;
 constexpr int kSignGroups = kSignDims / 4;  // 4-input groups of the table
 
 /// Persistent sign scores and per-chunk selection (chunk size 2048). The
@@ -170,7 +174,7 @@ __global__ __launch_bounds__(kSignThreads, 1) void SignScoresChunkTopKernel(
         }
         if (lane == 0) {
           const int pick = bi < n ? bi : base;
-          ids[chunk * k + r] = pick;
+          ids[chunk * k + r] = SignRow(pick, n);
           s_pick = pick;
         }
       }
@@ -303,9 +307,10 @@ unsigned Blocks(std::size_t n, unsigned per) {
 
 }  // namespace
 
-void ColumnEnergy(hipStream_t s, const Q8Matrix& src, float* energy) {
+void ColumnEnergy(hipStream_t s, const Q8Matrix& src, float* energy,
+                  float* sum) {
   ColumnEnergyKernel<<<Blocks(src.k, 256), 256, 0, s>>>(
-      src.qs, src.d, src.n, src.k, src.ldq, energy);
+      src.qs, src.d, src.n, src.k, src.ldq, energy, sum);
 }
 
 void BuildSignMatrix(hipStream_t s, const Q8Matrix& src,

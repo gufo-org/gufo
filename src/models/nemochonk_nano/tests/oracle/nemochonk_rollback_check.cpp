@@ -11,9 +11,9 @@
 // branch of a tree, and must leave exactly that state, whether something
 // reads it (the kept rows are settled) or the next pass starts from it (the
 // pass applies them). Covered:
-// 1. Every (rows, keep) of a chain and every (tree mode, accepted row), each
-//    followed by a state read, by a one-token Decode, and by each width of
-//    Verify.
+// 1. Every (rows, keep) of a chain (for the widths only a copy has, some) and
+//    every (tree mode, accepted row), each followed by a state read, by a
+//    one-token Decode, and by each width of Verify.
 // 2. `--steps` random steps over several sessions: Verify, trees, Decode of
 //    1..3 rows, DecodeBatch, VerifyBatch with mixed rows and keeps, state
 //    reads, prompt passes on both sides of a verification, verifications
@@ -300,17 +300,18 @@ long Run(Engine* e, const std::vector<std::int32_t>& ids, std::size_t prompt,
           c.Decode(*s, 1);
     };
     int width = 1;
-    const auto outcome = [&](auto&& run, const std::string& what) {
-      room(8);
+    const auto outcome = [&](auto&& run, const std::string& what,
+                             std::size_t kept = Engine::kMaxVerifyRows) {
+      room(kept);
       run();
       c.Read(*s, what);
-      room(8);
+      room(kept);
       run();
       room(1);
       c.Decode(*s, 1);
-      room(8);
+      room(kept);
       run();
-      room(8);
+      room(Engine::kMaxVerifyRows);
       c.Verify(*s, width, 1);
       width = width % Engine::kMaxVerifyRows + 1;
       c.Read(*s, what + " and a verify");
@@ -320,6 +321,13 @@ long Run(Engine* e, const std::vector<std::int32_t>& ids, std::size_t prompt,
         outcome(
             [&] { c.Verify(*s, rows, keep); },
             "verify " + std::to_string(rows) + " keep " + std::to_string(keep));
+    // Copies: wider than any other verification, a session alone.
+    for (const int rows : {9, 12, Engine::kMaxCopyRows})
+      for (const int keep : {1, 8, 9, rows})
+        outcome(
+            [&] { c.Verify(*s, rows, keep); },
+            "verify " + std::to_string(rows) + " keep " + std::to_string(keep),
+            static_cast<std::size_t>(keep));
     for (int mode = 1; mode <= 2; ++mode)
       for (int row = 0; row < 4; ++row)
         outcome([&] { c.Tree(*s, mode, row); },
@@ -328,7 +336,8 @@ long Run(Engine* e, const std::vector<std::int32_t>& ids, std::size_t prompt,
   std::printf("single steps: %s\n", c.bad == 0 ? "yes" : "NO");
 
   // 3. Every width at each position in turn, all its rows compared.
-  for (int rows = 1; rows <= Engine::kMaxVerifyRows; ++rows) {
+  for (int rows = 1; rows <= Engine::kMaxCopyRows;
+       rows += rows < Engine::kMaxVerifyRows ? 1 : 4) {
     auto s = c.Fresh();
     while (c.At(*s) < 24)
       c.Verify(*s, rows, 1, true);
@@ -363,7 +372,8 @@ long Run(Engine* e, const std::vector<std::int32_t>& ids, std::size_t prompt,
     const std::size_t left = c.Boundary(c.At(s)) - c.At(s);
     const int op = pick(21);
     if (op < 9) {
-      const int rows = 1 + pick(Engine::kMaxVerifyRows);
+      const int rows =
+          1 + pick(op < 2 ? Engine::kMaxCopyRows : Engine::kMaxVerifyRows);
       const int most = static_cast<int>(std::min<std::size_t>(left, rows));
       c.Verify(s, rows, 1 + pick(most));
     } else if (op < 12) {

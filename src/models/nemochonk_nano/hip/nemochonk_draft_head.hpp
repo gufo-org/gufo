@@ -15,34 +15,51 @@
 namespace gufo::models::nemochonk::hipk {
 
 /// Input dimensions the sign copy keeps: the ones whose weight columns have
-/// the most energy. Half of them rank the head's argmax in the shortlist as
-/// all 3,072 do (99.8% of the inputs at 12 of 2,048 rows, 99.9% at 16).
+/// the most energy. With 16 rows a chunk the shortlist holds the head's argmax
+/// for 99.7% of 1,520 drafts of chat replies (1,280 columns: 98.5%, 1,024:
+/// 97.3%).
 inline constexpr int kSignDims = 1536;
 
+/// Rows of a chunk of SignScoresChunkTop.
+inline constexpr int kSignChunk = 2048;
+
+/// The matrix row in slot `slot` of the sign copy of n rows. A chunk's slots
+/// hold rows a chunk count apart, so the best k of every chunk are close to
+/// the best of all rows. Likely tokens have neighbouring ids: chunks of
+/// consecutive rows lost the argmax of 2.1% of those drafts, not 0.3%.
+__host__ __device__ constexpr int SignRow(int slot, int n) {
+  const int chunks = n / kSignChunk;
+  return n % kSignChunk != 0 ? slot
+                             : slot % kSignChunk * chunks + slot / kSignChunk;
+}
+
 /// Signs of the kept columns of a Q8 matrix, word-major (bits[w][n]: bit i
-/// of word w of row r is weight dims[32 w + i] of r, set when it is >= 0),
-/// and each row's mean absolute kept weight.
+/// of word w of slot s is weight dims[32 w + i] of row SignRow(s, n), set
+/// when it is >= 0), and each slot's mean absolute kept weight.
 struct SignMatrix {
-  const std::uint32_t* bits{nullptr};  // [kSignDims / 32][n]
-  const float* scale{nullptr};         // [n]
+  const std::uint32_t* bits{nullptr};  // [kSignDims / 32][n slots]
+  const float* scale{nullptr};         // [n slots]
   const std::int32_t* dims{nullptr};   // [kSignDims], ascending
   int n{0};
 };
 
-/// The energy of each of `src`'s k columns, over every 16th row.
-void ColumnEnergy(hipStream_t s, const Q8Matrix& src, float* energy);
+/// The energy of each of `src`'s k columns, over every 16th row, and the sum
+/// of its values there (unless null).
+void ColumnEnergy(hipStream_t s, const Q8Matrix& src, float* energy,
+                  float* sum = nullptr);
 
 /// The sign copy of `src`'s columns `dims` into bits and scale.
 void BuildSignMatrix(hipStream_t s, const Q8Matrix& src,
                      const std::int32_t* dims, std::uint32_t* bits,
                      float* scale);
 
-/// Chunks of SignScoresChunkTop over n rows (2048 each).
+/// Chunks of SignScoresChunkTop over n rows (kSignChunk each).
 int ChunkCount(int n);
 
-/// score[r] = scale[r] * sum_i (bit i of r ? x[dims[i]] : -x[dims[i]]), and
-/// the `k` best rows of each chunk (larger score, then lower row), best
-/// first: ids[chunk][k], ChunkCount(n) * k in all. x is one full input row.
+/// score[s] = scale[s] * sum_i (bit i of s ? x[dims[i]] : -x[dims[i]]), and
+/// the rows of the `k` best slots of each chunk (larger score, then lower
+/// slot), best first: ids[chunk][k], ChunkCount(n) * k in all. x is one full
+/// input row.
 void SignScoresChunkTop(hipStream_t s, const SignMatrix& w, const float* x,
                         int k, std::int32_t* ids);
 
