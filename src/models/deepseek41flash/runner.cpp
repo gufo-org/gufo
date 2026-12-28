@@ -1742,13 +1742,16 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
     }
     // A pair refuses ranks whose weights or pass shapes differ: the
     // prefill batch fixes a TP rank's pass width (make_activations). The
-    // DSpark exchange version names what a cycle sends (runtime/tp_dspark.h):
-    // version 2 verifies sampled blocks on the drafting rank alone.
+    // exchange versions name what the ranks send each other. Prefill version 2
+    // divides a pass's token rows (row_share, state_share in v41_decode.cpp);
+    // DSpark version 2 (runtime/tp_dspark.h) verifies sampled blocks on the
+    // drafting rank alone.
     std::string tp_identity;
     if (tp) {
       tp_identity = "model=" + core::GgufIdentityHex(*reader) +
                     " max_context=" + std::to_string(max_context) +
-                    " prefill_batch=" + std::to_string(model->PrefillBatch());
+                    " prefill_batch=" + std::to_string(model->PrefillBatch()) +
+                    " prefill_exchange=2";
       if (use_dspark)
         tp_identity += " dspark_exchange=2";
       // Each rank encodes a request's images itself.
