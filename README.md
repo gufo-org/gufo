@@ -43,8 +43,7 @@ weight for every token, mixtures of experts (MoE) only a few billion. The class
 decides its speed and how much memory it leaves for other models, such as a
 **companion** that adds voice or search to a text model. Each class has slots
 of at most two models: one for a text class, one per task for companions
-(embedding, reranking, speech to text, text to speech, and decision, which is
-in progress) and studio models
+(embedding, reranking, speech to text, text to speech, and decision) and studio models
 (image, video, music, and 3D, which is in progress).
 
 [Models](docs/models/README.md#choose-a-model) defines each class and what fits
@@ -65,7 +64,7 @@ beside it; the table below gives each model's peak memory.
 | [Qwen3-Reranker 0.6B](docs/models/qwen3-reranker-0.6b.md) | Reranking | 3.0 GiB | Reranking search results | Apache 2.0 |
 | [Qwen3-ASR 1.7B](docs/models/qwen3-asr.md) | Speech to text | 7.1 GiB | Speech to text | Apache 2.0 |
 | [Qwen3-TTS 1.7B](docs/models/qwen3-tts.md) | Text to speech | 7.9 GiB | Text to speech and voice cloning | Apache 2.0 |
-| Work in progress | Decision | | Typed answers about text and media | |
+| [Clef-2](docs/models/clef-2.md) | Decision | 23-25 GiB | Typed questions about text or images, with a probability per option | Apache 2.0 |
 | [Qwen-Image-2.1](docs/models/qwen-image-2.1.md) | Image | 30-35 GiB | Image generation and editing | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/LICENSE), non-commercial |
 | [Qwen-Image-2.1-Turbo](docs/models/qwen-image-2.1.md#qwen-image-21-turbo) | Image | 30-35 GiB | Eight-step image generation and editing | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/blob/main/LICENSE), non-commercial |
 | [MiniMax H3](docs/models/minimax-h3.md) | Video | 45-51 GiB | Video with sound | [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE) |

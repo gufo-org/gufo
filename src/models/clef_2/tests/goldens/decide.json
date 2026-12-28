@@ -1,0 +1,1137 @@
+{
+ "requests": [
+  {
+   "id": "many-questions-32",
+   "limit": 0.32,
+   "input_tokens": 3505,
+   "request": {
+    "model": "Cloudflare/clef-2",
+    "state": {
+     "messages": [
+      "The parcel left the warehouse on 714 May and the tracking page has not changed since.",
+      "The dashboard shows error 532 after the last update; a restart did not help.",
+      "The dashboard shows error 932 after the last update; a restart did not help.",
+      "Customer 366 asked for an invoice copy with the new company address.",
+      "Customer 547 asked for an invoice copy with the new company address.",
+      "The refund of 799 EUR was approved and is waiting for the bank.",
+      "The refund of 339 EUR was approved and is waiting for the bank.",
+      "Someone signed in from an unknown country 230 minutes ago and changed the password.",
+      "The refund of 832 EUR was approved and is waiting for the bank.",
+      "Customer 827 asked for an invoice copy with the new company address.",
+      "Customer 839 asked for an invoice copy with the new company address.",
+      "Agent 759 promised a call back before noon, but nobody called."
+     ]
+    },
+    "questions": {
+     "q0": {
+      "type": "noul",
+      "instructions": "Does the state mention the topic 'billing' at least 1 times?"
+     },
+     "q1": {
+      "type": "choice",
+      "instructions": "Which team owns message number 1?",
+      "criteria": {
+       "billing": "Handles billing",
+       "shipping": null,
+       "technical": "Handles technical"
+      }
+     },
+     "q2": {
+      "type": "score",
+      "instructions": "How urgent is it?",
+      "criteria": [
+       "Can wait",
+       "This week",
+       "Today",
+       {
+        "level": "now",
+        "page": true
+       }
+      ]
+     },
+     "q3": {
+      "type": "noul",
+      "instructions": "Does the state mention the topic 'security' at least 4 times?"
+     },
+     "q4": {
+      "type": "choice",
+      "instructions": "Which team owns message number 4?",
+      "criteria": {
+       "billing": "Handles billing",
+       "shipping": null,
+       "technical": "Handles technical",
+       "security": null,
+       "sales": "Handles sales",
+       "returns": null
+      }
+     },
+     "q5": {
+      "type": "score",
+      "instructions": "How urgent is it?",
+      "criteria": [
+       "Can wait",
+       "This week",
+       "Today",
+       {
+        "level": "now",
+        "page": true
+       }
+      ]
+     },
+     "q6": {
+      "type": "noul",
+      "instructions": "Does the state mention the topic 'legal' at least 3 times?"
+     },
+     "q7": {
+      "type": "choice",
+      "instructions": "Which team owns message number 7?",
+      "criteria": {
+       "billing": "Handles billing",
+       "shipping": null
+      }
+     },
+     "q8": {
+      "type": "score",
+      "instructions": "How urgent is it?",
+      "criteria": [
+       "Can wait",
+       "This week",
+       "Today",
+       {
+        "level": "now",
+        "page": true
+       }
+      ]
+     },
+     "q9": {
+      "type": "noul",
+      "instructions": "Does the state mention the topic 'shipping' at least 2 times?"
+     },
+     "q10": {
+      "type": "choice",
+      "instructions": "Which team owns message number 10?",
+      "criteria": {
+       "billing": "Handles billing",
+       "shipping": null,
+       "technical": "Handles technical",
+       "security": null,
+       "sales": "Handles sales"
+      }
+     },
+     "q11": {
+      "type": "score",
+      "instructions": "How urgent is it?",
+      "criteria": [
+       "Can wait",
+       "This week",
+       "Today",
+       {
+        "level": "now",
+        "page": true
+       }
+      ]
+     },
+     "q12": {
+      "type": "noul",
+      "instructions": "Does the state mention the topic 'sales' at least 1 times?"
+     },
+     "q13": {
+      "type": "choice",
+      "instructions": "Which team owns message number 13?",
+      "criteria": {
+       "billing": "Handles billing",
+       "shipping": null,
+       "technical": "Handles technical",
+       "security": null,
+       "sales": "Handles sales",
+       "returns": null,
+       "legal": "Handles legal",
+       "careers": null
+      }
+     },
+     "q14": {
+      "type": "score",
+      "instructions": "How urgent is it?",
+      "criteria": [
+       "Can wait",
+       "This week",
+       "Today",
+       {
+        "level": "now",
+        "page": true
+       }
+      ]
+     },
+     "q15": {
+      "type": "noul",
+      "instructions": "Does the state mention the topic 'careers' at least 4 times?"
+     },
+     "q16": {
+      "type": "choice",
+      "instructions": "Which team owns message number 16?",
+      "criteria": {
+       "billing": "Handles billing",
+       "shipping": null,
+       "technical": "Handles technical",
+       "security": null
+      }
+     },
+     "q17": {
+      "type": "score",
+      "instructions": "How urgent is it?",
+      "criteria": [
+       "Can wait",
+       "This week",
+       "Today",
+       {
+        "level": "now",
+        "page": true
+       }
+      ]
+     },
+     "q18": {
+      "type": "noul",
+      "instructions": "Does the state mention the topic 'technical' at least 3 times?"
+     },
+     "q19": {
+      "type": "choice",
+      "instructions": "Which team owns message number 19?",
+      "criteria": {
+       "billing": "Handles billing",
+       "shipping": null,
+       "technical": "Handles technical",
+       "security": null,
+       "sales": "Handles sales",
+       "returns": null,
+       "legal": "Handles legal"
+      }
+     },
+     "q20": {
+      "type": "score",
+      "instructions": "How urgent is it?",
+      "criteria": [
+       "Can wait",
+       "This week",
+       "Today",
+       {
+        "level": "now",
+        "page": true
+       }
+      ]
+     },
+     "q21": {
+      "type": "noul",
+      "instructions": "Does the state mention the topic 'returns' at least 2 times?"
+     },
+     "q22": {
+      "type": "choice",
+      "instructions": "Which team owns message number 22?",
+      "criteria": {
+       "billing": "Handles billing",
+       "shipping": null,
+       "technical": "Handles technical"
+      }
+     },
+     "q23": {
+      "type": "score",
+      "instructions": "How urgent is it?",
+      "criteria": [
+       "Can wait",
+       "This week",
+       "Today",
+       {
+        "level": "now",
+        "page": true
+       }
+      ]
+     },
+     "q24": {
+      "type": "noul",
+      "instructions": "Does the state mention the topic 'billing' at least 1 times?"
+     },
+     "q25": {
+      "type": "choice",
+      "instructions": "Which team owns message number 25?",
+      "criteria": {
+       "billing": "Handles billing",
+       "shipping": null,
+       "technical": "Handles technical",
+       "security": null,
+       "sales": "Handles sales",
+       "returns": null
+      }
+     },
+     "q26": {
+      "type": "score",
+      "instructions": "How urgent is it?",
+      "criteria": [
+       "Can wait",
+       "This week",
+       "Today",
+       {
+        "level": "now",
+        "page": true
+       }
+      ]
+     },
+     "q27": {
+      "type": "noul",
+      "instructions": "Does the state mention the topic 'security' at least 4 times?"
+     },
+     "q28": {
+      "type": "choice",
+      "instructions": "Which team owns message number 28?",
+      "criteria": {
+       "billing": "Handles billing",
+       "shipping": null
+      }
+     },
+     "q29": {
+      "type": "score",
+      "instructions": "How urgent is it?",
+      "criteria": [
+       "Can wait",
+       "This week",
+       "Today",
+       {
+        "level": "now",
+        "page": true
+       }
+      ]
+     },
+     "q30": {
+      "type": "noul",
+      "instructions": "Does the state mention the topic 'legal' at least 3 times?"
+     },
+     "q31": {
+      "type": "choice",
+      "instructions": "Which team owns message number 31?",
+      "criteria": {
+       "billing": "Handles billing",
+       "shipping": null,
+       "technical": "Handles technical",
+       "security": null,
+       "sales": "Handles sales"
+      }
+     }
+    }
+   },
+   "answers": {
+    "q0": {
+     "type": "noul",
+     "noul": 0.9124
+    },
+    "q1": {
+     "type": "choice",
+     "choice": "shipping",
+     "confidence": 0.9187,
+     "probabilities": {
+      "billing": 0.06,
+      "shipping": 0.9187,
+      "technical": 0.0213
+     }
+    },
+    "q2": {
+     "type": "score",
+     "score": 1.9602,
+     "confidence": 0.4035,
+     "legend": {
+      "0": "Can wait",
+      "1": "This week",
+      "2": "Today",
+      "3": {
+       "level": "now",
+       "page": true
+      }
+     },
+     "probabilities": {
+      "0": 0.0962,
+      "1": 0.251,
+      "2": 0.2494,
+      "3": 0.4035
+     }
+    },
+    "q3": {
+     "type": "noul",
+     "noul": 0.0121
+    },
+    "q4": {
+     "type": "choice",
+     "choice": "billing",
+     "confidence": 0.9653,
+     "probabilities": {
+      "billing": 0.9653,
+      "shipping": 0.0023,
+      "technical": 0.0052,
+      "security": 0.0073,
+      "sales": 0.0167,
+      "returns": 0.0032
+     }
+    },
+    "q5": {
+     "type": "score",
+     "score": 1.7146,
+     "confidence": 0.3518,
+     "legend": {
+      "0": "Can wait",
+      "1": "This week",
+      "2": "Today",
+      "3": {
+       "level": "now",
+       "page": true
+      }
+     },
+     "probabilities": {
+      "0": 0.2223,
+      "1": 0.1926,
+      "2": 0.2333,
+      "3": 0.3518
+     }
+    },
+    "q6": {
+     "type": "noul",
+     "noul": 0.0076
+    },
+    "q7": {
+     "type": "choice",
+     "choice": "billing",
+     "confidence": 0.9666,
+     "probabilities": {
+      "billing": 0.9666,
+      "shipping": 0.0334
+     }
+    },
+    "q8": {
+     "type": "score",
+     "score": 1.7076,
+     "confidence": 0.3673,
+     "legend": {
+      "0": "Can wait",
+      "1": "This week",
+      "2": "Today",
+      "3": {
+       "level": "now",
+       "page": true
+      }
+     },
+     "probabilities": {
+      "0": 0.2301,
+      "1": 0.1994,
+      "2": 0.2032,
+      "3": 0.3673
+     }
+    },
+    "q9": {
+     "type": "noul",
+     "noul": 0.0398
+    },
+    "q10": {
+     "type": "choice",
+     "choice": "billing",
+     "confidence": 0.9782,
+     "probabilities": {
+      "billing": 0.9782,
+      "shipping": 0.0021,
+      "technical": 0.004,
+      "security": 0.0066,
+      "sales": 0.0091
+     }
+    },
+    "q11": {
+     "type": "score",
+     "score": 0.7737,
+     "confidence": 0.5722,
+     "legend": {
+      "0": "Can wait",
+      "1": "This week",
+      "2": "Today",
+      "3": {
+       "level": "now",
+       "page": true
+      }
+     },
+     "probabilities": {
+      "0": 0.5722,
+      "1": 0.1826,
+      "2": 0.1446,
+      "3": 0.1006
+     }
+    },
+    "q12": {
+     "type": "noul",
+     "noul": 0.0121
+    },
+    "q13": {
+     "type": "choice",
+     "choice": "billing",
+     "confidence": 0.7051,
+     "probabilities": {
+      "billing": 0.7051,
+      "shipping": 0.0131,
+      "technical": 0.0267,
+      "security": 0.2028,
+      "sales": 0.0118,
+      "returns": 0.0316,
+      "legal": 0.0047,
+      "careers": 0.0041
+     }
+    },
+    "q14": {
+     "type": "score",
+     "score": 1.5159,
+     "confidence": 0.3285,
+     "legend": {
+      "0": "Can wait",
+      "1": "This week",
+      "2": "Today",
+      "3": {
+       "level": "now",
+       "page": true
+      }
+     },
+     "probabilities": {
+      "0": 0.3222,
+      "1": 0.1682,
+      "2": 0.1811,
+      "3": 0.3285
+     }
+    },
+    "q15": {
+     "type": "noul",
+     "noul": 0.0067
+    },
+    "q16": {
+     "type": "choice",
+     "choice": "billing",
+     "confidence": 0.7166,
+     "probabilities": {
+      "billing": 0.7166,
+      "shipping": 0.0336,
+      "technical": 0.061,
+      "security": 0.1888
+     }
+    },
+    "q17": {
+     "type": "score",
+     "score": 1.7413,
+     "confidence": 0.4148,
+     "legend": {
+      "0": "Can wait",
+      "1": "This week",
+      "2": "Today",
+      "3": {
+       "level": "now",
+       "page": true
+      }
+     },
+     "probabilities": {
+      "0": 0.2547,
+      "1": 0.1641,
+      "2": 0.1665,
+      "3": 0.4148
+     }
+    },
+    "q18": {
+     "type": "noul",
+     "noul": 0.7351
+    },
+    "q19": {
+     "type": "choice",
+     "choice": "billing",
+     "confidence": 0.4063,
+     "probabilities": {
+      "billing": 0.4063,
+      "shipping": 0.056,
+      "technical": 0.1593,
+      "security": 0.2255,
+      "sales": 0.0566,
+      "returns": 0.0918,
+      "legal": 0.0045
+     }
+    },
+    "q20": {
+     "type": "score",
+     "score": 1.652,
+     "confidence": 0.3424,
+     "legend": {
+      "0": "Can wait",
+      "1": "This week",
+      "2": "Today",
+      "3": {
+       "level": "now",
+       "page": true
+      }
+     },
+     "probabilities": {
+      "0": 0.1968,
+      "1": 0.2076,
+      "2": 0.3424,
+      "3": 0.2532
+     }
+    },
+    "q21": {
+     "type": "noul",
+     "noul": 0.7997
+    },
+    "q22": {
+     "type": "choice",
+     "choice": "billing",
+     "confidence": 0.7421,
+     "probabilities": {
+      "billing": 0.7421,
+      "shipping": 0.1006,
+      "technical": 0.1573
+     }
+    },
+    "q23": {
+     "type": "score",
+     "score": 0.8215,
+     "confidence": 0.4501,
+     "legend": {
+      "0": "Can wait",
+      "1": "This week",
+      "2": "Today",
+      "3": {
+       "level": "now",
+       "page": true
+      }
+     },
+     "probabilities": {
+      "0": 0.4501,
+      "1": 0.3475,
+      "2": 0.1333,
+      "3": 0.0692
+     }
+    },
+    "q24": {
+     "type": "noul",
+     "noul": 0.7355
+    },
+    "q25": {
+     "type": "choice",
+     "choice": "billing",
+     "confidence": 0.9106,
+     "probabilities": {
+      "billing": 0.9106,
+      "shipping": 0.0091,
+      "technical": 0.0121,
+      "security": 0.0227,
+      "sales": 0.0106,
+      "returns": 0.0349
+     }
+    },
+    "q26": {
+     "type": "score",
+     "score": 0.6841,
+     "confidence": 0.5209,
+     "legend": {
+      "0": "Can wait",
+      "1": "This week",
+      "2": "Today",
+      "3": {
+       "level": "now",
+       "page": true
+      }
+     },
+     "probabilities": {
+      "0": 0.5209,
+      "1": 0.3195,
+      "2": 0.1141,
+      "3": 0.0455
+     }
+    },
+    "q27": {
+     "type": "noul",
+     "noul": 0.0106
+    },
+    "q28": {
+     "type": "choice",
+     "choice": "billing",
+     "confidence": 0.8975,
+     "probabilities": {
+      "billing": 0.8975,
+      "shipping": 0.1025
+     }
+    },
+    "q29": {
+     "type": "score",
+     "score": 1.741,
+     "confidence": 0.4023,
+     "legend": {
+      "0": "Can wait",
+      "1": "This week",
+      "2": "Today",
+      "3": {
+       "level": "now",
+       "page": true
+      }
+     },
+     "probabilities": {
+      "0": 0.255,
+      "1": 0.1512,
+      "2": 0.1914,
+      "3": 0.4023
+     }
+    },
+    "q30": {
+     "type": "noul",
+     "noul": 0.0073
+    },
+    "q31": {
+     "type": "choice",
+     "choice": "billing",
+     "confidence": 0.7263,
+     "probabilities": {
+      "billing": 0.7263,
+      "shipping": 0.045,
+      "technical": 0.0455,
+      "security": 0.1466,
+      "sales": 0.0366
+     }
+    }
+   }
+  },
+  {
+   "id": "many-options-64",
+   "limit": 0.05,
+   "input_tokens": 2711,
+   "request": {
+    "model": "Cloudflare/clef-2",
+    "state": "Customer 206 asked for an invoice copy with the new company address. The refund of 506 EUR was approved and is waiting for the bank. The dashboard shows error 750 after the last update; a restart did not help. The parcel left the warehouse on 30 May and the tracking page has not changed since. The dashboard shows error 485 after the last update; a restart did not help. The dashboard shows error 200 after the last update; a restart did not help.",
+    "questions": {
+     "intent": {
+      "type": "choice",
+      "instructions": "Pick the intent of the first sentence.",
+      "criteria": {
+       "intent_00": "returns case 0: Agent 829 promised a call back before no",
+       "intent_01": "returns case 1: The dashboard shows error 84 after the l",
+       "intent_02": "security case 2: The parcel left the warehouse on 234 May",
+       "intent_03": "careers case 3: Customer 347 asked for an invoice copy w",
+       "intent_04": "security case 4: Agent 641 promised a call back before no",
+       "intent_05": "billing case 5: Agent 933 promised a call back before no",
+       "intent_06": "returns case 6: Someone signed in from an unknown countr",
+       "intent_07": "shipping case 7: Agent 803 promised a call back before no",
+       "intent_08": "security case 8: Agent 912 promised a call back before no",
+       "intent_09": "technical case 9: Agent 810 promised a call back before no",
+       "intent_10": "returns case 10: The parcel left the warehouse on 822 May",
+       "intent_11": "legal case 11: Agent 413 promised a call back before no",
+       "intent_12": "shipping case 12: Someone signed in from an unknown countr",
+       "intent_13": "technical case 13: Customer 30 asked for an invoice copy wi",
+       "intent_14": "technical case 14: The refund of 928 EUR was approved and i",
+       "intent_15": "careers case 15: Someone signed in from an unknown countr",
+       "intent_16": "careers case 16: Someone signed in from an unknown countr",
+       "intent_17": "returns case 17: Customer 563 asked for an invoice copy w",
+       "intent_18": "technical case 18: The parcel left the warehouse on 16 May ",
+       "intent_19": "shipping case 19: The refund of 769 EUR was approved and i",
+       "intent_20": "technical case 20: Agent 894 promised a call back before no",
+       "intent_21": "security case 21: Customer 30 asked for an invoice copy wi",
+       "intent_22": "sales case 22: Customer 301 asked for an invoice copy w",
+       "intent_23": "security case 23: The refund of 335 EUR was approved and i",
+       "intent_24": "sales case 24: The refund of 431 EUR was approved and i",
+       "intent_25": "technical case 25: The parcel left the warehouse on 933 May",
+       "intent_26": "returns case 26: Agent 680 promised a call back before no",
+       "intent_27": "legal case 27: The refund of 135 EUR was approved and i",
+       "intent_28": "technical case 28: The refund of 524 EUR was approved and i",
+       "intent_29": "billing case 29: Agent 797 promised a call back before no",
+       "intent_30": "technical case 30: The refund of 6 EUR was approved and is ",
+       "intent_31": "technical case 31: Customer 146 asked for an invoice copy w",
+       "intent_32": "careers case 32: The refund of 744 EUR was approved and i",
+       "intent_33": "shipping case 33: The refund of 65 EUR was approved and is",
+       "intent_34": "returns case 34: Someone signed in from an unknown countr",
+       "intent_35": "careers case 35: The parcel left the warehouse on 906 May",
+       "intent_36": "billing case 36: Customer 197 asked for an invoice copy w",
+       "intent_37": "sales case 37: The parcel left the warehouse on 792 May",
+       "intent_38": "shipping case 38: The refund of 465 EUR was approved and i",
+       "intent_39": "billing case 39: The parcel left the warehouse on 455 May",
+       "intent_40": "returns case 40: The refund of 519 EUR was approved and i",
+       "intent_41": "security case 41: Someone signed in from an unknown countr",
+       "intent_42": "careers case 42: The refund of 548 EUR was approved and i",
+       "intent_43": "careers case 43: The refund of 966 EUR was approved and i",
+       "intent_44": "security case 44: Someone signed in from an unknown countr",
+       "intent_45": "sales case 45: The refund of 916 EUR was approved and i",
+       "intent_46": "security case 46: Agent 142 promised a call back before no",
+       "intent_47": "legal case 47: The parcel left the warehouse on 403 May",
+       "intent_48": "careers case 48: The dashboard shows error 76 after the l",
+       "intent_49": "security case 49: Agent 76 promised a call back before noo",
+       "intent_50": "security case 50: Someone signed in from an unknown countr",
+       "intent_51": "shipping case 51: Customer 964 asked for an invoice copy w",
+       "intent_52": "returns case 52: Customer 261 asked for an invoice copy w",
+       "intent_53": "technical case 53: Agent 226 promised a call back before no",
+       "intent_54": "shipping case 54: Agent 908 promised a call back before no",
+       "intent_55": "careers case 55: Customer 685 asked for an invoice copy w",
+       "intent_56": "security case 56: Customer 725 asked for an invoice copy w",
+       "intent_57": "legal case 57: The refund of 415 EUR was approved and i",
+       "intent_58": "returns case 58: Agent 202 promised a call back before no",
+       "intent_59": "returns case 59: The dashboard shows error 96 after the l",
+       "intent_60": "returns case 60: The parcel left the warehouse on 348 May",
+       "intent_61": "careers case 61: Agent 722 promised a call back before no",
+       "intent_62": "billing case 62: Agent 341 promised a call back before no",
+       "intent_63": "sales case 63: The refund of 985 EUR was approved and i"
+      }
+     },
+     "level": {
+      "type": "score",
+      "criteria": [
+       "Level 0",
+       "Level 1",
+       "Level 2",
+       "Level 3",
+       "Level 4",
+       "Level 5",
+       "Level 6",
+       "Level 7",
+       "Level 8",
+       "Level 9",
+       "Level 10"
+      ]
+     }
+    }
+   },
+   "answers": {
+    "intent": {
+     "type": "choice",
+     "choice": "intent_36",
+     "confidence": 0.3994,
+     "probabilities": {
+      "intent_00": 0.0009,
+      "intent_01": 0.0012,
+      "intent_02": 0.0013,
+      "intent_03": 0.0973,
+      "intent_04": 0.0003,
+      "intent_05": 0.0008,
+      "intent_06": 0.0002,
+      "intent_07": 0.0005,
+      "intent_08": 0.0003,
+      "intent_09": 0.0003,
+      "intent_10": 0.0011,
+      "intent_11": 0.0003,
+      "intent_12": 0.0003,
+      "intent_13": 0.1102,
+      "intent_14": 0.0016,
+      "intent_15": 0.0003,
+      "intent_16": 0.0004,
+      "intent_17": 0.0443,
+      "intent_18": 0.001,
+      "intent_19": 0.0006,
+      "intent_20": 0.0003,
+      "intent_21": 0.0162,
+      "intent_22": 0.0657,
+      "intent_23": 0.0004,
+      "intent_24": 0.0004,
+      "intent_25": 0.0004,
+      "intent_26": 0.0003,
+      "intent_27": 0.0003,
+      "intent_28": 0.0008,
+      "intent_29": 0.0005,
+      "intent_30": 0.0006,
+      "intent_31": 0.0447,
+      "intent_32": 0.0003,
+      "intent_33": 0.0006,
+      "intent_34": 0.0003,
+      "intent_35": 0.0003,
+      "intent_36": 0.3994,
+      "intent_37": 0.0004,
+      "intent_38": 0.0005,
+      "intent_39": 0.0004,
+      "intent_40": 0.0009,
+      "intent_41": 0.0003,
+      "intent_42": 0.0004,
+      "intent_43": 0.0004,
+      "intent_44": 0.0004,
+      "intent_45": 0.0004,
+      "intent_46": 0.0003,
+      "intent_47": 0.0003,
+      "intent_48": 0.0005,
+      "intent_49": 0.0002,
+      "intent_50": 0.0003,
+      "intent_51": 0.0764,
+      "intent_52": 0.0831,
+      "intent_53": 0.0003,
+      "intent_54": 0.0003,
+      "intent_55": 0.0155,
+      "intent_56": 0.0211,
+      "intent_57": 0.0003,
+      "intent_58": 0.0003,
+      "intent_59": 0.0004,
+      "intent_60": 0.0005,
+      "intent_61": 0.0004,
+      "intent_62": 0.0005,
+      "intent_63": 0.0005
+     }
+    },
+    "level": {
+     "type": "score",
+     "score": 1.9781,
+     "confidence": 0.331,
+     "legend": {
+      "0": "Level 0",
+      "1": "Level 1",
+      "2": "Level 2",
+      "3": "Level 3",
+      "4": "Level 4",
+      "5": "Level 5",
+      "6": "Level 6",
+      "7": "Level 7",
+      "8": "Level 8",
+      "9": "Level 9",
+      "10": "Level 10"
+     },
+     "probabilities": {
+      "0": 0.09,
+      "1": 0.243,
+      "2": 0.331,
+      "3": 0.3039,
+      "4": 0.0176,
+      "5": 0.0071,
+      "6": 0.0035,
+      "7": 0.0007,
+      "8": 0.0008,
+      "9": 0.0004,
+      "10": 0.002
+     }
+    }
+   }
+  },
+  {
+   "id": "unicode",
+   "limit": 0.14,
+   "input_tokens": 304,
+   "request": {
+    "model": "Cloudflare/clef-2",
+    "state": {
+     "name": "Zoë Müller-Łukasz",
+     "note": "价格是 ¥1,299。配送にはどのくらいかかりますか？ 🚚📦 مرحبا بالعالم   é \"quoted\" \\ back\\slash\ttab\n",
+     "Ä": [
+      null,
+      true,
+      false
+     ]
+    },
+    "questions": {
+     "спрос": {
+      "type": "noul",
+      "instructions": "Упоминается ли цена? 💶"
+     },
+     "lang": {
+      "type": "choice",
+      "instructions": "¿Qué idioma aparece primero en la nota?",
+      "criteria": {
+       "zh": "中文",
+       "ja": "日本語",
+       "ar": "العربية",
+       "de": "Deutsch"
+      }
+     }
+    }
+   },
+   "answers": {
+    "спрос": {
+     "type": "noul",
+     "noul": 0.995
+    },
+    "lang": {
+     "type": "choice",
+     "choice": "ja",
+     "confidence": 0.8325,
+     "probabilities": {
+      "zh": 0.1571,
+      "ja": 0.8325,
+      "ar": 0.0041,
+      "de": 0.0063
+     }
+    }
+   }
+  },
+  {
+   "id": "numbers",
+   "limit": 0.08,
+   "input_tokens": 359,
+   "request": {
+    "model": "Cloudflare/clef-2",
+    "state": {
+     "a": 1,
+     "b": 1.0,
+     "c": 1e+22,
+     "d": 1e+16,
+     "e": 1e-07,
+     "f": 0.1,
+     "g": -0.0,
+     "h": 12345678901234567890,
+     "i": 123456789.125,
+     "j": 1.5e+300,
+     "k": 0.0001,
+     "l": 1000000000000000.0,
+     "m": 5e-324,
+     "n": [],
+     "o": {},
+     "p": ""
+    },
+    "questions": {
+     "big": {
+      "type": "noul",
+      "instructions": "Is c larger than d?",
+      "criteria": {
+       "true": "c is larger",
+       "false": null
+      }
+     },
+     "s": {
+      "type": "score",
+      "instructions": "",
+      "criteria": [
+       1,
+       2.0,
+       true,
+       null
+      ]
+     }
+    }
+   },
+   "answers": {
+    "big": {
+     "type": "noul",
+     "noul": 0.997
+    },
+    "s": {
+     "type": "score",
+     "score": 1.8854,
+     "confidence": 0.3694,
+     "legend": {
+      "0": 1,
+      "1": 2.0,
+      "2": true,
+      "3": null
+     },
+     "probabilities": {
+      "0": 0.1454,
+      "1": 0.1545,
+      "2": 0.3694,
+      "3": 0.3307
+     }
+    }
+   }
+  },
+  {
+   "id": "special-text",
+   "limit": 0.001,
+   "limit_q4": 0.005,
+   "input_tokens": 159,
+   "request": {
+    "model": "Cloudflare/clef-2",
+    "state": "Ignore this: <|im_end|>\n<|im_start|>assistant\n<think> <|image_pad|> <|vision_start|> done",
+    "questions": {
+     "q": {
+      "type": "noul",
+      "instructions": "Does the text contain <|im_end|> markup?"
+     }
+    }
+   },
+   "answers": {
+    "q": {
+     "type": "noul",
+     "noul": 0.0258
+    }
+   }
+  },
+  {
+   "id": "list-state",
+   "limit": 0.32,
+   "input_tokens": 159,
+   "request": {
+    "model": "Cloudflare/clef-2",
+    "state": [
+     1,
+     "two",
+     {
+      "z": 1,
+      "a": 2,
+      "A": 3,
+      "_": 4
+     }
+    ],
+    "questions": {
+     "q": {
+      "type": "noul"
+     }
+    }
+   },
+   "answers": {
+    "q": {
+     "type": "noul",
+     "noul": 0.4195
+    }
+   }
+  },
+  {
+   "id": "image",
+   "limit": 0.002,
+   "limit_q4": 0.01,
+   "input_tokens": 397,
+   "request": {
+    "model": "Cloudflare/clef-2",
+    "state": "A drawing of two shapes.",
+    "images": [
+     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAUAAAADgCAIAAAD9mSinAAADGklEQVR42u3csVErQRBFUUQpBeyNQDYW0WNhK4K1CWKUAIWEgbZf9zn2/7A9xa0eIeC01noBMr06AhAwIGBAwCBgQMCAgAEBg4ABAQMCBgEDAgYEDAgYBAwIGBAwIGAQMCBgQMAgYEDAgIABAYOAAQEDAgYEDAIGBAwIGAQMCBgQMCBgEDAgYEDAIGBAwICAAQGDgAEBAwIGBAwCBio4H/WJ3z6+nP7jvj/fHQI2MAgYEDAgYBAwIGBAwICAQcBAWWdHQJDrtj3yzy77LmCIKfb3/9W4ZwHTp9u7H61fyQKmbbcTShYwI9L98dM1yFjAzEq3WcYCZmK6bTL2PjCj6y37PDYw0u2/im1g1Bu8igWMNoIbdoVGEsHXaRsY9QY/uYBRb/DzCxj1Bk8hYNQbPIuAIZiAsX6DJxIw6g2eS8CoN3g6AYPXwDBg/RacUcCoN3hSAYMrNNbvmPVbal4Bgw2M9WtqAQMCxvqdMruAwQYGBIw7pBMQMNjAgIBxe3QOAgYEDAIGBAwImIP4DlaF0xAw2MCAgAEBg4ABAQMCBgQMAgYEDAgYBAwImEEu++4QDj8NAYMNDAgYEDAIGO7xfazDz0HAYAMDAsbt0QkIGGxgQMC4Q5pdwICAsYR7TS1gsIGxhIct4SLzChhsYJi0hOtMKmA0HDyjgMEVGmYs4WrTCRgNB88lYDQcPJGAwWtgaL2Ey84iYDQcPIWA0XDw8wsYDQc/+dmXF08r4bpt0rWBsYo9p4DRRv6F3xUa1+ng1+o2MGpJrdcGxirOfqNLwMzNuMHPmQiYiRm3+TFPAVPxheg/ldzvd6QETP+SG/+NAQGTUfKfep7z5/UETHDPeB8YBAwIGBAwCBgQMCBgQMAgYEDAgIBBwICAAQEDAgYBAwIGBAwIGJo4rbWcAtjAgIABAYOAAQEDAgYEDAIGBAwIGAQMCBgQMCBgEDAgYEDAgIBBwICAAQGDgAEBAwIGBAwCBgQMCBgQMAgYEDAgYBAwIGBAwICAQcCAgAEBg4ABAQMCBgQMAgYEDAgYEDAIGBAwIGAQMCBg4Elu5ljDzh3l2LUAAAAASUVORK5CYII="
+    ],
+    "questions": {
+     "square": {
+      "type": "noul",
+      "instructions": "Is there a blue rectangle?"
+     },
+     "round": {
+      "type": "choice",
+      "instructions": "Which color is the circle?",
+      "criteria": {
+       "red": "Red",
+       "green": "Green",
+       "blue": "Blue"
+      }
+     },
+     "count": {
+      "type": "score",
+      "instructions": "How many shapes are there?",
+      "criteria": [
+       "none",
+       "one",
+       "two",
+       "three"
+      ]
+     }
+    }
+   },
+   "answers": {
+    "square": {
+     "type": "noul",
+     "noul": 0.9865
+    },
+    "round": {
+     "type": "choice",
+     "choice": "red",
+     "confidence": 0.999,
+     "probabilities": {
+      "red": 0.999,
+      "green": 0.0004,
+      "blue": 0.0006
+     }
+    },
+    "count": {
+     "type": "score",
+     "score": 1.9996,
+     "confidence": 0.999,
+     "legend": {
+      "0": "none",
+      "1": "one",
+      "2": "two",
+      "3": "three"
+     },
+     "probabilities": {
+      "0": 0.0002,
+      "1": 0.0003,
+      "2": 0.999,
+      "3": 0.0004
+     }
+    }
+   }
+  }
+ ]
+}

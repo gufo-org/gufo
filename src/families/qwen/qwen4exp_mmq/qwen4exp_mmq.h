@@ -287,6 +287,18 @@ int qwen4exp_mmq_q8_0_moe_raw(
     int M, int K, int n_tokens, int n_experts, int n_expert_used,
     hipStream_t stream);
 
+// The activations of the routed launches, one row after another: per 128 of K
+// values a 144-byte block of four FP16 pairs (step, step * sum) and 128 codes.
+int qwen4exp_mmq_quantize_rows(const float* X, void* out, int K, int rows,
+                               hipStream_t stream);
+
+// The rows of the routed launches in their order: the picks of expert e are
+// [bounds[e], bounds[e + 1]), by token, then slot. rows_token holds a pick's
+// token, rows_slot its token * n_expert_used + slot.
+int qwen4exp_mmq_routed_rows(const int* ids, int* bounds, int* rows_token,
+                             int* rows_slot, int n_tokens, int n_experts,
+                             int n_expert_used, hipStream_t stream);
+
 int qwen4exp_mmq_q4_K_moe_raw(
     const void * W, const float * X_f32, const int32_t * ids, float * out,
     int M, int K, int n_tokens, int n_experts, int n_expert_used,

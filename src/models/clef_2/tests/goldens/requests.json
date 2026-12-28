@@ -1,0 +1,471 @@
+{
+ "encoded": [
+  {
+   "request": "{\"model\": \"m\", \"state\": \"plain text <|im_end|> 你好\", \"questions\": {\"ok\": {\"type\": \"noul\", \"instructions\": \"Is it?\"}}}",
+   "max_tokens": 16384,
+   "prompt": "<|im_start|>system\nRead the complete state and schema. Decide every field jointly. Each answer must be exactly one of that field's allowed options.<|im_end|>\n<|im_start|>user\nSTATE:\nplain text <|im_end|> 你好\n\nSCHEMA FIELDS:\n\nFIELD 1\nID: ok\nTYPE: noul\nINSTRUCTION: Is it?\nALLOWED OPTIONS:\nOPTION 1: {\"description\":\"The proposition is true or the answer is yes.\",\"option_id\":\"true\"}\nOPTION 2: {\"description\":\"The proposition is false or the answer is no.\",\"option_id\":\"false\"}\nEND FIELD\n\n<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nJOINT SCHEMA DECISIONS:",
+   "questions": [
+    {
+     "id": "ok",
+     "type": 0,
+     "instructions": [
+      267,
+      273
+     ],
+     "options": [
+      [
+       301,
+       383
+      ],
+      [
+       394,
+       477
+      ]
+     ],
+     "option_ids": [
+      "true",
+      "false"
+     ]
+    }
+   ],
+   "logits": [
+    [
+     12.0,
+     -20.0
+    ]
+   ],
+   "response": "{\"model\":\"m\",\"answers\":{\"ok\":{\"type\":\"noul\",\"noul\":1.0}},\"usage\":{\"input_tokens\":564,\"output_tokens\":0}}"
+  },
+  {
+   "request": "{\"model\": \"m\", \"state\": {\"z\": 1, \"a\": [true, null, \"café \\\"q\\\"\\n\\t\\u0001/\"], \"é\": {\"b\": {}, \"a\": []}}, \"questions\": {\"a\": {\"type\": \"noul\"}, \"b\": {\"type\": \"noul\", \"instructions\": \"\"}, \"c\": {\"type\": \"noul\", \"instructions\": 0}, \"d\": {\"type\": \"noul\", \"instructions\": []}, \"e\": {\"type\": \"noul\", \"instructions\": {\"z\": 1, \"b\": \"x\"}, \"criteria\": {\"true\": \"Yes!\", \"other\": 1}}, \"f\": {\"type\": \"noul\", \"instructions\": false, \"criteria\": {\"false\": null}}, \"g\": {\"type\": \"noul\", \"criteria\": []}}}",
+   "max_tokens": 16384,
+   "prompt": "<|im_start|>system\nRead the complete state and schema. Decide every field jointly. Each answer must be exactly one of that field's allowed options.<|im_end|>\n<|im_start|>user\nSTATE:\n{\"a\":[true,null,\"café \\\"q\\\"\\n\\t\\u0001/\"],\"z\":1,\"é\":{\"a\":[],\"b\":{}}}\n\nSCHEMA FIELDS:\n\nFIELD 1\nID: a\nTYPE: noul\nINSTRUCTION: a\nALLOWED OPTIONS:\nOPTION 1: {\"description\":\"The proposition is true or the answer is yes.\",\"option_id\":\"true\"}\nOPTION 2: {\"description\":\"The proposition is false or the answer is no.\",\"option_id\":\"false\"}\nEND FIELD\n\nFIELD 2\nID: b\nTYPE: noul\nINSTRUCTION: b\nALLOWED OPTIONS:\nOPTION 1: {\"description\":\"The proposition is true or the answer is yes.\",\"option_id\":\"true\"}\nOPTION 2: {\"description\":\"The proposition is false or the answer is no.\",\"option_id\":\"false\"}\nEND FIELD\n\nFIELD 3\nID: c\nTYPE: noul\nINSTRUCTION: 0\nALLOWED OPTIONS:\nOPTION 1: {\"description\":\"The proposition is true or the answer is yes.\",\"option_id\":\"true\"}\nOPTION 2: {\"description\":\"The proposition is false or the answer is no.\",\"option_id\":\"false\"}\nEND FIELD\n\nFIELD 4\nID: d\nTYPE: noul\nINSTRUCTION: []\nALLOWED OPTIONS:\nOPTION 1: {\"description\":\"The proposition is true or the answer is yes.\",\"option_id\":\"true\"}\nOPTION 2: {\"description\":\"The proposition is false or the answer is no.\",\"option_id\":\"false\"}\nEND FIELD\n\nFIELD 5\nID: e\nTYPE: noul\nINSTRUCTION: {\"b\":\"x\",\"z\":1}\nALLOWED OPTIONS:\nOPTION 1: {\"description\":\"Yes!\",\"option_id\":\"true\"}\nOPTION 2: {\"description\":\"The proposition is false or the answer is no.\",\"option_id\":\"false\"}\nEND FIELD\n\nFIELD 6\nID: f\nTYPE: noul\nINSTRUCTION: false\nALLOWED OPTIONS:\nOPTION 1: {\"description\":\"The proposition is true or the answer is yes.\",\"option_id\":\"true\"}\nOPTION 2: {\"option_id\":\"false\"}\nEND FIELD\n\nFIELD 7\nID: g\nTYPE: noul\nINSTRUCTION: g\nALLOWED OPTIONS:\nOPTION 1: {\"description\":\"The proposition is true or the answer is yes.\",\"option_id\":\"true\"}\nOPTION 2: {\"description\":\"The proposition is false or the answer is no.\",\"option_id\":\"false\"}\nEND FIELD\n\n<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nJOINT SCHEMA DECISIONS:",
+   "questions": [
+    {
+     "id": "a",
+     "type": 0,
+     "instructions": [
+      308,
+      309
+     ],
+     "options": [
+      [
+       337,
+       419
+      ],
+      [
+       430,
+       513
+      ]
+     ],
+     "option_ids": [
+      "true",
+      "false"
+     ]
+    },
+    {
+     "id": "b",
+     "type": 0,
+     "instructions": [
+      563,
+      564
+     ],
+     "options": [
+      [
+       592,
+       674
+      ],
+      [
+       685,
+       768
+      ]
+     ],
+     "option_ids": [
+      "true",
+      "false"
+     ]
+    },
+    {
+     "id": "c",
+     "type": 0,
+     "instructions": [
+      818,
+      819
+     ],
+     "options": [
+      [
+       847,
+       929
+      ],
+      [
+       940,
+       1023
+      ]
+     ],
+     "option_ids": [
+      "true",
+      "false"
+     ]
+    },
+    {
+     "id": "d",
+     "type": 0,
+     "instructions": [
+      1073,
+      1075
+     ],
+     "options": [
+      [
+       1103,
+       1185
+      ],
+      [
+       1196,
+       1279
+      ]
+     ],
+     "option_ids": [
+      "true",
+      "false"
+     ]
+    },
+    {
+     "id": "e",
+     "type": 0,
+     "instructions": [
+      1329,
+      1344
+     ],
+     "options": [
+      [
+       1372,
+       1413
+      ],
+      [
+       1424,
+       1507
+      ]
+     ],
+     "option_ids": [
+      "true",
+      "false"
+     ]
+    },
+    {
+     "id": "f",
+     "type": 0,
+     "instructions": [
+      1557,
+      1562
+     ],
+     "options": [
+      [
+       1590,
+       1672
+      ],
+      [
+       1683,
+       1704
+      ]
+     ],
+     "option_ids": [
+      "true",
+      "false"
+     ]
+    },
+    {
+     "id": "g",
+     "type": 0,
+     "instructions": [
+      1754,
+      1755
+     ],
+     "options": [
+      [
+       1783,
+       1865
+      ],
+      [
+       1876,
+       1959
+      ]
+     ],
+     "option_ids": [
+      "true",
+      "false"
+     ]
+    }
+   ],
+   "logits": [
+    [
+     12.0,
+     -20.0
+    ],
+    [
+     0.25,
+     -1.5
+    ],
+    [
+     12.0,
+     -20.0
+    ],
+    [
+     0.25,
+     -1.5
+    ],
+    [
+     12.0,
+     -20.0
+    ],
+    [
+     0.25,
+     -1.5
+    ],
+    [
+     12.0,
+     -20.0
+    ]
+   ],
+   "response": "{\"model\":\"m\",\"answers\":{\"a\":{\"type\":\"noul\",\"noul\":1.0},\"b\":{\"type\":\"noul\",\"noul\":0.852},\"c\":{\"type\":\"noul\",\"noul\":1.0},\"d\":{\"type\":\"noul\",\"noul\":0.852},\"e\":{\"type\":\"noul\",\"noul\":1.0},\"f\":{\"type\":\"noul\",\"noul\":0.852},\"g\":{\"type\":\"noul\",\"noul\":1.0}},\"usage\":{\"input_tokens\":2046,\"output_tokens\":0}}"
+  },
+  {
+   "request": "{\"model\": \"m\", \"state\": [], \"questions\": {\"pick\": {\"type\": \"choice\", \"instructions\": \"Pick.\", \"criteria\": {\"zebra\": \"Striped.\", \"apple\": null, \"Mango\": {\"sweet\": true, \"acid\": 0.5}, \"10\": \"\", \"9\": [\"x\"]}}, \"level\": {\"type\": \"score\", \"criteria\": [\"none\", null, {\"b\": 1, \"a\": 2}, 3.0]}}}",
+   "max_tokens": 16384,
+   "prompt": "<|im_start|>system\nRead the complete state and schema. Decide every field jointly. Each answer must be exactly one of that field's allowed options.<|im_end|>\n<|im_start|>user\nSTATE:\n[]\n\nSCHEMA FIELDS:\n\nFIELD 1\nID: pick\nTYPE: choice\nINSTRUCTION: Pick.\nALLOWED OPTIONS:\nOPTION 1: {\"description\":\"\",\"option_id\":\"10\"}\nOPTION 2: {\"description\":[\"x\"],\"option_id\":\"9\"}\nOPTION 3: {\"description\":{\"acid\":0.5,\"sweet\":true},\"option_id\":\"Mango\"}\nOPTION 4: {\"option_id\":\"apple\"}\nOPTION 5: {\"description\":\"Striped.\",\"option_id\":\"zebra\"}\nEND FIELD\n\nFIELD 2\nID: level\nTYPE: score\nINSTRUCTION: level\nALLOWED OPTIONS:\nOPTION 1: {\"description\":\"none\",\"option_id\":\"0\"}\nOPTION 2: {\"option_id\":\"1\"}\nOPTION 3: {\"description\":{\"a\":2,\"b\":1},\"option_id\":\"2\"}\nOPTION 4: {\"description\":3.0,\"option_id\":\"3\"}\nEND FIELD\n\n<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nJOINT SCHEMA DECISIONS:",
+   "questions": [
+    {
+     "id": "pick",
+     "type": 1,
+     "instructions": [
+      245,
+      250
+     ],
+     "options": [
+      [
+       278,
+       313
+      ],
+      [
+       324,
+       361
+      ],
+      [
+       372,
+       433
+      ],
+      [
+       444,
+       465
+      ],
+      [
+       476,
+       522
+      ]
+     ],
+     "option_ids": [
+      "10",
+      "9",
+      "Mango",
+      "apple",
+      "zebra"
+     ]
+    },
+    {
+     "id": "level",
+     "type": 2,
+     "instructions": [
+      577,
+      582
+     ],
+     "options": [
+      [
+       610,
+       648
+      ],
+      [
+       659,
+       676
+      ],
+      [
+       687,
+       732
+      ],
+      [
+       743,
+       778
+      ]
+     ],
+     "option_ids": [
+      "0",
+      "1",
+      "2",
+      "3"
+     ]
+    }
+   ],
+   "logits": [
+    [
+     3.0,
+     3.0,
+     -2.0,
+     0.125,
+     3.0
+    ],
+    [
+     -0.5,
+     1.75,
+     2.0,
+     -4.0
+    ]
+   ],
+   "response": "{\"model\":\"m\",\"answers\":{\"pick\":{\"type\":\"choice\",\"choice\":\"zebra\",\"confidence\":0.3265,\"probabilities\":{\"zebra\":0.3265,\"apple\":0.0184,\"Mango\":0.0022,\"10\":0.3265,\"9\":0.3265}},\"level\":{\"type\":\"score\",\"score\":1.4953,\"confidence\":0.5367,\"legend\":{\"0\":\"none\",\"1\":null,\"2\":{\"b\":1,\"a\":2},\"3\":3.0},\"probabilities\":{\"0\":0.0441,\"1\":0.418,\"2\":0.5367,\"3\":0.0013}}},\"usage\":{\"input_tokens\":865,\"output_tokens\":0}}"
+  },
+  {
+   "request": "{\"model\": \"m\", \"state\": null, \"questions\": {\"s\": {\"type\": \"score\", \"criteria\": {\"low\": \"x\", \"high\": \"y\"}}}}",
+   "max_tokens": 16384,
+   "prompt": "<|im_start|>system\nRead the complete state and schema. Decide every field jointly. Each answer must be exactly one of that field's allowed options.<|im_end|>\n<|im_start|>user\nSTATE:\nnull\n\nSCHEMA FIELDS:\n\nFIELD 1\nID: s\nTYPE: score\nINSTRUCTION: s\nALLOWED OPTIONS:\nOPTION 1: {\"description\":\"low\",\"option_id\":\"0\"}\nOPTION 2: {\"description\":\"high\",\"option_id\":\"1\"}\nEND FIELD\n\n<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nJOINT SCHEMA DECISIONS:",
+   "questions": [
+    {
+     "id": "s",
+     "type": 2,
+     "instructions": [
+      243,
+      244
+     ],
+     "options": [
+      [
+       272,
+       309
+      ],
+      [
+       320,
+       358
+      ]
+     ],
+     "option_ids": [
+      "0",
+      "1"
+     ]
+    }
+   ],
+   "logits": [
+    [
+     12.0,
+     -20.0
+    ]
+   ],
+   "response": "{\"model\":\"m\",\"answers\":{\"s\":{\"type\":\"score\",\"score\":0.0,\"confidence\":1.0,\"legend\":{\"0\":\"low\",\"1\":\"high\"},\"probabilities\":{\"0\":1.0,\"1\":0.0}}},\"usage\":{\"input_tokens\":445,\"output_tokens\":0}}"
+  },
+  {
+   "request": "{\"model\": \"m\", \"state\": \"0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\", \"questions\": {\"ok\": {\"type\": \"noul\", \"instructions\": \"Cut?\"}}}",
+   "max_tokens": 700,
+   "prompt": "<|im_start|>system\nRead the complete state and schema. Decide every field jointly. Each answer must be exactly one of that field's allowed options.<|im_end|>\n<|im_start|>user\nSTATE:\n0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345\n\nSCHEMA FIELDS:\n\nFIELD 1\nID: ok\nTYPE: noul\nINSTRUCTION: Cut?\nALLOWED OPTIONS:\nOPTION 1: {\"description\":\"The proposition is true or the answer is yes.\",\"option_id\":\"true\"}\nOPTION 2: {\"description\":\"The proposition is false or the answer is no.\",\"option_id\":\"false\"}\nEND FIELD\n\n<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nJOINT SCHEMA DECISIONS:",
+   "questions": [
+    {
+     "id": "ok",
+     "type": 0,
+     "instructions": [
+      405,
+      409
+     ],
+     "options": [
+      [
+       437,
+       519
+      ],
+      [
+       530,
+       613
+      ]
+     ],
+     "option_ids": [
+      "true",
+      "false"
+     ]
+    }
+   ],
+   "logits": [
+    [
+     12.0,
+     -20.0
+    ]
+   ],
+   "response": "{\"model\":\"m\",\"answers\":{\"ok\":{\"type\":\"noul\",\"noul\":1.0}},\"usage\":{\"input_tokens\":700,\"output_tokens\":0}}"
+  },
+  {
+   "request": "{\"model\": \"m\", \"state\": \"x\", \"questions\": {\"ok\": {\"type\": \"noul\", \"instructions\": \"Too long?\"}}}",
+   "max_tokens": 100,
+   "error": "schema requires 539 tokens before state; maximum is 100"
+  },
+  {
+   "request": "{\"model\":\"m\",\"state\":[0,-0,1,1.0,-0.0,1e5,1E+2,100000000000000000000000,1e15,1e16,123456789012345678.0,0.1,0.0001,0.00001,1.5e-7,12345.678,1e300,5e-324,3.14159265358979323846],\"questions\":{\"n\":{\"type\":\"noul\",\"instructions\":2.50}}}",
+   "max_tokens": 16384,
+   "prompt": "<|im_start|>system\nRead the complete state and schema. Decide every field jointly. Each answer must be exactly one of that field's allowed options.<|im_end|>\n<|im_start|>user\nSTATE:\n[0,0,1,1.0,-0.0,100000.0,100.0,100000000000000000000000,1000000000000000.0,1e+16,1.2345678901234568e+17,0.1,0.0001,1e-05,1.5e-07,12345.678,1e+300,5e-324,3.141592653589793]\n\nSCHEMA FIELDS:\n\nFIELD 1\nID: n\nTYPE: noul\nINSTRUCTION: 2.5\nALLOWED OPTIONS:\nOPTION 1: {\"description\":\"The proposition is true or the answer is yes.\",\"option_id\":\"true\"}\nOPTION 2: {\"description\":\"The proposition is false or the answer is no.\",\"option_id\":\"false\"}\nEND FIELD\n\n<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nJOINT SCHEMA DECISIONS:",
+   "questions": [
+    {
+     "id": "n",
+     "type": 0,
+     "instructions": [
+      409,
+      412
+     ],
+     "options": [
+      [
+       440,
+       522
+      ],
+      [
+       533,
+       616
+      ]
+     ],
+     "option_ids": [
+      "true",
+      "false"
+     ]
+    }
+   ],
+   "logits": [
+    [
+     12.0,
+     -20.0
+    ]
+   ],
+   "response": "{\"model\":\"m\",\"answers\":{\"n\":{\"type\":\"noul\",\"noul\":1.0}},\"usage\":{\"input_tokens\":703,\"output_tokens\":0}}"
+  }
+ ],
+ "invalid": [
+  {
+   "request": "{\"model\": \"m\", \"questions\": {\"q\": {\"type\": \"noul\"}}}",
+   "error": "model and state are required"
+  },
+  {
+   "request": "{\"model\": 1, \"state\": \"\", \"questions\": {\"q\": {\"type\": \"noul\"}}}",
+   "error": "model and state are required"
+  },
+  {
+   "request": "{\"model\": \"m\", \"state\": \"\"}",
+   "error": "at least one question is required"
+  },
+  {
+   "request": "{\"model\": \"m\", \"state\": \"\", \"questions\": {}}",
+   "error": "at least one question is required"
+  },
+  {
+   "request": "{\"model\": \"m\", \"state\": \"\", \"questions\": []}",
+   "error": "at least one question is required"
+  },
+  {
+   "request": "{\"model\": \"m\", \"state\": \"\", \"questions\": {\"q\": {\"type\": \"bool\"}}}",
+   "error": "q: type must be noul, choice, or score"
+  },
+  {
+   "request": "{\"model\": \"m\", \"state\": \"\", \"questions\": {\"q\": {\"type\": \"choice\"}}}",
+   "error": "q: criteria must not be empty"
+  },
+  {
+   "request": "{\"model\": \"m\", \"state\": \"\", \"questions\": {\"q\": {\"type\": \"score\", \"criteria\": []}}}",
+   "error": "q: criteria must not be empty"
+  }
+ ]
+}

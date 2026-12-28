@@ -578,7 +578,8 @@ impl Host for CheckedHost<'_> {
         let request = GufoCliDecideRequest {
             model: bytes(&request.model),
             mmproj: bytes(&request.mmproj),
-            context: request.context,
+            // Validation refused an explicit 0, so 0 stands for no --context.
+            context: request.context.unwrap_or(0),
             provider_options: options.as_ptr(),
             provider_option_count: options.len(),
         };

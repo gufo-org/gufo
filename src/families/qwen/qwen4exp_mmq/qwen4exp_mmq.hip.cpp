@@ -782,6 +782,24 @@ extern "C" int qwen4exp_mmq_q8_0_moe_raw(const void* W, const float* X,
       n_expert_used, stream, nullptr, nullptr);
 }
 
+extern "C" int qwen4exp_mmq_quantize_rows(const float * X, void * out, int K, int rows, hipStream_t stream) {
+    if (!X || !out || K <= 0 || K % 128 != 0 || rows <= 0) {
+        return -1;
+    }
+    quantize_mmq_q8_1_rows_hip(X, out, K, rows, stream);
+    return hipGetLastError() == hipSuccess ? 0 : -3;
+}
+
+extern "C" int qwen4exp_mmq_routed_rows(const int * ids, int * bounds, int * rows_token, int * rows_slot,
+        int n_tokens, int n_experts, int n_expert_used, hipStream_t stream) {
+    if (!ids || !bounds || !rows_token || !rows_slot || n_tokens <= 0 || n_experts <= 0 || n_expert_used <= 0) {
+        return -1;
+    }
+    ggml_hip_launch_mm_ids_helper(ids, rows_token, rows_slot, bounds, n_experts, n_tokens, n_expert_used, 1,
+        n_expert_used, 1, stream);
+    return hipGetLastError() == hipSuccess ? 0 : -2;
+}
+
 extern "C" int qwen4exp_mmq_q4_K_moe_raw(
         const void * W, const float * X, const int32_t * ids, float * out,
         int M, int K, int n_tokens, int n_experts, int n_expert_used,

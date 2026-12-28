@@ -173,7 +173,7 @@ std::unique_ptr<Base> Load(const Options& options, std::string* error) {
 
 const bool kRegistered = [] {
   const auto known = [](std::string_view root) {
-    return !root.ends_with("unknown");
+    return !root.ends_with("unknown") && !root.ends_with("long");
   };
   const auto resolve = [](std::string_view root, std::string* error) {
     *error = "tokenizer.json is missing";
@@ -196,6 +196,12 @@ const bool kRegistered = [] {
        .resolve = resolve,
        .create =
            Load<Decider, ext::DecisionRunner, ext::DecisionRunnerOptions>});
+  // A model with its own default context; the one above keeps the host's.
+  ext::RegisterDecisionProvider(
+      {.id = "fake-long-decider",
+       .probe = [](std::string_view root) { return root.ends_with("long"); },
+       .create = Load<Decider, ext::DecisionRunner, ext::DecisionRunnerOptions>,
+       .default_context_tokens = 16384});
   fake::RegisterMediaModels();
   fake::RegisterVisionModels();
   return true;

@@ -170,7 +170,8 @@ static __global__ void quantize_q8_1_by_expert(
     }
 }
 
-template <mmq_q8_1_ds_layout ds_layout>
+// kRows: a row's blocks lie together instead of one block of every row.
+template <mmq_q8_1_ds_layout ds_layout, bool kRows = false>
 static __global__ void quantize_mmq_q8_1(
         const float * __restrict__ x, const int32_t * __restrict__ ids, void * __restrict__ vy,
         const int64_t ne00, const int64_t s01, const int64_t s02, const int64_t s03,
@@ -199,7 +200,8 @@ static __global__ void quantize_mmq_q8_1(
     block_q8_1_mmq * y = (block_q8_1_mmq *) vy;
 
     const int64_t ib0 = blockIdx.z*((int64_t)gridDim.x*gridDim.y*blockDim.x/QK8_1); // first block of channel
-    const int64_t ib  = ib0 + (i0 / (4*QK8_1))*ne1 + blockIdx.x;                    // block index in channel
+    const int64_t ib  = kRows ? blockIdx.x*(ne0 / (4*QK8_1)) + i0 / (4*QK8_1)
+                              : ib0 + (i0 / (4*QK8_1))*ne1 + blockIdx.x;            // block index in channel
     const int64_t iqs = i0 % (4*QK8_1);                                             // quant index in block
 
     // Load 4 floats per thread and calculate max. abs. value between them:
@@ -329,6 +331,14 @@ void quantize_mmq_q8_1_hip(
             GGML_ABORT("fatal error");
             break;
     }
+}
+
+void quantize_mmq_q8_1_rows_hip(const float * x, void * vy, const int64_t ne0, const int64_t ne1, hipStream_t stream) {
+    GGML_ASSERT(ne0 % (4*QK8_1) == 0);
+    const int64_t block_num_y = (ne0 + 4*HIP_QUANTIZE_BLOCK_SIZE_MMQ - 1) / (4*HIP_QUANTIZE_BLOCK_SIZE_MMQ);
+    quantize_mmq_q8_1<MMQ_Q8_1_DS_LAYOUT_DS4, true>
+        <<<dim3(ne1, block_num_y, 1), dim3(HIP_QUANTIZE_BLOCK_SIZE_MMQ, 1, 1), 0, stream>>>(
+            x, nullptr, vy, ne0, ne0, ne0, ne0, ne0, ne1, 1);
 }
 
 }  // namespace qwen4exp_mmq
