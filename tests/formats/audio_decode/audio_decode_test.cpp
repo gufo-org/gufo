@@ -568,6 +568,24 @@ Bytes Fixture(const char* name) {
   return Bytes(std::istreambuf_iterator<char>(input), {});
 }
 
+// `bytes` with 1,000 units added to the duration of its only edit.
+Bytes LengthenEdit(Bytes bytes) {
+  const std::string_view kind = "elst";
+  const auto found = std::ranges::search(bytes, kind);
+  const auto at = static_cast<std::size_t>(found.begin() - bytes.begin());
+  // The type, the version and flags and the entry count, then the duration.
+  Check(at + 16 <= bytes.size(), "MP4 has an edit list");
+  std::uint32_t duration = 0;
+  for (std::size_t i = 0; i < 4; ++i) {
+    duration = duration << 8 | bytes[at + 12 + i];
+  }
+  duration += 1000;
+  for (std::size_t i = 0; i < 4; ++i) {
+    bytes[at + 12 + i] = static_cast<std::uint8_t>(duration >> (24 - 8 * i));
+  }
+  return bytes;
+}
+
 // MP4 plays its edit list, as FFmpeg does: aac-lc.m4a drops the 1024 frames
 // of AAC priming and the end padding of the same packets ADTS carries, and
 // the fragmented copy, with no edit, plays every decoded frame. ALAC is
@@ -615,6 +633,37 @@ void TestMp4() {
   const auto opus = Decode(Fixture("opus.mp4"));
   Check(opus.sample_rate == 48000, "Opus in MP4: 48 kHz");
   ExpectEqual("Opus in MP4", opus.samples, Decode(kOpus).samples);
+
+  // An edit may outlast the packets: a gap in the timestamps, or a cut with
+  // `ffmpeg -c copy`. The audio there is plays: here 15 packets after the
+  // priming, of the edit's 16,000 frames.
+  const Bytes gap = Fixture("aac-lc-gap.m4a");
+  const auto played = Decode(gap);
+  Check(
+      played.sample_rate == 16000 && played.samples.size() == 15 * 1024,
+      "MP4 with a gap: " + std::to_string(played.samples.size()) + " samples");
+  // The same for each codec, with an edit made longer than its packets.
+  for (const char* name : {"aac-lc.m4a", "alac.m4a", "opus.mp4"}) {
+    const auto expected = Decode(Fixture(name));
+    const auto longer = Decode(LengthenEdit(Fixture(name)));
+    const std::size_t size = expected.samples.size();
+    // The end padding the edit cut off plays too: under a packet.
+    Check(longer.samples.size() >= size && longer.samples.size() < size + 4096,
+          std::string("longer edit: ") + name + ": " +
+              std::to_string(longer.samples.size()) + " samples");
+    ExpectEqual(std::string("longer edit: ") + name,
+                std::vector<float>(longer.samples.begin(),
+                                   longer.samples.begin() + size),
+                expected.samples);
+  }
+  // The index comes first in this file; without its last bytes, a packet is
+  // missing.
+  for (const std::size_t missing : {std::size_t{1}, gap.size() / 4}) {
+    ExpectStatus(
+        "MP4 cut off by " + std::to_string(missing) + " bytes",
+        [&] { (void)Decode(Bytes(gap.begin(), gap.end() - missing)); },
+        Status::kTruncated);
+  }
 
   ExpectStatus(
       "MP4 on the strict path",
