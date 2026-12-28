@@ -6,7 +6,8 @@ use crate::model::{self, Output};
 use crate::service::{Flags, Shared};
 use crate::snapshot::{Snapshot, Status};
 use crate::storage;
-use std::path::PathBuf;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -24,12 +25,47 @@ struct Started<P> {
     flags: Arc<Flags>,
 }
 
-/// Runs jobs until the service stops.
+/// Runs jobs until the service stops. A panic fails the job it struck and not
+/// the worker, which the queued jobs need.
 pub(crate) fn run<H: Host>(shared: &Shared<H>) {
     while let Some(started) = next(shared) {
-        process(shared, started);
+        let (id, directory) = (started.id.clone(), started.directory.clone());
+        if catch_unwind(AssertUnwindSafe(|| process(shared, started))).is_err() {
+            abandon(shared, &id, &directory);
+        }
         shared.wake.notify_all();
     }
+}
+
+/// Ends the job `id`, whose processing panicked. One that had already ended
+/// stays as it is.
+fn abandon<H: Host>(shared: &Shared<H>, id: &str, directory: &Path) {
+    let mut state = shared.lock();
+    let snapshot = state.jobs.get(id).map(|job| job.snapshot.clone());
+    match snapshot {
+        Some(snapshot) if snapshot.status == Status::InProgress => {
+            let message = "video generation failed";
+            shared.fail(&mut state, id, snapshot, "generation_failed", message);
+            drop(state);
+            remove_outputs(directory);
+        }
+        Some(_) => drop(state),
+        // Deleted while it ran: its directory goes as at the end.
+        None => {
+            drop(shared.ending(&mut state));
+            drop(state);
+            crate::os::remove_all(directory);
+        }
+    }
+    shared.log(LogLevel::Error, &format!("job={id} event=worker_panicked"), true);
+}
+
+/// Removes what a generation that did not complete left in `directory`.
+fn remove_outputs(directory: &Path) {
+    crate::os::remove(&directory.join("output.mp4"));
+    crate::os::remove(&directory.join("output.ppm"));
+    crate::os::remove_all(&directory.join("frames"));
+    crate::os::remove(&directory.join("telemetry.json"));
 }
 
 /// Waits for the next job and marks it running; `None` once the service
@@ -266,9 +302,6 @@ fn process<H: Host>(shared: &Shared<H>, started: Started<H::Payload>) {
     if deleted {
         crate::os::remove_all(&directory);
     } else if finished.status != Status::Completed {
-        crate::os::remove(&directory.join("output.mp4"));
-        crate::os::remove(&directory.join("output.ppm"));
-        crate::os::remove_all(&directory.join("frames"));
-        crate::os::remove(&directory.join("telemetry.json"));
+        remove_outputs(&directory);
     }
 }
