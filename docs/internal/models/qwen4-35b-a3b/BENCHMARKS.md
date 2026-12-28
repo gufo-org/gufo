@@ -52,14 +52,14 @@ repeats:
 
 | Checkpoint | pp2048, before | After | tg128, before | After |
 | --- | ---: | ---: | ---: | ---: |
-| UD-Q8_K_XL | 4,252 | 4,281 to 4,295 | 58.47 | 54.67 (-6.5 %) |
-| UD-Q4_K_XL | 4,428 | 4,442 | 74.73 | 74.78 |
+| UD-Q8_K_XL | 4,252 | 4,291 to 4,296 | 58.47 | 55.85 (-4.5 %) |
+| UD-Q4_K_XL | 4,428 | 4,441 | 74.73 | 74.97 to 75.06 |
 
 Served, one user, greedy, geometric mean of six prompts, tok/s:
 
 | Checkpoint | MTP, before | After | DFlash2, before | After |
 | --- | ---: | ---: | ---: | ---: |
-| UD-Q8_K_XL | 119.60 | 106.18 (-11 %) | 117.77 | 108.90 (-8 %) |
+| UD-Q8_K_XL | 119.60 | 112.98 (-6 %) | 117.77 | 111.09 (-6 %) |
 | UD-Q4_K_XL | 150.71 | 152.70 | 145.27 | 145.87 |
 
 UD-Q8_K_XL is slower because its file stores the HC mixers in BF16 and Gufo no

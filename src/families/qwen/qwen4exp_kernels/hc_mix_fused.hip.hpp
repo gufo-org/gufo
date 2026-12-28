@@ -417,9 +417,18 @@ __device__ __forceinline__ float C12Fma(uint2 w, const float4& x, float acc) {
   return Materialize(acc);
 }
 
+/// Most tokens whose kC12 down rows take a wave each (FusedDownC12Waves).
+constexpr unsigned kC12RowWaves = 4;
+
 /// Steps of a kC12 down tile's stage: its eight rows' decoded weights in LDS.
 constexpr unsigned C12StageSteps(unsigned tokens) {
   return tokens <= 8 ? 8 : 4;
+}
+/// 16-byte words of a kC12 down tile's stages: two of every token's inputs,
+/// or its rows' weights.
+constexpr unsigned C12StageWords(unsigned tokens) {
+  return tokens <= kC12RowWaves ? 2 * tokens * kThreads
+                                : C12StageSteps(tokens) * kThreads / 2;
 }
 
 /// Down tile `tile` (a row per wave) over kC12 weights: SmallGemm's products
@@ -487,6 +496,9 @@ __device__ __forceinline__ void FusedDownC12(const HcFusedMix& a,
   };
   load_input(0, 0);
   load_input(1, kStage);
+  if (tid == 0)
+    __hip_atomic_fetch_add(&st->loading, 1u, __ATOMIC_RELAXED,
+                           __HIP_MEMORY_SCOPE_AGENT);
   Eight sum[kPerWave] = {};
 #pragma unroll 1
   for (unsigned pass = 0; pass < kPasses; ++pass) {
@@ -534,9 +546,6 @@ __device__ __forceinline__ void FusedDownC12(const HcFusedMix& a,
           load_weights(first + kHeld + p * kStage + s);
       }
     }
-    if (pass + 2 == kPasses && tid == 0)
-      __hip_atomic_fetch_add(&st->loading, 1u, __ATOMIC_RELAXED,
-                             __HIP_MEMORY_SCOPE_AGENT);
   }
 #pragma unroll
   for (unsigned h = 0; h < kPerWave; ++h) {
@@ -553,16 +562,16 @@ __device__ __forceinline__ void FusedDownC12(const HcFusedMix& a,
   }
 }
 
-/// FusedDownC12 for one token: each wave multiplies its own row from
-/// registers, with the same products and sums. The block stages the input in
-/// LDS. A pass of the loop turns the registers' rings once: unrolled, its code
-/// would come from DRAM at every launch, as the weights between two launches
-/// evict it.
-template<std::uint32_t kDim>
-__device__ __forceinline__ void FusedDownC12One(const HcFusedMix& a,
-                                                HcFusedState* st, unsigned tile,
-                                                uint4* stage,
-                                                unsigned combine_rows) {
+/// FusedDownC12 for one to kC12RowWaves tokens: each wave multiplies its own
+/// row from registers, with the same products and sums. The block stages the
+/// inputs in LDS. A pass of the loop turns the registers' rings once: unrolled,
+/// its code would come from DRAM at every launch, as the weights between two
+/// launches evict it.
+template<int kTokens, std::uint32_t kDim, std::uint32_t kRank>
+__device__ __forceinline__ void FusedDownC12Waves(const HcFusedMix& a,
+                                                  HcFusedState* st,
+                                                  unsigned tile, uint4* stage,
+                                                  unsigned combine_rows) {
   constexpr unsigned kChunks = kDim / kC12Chunk;
   constexpr unsigned kSteps = kC12Chunk / 128;  // per chunk
   constexpr std::size_t kChunkBytes = kC12Chunk / 32 * kC12Bytes;
@@ -596,13 +605,18 @@ __device__ __forceinline__ void FusedDownC12One(const HcFusedMix& a,
   FusedWait(&st->done[0], combine_rows);
   auto* xs = reinterpret_cast<Four*>(stage);
   const auto* xn = reinterpret_cast<const Four*>(a.xn) + tid;
-  // All of the input now, while the L2 holds what the combine wrote: behind
-  // the weights below, every wave would wait for it.
-  Four x[kPasses * kStages];
+  // All of the inputs now, while the L2 holds what the combine wrote: behind
+  // the weights below, every wave would wait for them.
+  Four x[kPasses * kStages][kTokens];
 #pragma unroll
   for (unsigned p = 0; p < kPasses * kStages; ++p)
-    x[p] = xn[p * kThreads];
-  float sum = 0.0f;
+#pragma unroll
+    for (unsigned t = 0; t < kTokens; ++t)
+      x[p][t] = xn[std::size_t{t} * (kDim / 4) + p * kThreads];
+  if (tid == 0)
+    __hip_atomic_fetch_add(&st->loading, 1u, __ATOMIC_RELAXED,
+                           __HIP_MEMORY_SCOPE_AGENT);
+  float sum[kTokens] = {};
 #pragma unroll 1
   for (unsigned pass = 0; pass < kPasses; ++pass) {
     const bool more = pass + 1 < kPasses;
@@ -615,8 +629,10 @@ __device__ __forceinline__ void FusedDownC12One(const HcFusedMix& a,
 #pragma unroll
     for (unsigned p = 0; p < kStages; ++p) {
       // Two halves of LDS: a stage is written while the last one is read.
-      Four* at = xs + p % 2 * kThreads;
-      at[tid] = x[p];
+      Four* at = xs + p % 2 * kThreads * kTokens;
+#pragma unroll
+      for (int t = 0; t < kTokens; ++t)
+        at[t * kThreads + tid] = x[p][t];
       __syncthreads();
 #pragma unroll
       for (unsigned s = 0; s < kStage; ++s) {
@@ -627,8 +643,11 @@ __device__ __forceinline__ void FusedDownC12One(const HcFusedMix& a,
         const uint2 w = j % 2 == 0
                             ? two.template Decode<0>(b, a.down_side, lane)
                             : two.template Decode<1>(b, a.down_side, lane);
-        const Four v = at[s * 32 + lane];
-        sum = C12Fma(w, make_float4(v.x, v.y, v.z, v.w), sum);
+#pragma unroll
+        for (int t = 0; t < kTokens; ++t) {
+          const Four v = at[t * kThreads + s * 32 + lane];
+          sum[t] = C12Fma(w, make_float4(v.x, v.y, v.z, v.w), sum[t]);
+        }
       }
       if (more) {
 #pragma unroll
@@ -636,19 +655,21 @@ __device__ __forceinline__ void FusedDownC12One(const HcFusedMix& a,
           load_weights(pass + 1, p * kStage + s);
       }
     }
-    if (pass + 2 == kPasses && tid == 0)
-      __hip_atomic_fetch_add(&st->loading, 1u, __ATOMIC_RELAXED,
-                             __HIP_MEMORY_SCOPE_AGENT);
 #pragma unroll
     for (unsigned c = 0; c < kHeld / kSteps; ++c)
       bases[c] = next[c];
 #pragma unroll
     for (unsigned p = 0; p + kStages < kPasses * kStages; ++p)
-      x[p] = x[p + kStages];
+#pragma unroll
+      for (int t = 0; t < kTokens; ++t)
+        x[p][t] = x[p + kStages][t];
   }
-  const float total = WaveSum(sum);
-  if (lane == 0)
-    st->down[row] = total;
+#pragma unroll
+  for (int t = 0; t < kTokens; ++t) {
+    const float total = WaveSum(sum[t]);
+    if (lane == 0)
+      st->down[t * kRank + row] = total;
+  }
 }
 
 /// Loads the kernel's code from here to CodeEnd<kId>() into L2, a line per
@@ -666,6 +687,26 @@ __device__ __forceinline__ void WarmCode() {
       : "i"(kId));
   const int at = static_cast<int>(
       ((gridDim.x - 1 - blockIdx.x) * blockDim.x + threadIdx.x) * 128);
+  if (at < bytes) {
+    const std::uint32_t line =
+        *reinterpret_cast<const volatile std::uint32_t*>(pc + at);
+    asm volatile("" : : "v"(line));
+  }
+}
+
+/// The same for the rest of the kernel, by every block about to wait for the
+/// down rows: the weights that stream meanwhile evict what WarmCode loaded.
+template<unsigned kId>
+__device__ __forceinline__ void WarmTail() {
+  std::uint64_t pc;
+  std::int32_t bytes;
+  asm volatile(
+      "s_getpc_b64 %0\n"
+      ".Lgufo_code_tail_%c2:\n"
+      "s_mov_b32 %1, .Lgufo_code_end_%c2-.Lgufo_code_tail_%c2"
+      : "=&s"(pc), "=s"(bytes)
+      : "i"(kId));
+  const int at = static_cast<int>(threadIdx.x * 128);
   if (at < bytes) {
     const std::uint32_t line =
         *reinterpret_cast<const volatile std::uint32_t*>(pc + at);
@@ -710,7 +751,7 @@ __launch_bounds__(kThreads) __global__
   __shared__ Q8_1Block xn_s[kTokens == 1 && !kC12 ? kFusedDimBlocks : 1];
   // kC12: the low rank rows, and a down tile's weights.
   __shared__ float4 lo_f[kC12 ? kTokens * kFusedRank / 4 : 1];
-  __shared__ uint4 stage_s[kC12 ? C12StageSteps(kTokens) * kThreads / 2 : 1];
+  __shared__ uint4 stage_s[kC12 ? C12StageWords(kTokens) : 1];
   // One per kernel: the labels are the object file's.
   constexpr unsigned kCode = kFusedHidden * 64 + kTokens * 4 +
                              static_cast<unsigned>(kWeights) * 2 + kSteer;
@@ -762,8 +803,6 @@ __launch_bounds__(kThreads) __global__
 
   // HcCombineKernel, grid (t, s), for rows of up to kHeld * kThreads.
   for (unsigned u; (u = FusedTake(&st->taken[0], &item)) < kRows;) {
-    if (a.moe_out != nullptr)
-      FusedWait(&st->done[2], kTokens * kMoeChunks);
     const std::uint32_t hidden = a.hidden;
     const std::uint32_t streams = a.streams;
     const std::uint32_t t = u / kFusedStreams;
@@ -787,10 +826,16 @@ __launch_bounds__(kThreads) __global__
       const std::uint32_t i = threadIdx.x + c * blockDim.x;
       const std::uint32_t k = i < hidden ? i : hidden - 1;
       r[c] = dst[k];
-      b[c] = src[k];
       gv[c] = g[k];
       if constexpr (kSteer)
         sv[c] = a.steer.v[k];
+    }
+    if (a.moe_out != nullptr)
+      FusedWait(&st->done[2], kTokens * kMoeChunks);
+#pragma unroll
+    for (std::uint32_t c = 0; c < kHeld; ++c) {
+      const std::uint32_t i = threadIdx.x + c * blockDim.x;
+      b[c] = src[i < hidden ? i : hidden - 1];
     }
     // Each stream's item reduces the same row in the same order.
     if constexpr (kSteer)
@@ -827,8 +872,9 @@ __launch_bounds__(kThreads) __global__
   for (unsigned tile;
        (tile = FusedTake(&st->taken[1], &item)) < kFusedDownTiles;) {
     if constexpr (kC12) {
-      if constexpr (kTokens == 1)
-        FusedDownC12One<kFusedDim>(a, st, tile, stage_s, kRows);
+      if constexpr (kTokens <= static_cast<int>(kC12RowWaves))
+        FusedDownC12Waves<kTokens, kFusedDim, kFusedRank>(a, st, tile, stage_s,
+                                                          kRows);
       else
         FusedDownC12<kTokens, kFusedDim, kFusedRank>(a, st, tile, stage_s,
                                                      kRows);
@@ -1067,6 +1113,7 @@ __launch_bounds__(kThreads) __global__
       }
     }
     if (!lo_ready) {
+      WarmTail<kCode>();
       FusedWait(&st->done[1], kFusedDownTiles);
       // Whole 32-lane groups, which stay within a 320-wide row.
       for (std::uint32_t k = threadIdx.x; k < kTokens * kFusedRank;

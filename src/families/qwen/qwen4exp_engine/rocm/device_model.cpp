@@ -825,6 +825,24 @@ struct Uploader {
         return;
       }
     }
+    // Each half's 12.25-bit copy for decode rows, as Projection's.
+    const std::size_t cols = t.cols / 2;
+    if (t.type == core::GgmlType::kBF16 && cols % kC12ChunkK == 0 &&
+        t.rows >= 1024) {
+      std::vector<std::uint16_t> half(Measuring() ? 0 : t.rows * cols);
+      const auto* src = static_cast<const std::uint16_t*>(t.data);
+      for (std::size_t part = 0; part < 2; ++part) {
+        for (std::size_t r = 0; r * cols < half.size(); ++r)
+          std::copy_n(src + (2 * r + part) * cols, cols,
+                      half.begin() + static_cast<std::ptrdiff_t>(r * cols));
+        TensorRef ref = t;
+        ref.cols = cols;
+        ref.data = half.data();
+        ref.shard = kHostShard;
+        AddBf16C12(ref, part == 0 ? embedding : hidden);
+      }
+      ReleaseTensorPages(t);
+    }
     Released(combined_bytes + kTailMargin);
     if (Measuring()) {
       return;
