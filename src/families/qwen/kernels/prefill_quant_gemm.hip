@@ -1965,6 +1965,17 @@ void LaunchBatchedQuantGEMMFp32(core::GgmlType type, const void* w,
           (m + kVecRowsPerBlock - 1) / kVecRowsPerBlock);
       const dim3 vec_block(
           static_cast<unsigned int>(kWarp * kVecWarpsPerBlock));
+#if HIP_VERSION_MAJOR == 7 && HIP_VERSION_MINOR == 17
+      // HIP 7.17 (ROCm 10.2) benefits from narrow indexing on these
+      // projections. Keep other SDKs on their existing qualified path.
+      static_assert(FitsSmallBatch32BitIndices(8, 12288, 5120, 5440));
+      if (batch == 8 && k == 5120 &&
+          (m == 1024 || m == 5120 || m == 6144 || m == 10240 || m == 12288)) {
+        SmallBatchQ8_0ExactFp32VecGEMMKernel<16, 8, 2, true>
+            <<<vec_blocks, vec_block, 0, stream>>>(w, fp32_x, y, m, k);
+        return;
+      }
+#endif
       switch (batch) {
         case 1:
           SmallBatchQ8_0ExactFp32VecGEMMKernel<kVecWarpsPerBlock, 1,

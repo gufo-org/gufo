@@ -112,3 +112,13 @@ add_test(NAME qwen_shared_uncounted_allocations_test
     ${CMAKE_CURRENT_SOURCE_DIR}/eager_uncounted_allocations.json)
 set_tests_properties(qwen_shared_uncounted_allocations_test PROPERTIES
   LABELS "cpu;repository;families;qwen" TIMEOUT 30)
+if(ENGINE_ENABLE_HIP AND TARGET gufo_qwen_kernels)
+  gufo_add_test(qwen_q8_narrow_index_hip_test DISCOVER
+    SOURCES q8_narrow_index_hip_test.hip
+    LIBS gufo_qwen_hip_common hip::host
+    LABELS families qwen hip gpu rdna35 quality exact
+    SKIP_RETURN_CODE 77 TIMEOUT 300 PROPERTIES RUN_SERIAL TRUE)
+  target_compile_definitions(qwen_q8_narrow_index_hip_test PRIVATE ENGINE_ENABLE_HIP=1)
+  target_compile_options(qwen_q8_narrow_index_hip_test PRIVATE
+    $<$<COMPILE_LANGUAGE:HIP>:-fno-slp-vectorize>)
+endif()
