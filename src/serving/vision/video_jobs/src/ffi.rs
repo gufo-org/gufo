@@ -23,6 +23,7 @@ pub struct GufoVideoJobs {
     service: Service<CHost>,
     /// Beside the names of MiniMax H3.
     aliases: Vec<Vec<u8>>,
+    loras: bool,
 }
 
 #[repr(C)]
@@ -158,6 +159,7 @@ pub struct GufoVideoJobsOptions {
     pub artifact_ttl_seconds: i64,
     pub aliases: *const GufoServeBytes,
     pub aliases_len: usize,
+    pub loras: bool,
 }
 
 #[repr(C)]
@@ -498,6 +500,11 @@ impl GufoVideoJobs {
         &self.aliases
     }
 
+    /// Whether the model runs with LoRAs, which the Turbo presets need.
+    pub fn has_loras(&self) -> bool {
+        self.loras
+    }
+
     /// Queued jobs and running jobs (0 or 1).
     pub fn counts(&self) -> (usize, usize) {
         self.service.counts()
@@ -579,6 +586,7 @@ unsafe fn open(
     host: &GufoVideoHost,
     options: Options,
     aliases: Vec<Vec<u8>>,
+    loras: bool,
 ) -> Result<GufoVideoJobs, Vec<u8>> {
     let missing = || b"the video model has no callbacks".to_vec();
     let open_model = host.open_model.ok_or_else(missing)?;
@@ -595,7 +603,7 @@ unsafe fn open(
     // SAFETY: the callback fills `model` when it succeeds, as `serve` requires.
     let model = unsafe { CHost::from_ptr(model.as_ptr()) }.ok_or_else(missing)?;
     let service = Service::new(options, model).map_err(String::into_bytes)?;
-    Ok(GufoVideoJobs { service, aliases })
+    Ok(GufoVideoJobs { service, aliases, loras })
 }
 
 /// Runs the launch of the serve command.
@@ -608,8 +616,9 @@ unsafe fn open(
 pub unsafe fn serve(host: &HostRef, config: LaunchConfig<'_>) -> Result<GufoVideoJobs, Exit> {
     // SAFETY: as the caller guarantees.
     let video = unsafe { host.modality().cast::<GufoVideoHost>().as_ref() }.ok_or(Exit::RETHROW)?;
+    let loras = config.loras > 0;
     // SAFETY: as above.
-    launch(host, config, |options, aliases| unsafe { open(video, options, aliases) })
+    launch(host, config, |options, aliases| unsafe { open(video, options, aliases, loras) })
 }
 
 /// Writes the queued and running job counts, read without the service lock.
@@ -672,13 +681,14 @@ pub unsafe extern "C" fn gufo_video_jobs_new(
         let Some(aliases) = (unsafe { copied(options.aliases, options.aliases_len) }) else {
             return std::ptr::null_mut();
         };
+        let loras = options.loras;
         let options = Options {
             storage_root: os::path(root),
             queue_capacity: options.queue_capacity,
             artifact_ttl: options.artifact_ttl_seconds,
         };
         match Service::new(options, host) {
-            Ok(service) => try_box(GufoVideoJobs { service, aliases }),
+            Ok(service) => try_box(GufoVideoJobs { service, aliases, loras }),
             Err(message) => {
                 write(set_error, error_ctx, &message);
                 std::ptr::null_mut()
@@ -716,8 +726,13 @@ pub unsafe extern "C" fn gufo_video_jobs_launch(
             unsafe { (HostRef::from_ptr(host)?, service.as_mut()?, copied(aliases, aliases_len)?) };
         // SAFETY: as above.
         let (model, root) = unsafe { (model.get()?, root.get()?) };
-        let config =
-            LaunchConfig { model, root: Some(root), ttl_seconds: Some(ttl_seconds), aliases };
+        let config = LaunchConfig {
+            model,
+            root: Some(root),
+            ttl_seconds: Some(ttl_seconds),
+            aliases,
+            loras: 0,
+        };
         // SAFETY: as above.
         Some(match unsafe { serve(&host, config) } {
             Ok(started) => {

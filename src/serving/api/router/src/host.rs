@@ -285,7 +285,9 @@ impl Host {
             })?;
         }
         for (index, id) in self.video().iter().flat_map(|video| {
-            let models = gufo_video_jobs::MODELS.iter().map(|model| model.as_bytes());
+            let turbo: &[&str] =
+                if video.has_loras() { &gufo_video_jobs::TURBO_MODELS } else { &[] };
+            let models = gufo_video_jobs::MODELS.iter().chain(turbo).map(|model| model.as_bytes());
             models.chain(video.aliases().iter().map(Vec::as_slice)).enumerate()
         }) {
             let root = if index == 0 { "" } else { gufo_video_jobs::MODELS[0] };

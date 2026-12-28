@@ -481,10 +481,43 @@ std::optional<GenerationParameters> ResolveGenerationPreset(
                   .decode_audio = false,
                   .mux = false,
                   .selected_frames = {0, 11, 21}};
+  } else if (name == "turbo" || name == "turbo-512") {
+    parameters = {.preset = "turbo-512",
+                  .internal_width = 512,
+                  .internal_height = 512,
+                  .output_width = 512,
+                  .output_height = 512,
+                  .frames = 22,
+                  .evaluations = 6,
+                  .active_blocks = 50,
+                  .reuse_interval = 1,
+                  .selected_frames = {}};
+  } else if (name == "turbo-960x544" || name == "turbo-544") {
+    parameters = {.preset = "turbo-960x544",
+                  .internal_width = 960,
+                  .internal_height = 544,
+                  .output_width = 960,
+                  .output_height = 544,
+                  .frames = 124,
+                  .evaluations = 6,
+                  .active_blocks = 50,
+                  .reuse_interval = 1,
+                  .selected_frames = {}};
+  } else if (name == "turbo-1344x768" || name == "turbo-fullres") {
+    parameters = {.preset = "turbo-1344x768",
+                  .internal_width = 1344,
+                  .internal_height = 768,
+                  .output_width = 1344,
+                  .output_height = 768,
+                  .frames = 124,
+                  .evaluations = 6,
+                  .active_blocks = 50,
+                  .reuse_interval = 1,
+                  .selected_frames = {}};
   } else {
     SetError(error,
              "unknown MiniMax H3 preset; expected exact, exact-1344x768, "
-             "fast, aggressive, or dev");
+             "fast, aggressive, dev, turbo, turbo-960x544, or turbo-1344x768");
     return std::nullopt;
   }
   return parameters;
@@ -701,6 +734,12 @@ bool Generate(const GenerationRequest& request,
     }
     return false;
   }
+  if (request.parameters.preset.starts_with("turbo-") &&
+      request.loras.empty()) {
+    SetError(error,
+             "the MiniMax H3 turbo presets need a LoRA trained for few steps");
+    return false;
+  }
   const bool conditioned =
       !request.first_frame_path.empty() || !request.last_frame_path.empty();
   // The geometry anchor (packed index 0: the first keyframe, or a lone last
@@ -749,6 +788,15 @@ bool Generate(const GenerationRequest& request,
     *cache = {};
     cache->model_root = request.model_root;
     cache->source_manifest = request.source_manifest;
+  }
+  if (cache->loras != request.loras) {
+    cache->denoiser = {};
+    cache->loras.clear();
+    cache->lora_set = LoraSet::Load(request.loras, error);
+    if (!cache->lora_set.has_value()) {
+      return false;
+    }
+    cache->loras = request.loras;
   }
 
   begin = Clock::now();
@@ -932,7 +980,8 @@ bool Generate(const GenerationRequest& request,
        .active_blocks = parameters.active_blocks,
        .reuse_interval = parameters.reuse_interval,
        .row_parallel_attention = parameters.row_parallel_attention,
-       .condition_video_rows = condition_rows.size() / kH3VideoPatchWidth},
+       .condition_video_rows = condition_rows.size() / kH3VideoPatchWidth,
+       .loras = request.loras.empty() ? nullptr : &*cache->lora_set},
       {.layer50 = embedding.values,
        .tags = tags,
        .condition_rows = condition_rows,

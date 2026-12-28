@@ -162,6 +162,7 @@ impl video::Config {
             root: self.root.as_deref(),
             ttl_seconds: self.ttl_seconds,
             aliases: self.served_model_names.clone(),
+            loras: self.loras.count(),
         };
         // SAFETY: C++ sets the modality of a video model to a GufoVideoHost,
         // and frees that model after the service (`OwnedModel`).
@@ -169,11 +170,14 @@ impl video::Config {
     }
 
     pub(super) fn serve<R>(&self, serve: impl FnOnce(&GufoCliServeModel) -> R) -> R {
+        let loras = self.loras.ffi();
         with_launch(
             |host| self.launch(host),
             |launch| {
                 serve(&GufoCliServeModel {
                     manifest: string(&self.manifest),
+                    loras: loras.as_ptr(),
+                    lora_count: loras.len(),
                     ..parts(VIDEO, launch, or_empty(&self.model), &self.served_model_names)
                 })
             },
@@ -197,6 +201,8 @@ fn parts(
         mmproj: GufoCliBytes::EMPTY,
         context: 0,
         manifest: string(&None),
+        loras: std::ptr::null(),
+        lora_count: 0,
     }
 }
 

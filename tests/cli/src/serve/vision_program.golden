@@ -116,6 +116,10 @@ exit=2
   out|       --manifest <PATH>  Pinned H3 manifest override
   out|       --ttl <SEC>        Completed-artifact TTL in seconds (default: 3600)
   out| 
+  out| LoRA:
+  out|       --lora <PATH>               Apply LoRA safetensors files at scale 1, in CSV order
+  out|       --lora-scaled <PATH:SCALE>  Apply LoRA safetensors files at their scales, in CSV order
+  out| 
   out| Server:
   out|   -i, --host <IP>              Bind address
   out|   -p, --port <N>               Port to listen on
@@ -167,6 +171,10 @@ exit=2
   out|       --root <DIR>       Storage root for persistent video jobs (default: video-jobs)
   out|       --manifest <PATH>  Pinned H3 manifest override
   out|       --ttl <SEC>        Completed-artifact TTL in seconds (default: 3600)
+  out| 
+  out| LoRA:
+  out|       --lora <PATH>               Apply LoRA safetensors files at scale 1, in CSV order
+  out|       --lora-scaled <PATH:SCALE>  Apply LoRA safetensors files at their scales, in CSV order
   out| 
   out| Server:
   out|   -i, --host <IP>              Bind address

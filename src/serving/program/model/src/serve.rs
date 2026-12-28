@@ -3,6 +3,7 @@ use std::ffi::c_void;
 
 use crate::GufoCliBytes;
 use crate::values::GufoCliLora;
+use crate::values::GufoCliLoraFile;
 use crate::values::GufoCliSampling;
 use crate::values::GufoCliSigned;
 use crate::values::GufoCliString;
@@ -80,6 +81,9 @@ pub struct GufoCliServeModel {
     pub mmproj: GufoCliBytes,
     pub context: usize,
     pub manifest: GufoCliString,
+    /// Of a video model, in the order they apply, all of kind 0.
+    pub loras: *const GufoCliLoraFile,
+    pub lora_count: usize,
 }
 
 #[repr(C)]

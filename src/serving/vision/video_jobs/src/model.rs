@@ -11,7 +11,7 @@ const ID_PREFIX: &[u8] = b"video_";
 
 /// A MiniMax H3 model name: the root model or one fixed to a preset.
 pub fn is_h3_model(model: &str) -> bool {
-    MODELS.contains(&model)
+    MODELS.contains(&model) || TURBO_MODELS.contains(&model)
 }
 
 /// The names of MiniMax H3, the root model first.
@@ -24,6 +24,15 @@ pub const MODELS: [&str; 6] = [
     "minimax-h3-fullres",
 ];
 
+/// The names whose presets need a LoRA trained for few steps.
+pub const TURBO_MODELS: [&str; 3] =
+    ["minimax-h3-turbo", "minimax-h3-turbo-544", "minimax-h3-turbo-fullres"];
+
+/// Whether `preset` needs a LoRA trained for few steps.
+pub fn is_turbo_preset(preset: &[u8]) -> bool {
+    preset.starts_with(b"turbo-")
+}
+
 /// Whether `model` allows `preset`: the root model allows all of them.
 fn model_matches_preset(model: &str, preset: &str) -> bool {
     model == ROOT_MODEL
@@ -34,6 +43,9 @@ fn model_matches_preset(model: &str, preset: &str) -> bool {
                 | ("minimax-h3-aggressive", "aggressive-320")
                 | ("minimax-h3-dev", "development-256")
                 | ("minimax-h3-fullres", "exact-1344x768")
+                | ("minimax-h3-turbo", "turbo-512")
+                | ("minimax-h3-turbo-544", "turbo-960x544")
+                | ("minimax-h3-turbo-fullres", "turbo-1344x768")
         )
 }
 
@@ -67,25 +79,26 @@ pub struct Output {
 
 /// Whether the parameters produce what the request names: the frames of its
 /// duration (`frames`, from the provider), a preset its model allows, and
-/// one of the released outputs: a muxed MP4 with audio at 512x512 or
-/// 1344x768, or one development frame as a 256x256 PPM.
+/// one of the released outputs: a muxed MP4 with audio at 512x512, 960x544
+/// or 1344x768, or one development frame as a 256x256 PPM.
 pub fn matches_output_contract(output: &Output, frames: Option<i32>) -> bool {
     let p = &output.parameters;
     if frames != Some(p.frames) || !model_matches_preset(&output.model, &p.preset) {
         return false;
     }
     let size = output.size.as_str();
+    let internal = (p.internal_width, p.internal_height);
     match output.output_format.as_str() {
         "mp4" => {
-            let square = size == "512x512"
-                && p.output_width == 512
-                && p.output_height == 512
-                && matches!(p.preset.as_str(), "exact-512" | "fast-384" | "aggressive-320");
-            let released_full_resolution = size == "1344x768"
-                && p.preset == "exact-1344x768"
-                && (p.internal_width, p.internal_height) == (1344, 768)
-                && (p.output_width, p.output_height) == (1344, 768);
-            (square || released_full_resolution)
+            let (output_size, scaled) = match (size, p.preset.as_str()) {
+                ("512x512", "exact-512" | "fast-384" | "aggressive-320") => ((512, 512), true),
+                ("512x512", "turbo-512") => ((512, 512), false),
+                ("960x544", "turbo-960x544") => ((960, 544), false),
+                ("1344x768", "exact-1344x768" | "turbo-1344x768") => ((1344, 768), false),
+                _ => return false,
+            };
+            (p.output_width, p.output_height) == output_size
+                && (scaled || internal == output_size)
                 && p.mux
                 && p.decode_audio
                 && p.selected_frames == 0
@@ -93,7 +106,7 @@ pub fn matches_output_contract(output: &Output, frames: Option<i32>) -> bool {
         "ppm" => {
             size == "256x256"
                 && p.preset == "development-256"
-                && (p.internal_width, p.internal_height) == (256, 256)
+                && internal == (256, 256)
                 && (p.output_width, p.output_height) == (256, 256)
                 && !p.mux
                 && !p.decode_audio
@@ -106,7 +119,10 @@ pub fn matches_output_contract(output: &Output, frames: Option<i32>) -> bool {
 /// Whether the sizes and format are a released output, as a recovered job
 /// must name one.
 pub fn is_released_output(output_format: &str, size: &str) -> bool {
-    matches!((output_format, size), ("mp4", "512x512" | "1344x768") | ("ppm", "256x256"))
+    matches!(
+        (output_format, size),
+        ("mp4", "512x512" | "960x544" | "1344x768") | ("ppm", "256x256")
+    )
 }
 
 /// A job ID: `video_` and 24 lowercase hex digits.

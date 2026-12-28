@@ -849,7 +849,10 @@ data URL or upload, is empty, exceeds 20 MiB, or does not decode returns 400
 and return 400 `unsupported_input_reference`. See
 [keyframe conditioning](models/minimax-h3/README.md#cli-and-server).
 H3 accepts `seconds` as a JSON number or string (including multipart), at
-`512x512` or `1344x768`. Durations from 5 seconds are converted to 24-fps frames
+`512x512`, `1344x768` or `960x544`; the last one selects `turbo-960x544`, and
+every Turbo preset answers 400 `invalid_preset` on a server without a LoRA.
+`gufo.steps` (2 to 100) replaces the preset's number of denoising steps.
+Durations from 5 seconds are converted to 24-fps frames
 and rounded up to the official VAE grid (`17n + 5`), within upstream's
 15-second ceiling: 5 → 124 frames, 10 → 243, 14 → 345. The maximum is
 `14.375` seconds (345 frames); `15` would round to 362 frames and is rejected,

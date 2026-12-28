@@ -113,6 +113,15 @@ ext::TextLoraOptions TextLoraOf(const GufoCliLora& options) {
   return result;
 }
 
+std::vector<ext::VideoLora> VideoLorasOf(const GufoCliLoraFile* files,
+                                         std::size_t count) {
+  std::vector<ext::VideoLora> loras;
+  loras.reserve(count);
+  for (std::size_t i = 0; i < count; ++i)
+    loras.push_back({PathOf(files[i].path), files[i].scale});
+  return loras;
+}
+
 void SetSampling(const GufoCliSampling& options,
                  sampling::SamplingConfig* config,
                  sampling::SamplingOverrides* supplied) {

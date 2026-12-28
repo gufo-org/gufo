@@ -153,6 +153,7 @@ fn the_other_values_reach_the_generation() {
             seed: 42,
             profile: true,
             parameters: preset(b"dev").unwrap(),
+            loras: VideoLoras::default(),
         }
     );
 }

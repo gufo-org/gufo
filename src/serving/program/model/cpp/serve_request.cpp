@@ -183,7 +183,8 @@ server::ModelServeConfig ModelOf(const GufoCliServeModel& options) {
           .served_model_name = Native(options.served_model_name),
           .projector = Native(options.mmproj),
           .context = options.context,
-          .manifest = std::move(manifest)};
+          .manifest = std::move(manifest),
+          .loras = VideoLorasOf(options.loras, options.lora_count)};
 }
 
 server::ServeModalityConfig ModalityOf(const GufoCliServeRequest& request) {

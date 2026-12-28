@@ -1,5 +1,5 @@
-//! Request-scoped text adapters and steering vectors. File order across all
-//! four flags defines adapter IDs.
+//! Request-scoped text adapters and steering vectors, whose file order across
+//! all four flags defines adapter IDs, and the LoRAs of a video model.
 use clap::ArgMatches;
 use clap::builder::{OsStringValueParser, TypedValueParser};
 use gufo_program_model::{GufoCliBytes, GufoCliLora, GufoCliLoraFile};
@@ -16,6 +16,28 @@ fn row(scaled: bool, kind: u8) -> impl TypedValueParser<Value = Files> {
         let mut files = Files::new();
         read_row(&mut files, &into_bytes(row), scaled, kind).map(|()| files)
     })
+}
+
+/// The C form of `files`, valid while they are.
+fn mirrors(files: &Files) -> Vec<GufoCliLoraFile> {
+    files
+        .iter()
+        .map(|(path, scale, kind)| GufoCliLoraFile {
+            path: GufoCliBytes::new(path),
+            scale: *scale,
+            kind: *kind,
+        })
+        .collect()
+}
+
+/// Takes the files of `options` in the order `matches` read them.
+fn ordered<const N: usize>(matches: &ArgMatches, options: [(&str, &mut Vec<Files>); N]) -> Files {
+    let mut rows = Vec::new();
+    for (id, files) in options {
+        rows.extend(matches.indices_of(id).into_iter().flatten().zip(files.drain(..)));
+    }
+    rows.sort_by_key(|(index, _)| *index);
+    rows.into_iter().flat_map(|(_, files)| files).collect()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, clap::Args)]
@@ -44,15 +66,7 @@ pub(crate) struct Lora {
 
 impl Lora {
     pub(crate) fn ffi(&self) -> (GufoCliLora, Vec<GufoCliLoraFile>) {
-        let files: Vec<_> = self
-            .files
-            .iter()
-            .map(|(path, scale, kind)| GufoCliLoraFile {
-                path: GufoCliBytes::new(path),
-                scale: *scale,
-                kind: *kind,
-            })
-            .collect();
+        let files = mirrors(&self.files);
         (
             GufoCliLora {
                 files: files.as_ptr(),
@@ -65,17 +79,15 @@ impl Lora {
 
     /// Puts the adapters in the order `matches` read them.
     pub(crate) fn order(&mut self, matches: &ArgMatches) {
-        let mut rows = Vec::new();
-        for (id, files) in [
-            ("lora", &mut self.lora),
-            ("lora_scaled", &mut self.lora_scaled),
-            ("steering_ablation", &mut self.steering_ablation),
-            ("steering_addition", &mut self.steering_addition),
-        ] {
-            rows.extend(matches.indices_of(id).into_iter().flatten().zip(files.drain(..)));
-        }
-        rows.sort_by_key(|(index, _)| *index);
-        self.files = rows.into_iter().flat_map(|(_, files)| files).collect();
+        self.files = ordered(
+            matches,
+            [
+                ("lora", &mut self.lora),
+                ("lora_scaled", &mut self.lora_scaled),
+                ("steering_ablation", &mut self.steering_ablation),
+                ("steering_addition", &mut self.steering_addition),
+            ],
+        );
     }
 
     /// `--lora-init-without-apply` alone registers no adapter.
@@ -95,6 +107,36 @@ impl Lora {
             Some(flag) => Err([flag, reason].concat().into_bytes()),
             None => Ok(()),
         }
+    }
+}
+
+/// The LoRAs of a video model, which every request uses.
+#[derive(Clone, Debug, Default, PartialEq, clap::Args)]
+pub(crate) struct VideoLoras {
+    /// Apply LoRA safetensors files at scale 1, in CSV order
+    #[arg(long, value_name = "PATH", value_parser = row(false, 0), help_heading = "LoRA")]
+    lora: Vec<Files>,
+    /// Apply LoRA safetensors files at their scales, in CSV order
+    #[arg(long, value_name = "PATH:SCALE", value_parser = row(true, 0), help_heading = "LoRA")]
+    lora_scaled: Vec<Files>,
+    /// The LoRAs of both options in the order of the command line.
+    #[arg(skip)]
+    files: Files,
+}
+
+impl VideoLoras {
+    pub(crate) fn ffi(&self) -> Vec<GufoCliLoraFile> {
+        mirrors(&self.files)
+    }
+
+    /// Puts the LoRAs in the order `matches` read them.
+    pub(crate) fn order(&mut self, matches: &ArgMatches) {
+        let options = [("lora", &mut self.lora), ("lora_scaled", &mut self.lora_scaled)];
+        self.files = ordered(matches, options);
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        self.files.len()
     }
 }
 

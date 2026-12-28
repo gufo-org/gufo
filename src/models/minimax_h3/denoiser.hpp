@@ -15,6 +15,7 @@
 namespace gufo::minimax_h3 {
 
 class DitWeights;
+class LoraSet;
 struct DenoiserModulations;
 
 inline constexpr std::size_t kH3TextConditionWidth = 5120;
@@ -33,6 +34,9 @@ struct DenoiserOptions {
   // FL2VA keyframe anchors ride as extra leading video rows; zero keeps the
   // text-only packed sequence [text | audio | video].
   std::size_t condition_video_rows{0};
+  // Updates the weights are loaded with; null loads them unchanged. Sessions
+  // that share a DenoiserReuse need the same updates.
+  const LoraSet* loras{nullptr};
 };
 
 struct DenoiserConditioning {

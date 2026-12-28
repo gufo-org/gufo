@@ -26,6 +26,11 @@ gufo_add_test(minimax_h3_sampling_test
   LIBS gufo_core ${gufo_minimax_h3_test_libraries}
   LABELS cpu models minimax-h3 layout schedule rng quality)
 
+gufo_add_test(minimax_h3_lora_test
+  SOURCES h3_lora_test.cpp
+  LIBS gufo_core ${gufo_minimax_h3_test_libraries}
+  LABELS cpu models minimax-h3 lora safetensors)
+
 gufo_add_test(minimax_h3_presentation_test
   SOURCES presentation_test.cpp
   LIBS gufo_core ${gufo_minimax_h3_test_libraries}
@@ -105,6 +110,15 @@ add_test(NAME minimax_h3_sampling_hip_test
   WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
 set_tests_properties(minimax_h3_sampling_hip_test PROPERTIES
   LABELS "gpu;hip;rdna35;minimax-h3;sampling;euler;analytic")
+
+add_executable(minimax_h3_lora_hip_test h3_lora_hip_test.hip)
+target_link_libraries(minimax_h3_lora_hip_test PRIVATE
+  gufo_core gufo_minimax_h3 gufo_minimax_h3_hip hip::host)
+add_test(NAME minimax_h3_lora_hip_test
+  COMMAND minimax_h3_lora_hip_test
+  WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
+set_tests_properties(minimax_h3_lora_hip_test PROPERTIES
+  LABELS "gpu;hip;rdna35;minimax-h3;lora;analytic")
 
 add_executable(minimax_h3_dit_hip_test dit_hip_test.hip)
 target_compile_definitions(minimax_h3_dit_hip_test PRIVATE

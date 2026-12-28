@@ -9,8 +9,10 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "gufo/ext/registry.hpp"
+#include "gufo/ext/video.hpp"
 #include "src/serving/launch/serve_config.hpp"
 
 namespace gufo::server {
@@ -30,6 +32,7 @@ struct ModelServeConfig {
   std::size_t context = 0;
   /// Of a video model.
   std::filesystem::path manifest;
+  std::vector<ext::VideoLora> loras;
 };
 
 class ServeLaunchContext;

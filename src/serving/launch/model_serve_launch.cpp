@@ -76,7 +76,7 @@ std::optional<ServeResult> LaunchModelServer(ServeLaunchContext& context,
   const GufoImageHost image_host = image.host();
   if (config.capability == ext::Capability::kImageGeneration)
     host.modality = &image_host;
-  VideoLaunch video(config.model, config.manifest, &model.runner);
+  VideoLaunch video(config.model, config.manifest, config.loras, &model.runner);
   const GufoVideoHost video_host = video.host();
   if (config.capability == ext::Capability::kVideoGeneration)
     host.modality = &video_host;

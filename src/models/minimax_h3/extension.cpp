@@ -2,10 +2,13 @@
 #include <filesystem>
 #include <gufo/ext/registry.hpp>
 #include <gufo/ext/video.hpp>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "src/models/minimax_h3/generation.hpp"
+#include "src/models/minimax_h3/h3_lora.hpp"
 #include "src/models/minimax_h3/probe.hpp"
 #include "src/models/minimax_h3/runtime.hpp"
 
@@ -108,6 +111,15 @@ bool ValidateParameters(const ext::VideoParameters& p, std::string* error) {
   return gufo::minimax_h3::ValidateGenerationParameters(internal_p, error);
 }
 
+bool CheckLoras(std::span<const ext::VideoLora> loras, std::string* error) {
+  std::vector<gufo::minimax_h3::LoraFile> files;
+  files.reserve(loras.size());
+  for (const auto& lora : loras) {
+    files.push_back({lora.path, lora.strength});
+  }
+  return gufo::minimax_h3::LoraSet::Load(files, error).has_value();
+}
+
 std::string ParametersJson(const ext::VideoParameters& p, std::uint64_t seed,
                            std::string_view prompt_sha256) {
   gufo::minimax_h3::GenerationParameters internal_p{
@@ -150,5 +162,6 @@ void minimax_h3_register(gufo::ext::Registry& registry) {
       .validate_parameters = &ValidateParameters,
       .parameters_json = &ParametersJson,
       .telemetry_json = &TelemetryJson,
+      .check_loras = &CheckLoras,
   });
 }

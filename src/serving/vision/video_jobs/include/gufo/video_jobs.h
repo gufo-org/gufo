@@ -128,6 +128,8 @@ typedef struct GufoVideoJobsOptions {
   /* Names a request may use beside those of the model. */
   const GufoServeBytes* aliases;
   size_t aliases_len;
+  /* Whether the model runs with LoRAs, which the Turbo presets need. */
+  bool loras;
 } GufoVideoJobsOptions;
 
 /* Writes the queued and running job counts (running is 0 or 1), read

@@ -296,6 +296,14 @@ typedef void (*GufoCliVideoDescribeFn)(const GufoVideoParameters* parameters,
 typedef void (*GufoCliVideoProgressFn)(GufoCliBytes phase, int32_t completed,
                                        int32_t total);
 
+/* `kind`: 0 LoRA, 1 steering ablation, 2 steering addition
+   (`ext::TextAdapterKind`). */
+typedef struct GufoCliLoraFile {
+  GufoCliBytes path;
+  float scale;
+  uint8_t kind;
+} GufoCliLoraFile;
+
 /* `gufo video` after the preset and the overrides. `prompt` is the
    positionals joined with spaces. Without `has_manifest`, the pinned source
    manifest. */
@@ -312,6 +320,8 @@ typedef struct GufoCliVideoRequest {
   uint64_t seed;
   GufoCliVideoProgressFn progress; /* may be null */
   GufoVideoParameters parameters;
+  const GufoCliLoraFile* loras; /* in the order they apply, all of kind 0 */
+  size_t lora_count;
 } GufoCliVideoRequest;
 
 /* Generates the video and gives the telemetry report, or an error with the
@@ -338,14 +348,6 @@ typedef struct GufoCliServeServer {
   bool verbose;
   GufoCliUnsigned log_level;
 } GufoCliServeServer;
-
-/* `kind`: 0 LoRA, 1 steering ablation, 2 steering addition
-   (`ext::TextAdapterKind`). */
-typedef struct GufoCliLoraFile {
-  GufoCliBytes path;
-  float scale;
-  uint8_t kind;
-} GufoCliLoraFile;
 
 typedef struct GufoCliLora {
   const GufoCliLoraFile* files;
@@ -452,6 +454,8 @@ typedef struct GufoCliServeModel {
   size_t context;
   /* Of a video model; the pinned source manifest unless set. */
   GufoCliString manifest;
+  const GufoCliLoraFile* loras; /* in the order they apply, all of kind 0 */
+  size_t lora_count;
 } GufoCliServeModel;
 
 /* The parsed `gufo serve` command line: exactly one modality is non-null.

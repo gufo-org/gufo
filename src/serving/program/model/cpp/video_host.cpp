@@ -52,7 +52,8 @@ ext::VideoRequest RequestOf(const GufoCliVideoRequest& request) {
           .seed = request.seed,
           .parameters = ext::ReadVideoParameters(request.parameters),
           .first_frame_path = PathOf(request.first_frame),
-          .last_frame_path = PathOf(request.last_frame)};
+          .last_frame_path = PathOf(request.last_frame),
+          .loras = VideoLorasOf(request.loras, request.lora_count)};
 }
 
 // `opaque` is the request's GufoCliVideoProgressFn, null without `--profile`.
