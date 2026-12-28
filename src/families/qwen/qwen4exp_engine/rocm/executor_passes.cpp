@@ -526,11 +526,13 @@ bool Executor::RunLayerHook(Session& session, std::string* error_msg) const {
   const auto mixed_ready = mixed_q8_ready_;
   const auto pending = pending_combine_;
   const auto moe_pending = moe_pending_;
+  const bool moe_pending_f32 = moe_pending_f32_;
   const auto defer = defer_residual_;
   const auto deferred = res_deferred_;
   const auto shexp_half = shexp_half_ready_;
   const auto selected = selected_logits_;
   const auto wide_rows = wide_rows_;
+  const bool hidden_pass = hidden_pass_;
   const auto prefetch_next = prefetch_next_;
   // A decode's Forward clears both on return.
   const bool prefetch_deferred = prefetch_deferred_;
@@ -621,11 +623,13 @@ bool Executor::RunLayerHook(Session& session, std::string* error_msg) const {
   mixed_q8_ready_ = mixed_ready;
   pending_combine_ = pending;
   moe_pending_ = moe_pending;
+  moe_pending_f32_ = moe_pending_f32;
   defer_residual_ = defer;
   res_deferred_ = deferred;
   shexp_half_ready_ = shexp_half;
   selected_logits_ = selected;
   wide_rows_ = wide_rows;
+  hidden_pass_ = hidden_pass;
   prefetch_next_ = prefetch_next;
   routed_max_rows_ = routed_max_rows;
   routed_n_tiles_ = routed_n_tiles;

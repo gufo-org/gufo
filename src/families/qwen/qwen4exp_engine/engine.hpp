@@ -419,7 +419,7 @@ public:
     std::string error{};
   };
   /// Encode for several sessions of one model in one shared pass: up to eight
-  /// prompts of one narrow batch (4,096 rows) together, without adapters, on
+  /// prompts of PrefillThroughCapacity() rows together, without adapters, on
   /// a model that CanPack(). Every sink receives the bits Encode gives it,
   /// also when another prompt fails. False when the whole pass failed.
   [[nodiscard]] static bool EncodePack(std::span<EncodeItem> items,
