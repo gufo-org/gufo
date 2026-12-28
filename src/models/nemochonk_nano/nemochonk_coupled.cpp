@@ -891,13 +891,47 @@ std::vector<int> BatchVerifyPlanner::Choose() const {
   return drafts;
 }
 
+ContextCopy FindCopy(std::span<const std::int32_t> history,
+                     std::int32_t current, std::size_t least,
+                     std::size_t depth) {
+  constexpr std::size_t kLongest = 32, kWindow = 16384;
+  const std::size_t n = history.size() + 1;
+  const auto at = [&](std::size_t i) {
+    return i + 1 == n ? current : history[i];
+  };
+  const std::size_t lo = n > kWindow ? n - kWindow : 0;
+  // An occurrence ends before i, and token i follows it.
+  ContextCopy out;
+  std::size_t from = 0;
+  for (std::size_t i = n - 1; i > lo; --i) {
+    if (history[i - 1] != current)
+      continue;
+    const std::size_t limit = std::min(kLongest, i - lo);
+    std::size_t len = 1;
+    while (len < limit && history[i - 1 - len] == at(n - 1 - len))
+      ++len;
+    if (len >= least && len > out.match) {
+      out.match = len;
+      from = i;
+      if (len == kLongest)
+        break;
+    }
+  }
+  if (out.match == 0)
+    return out;
+  for (std::size_t j = 0; j < depth; ++j)
+    out.tokens.push_back(from + j < n ? at(from + j)
+                                      : out.tokens[from + j - n]);
+  return out;
+}
+
 NemoChonkTreeStep RunNemoChonkTreeStep(
     Engine& e, Session& s, std::int32_t current, float* verify_logits,
     const CoupledSampling* coupled, const GuidedDrafting* guide, int max_rows,
     std::optional<float> screen,
     const std::function<void(std::size_t)>& begin_pass,
     const NemoChonkPredict& predict,
-    const std::function<bool(std::int32_t)>& is_stop) {
+    const std::function<bool(std::int32_t)>& is_stop, const ContextCopy& copy) {
   const auto pos0 = static_cast<std::uint32_t>(s.position());
   std::optional<sampling::SamplerState> guided_state;
   if (guide != nullptr)
@@ -930,16 +964,45 @@ NemoChonkTreeStep RunNemoChonkTreeStep(
     out.rows.insert(out.rows.end(), forced.begin(), forced.end());
     return true;
   };
+  // A chain of the copy's first tokens, up to the end of the reply and to
+  // what the grammar refuses: of at least `least`, or none.
+  const auto take_copy = [&](int depth, std::size_t least) {
+    const auto most = std::min<std::size_t>(
+        copy.tokens.size(),
+        static_cast<std::size_t>(std::min(depth, max_rows - 1)));
+    auto state = guided_state;
+    std::size_t n = 0;
+    for (; n < most && !is_stop(copy.tokens[n]); ++n) {
+      const auto token = static_cast<sampling::TokenId>(copy.tokens[n]);
+      if (state && !state->AllowsToken(token))
+        break;
+      if (state)
+        state->Accept(token);
+    }
+    if (n < least)
+      return false;
+    out.rows.resize(1);
+    out.rows.insert(out.rows.end(), copy.tokens.begin(),
+                    copy.tokens.begin() + static_cast<std::ptrdiff_t>(n));
+    return true;
+  };
   int mode = 0;
-  if (!force(kGuidedForcedMin)) {
+  if (!force(kGuidedForcedMin) &&
+      (copy.match < kCopySure || !take_copy(Engine::kCopyDepth, 1))) {
     VerifyPlanner planner(max_rows);
     std::vector<std::int32_t> alts;
-    bool forced = false;
+    bool forced = false;  // the rows are a whole chain
     while (!forced && planner.More()) {
       const auto d = draft(out.rows.back(), static_cast<int>(alts.size()));
       // No candidate, or the end of the reply, which no row follows.
       if (d.best < 0 || is_stop(d.best))
         break;
+      if (alts.empty() && copy.match >= kCopyLeast &&
+          d.best == copy.tokens.front() &&
+          take_copy(Engine::kLookupDepth, kCopyUseful)) {
+        forced = true;
+        break;
+      }
       planner.Add(d.p_best, d.alt < 0 ? 0.0F : d.p_alt);
       out.rows.push_back(d.best);
       alts.push_back(d.alt);
@@ -963,7 +1026,7 @@ NemoChonkTreeStep RunNemoChonkTreeStep(
   e.Verify(s, rows, verify_logits, screen, mode);
   // Row r predicts the token after its own: a chain's rows positions pos0 +
   // 1 + r, a tree's row 3 that of its parent's child.
-  std::uint32_t positions[Engine::kMaxVerifyRows];
+  std::uint32_t positions[Engine::kMaxCopyRows];
   for (int r = 0; r < n; ++r)
     positions[r] = pos0 + 1 + static_cast<std::uint32_t>(r);
   if (mode != 0)

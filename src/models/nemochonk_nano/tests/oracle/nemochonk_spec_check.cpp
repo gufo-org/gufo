@@ -314,15 +314,20 @@ Run SpecTree(Engine& e, std::span<const std::int32_t> prompt, std::size_t gen,
   return r;
 }
 
+/// The context match the runner looks for before token `t`.
+ContextCopy Copy(const Session& s, std::int32_t t) {
+  return FindCopy(s.history(), t, kCopyLeast, Engine::kCopyDepth);
+}
+
 /// Greedy steps as the runner makes them (RunNemoChonkTreeStep), with the
 /// rows verified counted by `row_counts`. With hashes on, whole rows.
 Run SpecPlanned(Engine& e, std::span<const std::int32_t> prompt,
                 std::size_t gen, float* verify_logits,
-                int row_counts[Engine::kMaxVerifyRows + 1]) {
+                int row_counts[Engine::kMaxCopyRows + 1]) {
   Run r;
   auto s = e.NewSession();
   Prefill(e, *s, prompt, Engine::kPassRows);
-  std::vector<float> host(kV * Engine::kMaxVerifyRows);
+  std::vector<float> host(kV * Engine::kMaxCopyRows);
   std::int32_t t = 0;
   e.ArgmaxHost(s->logits(), 1, &t);
   std::uint64_t ht = 0;
@@ -333,7 +338,7 @@ Run SpecPlanned(Engine& e, std::span<const std::int32_t> prompt,
   const auto t0 = std::chrono::steady_clock::now();
   while (r.tokens.size() < gen) {
     const auto step = RunNemoChonkTreeStep(
-        e, *s, t, verify_logits, nullptr, nullptr, Engine::kMaxVerifyRows,
+        e, *s, t, verify_logits, nullptr, nullptr, Engine::kMaxCopyRows,
         g_hash ? std::nullopt : std::optional<float>(0.0F), [](std::size_t) {},
         [&](const float* logits, std::span<const std::int32_t> rows, int,
             const std::uint32_t*) {
@@ -344,7 +349,7 @@ Run SpecPlanned(Engine& e, std::span<const std::int32_t> prompt,
                             hipMemcpyDeviceToHost);
           return best;
         },
-        [](std::int32_t) { return false; });
+        [](std::int32_t) { return false; }, Copy(*s, t));
     (void)hipStreamSynchronize(e.stream());
     ++row_counts[step.rows.size()];
     ++r.steps;
@@ -465,14 +470,14 @@ Run CoupledTree(Engine& e, std::span<const std::int32_t> prompt,
   std::int32_t t = CoupledPicks(e, pk, s->logits(), 1, &p0, c)[0];
   while (r.tokens.size() < gen) {
     const auto step = RunNemoChonkTreeStep(
-        e, *s, t, vl, &c, nullptr, Engine::kMaxVerifyRows, c.screen,
+        e, *s, t, vl, &c, nullptr, Engine::kMaxCopyRows, c.screen,
         [](std::size_t) {},
         [&](const float* logits, std::span<const std::int32_t> rows, int,
             const std::uint32_t* pos) {
           return CoupledPicks(e, pk, logits, static_cast<int>(rows.size()), pos,
                               c);
         },
-        [](std::int32_t) { return false; });
+        [](std::int32_t) { return false; }, Copy(*s, t));
     (void)hipStreamSynchronize(e.stream());
     ++mode_counts[step.mode];
     ++r.steps;
@@ -770,8 +775,8 @@ int main(int argc, char** argv) {
       static_cast<double>(gen) / tr.steps, mode_counts[0], mode_counts[1],
       mode_counts[2], alt_wins[0], alt_wins[1], t_bad == 0 ? "yes" : "NO",
       tree_scr_same ? "yes" : "NO");
-  int unused[Engine::kMaxVerifyRows + 1] = {};
-  int row_counts[Engine::kMaxVerifyRows + 1] = {};
+  int unused[Engine::kMaxCopyRows + 1] = {};
+  int row_counts[Engine::kMaxCopyRows + 1] = {};
   const Run pl = SpecPlanned(*e, p, gen, vl, unused);
   g_hash = false;
   const Run pl_scr = SpecPlanned(*e, p, gen, vl, row_counts);
@@ -781,7 +786,7 @@ int main(int argc, char** argv) {
                           pl_scr.tokens == ar.tokens;
   std::printf("Tree planned: screened %.1f tok/s, %.2f tokens/step, rows",
               gen / pl_scr.seconds, static_cast<double>(gen) / pl_scr.steps);
-  for (int n = 1; n <= Engine::kMaxVerifyRows; ++n)
+  for (int n = 1; n <= Engine::kMaxCopyRows; ++n)
     std::printf(" %d", row_counts[n]);
   std::printf(", planned == AR: %s\n", planned_ok ? "yes" : "NO");
   const bool coupled_ok = CoupledChecks(*e, p, gen, depth, vl, Config::kVocab);

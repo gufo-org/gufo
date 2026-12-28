@@ -51,8 +51,13 @@ stay F32. Checkpoints inside a pass are captured in place.
   its time, then takes the chain or 4-row tree with the most expected tokens
   for its cost. The acceptance chances and pass costs are constants fitted
   on gfx1151 at Q4 (`nemochonk_nano_spec_check --trace` records the data);
-  they change speed, never tokens. Other steps draft up to three tokens, a
-  further one only after one the head gives at least 0.7. Drafting shortlists the head's rows by their signs; the Q8 head verifies.
+  they change speed, never tokens. A step can copy its context instead
+  (`FindCopy`): after 16 matching tokens or more, the 15 that followed them,
+  verified in one pass of 16 rows without a draft; after 4 to 15 (guided: 8 to
+  15), the 7 that followed them if the head's first draft is the first of
+  them. A copy ends before a stop token and before a token the grammar
+  refuses. Drafting shortlists the head's rows by their signs; the Q8 head
+  verifies.
   Coupled sampling (`nemochonk_coupled.*`, `hip/nemochonk_coupled.*`):
   with temperature alone or with min-p, every token is the argmax over the
   min-p set of (logit - max) / T plus a Gumbel variate hashed from (the
@@ -77,11 +82,14 @@ stay F32. Checkpoints inside a pass are captured in place.
   rejection sampling.
 - Several sessions decode in one pass (`AdvanceBatch`, `DecodeBatch`; up to
   16). With MTP a pass has 16 verify rows: one for each session, the others
-  for the drafts most likely to be accepted (`BatchVerifyPlanner`).
+  for the drafts most likely to be accepted (`BatchVerifyPlanner`). A session
+  in it copies 3 tokens after 8 matching ones and 7 after 16, without asking
+  the head.
 - Picks that need only the largest logits read a screened head
-  (`hip/nemochonk_head_screen.*`): a one-bit and then a two-bit sketch rule
-  out rows, and the Q8 head computes the rest. A row that reaches the maximum
-  is missed with a probability of at most 2^-50.
+  (`hip/nemochonk_head_screen.*`): one bit for two thirds of each row's
+  values, then for all of them, then a second bit rule out rows, and the Q8
+  head computes the rest. A row that reaches the maximum is missed with a
+  probability of at most 2^-50.
 - Up to 4 rows, idle DRAM time reads the next launch's weights into the
   last-level cache (`hip/nemochonk_prefetch.*`). This needs a hardware queue
   of its own for the side stream. The engine checks that once at load, logs

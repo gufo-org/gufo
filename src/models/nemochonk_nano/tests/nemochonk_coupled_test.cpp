@@ -695,6 +695,37 @@ void BatchPlanner() {
          "batch planner: drafts found in the context");
 }
 
+/// The context matches drafts are copied from.
+void Copies() {
+  using Tokens = std::vector<std::int32_t>;
+  const auto find = [](Tokens context, std::size_t least, std::size_t depth) {
+    const std::int32_t current = context.back();
+    context.pop_back();
+    return FindCopy(context, current, least, depth);
+  };
+  auto c = find({1, 2, 3, 4, 5, 6, 9, 2, 3, 4}, 3, 2);
+  Expect(c.match == 3 && c.tokens == Tokens{5, 6}, "copy: what followed");
+  c = find({1, 2, 3, 4, 5, 6, 9, 2, 3, 4}, 4, 2);
+  Expect(c.match == 0 && c.tokens.empty(), "copy: a match too short");
+  c = find({7, 1, 2, 3, 8, 1, 2, 4, 0, 1, 2}, 2, 1);
+  Expect(c.match == 2 && c.tokens == Tokens{4}, "copy: the latest of equals");
+  c = find({7, 1, 2, 3, 8, 1, 2, 4, 7, 1, 2}, 2, 1);
+  Expect(c.match == 3 && c.tokens == Tokens{3}, "copy: the longest");
+  c = find({5, 1, 2, 3, 1, 2, 3}, 3, 7);
+  Expect(c.match == 3 && c.tokens == Tokens{1, 2, 3, 1, 2, 3, 1},
+         "copy: past the end of the context");
+  c = find({6, 6, 6, 6}, 2, 3);
+  Expect(c.match == 3 && c.tokens == Tokens{6, 6, 6}, "copy: one token");
+  Expect(FindCopy({}, 3, 1, 4).match == 0, "copy: no context");
+  Tokens lng;
+  for (int r = 0; r < 2; ++r)
+    for (int i = 0; i < 40; ++i)
+      lng.push_back(i);
+  c = find(lng, 4, 15);
+  Expect(c.match == 32 && c.tokens.size() == 15 && c.tokens[14] == 14,
+         "copy: the longest match counted");
+}
+
 int main() {
   // A peaked and a flat row, the default sampler (T 1, min-p 0.005) and
   // T 0.7 with min-p 0.05 (which drops the tail), and plain temperature.
@@ -711,6 +742,7 @@ int main() {
   Independence(true);
   Uniforms();
   DraftPick();
+  Copies();
   Planner();
   BatchPlanner();
   DevicePicks();

@@ -1,6 +1,6 @@
 # NemoChonk-Nano-95B-A7B experiments
 
-As of December 26, 2026. Engine prefill rates are `nemochonk_nano_spec_check`
+As of December 28, 2026. Engine prefill rates are `nemochonk_nano_spec_check`
 on gfx1151; every retained change keeps the chunk-invariance dump identical.
 
 | Change | Outcome |
@@ -287,6 +287,17 @@ on gfx1151; every retained change keeps the chunk-invariance dump identical.
 | Dropping the zero ReLU² columns from the routed down GEMM | Rejected offline: 67–88% of the columns are live per 112-token tile; at most about 3% of a pass before the gather's cost. |
 | Pruning indexer keys with a quantized-key bound (Cauchy–Schwarz on the rounding error) | Rejected offline (131K real text, 8 layers, target 1.6% of keys): the F16 high byte keeps 6–19%, int8 about 2%, int6 3–7%, int4 22–62%; int6 needs about 8% more KV memory. |
 | Pruning indexer key tiles by centroid and radius, or by the positive-weight heads first | Rejected offline (same text): centroids keep 80–100% of tiles of 2 keys and about all from 4 keys; positive heads keep 85–100% of 16-key tiles in 7 of 8 layers. |
+| Decode round of December 28, 2026 (the retained rows down to "Copies by the same rule"), against `761e35580` | **Retained.** Same texts and logits. `gufo bench`, alternated: one-token decode 55.1 → 56.0 tok/s (+1.6%), +1.1% after 16K and 65K tokens; prompt speed unchanged. HTTP with MTP, greedy, one user: chat 87.1 → 88.3 tok/s (+1.3%), 1,500-token file edits 104.4 → 112.2 (+7.5%); four users: chat within 0.3%, edits 182.3 → 186.3 (+2.2%). File rewrites through a tool call 101.1 → 106.2 (+5.0%). Top-p 0.95, four users, 128 replies: 158.5 and 157.7, within the seeds' spread |
+| Head screen in three stages: one bit for 2/3 of the values, one bit for all, then the second bit; column scales and mean in the sketch | **Retained.** Part of the one-token gain above |
+| The routed experts' stream limited to 16 of the 20 WGPs | **Retained.** 4-row verification 25.3 → 25.1 ms. Rejected: 18 and 14 WGPs gain less, 12 lose; no gain from a mask by block type or stream priorities |
+| Draft shortlist from 1,536 sign columns, stored interleaved | **Retained.** Recall 99.5%. Rejected: 768 to 1,280 columns, column weights, a first stage of 512 to 896 columns (recall 64 to 98%), a head transform (1,024 columns 96.5%, 1,280 98.4 to 98.8%) |
+| Copies of 15 tokens after 16 matching ones, in a pass of 16 rows (49 ms; 8 rows take 33 ms) | **Retained.** On edit traces a match of 32 or more is right for all 15 tokens 95% of the time. The replay log's path needed 64 bits: 32 held 8 rows |
+| Copies of 7 tokens after 4 to 15 matching ones if the MTP head's first draft agrees | **Retained.** After 4 or 5 matching tokens the copy is then right for 4 tokens 63% of the time; without agreement it is almost always wrong. Rejected in replay: depth 11, least match 3, 6 or 8, 24 or 32 for the long copy, asking the head every time |
+| The same copies in guided requests | **Retained from 8 matching tokens on**, cut where the grammar refuses a token. From 4 on, the framing of a tool call alone matched and the copy guessed its arguments: a 20-token call took 150 → 185 ms. Now 149 ms; the `structured` suite decodes in 21.9 → 21.4 s |
+| Copies by the same rule for sessions decoded together | Rejected: HTTP, 4 users, 16 prompts 173.6 → 172.4 tok/s; 4 users editing files +0.7% |
+| A copy resumed where it left off after an edit | Rejected in replay: at most +0.4% on edits, 0% on chat |
+| One-session planner with re-measured costs, a refit, more shapes, or n-gram and running-average signals | Rejected in replay: ±0.4%, at most +0.6% on held-out text |
+| Sign sketches of the routed experts' up projections, 1 to 3 bits; a router sketch | Rejected offline: at most 35% of the rows ruled out while 10 to 28% are live; the router's saves at most 1.3% of a pass's reads and adds a dependent stage |
 
 ## Verify-4 gap
 
