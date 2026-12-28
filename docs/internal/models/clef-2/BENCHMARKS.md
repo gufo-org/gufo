@@ -11,22 +11,22 @@ tokens. Measured with `tools/bench/bench-model.py clef-2` (see
 <!-- bench:requests-q4 -->
 | Workload | Words per input | Questions per request | Median request (ms) | Decisions (decisions/s) | Input throughput (tok/s) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| text | 32 | 1 | 122.13 | 8.2 | 1,515 |
-| text | 512 | 1 | 268.39 | 3.7 | 2,638 |
-| text | 4,096 | 1 | 1,371.84 | 0.7 | 3,360 |
-| text | 512 | 16 | 628.58 | 25.5 | 3,207 |
-| image | 32 | 1 | 418.61 | 2.4 | 2,907 |
+| text | 32 | 1 | 121.18 | 8.3 | 1,527 |
+| text | 512 | 1 | 267.90 | 3.7 | 2,643 |
+| text | 4,096 | 1 | 1,370.21 | 0.7 | 3,364 |
+| text | 512 | 16 | 625.28 | 25.6 | 3,224 |
+| image | 32 | 1 | 419.03 | 2.4 | 2,904 |
 | audio | 32 | 1 | N/A | N/A | N/A |
 <!-- /bench -->
 
 <!-- bench:requests-q8 -->
 | Workload | Words per input | Questions per request | Median request (ms) | Decisions (decisions/s) | Input throughput (tok/s) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| text | 32 | 1 | 151.41 | 6.6 | 1,222 |
-| text | 512 | 1 | 277.67 | 3.6 | 2,550 |
-| text | 4,096 | 1 | 1,162.29 | 0.9 | 3,965 |
-| text | 512 | 16 | 571.79 | 28.0 | 3,526 |
-| image | 32 | 1 | 401.95 | 2.5 | 3,028 |
+| text | 32 | 1 | 151.63 | 6.6 | 1,220 |
+| text | 512 | 1 | 278.14 | 3.6 | 2,545 |
+| text | 4,096 | 1 | 1,186.07 | 0.8 | 3,886 |
+| text | 512 | 16 | 571.50 | 28.0 | 3,528 |
+| image | 32 | 1 | 402.37 | 2.5 | 3,025 |
 | audio | 32 | 1 | N/A | N/A | N/A |
 <!-- /bench -->
 
@@ -35,8 +35,8 @@ tokens. Measured with `tools/bench/bench-model.py clef-2` (see
 <!-- bench:loading -->
 | Variant | Ready (s) |
 | --- | ---: |
-| Q4_K_M | 5.96 |
-| Q8_0 | 9.03 |
+| Q4_K_M | 5.64 |
+| Q8_0 | 9.33 |
 <!-- /bench -->
 
 ## Memory
