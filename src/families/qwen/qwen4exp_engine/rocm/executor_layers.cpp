@@ -441,8 +441,11 @@ bool Executor::Experts(const DeviceTensor& w, const float* x,
   // projection (top-k rows, one expert each) stays on them as well.
   // Verification keeps the same quantization and reduction as single-token
   // decoding even when top-k expansion produces more than 32 slot rows.
-  const bool tiled =
-      (prefill_phase || n_rows > 4 * kVecBatch) && MatrixRows(n_tokens);
+  // NVFP4 prefill has its own WMMA path in Nvfp4Experts. Keep the
+  // fallback on the vector kernel to avoid spilling generic MMQ tiles.
+  const bool tiled = w.type != GgmlType::kNVFP4 &&
+                     (prefill_phase || n_rows > 4 * kVecBatch) &&
+                     MatrixRows(n_tokens);
   if (tiled) {
     RoutedHints(w, n_tokens);
   }
@@ -459,10 +462,6 @@ bool Executor::Experts(const DeviceTensor& w, const float* x,
       case GgmlType::kQ5_K:
         rc = qwen4exp_mmq_q5_K_moe_raw(w.data, x, ids, out, M, K, T, E, U,
                                        stream_);
-        break;
-      case GgmlType::kNVFP4:
-        rc = qwen4exp_mmq_nvfp4_moe_raw(w.data, x, ids, out, M, K, T, E, U,
-                                        stream_);
         break;
       case GgmlType::kQ5_1:
         rc = qwen4exp_mmq_q5_1_moe_raw(w.data, x, ids, out, M, K, T, E, U,
