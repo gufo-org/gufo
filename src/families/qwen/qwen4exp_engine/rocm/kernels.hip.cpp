@@ -1568,7 +1568,7 @@ __launch_bounds__(kThreads) __global__ void IndexerDecodeFusedKernel(
     for (std::uint32_t i = threadIdx.x; i < d; i += blockDim.x) {
       ss += row[i] * row[i];
     }
-    ss = BlockSum(ss, shared);
+    ss = BlockSum<true>(ss, shared);
     const float scale = rsqrtf(ss / static_cast<float>(d) + eps);
     for (std::uint32_t i = threadIdx.x; i < d; i += blockDim.x) {
       row[i] = row[i] * scale * q_gamma[i];
@@ -1608,11 +1608,12 @@ __launch_bounds__(kThreads) __global__ void IndexerDecodeFusedKernel(
       if (i < d) {
         for (std::uint32_t r = 0; r < ratio; ++r) {
           const std::uint32_t row = (b * ratio + r) & (capacity - 1);
-          mean += ring[static_cast<std::size_t>(row) * d + i];
+          mean = Materialize(
+              mean + ring[static_cast<std::size_t>(row) * d + i]);
         }
         mean /= static_cast<float>(ratio);
       }
-      const float ss = BlockSum(i < d ? mean * mean : 0.0f, shared);
+      const float ss = BlockSum<true>(i < d ? mean * mean : 0.0f, shared);
       const float scale = rsqrtf(ss / static_cast<float>(d) + eps);
       if (i < d) {
         v[i] = mean * scale * k_gamma[i];
