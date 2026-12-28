@@ -2,6 +2,7 @@
 
 #include <hip/hip_runtime.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <gufo/ext/experimental/device_lora.hpp>
 #include <span>
@@ -28,9 +29,29 @@ void ApplyProjectionLora(std::span<const hip::DeviceLoraPlan::Update> updates,
                          hip::LowRankRegime regime, std::span<float> scratch,
                          hipStream_t stream);
 
+// One projection's updates, added to the outputs from column `offset` on.
+struct ProjectionSlice {
+  std::span<const hip::DeviceLoraPlan::Update> updates;
+  std::uint32_t offset;
+};
+
+// ApplyProjectionLora for each of at most kMaxProjectionSlices projections
+// that read the same rows of `x` and write separate columns of `y`: the same
+// bits, in one shrink and one expand launch where the regime allows it.
+inline constexpr std::size_t kMaxProjectionSlices = 8;
+void ApplyProjectionLoras(std::span<const ProjectionSlice> slices,
+                          const void* x, bool x_f16, std::uint32_t x_pitch,
+                          float* y, std::uint32_t y_pitch, std::uint32_t rows,
+                          hip::LowRankRegime regime, std::span<float> scratch,
+                          hipStream_t stream);
+
 // Apply the squared-ReLU FFN activation in place to `rows` rows of `cols`
 // values with row stride `y_pitch`, bit for bit as the model's Relu2.
 void ApplyRelu2(float* y, int y_pitch, int cols, int rows, hipStream_t stream);
+
+// y[i] = x[i] rounded to nearest, as the prompt GEMMs round F32 inputs.
+void RoundToHalf(const float* x, _Float16* y, std::size_t n,
+                 hipStream_t stream);
 
 // Add one embedding factor pair's update to each token's vector: `rows` rows,
 // each with `copies` contiguous vectors of `out` values and row stride

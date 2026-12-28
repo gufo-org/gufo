@@ -17,12 +17,14 @@
 #include <gufo/ext/experimental/state_memory.hpp>
 #include <gufo/ext/state.hpp>
 #include <gufo/ext/text.hpp>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "src/models/nemochonk_nano/hip/nemochonk_draft_head.hpp"
@@ -43,6 +45,7 @@ class Store;
 namespace gufo::models::nemochonk {
 
 struct BlockWeights;
+enum class LoraSlot : std::uint32_t;
 
 /// Device views of one block's weights.
 struct DeviceBlock {
@@ -615,7 +618,8 @@ private:
   [[nodiscard]] Scratch& PrefillScratch(int rows);
   /// Sets the rows of the pass whose final streams are read: without the MTP
   /// head, the logit rows and the in-pass checkpoints'.
-  void FinalRows(Scratch& sc, int rows, int logit_rows) const;
+  void FinalRows(Scratch& sc, int rows, int logit_rows,
+                 const hip::DeviceLoraPlan* lora) const;
   /// The last block after its mixer (whose normed output is `mixed`) for
   /// sc.final_rows only.
   void FinishRows(const DeviceBlock& b, Scratch& sc, const _Float16* mixed);
@@ -698,11 +702,17 @@ private:
   /// y = W x: the prefill GEMM in prompt passes, else the decode GEMV.
   void Mm(Scratch& sc, const hipk::Q8Matrix& w, const float* x, int ldx,
           float* y, int ldy, int rows, hipk::Epilogue ep);
-  /// Logits of `rows` rows of x (kEmbd floats each) into `logits`. With a
-  /// selection, compute the full head for the finite check before sampling.
-  void Head(Scratch& sc, const float* x, float* logits, int rows,
-            std::optional<float> screen = {},
-            const hip::DeviceLoraPlan* plan = nullptr);
+  /// Values, `width` a row, that are finite exactly when the logits Head
+  /// computed are (a screened row has -inf for each logit it leaves out).
+  struct HeadCheck {
+    const float* values{};
+    std::uint32_t width{};
+  };
+  /// Logits of `rows` rows of x (kEmbd floats each) into `logits`, screened
+  /// with the margin `screen`.
+  HeadCheck Head(Scratch& sc, const float* x, float* logits, int rows,
+                 std::optional<float> screen = {},
+                 const hip::DeviceLoraPlan* plan = nullptr);
   /// Mm of an HC read that holds F16 values when `x_f16` (prompt passes).
   void MmRead(Scratch& sc, const hipk::Q8Matrix& w, const float* x, bool x_f16,
               int ldx, float* y, int ldy, int rows, hipk::Epilogue ep);
@@ -715,13 +725,20 @@ private:
                  std::uint32_t site, const void* x, bool x_f16,
                  std::uint32_t x_pitch, float* y, std::uint32_t y_pitch,
                  int rows, hipStream_t stream) const;
+  /// Add the updates of block `il`'s mixer input projections, which read
+  /// `x`, to their columns of the fused projection.
+  void ApplyMixerLora(
+      const Scratch& sc, const hip::DeviceLoraPlan* plan, int il,
+      std::initializer_list<std::pair<LoraSlot, int>> projections,
+      const float* x, float* proj, int ld_proj, int rows) const;
   /// Update the fused MQA projection before reading Q or storing K and V.
   void ApplyMqaLora(const Scratch& sc, const hip::DeviceLoraPlan* plan, int il,
                     const float* x, int rows, bool with_q) const;
-  /// Valid until the next check on this engine. One flag per logits row.
+  /// Which rows' logits are not finite. Valid until the next check on this
+  /// engine.
   [[nodiscard]] std::span<const std::uint32_t> LoraLogitFlags(
-      const float* logits, int rows) const;
-  void CheckLoraLogits(const hip::DeviceLoraPlan* plan, const float* logits,
+      const HeadCheck& check, int rows) const;
+  void CheckLoraLogits(const hip::DeviceLoraPlan* plan, HeadCheck check,
                        int rows) const;
   /// Attention mixer of an MQA block on `xa` into sc.upd. Runs held experts
   /// (Scratch::experts_held, with `add_later`) once the keys are selected.
@@ -882,6 +899,9 @@ private:
   hipk::ScreenMatrix screen_head_{};
   std::byte* screen_sketch_{nullptr};  // screen_head_'s memory
   void* screen_scratch_{nullptr};
+  /// [kMaxBatchRows][vocab]: an adapter's update of the screened head.
+  /// Allocated with the first adapter that has one.
+  float* head_update_{nullptr};
   float* col_scratch_{nullptr};  // ColGemvQ8 partial sums
   std::size_t col_scratch_bytes_{0};
   /// Device buffers of derived weights (screen head, column copies).

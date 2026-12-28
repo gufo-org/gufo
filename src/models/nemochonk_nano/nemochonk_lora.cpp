@@ -2,6 +2,7 @@
 // input token embedding. The MTP draft head and embedding stay stock.
 #include "src/models/nemochonk_nano/nemochonk_lora.hpp"
 
+#include <algorithm>
 #include <gufo/ext/experimental/device_lora.hpp>
 #include <gufo/ext/experimental/hip_utils.hpp>
 #include <gufo/ext/host_budget.hpp>
@@ -25,6 +26,18 @@ ext::TextLoraRegistration Engine::RegisterLora(const std::string& path) {
   const std::vector<lora::TextSite> sites = LoraSites(config_);
   auto adapter = ReadLoraAdapter(path, architecture, sites, &reader(),
                                  ext::HostSnapshotCeilingBytes());
+  const auto on_head = [&](const lora::TextPair& pair) {
+    return sites[pair.declaration].id == LoraOutputSite(config_.n_layers);
+  };
+  if (head_update_ == nullptr && std::ranges::any_of(adapter.pairs, on_head)) {
+    constexpr std::size_t bytes =
+        std::size_t{kMaxBatchRows} * Config::kVocab * sizeof(float);
+    void* update = nullptr;
+    HIP_CHECK(hipMalloc(&update, bytes));
+    owned_.push_back(update);
+    head_update_ = static_cast<float*>(update);
+    weight_bytes_ += bytes;
+  }
   return hip::UploadDeviceLora(lora_model_, path, sites, std::move(adapter));
 }
 

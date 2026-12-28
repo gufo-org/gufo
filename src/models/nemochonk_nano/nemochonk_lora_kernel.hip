@@ -45,17 +45,45 @@ __device__ inline float Widen(__half v) {
   return __half2float(v);
 }
 
+// Terms that read the same rows and add to separate columns, launched
+// together. A row's rank values follow each other in the scratch, `ranks` in
+// total, those of a term from `t` on.
+struct SplitTerms {
+  struct Term {
+    const void *a, *b;
+    float multiplier;
+    unsigned out, offset, rank, t;
+  } term[kMaxProjectionSlices];
+  unsigned ranks;
+};
+
+// The term that block `block` of a launch works on when each term takes
+// 1 + (Size - 1) / PerBlock blocks; leaves the block's index in its term.
+template<unsigned PerBlock, unsigned SplitTerms::Term::* Size>
+__device__ __forceinline__ const SplitTerms::Term& TermOf(
+    const SplitTerms& terms, unsigned& block) {
+  unsigned i = 0;
+  for (; block > (terms.term[i].*Size - 1) / PerBlock; ++i)
+    block -= 1 + (terms.term[i].*Size - 1) / PerBlock;
+  return terms.term[i];
+}
+
 // Give each chunk of A its own block even when decoding a single token.
 // Mirror LowRankAddKernel's reduction here: factoring it out changes the
 // generated code of the single-pass kernel on gfx1151.
 template<typename Input, typename FactorA>
 __global__ __launch_bounds__(kThreads) void SplitShrink(
-    const Input* __restrict__ x, const FactorA* __restrict__ a,
-    float* __restrict__ t, unsigned in, unsigned rank, unsigned xpitch) {
+    const Input* __restrict__ x, SplitTerms terms, float* __restrict__ t,
+    unsigned in, unsigned xpitch) {
   __shared__ float partial[kLowRankChunk][kThreads];
   const std::size_t row = blockIdx.y;
   const Input* xr = x + row * xpitch;
-  const unsigned k0 = blockIdx.x * kLowRankChunk;
+  unsigned chunk = blockIdx.x;
+  const SplitTerms::Term& term =
+      TermOf<kLowRankChunk, &SplitTerms::Term::rank>(terms, chunk);
+  const auto* a = static_cast<const FactorA*>(term.a);
+  const unsigned rank = term.rank;
+  const unsigned k0 = chunk * kLowRankChunk;
   const unsigned tid = threadIdx.x;
   const unsigned in4 = in / 4;
   float s[kLowRankChunk] = {};
@@ -84,22 +112,26 @@ __global__ __launch_bounds__(kThreads) void SplitShrink(
     __syncthreads();
   }
   if (tid < kLowRankChunk && k0 + tid < rank) {
-    t[row * rank + k0 + tid] = partial[tid][0];
+    t[row * terms.ranks + term.t + k0 + tid] = partial[tid][0];
   }
 }
 
 template<typename FactorB>
 __global__ __launch_bounds__(kExpandThreads) void SplitExpand(
-    const float* __restrict__ t, const FactorB* __restrict__ b,
-    float multiplier, float* __restrict__ y, unsigned out, unsigned pitch,
-    unsigned rank) {
+    const float* __restrict__ t, SplitTerms terms, float* __restrict__ y,
+    unsigned pitch) {
   __shared__ float tile[kLowRankMaxRank];
   const std::size_t row = blockIdx.y;
+  unsigned block = blockIdx.x;
+  const SplitTerms::Term& term =
+      TermOf<kExpandThreads, &SplitTerms::Term::out>(terms, block);
+  const auto* b = static_cast<const FactorB*>(term.b);
+  const unsigned rank = term.rank;
   for (unsigned k = threadIdx.x; k < rank; k += kExpandThreads)
-    tile[k] = t[row * rank + k];
+    tile[k] = t[row * terms.ranks + term.t + k];
   __syncthreads();
-  const unsigned o = blockIdx.x * kExpandThreads + threadIdx.x;
-  if (o >= out)
+  const unsigned o = block * kExpandThreads + threadIdx.x;
+  if (o >= term.out)
     return;
   const FactorB* bo = b + std::size_t{o} * rank;
   float acc = 0.0F;
@@ -118,7 +150,7 @@ __global__ __launch_bounds__(kExpandThreads) void SplitExpand(
     for (unsigned k = 0; k < rank; ++k)
       acc += Widen(bo[k]) * tile[k];
   }
-  y[row * pitch + o] += multiplier * acc;
+  y[row * pitch + term.offset + o] += term.multiplier * acc;
 }
 
 // One block per row: t = A * x with a fixed shared-memory tree reduction,
@@ -553,6 +585,26 @@ void WithFactors(LowRankFactor a, LowRankFactor b, Launch&& launch) {
     launch(a.single, b.single);
 }
 
+template<typename FactorA, typename FactorB, typename Input>
+void LaunchSplit(const Input* x, const SplitTerms& terms, float* y,
+                 std::uint32_t rows, std::uint32_t in, std::uint32_t x_pitch,
+                 std::uint32_t y_pitch, std::span<float> scratch,
+                 hipStream_t stream) {
+  if (scratch.size() < std::size_t{rows} * terms.ranks)
+    throw std::invalid_argument("insufficient low-rank scratch");
+  dim3 shrink(0, rows), expand(0, rows);
+  for (const auto& term : terms.term) {
+    if (term.rank == 0)
+      break;
+    shrink.x += 1 + (term.rank - 1) / kLowRankChunk;
+    expand.x += 1 + (term.out - 1) / kExpandThreads;
+  }
+  SplitShrink<Input, FactorA>
+      <<<shrink, kThreads, 0, stream>>>(x, terms, scratch.data(), in, x_pitch);
+  SplitExpand<FactorB><<<expand, kExpandThreads, 0, stream>>>(
+      scratch.data(), terms, y, y_pitch);
+}
+
 template<typename Input>
 void LaunchPitched(const Input* x, LowRankFactor a, LowRankFactor b,
                    float multiplier, float* y, std::uint32_t rows,
@@ -614,14 +666,9 @@ void LaunchPitched(const Input* x, LowRankFactor a, LowRankFactor b,
       }
     }
     if (regime == LowRankRegime::SmallRows && rank > kLowRankChunk) {
-      if (scratch.size() < std::size_t{rows} * rank)
-        throw std::invalid_argument("insufficient low-rank scratch");
-      const dim3 shrink(1 + (rank - 1) / kLowRankChunk, rows);
-      const dim3 expand(1 + (out - 1) / kExpandThreads, rows);
-      SplitShrink<<<shrink, kThreads, 0, stream>>>(x, fa, scratch.data(), in,
-                                                   rank, x_pitch);
-      SplitExpand<<<expand, kExpandThreads, 0, stream>>>(
-          scratch.data(), fb, multiplier, y, out, pitch, rank);
+      const SplitTerms terms{{{fa, fb, multiplier, out, 0, rank, 0}}, rank};
+      LaunchSplit<FactorA, FactorB>(x, terms, y, rows, in, x_pitch, pitch,
+                                    scratch, stream);
     } else {
       LowRankAddKernel<false><<<rows, kThreads, 0, stream>>>(
           x, fa, fb, multiplier, y, in, out, pitch, rank, x_pitch, nullptr, 1);
@@ -640,6 +687,24 @@ __global__ void Relu2RowsKernel(float* __restrict__ y, int pitch, int cols,
 }
 
 }  // namespace
+
+namespace {
+__global__ void RoundToHalfKernel(const float* __restrict__ x,
+                                  _Float16* __restrict__ y, std::size_t n) {
+  for (std::size_t i = blockIdx.x * std::size_t{256} + threadIdx.x; i < n;
+       i += std::size_t{256} * gridDim.x)
+    y[i] = static_cast<_Float16>(x[i]);
+}
+}  // namespace
+
+void RoundToHalf(const float* x, _Float16* y, std::size_t n,
+                 hipStream_t stream) {
+  if (n == 0)
+    return;
+  const auto grid =
+      static_cast<unsigned>(std::min<std::size_t>((n + 255) / 256, 65535));
+  RoundToHalfKernel<<<grid, 256, 0, stream>>>(x, y, n);
+}
 
 void ApplyRelu2(float* y, int y_pitch, int cols, int rows, hipStream_t stream) {
   if (y == nullptr || rows <= 0 || cols <= 0)
@@ -758,6 +823,64 @@ void ApplyProjectionLora(std::span<const DeviceLoraPlan::Update> updates,
     apply(static_cast<const __half*>(x));
   else
     apply(static_cast<const float*>(x));
+}
+
+void ApplyProjectionLoras(std::span<const ProjectionSlice> slices,
+                          const void* x, bool x_f16, std::uint32_t x_pitch,
+                          float* y, std::uint32_t y_pitch, std::uint32_t rows,
+                          LowRankRegime regime, std::span<float> scratch,
+                          hipStream_t stream) {
+  const auto storage = [](const LowRankFactor& f) -> const void* {
+    return f.half ? static_cast<const void*>(f.half) : f.single;
+  };
+  // The n-th terms of all slices are independent; a slice's own terms keep
+  // their order from one launch to the next.
+  for (std::size_t n = 0;; ++n) {
+    SplitTerms terms{};
+    std::size_t count = 0;
+    const DeviceLoraFactor* first = nullptr;
+    bool together = regime == LowRankRegime::SmallRows && rows > 0 &&
+                    slices.size() <= kMaxProjectionSlices;
+    for (const auto& [updates, offset] : slices) {
+      if (n >= updates.size())
+        continue;
+      const auto& [f, multiplier] = updates[n];
+      CheckShape(f.inputs, f.rank);
+      if (first == nullptr)
+        first = &f;
+      // A launch reads one input width and one storage type per factor.
+      together = together && f.outputs > 0 && f.inputs == first->inputs &&
+                 !f.a.half == !first->a.half && !f.b.half == !first->b.half;
+      if (together)
+        terms.term[count] = {storage(f.a), storage(f.b), multiplier, f.outputs,
+                             offset,       f.rank,       terms.ranks};
+      terms.ranks += f.rank;
+      ++count;
+    }
+    if (count == 0)
+      return;
+    if (count == 1 || !together ||
+        std::size_t{rows} * terms.ranks > scratch.size()) {
+      for (const auto& [updates, offset] : slices)
+        if (n < updates.size())
+          ApplyProjectionLora(updates.subspan(n, 1), x, x_f16, x_pitch,
+                              y + offset, y_pitch, rows, regime, scratch,
+                              stream);
+      continue;
+    }
+    WithFactors(first->a, first->b, [&](const auto* fa, const auto* fb) {
+      const auto launch = [&](const auto* input) {
+        LaunchSplit<std::remove_cvref_t<decltype(*fa)>,
+                    std::remove_cvref_t<decltype(*fb)>>(
+            input, terms, y, rows, first->inputs,
+            x_pitch ? x_pitch : first->inputs, y_pitch, scratch, stream);
+      };
+      if (x_f16)
+        launch(static_cast<const __half*>(x));
+      else
+        launch(static_cast<const float*>(x));
+    });
+  }
 }
 
 }  // namespace gufo::models::nemochonk

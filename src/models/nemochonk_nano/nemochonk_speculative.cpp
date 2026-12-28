@@ -210,8 +210,6 @@ std::vector<sampling::TokenId> NemoChonkTargetExecutor::RowPredictions(
 }
 
 std::optional<float> NemoChonkTargetExecutor::VerifyScreen() const {
-  if (session().lora())
-    return std::nullopt;  // the selected target checks every logit
   // Greedy verification reads only each row's argmax, sampled rows only
   // the tokens their filters can keep, coupled rows only those within the
   // min-p threshold: a screened head.

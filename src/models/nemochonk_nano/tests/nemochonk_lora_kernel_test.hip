@@ -11,6 +11,7 @@
 #include <cstring>
 #include <fstream>
 #include <gufo/ext/experimental/low_rank.hpp>
+#include <initializer_list>
 #include <limits>
 #include <random>
 #include <span>
@@ -228,7 +229,8 @@ void Run(const Case& c) {
       update2 += update * update;
       const double err = std::abs(got - ref);
       if (!(err <= tol * (1.0 + std::abs(ref)))) {
-        FAIL_CHECK("row ", r, ", column ", o, ": expected ", ref, ", got ", got);
+        FAIL_CHECK("row ", r, ", column ", o, ": expected ", ref, ", got ",
+                   got);
         break;
       }
     }
@@ -570,6 +572,83 @@ void CheckProbes(const char* path) {
       worst[0], worst[1], worst[2]);
 }
 
+// The updates of projections that read the same rows, launched together,
+// against one update at a time. The factors overlap in one random buffer.
+template<typename Input, typename FactorA, typename FactorB>
+void CheckSlices(LowRankRegime regime, std::uint32_t rows) {
+  INFO("rows=" << rows << " matrix=" << (regime == LowRankRegime::Matrix));
+  constexpr std::uint32_t in = 768, x_pitch = 832, y_pitch = 3328;
+  std::mt19937 rng(77 + rows);
+  std::uniform_real_distribution<float> dist(-0.35F, 0.35F);
+  const auto random = [&]<typename T>(std::size_t n) {
+    std::vector<T> host(n);
+    for (auto& v : host)
+      if constexpr (std::is_same_v<T, float>)
+        v = dist(rng);
+      else
+        v = __float2half(dist(rng));
+    T* p = Dev<T>(n);
+    Hip(hipMemcpy(p, host.data(), n * sizeof(T), hipMemcpyHostToDevice),
+        "copy slices");
+    return p;
+  };
+  Input* const x =
+      random.template operator()<Input>(std::size_t{rows} * x_pitch);
+  FactorA* const a = random.template operator()<FactorA>(64 * in + 256);
+  FactorB* const b = random.template operator()<FactorB>(1100 * 64 + 256);
+  const std::size_t values = std::size_t{rows} * y_pitch;
+  float* const y = random.template operator()<float>(values);
+  float* const each = Dev<float>(values);
+  Hip(hipMemcpy(each, y, values * sizeof(float), hipMemcpyDeviceToDevice),
+      "copy outputs");
+  constexpr std::size_t scratch_n = std::size_t{16} * 160;
+  float* const scratch = Dev<float>(scratch_n);
+  const auto update = [&](std::uint32_t out, std::uint32_t rank,
+                          std::uint32_t skip, float multiplier) {
+    LowRankFactor fa{}, fb{};
+    if constexpr (std::is_same_v<FactorA, float>)
+      fa.single = a + skip;
+    else
+      fa.half = a + skip;
+    if constexpr (std::is_same_v<FactorB, float>)
+      fb.single = b + skip;
+    else
+      fb.half = b + skip;
+    return DeviceLoraPlan::Update{{.a = fa,
+                                   .b = fb,
+                                   .site = 0,
+                                   .inputs = in,
+                                   .outputs = out,
+                                   .rank = rank},
+                                  multiplier};
+  };
+  // Widths off the 256-output blocks, ranks off the chunks of four, and
+  // projections with two adapters or none.
+  const std::vector<DeviceLoraPlan::Update> q{update(1100, 32, 0, 1.0F),
+                                              update(1100, 5, 64, -0.5F)},
+      k{update(256, 3, 16, 2.0F)}, none,
+      gate{update(1024, 64, 128, 0.25F), update(1024, 32, 0, 1.0F)},
+      beta{update(24, 1, 32, 4.0F)};
+  const std::vector<ProjectionSlice> slices{
+      {q, 0}, {k, 1100}, {none, 1356}, {gate, 1400}, {beta, 3000}};
+  ApplyProjectionLoras(slices, x, std::is_same_v<Input, __half>, x_pitch, y,
+                       y_pitch, rows, regime, {scratch, scratch_n}, nullptr);
+  for (const auto& [updates, offset] : slices)
+    ApplyProjectionLora(updates, x, std::is_same_v<Input, __half>, x_pitch,
+                        each + offset, y_pitch, rows, regime,
+                        {scratch, scratch_n}, nullptr);
+  Hip(hipDeviceSynchronize(), "slices sync");
+  std::vector<float> got(values), want(values);
+  Hip(hipMemcpy(got.data(), y, values * sizeof(float), hipMemcpyDeviceToHost),
+      "slices back");
+  Hip(hipMemcpy(want.data(), each, values * sizeof(float),
+                hipMemcpyDeviceToHost),
+      "updates back");
+  CHECK(std::memcmp(got.data(), want.data(), values * sizeof(float)) == 0);
+  for (void* p : std::initializer_list<void*>{x, a, b, y, each, scratch})
+    (void)hipFree(p);
+}
+
 TEST_CASE("NemoChonk LoRA flags nonfinite rows") {
   CheckNonfinite();
 }
@@ -613,6 +692,46 @@ TEST_CASE("NemoChonk LoRA updates padded projections") {
   };
   for (const auto& c : cases)
     Run(c);
+}
+
+TEST_CASE("NemoChonk LoRA updates projections of the same rows together") {
+  for (const std::uint32_t rows : {1U, 3U, 16U}) {
+    CheckSlices<float, __half, __half>(LowRankRegime::SmallRows, rows);
+    CheckSlices<float, float, float>(LowRankRegime::SmallRows, rows);
+    CheckSlices<__half, __half, float>(LowRankRegime::SmallRows, rows);
+    CheckSlices<float, __half, __half>(LowRankRegime::Matrix, rows);
+  }
+}
+
+TEST_CASE("NemoChonk LoRA rounds updated latents once") {
+  std::vector<float> host(768 * 5 + 3);
+  std::mt19937 rng(5);
+  std::uniform_real_distribution<float> dist(-9.0F, 9.0F);
+  for (auto& v : host)
+    v = dist(rng);
+  host[0] = 1.0F + 0x1p-11F;  // a tie, to even
+  host[1] = 1.0F + 0x3p-11F;
+  host[2] = 65520.0F;  // to infinity
+  host[3] = 0x1p-24F;
+  float* const x = Dev<float>(host.size());
+  auto* const y = Dev<_Float16>(host.size() + 1);
+  Hip(hipMemcpy(x, host.data(), host.size() * sizeof(float),
+                hipMemcpyHostToDevice),
+      "copy latents");
+  Hip(hipMemset(y, 0, (host.size() + 1) * sizeof(_Float16)), "clear halves");
+  RoundToHalf(x, y, host.size(), nullptr);
+  Hip(hipDeviceSynchronize(), "round sync");
+  std::vector<_Float16> got(host.size() + 1);
+  Hip(hipMemcpy(got.data(), y, got.size() * sizeof(_Float16),
+                hipMemcpyDeviceToHost),
+      "halves back");
+  std::size_t wrong = 0;
+  for (std::size_t i = 0; i < host.size(); ++i)
+    wrong += got[i] != static_cast<_Float16>(host[i]);
+  CHECK(wrong == 0);
+  CHECK(got.back() == _Float16{0});
+  (void)hipFree(x);
+  (void)hipFree(y);
 }
 
 TEST_CASE("NemoChonk LoRA updates all embedding streams") {
