@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <functional>
 #include <gufo/ext/json.hpp>
@@ -227,6 +228,41 @@ void CheckResidentBatch() {
   }
 }
 
+void CheckRouterResidency() {
+  constexpr uint64_t kRouterBytes = DS41_N_EMBD * 384ull * 4,
+                     kOutputBytes = 4096;
+  const auto resident = [&](bool exact) {
+    Directory directory(ReadTable("ud-q2_k_xl.tensors"));
+    auto weights = std::make_unique<ds41_weights>();
+    Expect(Bind(directory, weights.get()).empty(), "the routers' build binds");
+    std::vector<uint8_t> file(kRouterBytes);
+    directory.Find("output.weight")->bytes = kOutputBytes;
+    for (uint32_t il = 0; il < DS41_N_LAYER; ++il)
+      weights->layer[il].ffn_gate_inp->bytes = kRouterBytes;
+    if (!exact) {
+      const uint32_t bits = 0x3f800001u;
+      std::memcpy(file.data(), &bits, sizeof(bits));
+    }
+    directory.model.n_shards = 1;
+    directory.model.shard_data[0] = file.data();
+    const std::vector<uint16_t> narrow =
+        ds41_narrow_f32_routers(weights.get(), &directory.model);
+    Expect(narrow.empty() != exact,
+           std::string(exact ? "narrowable" : "unnarrowable") +
+               " routers narrow as BF16 holds them");
+    return ds41_model_resident_bytes(&directory.model, weights.get(), false);
+  };
+  const uint64_t narrowed = resident(true);
+  Expect(
+      narrowed == kOutputBytes + DS41_N_LAYER * kRouterBytes / 2,
+      "narrowed routers count as their BF16 copy, not their F32 tensors, got " +
+          std::to_string(narrowed));
+  const uint64_t widened = resident(false);
+  Expect(widened == kOutputBytes + DS41_N_LAYER * kRouterBytes,
+         "routers BF16 cannot hold stay resident as F32, got " +
+             std::to_string(widened));
+}
+
 }  // namespace
 
 /* A TP2 rank's row slice of a tensor: its offset, rows and bytes, and for
@@ -305,6 +341,7 @@ void CheckRankRows() {
 int main() {
   CheckRankRows();
   CheckResidentBatch();
+  CheckRouterResidency();
   // {layer, gate and up type, down type} rows to check in each build.
   const std::map<std::string, std::vector<std::vector<uint32_t>>> kBuilds = {
       {"ud-iq2_xxs.tensors",
