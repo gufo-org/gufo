@@ -1,8 +1,9 @@
 //! The cases of the check before a load, in GiB on a machine with 128.
 
-use crate::fit::{Shortage, Step, shortage};
+use crate::fit::{CgroupShortage, Shortage, Step, cgroup_shortage, shortage};
 use crate::message::{Message, Peer, Status};
 use crate::{Machine, Memory, Need};
+use gufo_machine_inventory::CgroupRoom;
 
 const GIB: u64 = 1 << 30;
 
@@ -40,6 +41,7 @@ fn own(need: u64) -> Memory {
             state_bytes: 0,
             managed_bytes: 0,
             npu_bytes: 0,
+            host_bytes: 0,
             later_bytes: 0,
         }),
         ..Memory::default()
@@ -390,4 +392,66 @@ fn what_is_to_come_on_the_npu_books_no_gpu_memory() {
     speech.status.need_bytes = 15 * GIB;
     (speech.status.held_bytes, speech.status.npu_bytes) = (2 * GIB, 2 * GIB);
     assert_eq!(missing(&own(120), &at, &[speech]), 20);
+}
+
+fn hosted(host: u64) -> Need {
+    Need { host_bytes: host * GIB, ..own(100).need.unwrap() }
+}
+
+fn room(free: f64) -> CgroupRoom {
+    CgroupRoom { limit_bytes: 48 * GIB, room_bytes: (free * GIB as f64) as u64 }
+}
+
+#[test]
+fn host_memory_must_fit_below_the_limit_of_the_cgroup() {
+    let need = hosted(40);
+    for free in [41.0, 40.0, 39.5] {
+        assert_eq!(cgroup_shortage(&need, room(free)), None, "{free}");
+    }
+    let found = cgroup_shortage(&need, room(39.0)).unwrap();
+    assert_eq!(found.missing_bytes, GIB);
+    let found = cgroup_shortage(&need, room(30.0)).unwrap();
+    assert_eq!(
+        found,
+        CgroupShortage { charged_bytes: 40 * GIB, limit_bytes: 48 * GIB, missing_bytes: 10 * GIB }
+    );
+}
+
+#[test]
+fn host_managed_and_npu_memory_count_against_the_cgroup() {
+    assert_eq!(cgroup_shortage(&hosted(0), room(1.0)), None);
+    let managed = Need { managed_bytes: 40 * GIB, ..hosted(0) };
+    let found = cgroup_shortage(&managed, room(30.0)).unwrap();
+    assert_eq!((found.charged_bytes, found.missing_bytes), (40 * GIB, 10 * GIB));
+    let all = Need { managed_bytes: 20 * GIB, npu_bytes: 5 * GIB, ..hosted(15) };
+    assert_eq!(cgroup_shortage(&all, room(30.0)), Some(found));
+    let both = Need { npu_bytes: 10 * GIB, ..hosted(30) };
+    let found = cgroup_shortage(&both, room(36.5)).unwrap();
+    assert_eq!(found.charged_bytes, 40 * GIB);
+    assert_eq!(found.missing_bytes, 3 * GIB + GIB / 2);
+    assert_eq!(cgroup_shortage(&Need { npu_bytes: 0, ..both }, room(36.5)), None);
+}
+
+#[test]
+fn a_need_without_an_error_says_nothing_of_the_cgroup() {
+    assert_eq!(cgroup_shortage(&Need { error_bytes: None, ..hosted(40) }, room(1.0)), None);
+    // The error is a gate and not a size.
+    let found = cgroup_shortage(&Need { error_bytes: Some(6 * GIB), ..hosted(40) }, room(39.0));
+    assert_eq!(found.map(|found| found.missing_bytes), Some(GIB));
+}
+
+#[test]
+fn the_cgroup_text_names_the_limit_and_the_step() {
+    let found = CgroupShortage {
+        charged_bytes: 297 * GIB / 10,
+        limit_bytes: 24 * GIB,
+        missing_bytes: 6 * GIB,
+    };
+    assert_eq!(
+        found.text(),
+        "Not enough memory for this model below the memory limit of this process's cgroup: \
+         29.7 GiB of what it needs counts against the limit of 24.0 GiB, about 6.0 GiB more \
+         than is free below it. The load goes on, but the kernel may end the server. To make \
+         room, raise that limit by at least 6.0 GiB."
+    );
 }

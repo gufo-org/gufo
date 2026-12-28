@@ -730,8 +730,9 @@ bool Executor::TakeBuffers(hip::BufferSink& sink) {
   hc_fused_state_ =
       sink.Take<std::uint8_t>(options_.ops->hc_mix_q8_fused_state_bytes());
   gdn_fused_state_ = sink.Take<std::uint8_t>(GdnFusedStateBytes());
-  // One per request of a decode batch (GatedDeltaNetBatch, up to eight).
-  gdn_batch_fused_state_ = sink.Take<std::uint8_t>(8 * GdnFusedStateBytes());
+  // One independent counter block per active GDN request.
+  gdn_batch_fused_state_ =
+      sink.Take<std::uint8_t>(kDecodeSessions * GdnFusedStateBytes());
   router_fused_state_ = sink.Take<std::uint8_t>(RouterFusedStateBytes());
   router_batch_state_ = sink.Take<std::uint8_t>(RouterBatchStateBytes());
   {
@@ -849,7 +850,9 @@ bool Executor::TakeBuffers(hip::BufferSink& sink) {
     logits_host_ = static_cast<float*>(logits);
   }
   if (model_->has_mtp() || dflash2()) {
-    s.mtp_argmax = sink.Take<ArgmaxCandidate>(kArgmaxParts);
+    // Proposal reduction partials and packed verification winners reuse it.
+    s.mtp_argmax =
+        sink.Take<ArgmaxCandidate>(std::max(kArgmaxParts, kDecodeBatchRows));
     s.draft_head_ids = sink.Take<std::int32_t>(kDraftHeadRows);
     const auto candidate_ids = std::max<std::size_t>(
         MtpCandidateWorkspaceSize(c.vocab_size),
@@ -1522,7 +1525,7 @@ std::unique_ptr<Session> Executor::CreateSession(core::SessionMode mode,
   s->control_ = state.data<Session::Control>(layout.control);
   if (layout.lora_scratch)
     s->lora_scratch_ = {state.data<float>(*layout.lora_scratch),
-                        hip::kLoraScratchFloats};
+                        kPackedLoraFloats};
   if (layout.mtp) {
     const auto& ids = *layout.mtp;
     s->mtp_.target_hidden = state.data<float>(layout.mtp_target_hidden);
@@ -2041,7 +2044,7 @@ Executor::SessionStateLayout Executor::DeclareSessionState(
                                      c.HcDim() * sizeof(float));
   layout.control = state.Fixed(sizeof(Session::Control));
   if (options_.text_lora)
-    layout.lora_scratch = state.Fixed(hip::kLoraScratchBytes);
+    layout.lora_scratch = state.Fixed(kPackedLoraFloats * sizeof(float));
   if (mode == core::SessionMode::kSpeculative) {
     if (halo_mtp_ && default_stages_ && has_mtp() &&
         model_->tp_world_size() == 1 && c.vocab_size == 248320) {
@@ -2116,10 +2119,21 @@ std::size_t Executor::DeferredScratchBytes() const {
   const auto& c = config();
   const auto& heads = model_->trunk_heads();
   std::size_t bytes = batch_logits_ == nullptr
-                          ? std::size_t{8} *
-                                std::min(8U, options_.max_speculative) *
-                                c.vocab_size * sizeof(float)
+                          ? BatchLogitRows() * c.vocab_size * sizeof(float)
                           : 0;
+  // These lazy batch allocations share the admission budget on the APU.
+  if (!hook_park_)
+    bytes += HookParkBytes();
+  if (!batch_controls_)
+    bytes += kDecodeSessions * sizeof(Session::Control);
+  if (has_mtp() && !batch_candidates_host_)
+    bytes += kDecodeSessions * sizeof(MtpCandidateLogits);
+  if (!batch_gdn_host_ && c.ssm_head_dim == 128 && c.ssm_conv_kernel == 4)
+    bytes += std::size_t{c.num_layers} * kDecodeSessions * sizeof(GdnBatchItem);
+  if (!attn_batch_table_ && default_stages_ && c.compress_ratio != 0) {
+    const auto size = BatchAttentionSize();
+    bytes += 2 * size.table + size.partials + size.lists + size.counts;
+  }
   const auto linear = c.num_layers - c.num_layers / c.full_attention_interval;
   const auto conv =
       std::size_t{c.ssm_conv_kernel - 1} * heads.SsmConvChannels();

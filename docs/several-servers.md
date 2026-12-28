@@ -57,6 +57,11 @@ back. When at least 1 GiB is missing, it logs a warning that starts with
 `Not enough memory for this model`. The warning says how much is missing, who
 uses the memory and what would make enough room, such as stopping a server.
 
+In a container or service with a memory limit and no swap, a server also warns
+when the part of the model outside GPU memory doesn't fit below that limit. That
+line starts with `Not enough memory for this model below the memory limit` and
+says how far to raise it.
+
 It is only a warning: the load goes on, and may fail or leave the machine short
 of memory. Conversations take more memory after the load, so two models that
 fit without a warning can still run short later.

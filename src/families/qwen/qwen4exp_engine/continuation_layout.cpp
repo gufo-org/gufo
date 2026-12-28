@@ -4,6 +4,8 @@
 #include <map>
 #include <stdexcept>
 
+#include "src/families/qwen/qwen4exp_engine/mtp_policy.hpp"
+
 namespace gufo::models::qwen4exp {
 namespace {
 bool IsDraft(ContinuationPart part) {
@@ -129,7 +131,7 @@ std::size_t ContinuationLayout::PrivateBytes() const noexcept {
 }
 std::vector<ContinuationBackingClass> ContinuationLayout::BackingPlan(
     std::size_t ram, std::uint32_t concurrency) const {
-  if (!concurrency || concurrency > 8)
+  if (!concurrency || concurrency > kMaxDecodeSessions)
     throw std::invalid_argument("invalid continuation backing concurrency");
   // Private frontiers, rows and tails share the same committed pages. Fixed
   // per-component classes can exhaust private backing while rows remain free.

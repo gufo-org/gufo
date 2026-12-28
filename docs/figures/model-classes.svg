@@ -107,10 +107,10 @@
 <text x="524" y="416" class="fig-sub" text-anchor="middle">Qwen3-TTS 1.7B</text>
 <circle cx="518" cy="428" r="4" class="fig-arrowhead"/>
 <circle cx="530" cy="428" r="4" class="fig-box fig-muted"/>
-<rect x="600" y="380" width="136" height="64" rx="8" class="fig-box fig-muted"/>
+<rect x="600" y="380" width="136" height="64" rx="8" class="fig-box fig-teal"/>
 <text x="668" y="401" class="fig-title" text-anchor="middle">Decision</text>
-<text x="668" y="416" class="fig-sub" text-anchor="middle">in progress</text>
-<circle cx="662" cy="428" r="4" class="fig-box fig-muted"/>
+<text x="668" y="416" class="fig-sub" text-anchor="middle">Clef-2</text>
+<circle cx="662" cy="428" r="4" class="fig-arrowhead"/>
 <circle cx="674" cy="428" r="4" class="fig-box fig-muted"/>
 <text x="24" y="470" class="fig-head">Studio · a slot per task</text>
 <rect x="24" y="480" width="172" height="64" rx="8" class="fig-box fig-plum"/>

@@ -139,6 +139,7 @@ typedef struct GufoCliSampling {
 typedef struct GufoCliDecideRequest {
   GufoCliBytes model;
   GufoCliBytes mmproj;
+  /* 0 without --context: the model's own default. */
   uint64_t context;
   const GufoCliBytes* provider_options;
   size_t provider_option_count;
@@ -448,7 +449,7 @@ typedef struct GufoCliServeModel {
   GufoCliBytes model;
   /* The first --served-model-name; empty without one. */
   GufoCliBytes served_model_name;
-  /* Of a decision model. */
+  /* Of a decision model; a context of 0 is the model's own default. */
   GufoCliBytes mmproj;
   size_t context;
   /* Of a video model; the pinned source manifest unless set. */
@@ -724,6 +725,8 @@ typedef struct GufoCliPeersMemory {
   /* The managed part of it. */
   uint64_t need_managed_bytes;
   uint64_t need_npu_bytes; /* The part of it on the NPU. */
+  /* The part of it in host memory. */
+  uint64_t need_host_bytes;
   /* The largest error of that number measured in this setup; UINT64_MAX when
      it was never measured. */
   uint64_t need_error_bytes;
@@ -762,8 +765,11 @@ typedef struct GufoCliPeersHost {
      not tell. Without it Rust reads what the system tells. */
   bool (*machine)(GufoCliPeersMachine* found);
   /* Calls `announced` whenever the model has told its need, on the thread
-     that loads it. */
-  void (*observe_need)(void (*announced)(void));
+     that loads it, with the `need_` fields set and the others 0. */
+  void (*observe_need)(void (*announced)(const GufoCliPeersMemory* found));
+  /* Only a test sets it: the directory whose `proc` and `sys/fs/cgroup` stand
+     for the system's. Empty: `/`. */
+  GufoCliBytes cgroup_root;
 } GufoCliPeersHost;
 
 typedef struct GufoProgramModel {

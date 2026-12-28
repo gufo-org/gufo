@@ -173,6 +173,16 @@ pub struct GufoApiDecision {
     _private: [u8; 0],
 }
 
+pub type GufoApiDecisionSink = Option<
+    unsafe extern "C" fn(
+        answered: *mut c_void,
+        index: usize,
+        outcome: c_int,
+        text: *const u8,
+        len: usize,
+    ),
+>;
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct GufoApiDecisionRunner {
@@ -204,6 +214,17 @@ pub struct GufoApiDecisionRunner {
             error: GufoHttpBytesSink,
             out: *mut c_void,
         ) -> c_int,
+    >,
+    pub max_batch: usize,
+    pub decide_batch: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            requests: *const *const GufoApiDecision,
+            count: usize,
+            model: GufoHttpSliceView,
+            answer: GufoApiDecisionSink,
+            answered: *mut c_void,
+        ) -> usize,
     >,
 }
 

@@ -1,7 +1,7 @@
 #pragma once
 // Routing layouts shared by the routed vector kernels (mmvq) and the
 // executor's batched router (RouterBatch): the gate/up expert groups of a
-// 9-64-token batch and the down projection's expert-ordered slot runs. Device
+// 9-128-token batch and the down projection's expert-ordered slot runs. Device
 // code only; no ggml types.
 #include <hip/hip_runtime.h>
 

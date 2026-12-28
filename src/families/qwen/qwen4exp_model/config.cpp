@@ -10,8 +10,6 @@
 namespace gufo::models::qwen4exp {
 namespace {
 
-constexpr std::string_view kArchitecture = "qwen4exp";
-
 /// Reports the first failure of Config::Validated.
 struct Failure {
   std::string* error;
@@ -88,17 +86,17 @@ struct Reader {
 
 std::optional<Config> Config::FromGguf(const core::GgufReader& gguf,
                                        bool require_trunk,
-                                       std::string* error_msg) {
+                                       std::string* error_msg,
+                                       std::string_view architecture) {
   Reader r{gguf, error_msg};
-  if (gguf.GetMetadataString("general.architecture") != kArchitecture) {
-    r.Fail("GGUF architecture is not qwen4exp");
+  if (gguf.GetMetadataString("general.architecture") != architecture) {
+    r.Fail("GGUF architecture is not " + std::string(architecture));
     return std::nullopt;
   }
 
   Config c;
-  const std::string_view p = "qwen4exp.";
   auto key = [&](std::string_view suffix) {
-    return std::string(p) + std::string(suffix);
+    return std::string(architecture) + "." + std::string(suffix);
   };
 
   c.num_layers_all = r.U32(key("block_count"));

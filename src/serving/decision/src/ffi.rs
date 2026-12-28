@@ -3,7 +3,7 @@
 
 use crate::service::Service;
 use gufo_ffi::{guard_or, try_box};
-use gufo_serve_host::{GufoServeBytes, served_names};
+use gufo_serve_host::{GufoServeBytes, HostRef, served_names};
 
 /// The service handle.
 pub struct GufoDecisionService {
@@ -20,6 +20,23 @@ impl GufoDecisionService {
     pub fn service(&self) -> &Service {
         &self.service
     }
+}
+
+/// The modality of a decision launch's `GufoServeHost`.
+#[repr(C)]
+pub(crate) struct GufoDecisionLaunch {
+    pub(crate) context_tokens: usize,
+}
+
+/// The longest prompt of the runner `host` opened; 0 without a modality.
+///
+/// # Safety
+/// The modality of `host` is null or a `GufoDecisionLaunch`.
+#[allow(unsafe_code)]
+pub unsafe fn loaded_context(host: &HostRef) -> usize {
+    // SAFETY: as the caller guarantees.
+    unsafe { host.modality().cast::<GufoDecisionLaunch>().as_ref() }
+        .map_or(0, |launch| launch.context_tokens)
 }
 
 /// Creates a service; null after an internal failure.

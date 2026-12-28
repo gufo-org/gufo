@@ -1,0 +1,9 @@
+{
+  "root": "src/models/clef_2",
+  "counted_by": "JointHead::DeviceBytes",
+  "allowed": {
+    "hip/head.cpp": {
+      "Check": [1, "the head's one allocation path, which JointHead::DeviceBytes adds up"]
+    }
+  }
+}
