@@ -8,19 +8,21 @@ Qwen4-35B-A3B ships as a `qwen4exp` GGUF, the architecture of
 `src/models/qwen4_35b_a3b` started as a copy of Flash-Next's, generalized to
 this model's shapes and formats; the two extensions share no code, and each
 probe claims only its own width. Supported target:
-`unsloth/Qwen4-35B-A3B-GGUF` **UD-Q4_K_XL**, revision `b068eeccbecf` (Unsloth
-Dynamic 3.5, December 28, 2026), and **UD-Q8_K_XL**, revision `400b9113d44d`
-(Qwen's December 7, 2026 MTP update), two shards each, with each file's
-built-in MTP block, the separate Q8_0 MTP file (registered for Q4) and the
-BF16 vision projector.
+`unsloth/Qwen4-35B-A3B-GGUF` **UD-Q4_K_XL** and **UD-Q8_K_XL** (two shards
+each), revision `b068eeccbecf` (Unsloth Dynamic 3.5, December 28, 2026), with
+each file's built-in MTP block, the separate Q8_0 MTP file (registered for Q4)
+and the BF16 vision projector.
 
-Against `400b9113d44d`, the Dynamic 3.5 Q4 file stores `output` as Q8_0
-instead of Q6_K and `token_embd` as Q8_0 instead of IQ4_NL; the other 909
-tensors keep their types, and shard 2, the MTP file and the projector are
-byte-identical. Q4 results dated before December 28, 2026 used the older file.
-UD-Q8_K_XL stays on its revision because its Dynamic 3.5 file moves the head,
-the embedding, `ssm_beta_alpha` and the HC mixers to BF16, which has not been
-validated.
+Results dated before December 28, 2026 used revision `400b9113d44d` or older.
+Against it, only shard 1 of each file changed; shard 2, the MTP file and the
+projector are byte-identical, and tensor names and shapes are the same:
+
+- UD-Q4_K_XL stores `output` as Q8_0 instead of Q6_K and `token_embd` as Q8_0
+  instead of IQ4_NL. Another 451 tensors keep their type with re-quantized
+  values.
+- UD-Q8_K_XL stores 114 tensors as BF16 instead of Q8_0: `output`,
+  `token_embd`, `ssm_beta_alpha`, the HC mixers' `down_inject` and the output
+  mixer. All of them run at the stored precision (below).
 
 The shapes against Flash-Next's (`Config::Profile()`):
 
@@ -56,14 +58,24 @@ Attention, indexer, DeltaNet head and PLE n-gram shapes are the same.
   the 128-row kernel's in about 1 of 10,000 F16 outputs, which would make
   prefill depend on the chunking.
 - llama.cpp's own Q8_0 conversion (`ggml-org/Qwen4-35B-A3B-GGUF`) keeps the
-  HC mixers' `down` and `up` at BF16. The upload re-encodes them as Q8_0, the
-  format the fast mixer paths read (`Executor::FusedMixer` in decode, the
-  wide W8A8 route in prefill); at BF16 they would run as separate kernels.
+  HC mixers' `down` and `up` at BF16 among Q8_0 projections. The upload
+  re-encodes them as Q8_0 like the rest of the file (`Uploader::KeepsMixer`
+  tells the two files apart by the layer's own projections).
 - **UD-Q8_K_XL** keeps the attention, SSM, shared-expert and HC mixer
-  projections in BF16 (routed experts, head and embeddings are Q8_0). The HC
-  mixers are re-encoded as Q8_0, as above (mean KL against the F32 oracle
-  0.0380 with F16 HC up rows, 0.0435 with Q8_0, for tg 32.0 -> 34.6). The
-  upload narrows the others to F16 (`DeviceTensor::f16_projection`), stacked
+  projections, the head and the token embedding in BF16 (routed experts and the
+  PLE table are Q8_0). The target rounds none of them to Q8_0:
+  - The HC mixers' `down` and `up` are held only in the lossless 12.25-bit
+    form (`DeviceTensor::packed`). Decode passes of up to 12 rows run the
+    single-launch mixer over it (`HcMixWeights::kC12`), prefill the F16 matrix
+    kernels.
+  - The head keeps its BF16 rows (`DeviceModel::output_bf16`). Screened decode
+    rows scan its sketch and multiply only the rows that can be selected
+    (`bf16_head_screen.hip.cpp`), with the full head's logits bit for bit;
+    other rows run the full head over its 12.25-bit copy. The MTP draft tables
+    and DFlash2 read a Q8_0 copy: the target verifies what they propose.
+
+  The upload narrows the other projections to F16
+  (`DeviceTensor::f16_projection`), stacked
   as `attn_qkv` and `ssm_in` like the Q8_0 ones: exact from 2^-14 to 65504,
   F16 subnormals below (0.2% of these weights; 1e-6 flush to zero). The GPU
   holds them in one or two lossless forms instead of plain F16 rows:

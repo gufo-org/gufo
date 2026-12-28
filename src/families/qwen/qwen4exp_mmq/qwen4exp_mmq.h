@@ -187,6 +187,23 @@ int qwen4exp_mmq_q8_0p_head_rows_preq(const void* W, const void* X_q8, int M,
                                       int K, const int32_t* rows, int count,
                                       float* logits, hipStream_t stream);
 
+// The screen of a BF16 output head (bf16_head_screen.hip.cpp): an M x 2048
+// head (M >= 256, 16-byte aligned) in the GGUF's rows, scanned through its
+// sketch (required), with exact logits for float inputs: those of the
+// engine's decode GEMV (SmallGemm, SmallGemmC12) bit for bit. Otherwise as
+// qwen4exp_mmq_q8_0p_head_sketch, _screen_head_preq (same scratch and limits)
+// and _head_rows_preq.
+int qwen4exp_mmq_bf16_head_sketch(const void* W, int M, int K, void* sketch,
+                                  hipStream_t stream);
+int qwen4exp_mmq_bf16_screen_head(
+    const void* W, const void* sketch, const float* X, float* bounds,
+    void* scratch, int M, int N, int K,
+    const qwen4exp_mmq_screen_selection* selections, const unsigned* masks,
+    qwen4exp_mmq_screen_entry* kept, hipStream_t stream);
+int qwen4exp_mmq_bf16_head_rows(const void* W, const float* X, int M, int K,
+                                const int32_t* rows, int count, float* logits,
+                                hipStream_t stream);
+
 // The planar Q6_K output head (q6k_planar.hpp, q6k_head_screen.hip.cpp): an
 // M x 2048 Q6_K head (M >= 256 a multiple of 8, 128-byte aligned, gfx1151)
 // in its own bytes, laid out so that its screen skips the codes' lower bits.

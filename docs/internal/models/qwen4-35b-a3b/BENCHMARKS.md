@@ -44,6 +44,28 @@ Q6_K experts change the text). Served greedy MTP over the 11 prompts of
 `docs/internal/models/qwen3.8-27b/artifacts/speculative-corpus.json`
 (256 tokens, one session): geometric mean 93.7 → 94.5 tok/s.
 
+## Unsloth Dynamic 3.5 files, December 28, 2026
+
+Revision `b068eecc` on this build against `400b9113` for UD-Q8_K_XL, and the
+same `b068eecc` file for UD-Q4_K_XL, on `main` `d3456fe8d`. `gufo bench`, three
+repeats:
+
+| Checkpoint | pp2048, before | After | tg128, before | After |
+| --- | ---: | ---: | ---: | ---: |
+| UD-Q8_K_XL | 4,252 | 4,281 to 4,295 | 58.47 | 54.67 (-6.5 %) |
+| UD-Q4_K_XL | 4,428 | 4,442 | 74.73 | 74.78 |
+
+Served, one user, greedy, geometric mean of six prompts, tok/s:
+
+| Checkpoint | MTP, before | After | DFlash2, before | After |
+| --- | ---: | ---: | ---: | ---: |
+| UD-Q8_K_XL | 119.60 | 106.18 (-11 %) | 117.77 | 108.90 (-8 %) |
+| UD-Q4_K_XL | 150.71 | 152.70 | 145.27 | 145.87 |
+
+UD-Q8_K_XL is slower because its file stores the HC mixers in BF16 and Gufo no
+longer rounds them. The two Q8 files also write different texts, so their
+drafts are accepted at different rates.
+
 ## Decode with and without drafters, December 28, 2026
 
 `main` at `86d565c98` against the [decode changes of December

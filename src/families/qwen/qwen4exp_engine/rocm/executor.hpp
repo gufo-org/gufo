@@ -1096,9 +1096,12 @@ private:
     return &w == &model_->output() && model_->head_planar() &&
            model_->output_q6k().empty();
   }
-  /// The planar head's full logits of `rows` quantized rows.
-  bool PlanarHeadRows(const void* x_q8, float* out, std::uint32_t rows,
-                      hipStream_t stream, std::string* error) const;
+  /// The screened head's full logits of a kept input row (ScreenedInput).
+  bool ScreenedHeadRow(const void* input, float* out, hipStream_t stream,
+                       std::string* error) const;
+  /// Bytes of `rows` input rows as the head's screen takes them: floats for a
+  /// BF16 head, else quantized.
+  std::size_t ScreenInputBytes(std::uint32_t rows) const;
   /// The screen's scratch words and one full row of logits (FullHeadRow);
   /// null without a head screen.
   void* screen_scratch_{nullptr};
@@ -1159,7 +1162,7 @@ private:
   mutable std::uint32_t screened_rows_{0};
   /// The use of screen_row_ and screen_list_ outside passes.
   mutable std::mutex screen_row_mutex_;
-  /// The quantized head input of a session's screened row, or null when a
+  /// The head input of a session's screened row, or null when a
   /// later screened pass replaced it.
   const void* ScreenedInput(const Session& session, std::uint64_t pass,
                             std::uint32_t row) const;
@@ -1168,6 +1171,14 @@ private:
   /// any batch width.
   bool HeadQ6K(const float* x, float* out, std::uint32_t n_tokens,
                std::string* error_msg) const;
+  /// The output head over its BF16 rows (DeviceModel::output_bf16) in groups
+  /// of decode rows, so a row's logits do not depend on the batch width.
+  void HeadBF16(const float* x, float* out, std::uint32_t n_tokens,
+                hipStream_t stream) const;
+  /// A projection's 12.25-bit copy in groups of decode rows, whose bytes and
+  /// order every row keeps. False where SmallGemmC12 refuses the shape.
+  bool DenseC12(const DeviceTensor& w, const float* x, float* out,
+                std::uint32_t rows) const;
   /// The shared expert's out = (up . x + du) * silu(gate . x + dg), with
   /// the pass plan's updates; s_.shexp_gate is scratch (the updated up rows).
   /// With `down` (the projection that consumes the result), a wide batch

@@ -294,6 +294,8 @@ std::shared_ptr<Model> Model::Load(
     return nullptr;
   if (planar_head && !m->device_->MakeHeadPlanar(error_msg))
     return nullptr;
+  if (m->builtin_traversal_ && !m->device_->SketchBF16Head(error_msg))
+    return nullptr;
   auto exec = m->SetUpExecutor().options;
   if (options.tp_communicator != nullptr) {
     auto reduce = gufo::distributed::MakeTpAllReduce(options.tp_communicator);
@@ -356,6 +358,8 @@ void Model::Announce(rocm::DeviceModel& planned,
                                 nullptr);
   if (builtin_traversal_ && planned.PlanarHeadEligible(nullptr))
     (void)planned.MakeHeadPlanar(nullptr);
+  if (builtin_traversal_)
+    (void)planned.SketchBF16Head(nullptr);
   auto exec = SetUpExecutor().options;
   hip::CountingSink drafter;
   hip::CountingSink drafter_state;

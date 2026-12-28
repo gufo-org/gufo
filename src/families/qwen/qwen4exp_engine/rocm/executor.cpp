@@ -896,7 +896,7 @@ bool Executor::TakeBuffers(hip::BufferSink& sink) {
       verification_penalty_host_.reserve(verification_penalty_capacity_);
     }
   }
-  if (model_->head_planar() && !AllocateScreen(sink))
+  if (model_->head_screens() && !AllocateScreen(sink))
     return false;
   return sink.ok();
 }
@@ -1034,10 +1034,11 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
   Scratch& s = e->s_;
   // The wide mixer route (F16 norm for the epilogue, tiled Q8 norm for the
   // W8A8 down projection) needs the four-stream geometry, 32-wide blocks and
-  // a Q8_0 down projection.
+  // a Q8_0 down projection, or packed BF16 ones, which read the F16 norm.
   e->wide_mixer_ = c.hc_count == 4 && c.hidden_size % 32 == 0 &&
                    !model.layers().empty() &&
-                   model.layers()[0].hc_ffn.down.type == GgmlType::kQ8_0;
+                   (model.layers()[0].hc_ffn.down.type == GgmlType::kQ8_0 ||
+                    model.layers()[0].hc_ffn.down.packed());
   e->narrow_s_ = s;
   e->scratch_rows_ = e->narrow_batch_;
   if (e->scratch_arena_) {

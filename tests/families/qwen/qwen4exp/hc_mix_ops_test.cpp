@@ -283,7 +283,26 @@ std::vector<std::uint8_t> Bytes(HipBuffer<T>* buffer) {
 // Compare the one-launch decode mixer with the scalar or batch sequence,
 // including small unsaturated activations and every active representation,
 // across repeated launches and graph replays (the counters reset).
-enum class MixerReference { Scalar, Batch };
+// Bf16: BF16 projections, the fused launch reading their 12.25-bit copy
+// (HcMixWeights::kC12), against the separate kernels over the stored rows.
+enum class MixerReference { Scalar, Batch, Bf16 };
+
+/// BF16 weights over many binades, with the zeros and tiny values whose
+/// 32-weight blocks EncodeC12 escapes in every lane position.
+std::vector<std::uint16_t> MakeBf16(std::size_t count, std::uint32_t seed) {
+  std::vector<std::uint16_t> weights(count);
+  for (std::size_t i = 0; i < count; ++i) {
+    const std::uint32_t r = NextRandom(&seed);
+    // An exponent up to nine below 2^-5, any sign and mantissa.
+    weights[i] = static_cast<std::uint16_t>(
+        (r & 0x807FU) | (122U - (r >> 8 & 7U) - (r >> 11 & 1U) * 2U) << 7);
+    if ((r >> 16) % 1500 == 0)
+      weights[i] = (r >> 12 & 1U) != 0
+                       ? static_cast<std::uint16_t>(r & 0x8000U)
+                       : static_cast<std::uint16_t>((r & 0x807FU) | 97U << 7);
+  }
+  return weights;
+}
 
 // With `with_moe`, the fused launch also runs the MoE epilogue that writes
 // block_out (reference: MoeEpilogue, then the mixer reading it).
@@ -305,8 +324,39 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
   const std::size_t rows = std::size_t{tokens} * kDim;
   const std::size_t mixed_count = std::size_t{tokens} * kHidden;
   const std::size_t inject_count = std::size_t{tokens} * kStreams * parts;
-  const auto down = MakeQ8_0(kRank * kDim / 32, 0x5EED0001U + tokens);
-  const auto up = MakeQ8_0(kDim * kRank / 32, 0x5EED0002U + tokens);
+  const bool bf16 = reference == MixerReference::Bf16;
+  auto down = MakeQ8_0(kRank * kDim / 32, 0x5EED0001U + tokens);
+  auto up = MakeQ8_0(kDim * kRank / 32, 0x5EED0002U + tokens);
+  // Bf16: the stored rows, whose packed copies replace `down` and `up`.
+  std::vector<std::uint16_t> bf_down, bf_up, down_side, up_side;
+  if (bf16) {
+    const auto pack = [](const std::vector<std::uint16_t>& rows,
+                         std::size_t cols, std::vector<std::uint16_t>* side) {
+      std::vector<std::uint8_t> packed(rows.size() / 32 * q::kC12BlockBytes);
+      if (!q::EncodeC12(rows.data(), rows.data(), rows.size() / cols, cols,
+                        packed.data(), side, rows.size() / 32) ||
+          side->empty())
+        throw std::runtime_error("packed mixer rows rejected");
+      return packed;
+    };
+    bf_down = MakeBf16(kRank * kDim, 0x5EED0003U + tokens);
+    bf_up = MakeBf16(kDim * kRank, 0x5EED0004U + tokens);
+    down = pack(bf_down, kDim, &down_side);
+    up = pack(bf_up, kRank, &up_side);
+  }
+  HipBuffer<std::uint16_t> d_bf_down(bf_down.size() + 1),
+      d_bf_up(bf_up.size() + 1), d_down_side(down_side.size() + 1),
+      d_up_side(up_side.size() + 1);
+  const auto upload_halves = [](auto& buffer, const auto& values) {
+    if (!values.empty())
+      CheckHip(hipMemcpy(buffer.get(), values.data(), values.size() * 2,
+                         hipMemcpyHostToDevice),
+               "BF16 rows");
+  };
+  upload_halves(d_bf_down, bf_down);
+  upload_halves(d_bf_up, bf_up);
+  upload_halves(d_down_side, down_side);
+  upload_halves(d_up_side, up_side);
   const auto res = MakeValues(rows, 0x0123ABCDU + tokens, input_scale);
   auto block_out =
       MakeValues(mixed_count, 0x0BADF00DU + tokens, 0.25F * input_scale);
@@ -400,7 +450,32 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
   const float* w_inject = with_inject ? d_inject_w.get() : nullptr;
   Outputs ref(tokens, lo_cols), out(tokens, lo_cols);
   reset(&ref, 0x5A);
-  if (reference == MixerReference::Batch) {
+  if (bf16) {
+    if (no_block)
+      q::RmsNormRows(ref.res.get(), d_gamma.get(), ref.xn.get(), tokens, kDim,
+                     kStreams, kEps, nullptr);
+    else
+      q::HcCombine(ref.res.get(), d_block_out.get(), d_inject.get(), parts,
+                   d_gamma.get(), ref.xn.get(), tokens, kHidden, kStreams, kEps,
+                   nullptr, true);
+    // In groups of decode rows, as the unfused projections run.
+    for (std::uint32_t t = 0; t < tokens; t += 8)
+      q::SmallGemm(d_bf_down.get(), q::WeightType::kBF16,
+                   ref.xn.get() + t * kDim, ref.lo.get() + t * kRank,
+                   std::min(tokens - t, 8U), kRank, kDim, nullptr);
+    q::SiluScale(ref.lo.get(), 1.0F / kStreams, std::size_t{tokens} * kRank,
+                 nullptr);
+    for (std::uint32_t t = 0; t < tokens; t += 8)
+      q::SmallGemm(d_bf_up.get(), q::WeightType::kBF16,
+                   ref.lo.get() + t * kRank, d_gate.get() + t * kDim,
+                   std::min(tokens - t, 8U), kDim, kRank, nullptr);
+    q::HcMixEpilogue(ref.xn.get(), d_gate.get(), w_inject, ref.mixed.get(),
+                     with_inject ? ref.inject.get() : nullptr, tokens, kHidden,
+                     kStreams, nullptr);
+    if (qwen4exp_mmq_quantize_q8_1(ref.mixed.get(), ref.mixed_q8.get(), tokens,
+                                   kHidden, nullptr) != 0)
+      throw std::runtime_error("BF16 consumer quantization rejected");
+  } else if (reference == MixerReference::Batch) {
     // Current production CombineBatch/HcMixBatch reference, not the scalar
     // HcCombineQ8_1/SiluScaleQ8_1 sequence used by the original fused test.
     if (no_block)
@@ -451,27 +526,32 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
   }
   CheckHip(hipDeviceSynchronize(), "decode mixer reference");
 
-  const q::HcFusedMix mix{d_down.get(),
-                          d_up.get(),
-                          out.res.get(),
-                          d_block_out.get(),
-                          d_inject.get(),
-                          parts,
-                          d_gamma.get(),
-                          out.xn.get(),
-                          out.xn_q8.get(),
-                          out.lo.get(),
-                          out.lo_q8.get(),
-                          lo_cols,
-                          w_inject,
-                          out.mixed.get(),
-                          out.mixed_q8.get(),
-                          with_inject ? out.inject.get() : nullptr,
-                          kHidden,
-                          kStreams,
-                          kRank,
-                          kEps,
-                          1.0F / kStreams};
+  q::HcFusedMix mix{d_down.get(),
+                    d_up.get(),
+                    out.res.get(),
+                    d_block_out.get(),
+                    d_inject.get(),
+                    parts,
+                    d_gamma.get(),
+                    out.xn.get(),
+                    out.xn_q8.get(),
+                    out.lo.get(),
+                    out.lo_q8.get(),
+                    lo_cols,
+                    w_inject,
+                    out.mixed.get(),
+                    out.mixed_q8.get(),
+                    with_inject ? out.inject.get() : nullptr,
+                    kHidden,
+                    kStreams,
+                    kRank,
+                    kEps,
+                    1.0F / kStreams};
+  if (bf16) {
+    mix.weights = q::HcMixWeights::kC12;
+    mix.down_side = d_down_side.get();
+    mix.up_side = d_up_side.get();
+  }
   q::HcFusedMix moe_mix = mix;
   if (with_moe) {
     moe_mix.block_out = d_moe_out.get();
@@ -494,12 +574,13 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
     };
     check(ref.res, out.res, "res");
     check(ref.xn, out.xn, "xn");
-    check(ref.xn_q8, out.xn_q8, "xn Q8_1");
+    if (!bf16)
+      check(ref.xn_q8, out.xn_q8, "xn Q8_1");
     check(ref.lo, out.lo, "lo");
     // Only each row's ten blocks are written; its padding keeps the poison.
     const auto lo_ref = Bytes(&ref.lo_q8);
     const auto lo_out = Bytes(&out.lo_q8);
-    for (std::uint32_t t = 0; t < tokens; ++t) {
+    for (std::uint32_t t = 0; t < (bf16 ? 0U : tokens); ++t) {
       const auto row = static_cast<std::ptrdiff_t>(t * lo_cols / 32 * 36);
       if (!std::equal(lo_ref.begin() + row,
                       lo_ref.begin() + row + kRank / 32 * 36,
@@ -585,7 +666,8 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
   std::cout << "HC fused decode mixer exact at " << tokens << " tokens"
             << (with_inject ? " with" : " without") << " inject"
             << (with_moe ? " and the MoE epilogue" : "")
-            << (no_block ? ", no combine before it" : "") << "\n";
+            << (no_block ? ", no combine before it" : "")
+            << (bf16 ? ", BF16 projections" : "") << "\n";
 }
 
 }  // namespace
@@ -688,6 +770,13 @@ int main() {
         CheckFusedDecodeMixer<2048, 256>(n, n % 2 == 0, scale,
                                          MixerReference::Batch, false, true);
       }
+    // BF16 projections (UD-Q8_K_XL's mixers as stored), every width.
+    for (std::uint32_t n = 1; n <= 12; ++n)
+      for (float scale : {0.0001F, 1.0F, 10000.0F})
+        for (int kind = 0; kind < 3; ++kind)
+          CheckFusedDecodeMixer<2048, 256>(n, (n + kind) % 2 == 1, scale,
+                                           MixerReference::Bf16, kind == 1,
+                                           kind == 2);
     CheckFusedProjection(96);
     CheckFusedProjection(2049);
     for (std::uint32_t n : {7U, 96U, 1619U})

@@ -377,10 +377,36 @@ int Build(const void* w, int rows, int cols, void* sketch,
   return host[0] != 0 || host[1] == 0 ? 1 : 0;
 }
 
+/// The inputs a sketch is asked with: rows of Q8_1 blocks or of floats, read
+/// 32 values at a time.
+struct Q8Input {
+  using Element = block_q8_1;
+  __device__ __forceinline__ static void Block(const Element* x, int b,
+                                               float (&v)[kBlock]) {
+    const float d = __low2float(x[b].ds);
+    int words[8];
+    __builtin_memcpy(words, x[b].qs, sizeof(words));
+#pragma unroll
+    for (int j = 0; j < kBlock; ++j)
+      v[j] = d * static_cast<float>(
+                     static_cast<std::int8_t>(words[j / 4] >> (8 * (j % 4))));
+  }
+};
+struct FloatInput {
+  using Element = float;
+  __device__ __forceinline__ static void Block(const Element* x, int b,
+                                               float (&v)[kBlock]) {
+#pragma unroll
+    for (int j = 0; j < kBlock; ++j)
+      v[j] = x[b * kBlock + j];
+  }
+};
+
 /// Rotates an input (a block each), rounds it and writes its Query.
-template <int kCols>
+template <class Input, int kCols>
 static __global__ __launch_bounds__(kRotateThreads) void PrepareKernel(
-    const void* __restrict__ sketch, const block_q8_1* __restrict__ input,
+    const void* __restrict__ sketch,
+    const typename Input::Element* __restrict__ input,
     qwen4exp_screen::Scratch* __restrict__ scratch, int rows,
     int input_stride) {
   constexpr int kBlocks = kCols / kBlock;
@@ -388,20 +414,16 @@ static __global__ __launch_bounds__(kRotateThreads) void PrepareKernel(
   __shared__ float2 part[2];
   const View view(sketch, rows, kCols);
   const int tid = threadIdx.x;
-  const block_q8_1* x = input + blockIdx.x * input_stride;
+  const auto* x = input + blockIdx.x * input_stride;
   float shared = 0.0f, square = 0.0f;
   for (int b = tid; b < kBlocks; b += kRotateThreads) {
-    const float d = __low2float(x[b].ds);
-    int words[8];
-    __builtin_memcpy(words, x[b].qs, sizeof(words));
+    float v[kBlock];
+    Input::Block(x, b, v);
 #pragma unroll
     for (int j = 0; j < kBlock; ++j) {
-      const float v =
-          d * static_cast<float>(
-                  static_cast<std::int8_t>(words[j / 4] >> (8 * (j % 4))));
-      a[b * kBlock + j] = v;
-      shared += v * view.direction[b * kBlock + j];
-      square += v * v;
+      a[b * kBlock + j] = v[j];
+      shared += v[j] * view.direction[b * kBlock + j];
+      square += v[j] * v[j];
     }
   }
   const float2 whole = BlockSums(shared, square, part);
@@ -643,13 +665,14 @@ __device__ __forceinline__ std::uint32_t SecondScreen(
   return __builtin_amdgcn_readfirstlane(kept);
 }
 
-template <int tokens>
-void LaunchScreen(const void* sketch, const block_q8_1* x, float* out,
+template <int tokens, class Input = Q8Input>
+void LaunchScreen(const void* sketch, const typename Input::Element* x,
+                  float* out,
                   qwen4exp_screen::Scratch* scratch, int rows, int cols,
                   const Selection* selections, const unsigned* masks,
                   int input_stride, hipStream_t stream) {
   const auto launch = [&]<int kCols>() {
-    PrepareKernel<kCols>
+    PrepareKernel<Input, kCols>
         <<<tokens, kRotateThreads, 0, stream>>>(sketch, x, scratch, rows,
                                                 input_stride);
     ScreenKernel<tokens, kCols>
