@@ -234,7 +234,7 @@ void Run(const std::string& path, const std::filesystem::path& directory) {
           [](auto& f, std::uint64_t r) {
             AddPair(f, "blk.1.engram_kv.weight", 6144, 25600, 1, r);
           },
-      };
+  };
   std::vector<ext::TextLoraRegistration> files;
   std::vector<Factor> all, all_r8;
   for (std::size_t i = 0; i < projections.size(); ++i) {

@@ -71,7 +71,7 @@ ext::Capability ParseCapability(const std::string& name) {
           {"audio_generation", ext::Capability::kAudioGeneration},
           {"frame_postprocess", ext::Capability::kFramePostprocess},
           {"object_generation", ext::Capability::kObjectGeneration},
-      };
+  };
   const auto found = kCapabilities.find(name);
   if (found == kCapabilities.end())
     throw std::runtime_error("unknown capability " + name);

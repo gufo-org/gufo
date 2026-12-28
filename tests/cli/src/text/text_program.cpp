@@ -391,7 +391,7 @@ private:
             {"nothing", {}},
             {"interrupt", {"half an", " answer", "never"}},
             {"bytes", {"caf\xc3", "\xa9 ", "\xff", std::string("\0.", 2)}},
-        };
+    };
     if (prompt == "fail") {
       (void)print("half an ans");
       throw std::runtime_error("the toy model failed");

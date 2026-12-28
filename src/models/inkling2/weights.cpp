@@ -54,7 +54,7 @@ const Field kFields[] = {
     {"attn_gate.weight", &LayerWeights::attn_gate, Kind::kMatrix, Where::kAll,
      SHAPE(c.n_embd, c.n_head* c.head_dim)},
     {"attn_output.weight", &LayerWeights::attn_output, Kind::kMatrix,
-     Where::kAll, SHAPE(c.n_head* c.head_dim, c.n_embd)},
+     Where::kAll, SHAPE(c.n_head * c.head_dim, c.n_embd)},
     {"attn_rel.weight", &LayerWeights::attn_rel, Kind::kMatrix, Where::kAll,
      SHAPE(c.n_embd, c.rel_dim* c.n_head)},
     {"attn_sink_proj.weight", &LayerWeights::attn_sink_proj, Kind::kMatrix,

@@ -437,7 +437,7 @@ bool CheckSpeculativeDefaults(std::string_view command,
             "16"}},
           {&model,
            {"--speculative", "mtp", "--mtp-model", "x", "--draft-tokens", "1"}},
-      };
+  };
   for (const auto& [selected, flags] : ignored) {
     if (Run(command, *selected, flags) != 42) {
       return Fail(command, "must ignore deprecated draft flags");
