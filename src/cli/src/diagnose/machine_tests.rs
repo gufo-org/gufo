@@ -475,3 +475,31 @@ fn memory_that_cannot_be_pinned_warns_and_does_not_fail() {
     let read = unsafe { Machine::read(&host, &inventory, &texts, "", b"gpu") }.host_pin.unwrap();
     assert!(read.failure.is_none() && read.limit_bytes.is_none());
 }
+
+#[test]
+#[allow(unsafe_code)]
+fn a_gpu_the_system_refuses_fails() {
+    let inventory = Inventory::collect(&Sysfs::new("none", "none"), &Host::default());
+    let texts = Texts::new(&inventory, b"gpu", false);
+    // SAFETY: zeros are null pointers.
+    let mut host: GufoCliMachine = unsafe { std::mem::zeroed() };
+    // SAFETY: what `host` points to is alive.
+    let read = unsafe { Machine::read(&host, &inventory, &texts, "", b"gpu") };
+    assert!(read.gpu_refusal.is_empty());
+    host.gpu_refusal = GufoCliBytes::new(b"no mapping");
+    // SAFETY: as above.
+    let read = unsafe { Machine::read(&host, &inventory, &texts, "", b"gpu") };
+
+    // HIP lists the GPU as usual.
+    let mut machine = Machine { gpu_refusal: read.gpu_refusal, ..strix_halo() };
+    let report = Report::new(&machine, b"gpu");
+    assert_eq!(report.status, Status::Fail);
+    assert_eq!(report.checks[0].status, Status::Fail);
+    assert_eq!(text(&report.checks[0].message), "Strix Halo cannot be used: no mapping");
+    assert_eq!(report.errors, [b"Strix Halo cannot be used"]);
+
+    // An unsupported GPU stays the first thing to know.
+    machine.gpu_supported = false;
+    let report = Report::new(&machine, b"gpu");
+    assert!(text(&report.checks[0].message).starts_with("Unsupported GPU architecture"));
+}

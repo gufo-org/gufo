@@ -8,6 +8,12 @@ gufo_add_test(host_pin_test
   LIBS gufo_diagnostics gufo_platform
   LABELS cpu diagnostics)
 
+gufo_add_test(kfd_refusal_test
+  SOURCES kfd_refusal_test.cpp
+  LIBS gufo_diagnostics gufo_platform
+  LABELS cpu diagnostics
+  DISCOVER)
+
 gufo_add_test(machine_inventory_test
   SOURCES machine_inventory_test.cpp
   LIBS gufo_diagnostics gufo_platform
