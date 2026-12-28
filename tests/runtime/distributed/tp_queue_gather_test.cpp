@@ -284,6 +284,57 @@ int StartedPairCase(Loopback* shared, const Case (&cases)[2]) {
   return 0;
 }
 
+// Each rank has its columns of all rows and keeps the first `split` of them
+// (rank 0) or the rest: it ends up with every column of the rows it keeps.
+int CrossGatherCase(Loopback* shared, std::size_t rows, std::size_t split,
+                    std::size_t cols0, std::size_t cols1, std::size_t element) {
+  LoopbackRank ranks[2] = {LoopbackRank(shared, 0), LoopbackRank(shared, 1)};
+  const Region region = MakeRegion({{rows, cols0, cols1, element}});
+  const std::size_t kept[2] = {split, rows - split};
+  const std::size_t line = (cols0 + cols1) * element;
+  void* own[2] = {};
+  void* out[2] = {};
+  gufo::distributed::StartedCross started[2];
+  const auto block = [&](std::uint32_t rank, std::uint32_t keeper) {
+    return static_cast<const char*>(own[rank]) +
+           (keeper == 0 ? 0 : split) * (rank == 0 ? cols0 : cols1) * element;
+  };
+  for (std::uint32_t rank = 0; rank < 2; ++rank) {
+    CHECK_HIP(hipMalloc(&own[rank], region.bytes));
+    CHECK_HIP(hipMemcpy(own[rank], region.own[rank].data(), region.bytes,
+                        hipMemcpyHostToDevice));
+    CHECK_HIP(hipMalloc(&out[rank], kept[rank] * line));
+    std::string error;
+    if (!gufo::distributed::StartCross(ranks[rank], block(rank, 1 - rank),
+                                       {.out = out[rank],
+                                        .rows = {kept[1], kept[0]},
+                                        .cols = {cols0, cols1},
+                                        .element_bytes = element},
+                                       nullptr, &started[rank], &error)) {
+      std::fprintf(stderr, "StartCross: %s\n", error.c_str());
+      return 1;
+    }
+  }
+  CHECK_HIP(hipDeviceSynchronize());
+  for (std::uint32_t rank = 0; rank < 2; ++rank) {
+    gufo::distributed::FinishCross(started[rank], block(rank, rank), nullptr);
+  }
+  CHECK_HIP(hipDeviceSynchronize());
+  for (std::uint32_t rank = 0; rank < 2; ++rank) {
+    const auto first =
+        region.expected[0].begin() +
+        static_cast<std::ptrdiff_t>((rank == 0 ? 0 : split) * line);
+    if (Check("StartCross", rank, out[rank],
+              {first,
+               first + static_cast<std::ptrdiff_t>(kept[rank] * line)}) != 0) {
+      return 1;
+    }
+    CHECK_HIP(hipFree(own[rank]));
+    CHECK_HIP(hipFree(out[rank]));
+  }
+  return 0;
+}
+
 // Rows of three arrays computed by one rank each: both ranks end up with
 // every row.
 int StartedRowsCase(Loopback* shared, std::size_t rows, std::size_t split) {
@@ -379,6 +430,10 @@ int Run() {
   // FP16 o_a, then F32 output rows.
   const Case pair[2] = {{64, 4096, 4096, 2}, {48, 2560, 2560, 4}};
   if (StartedPairCase(&shared, pair) != 0) {
+    return 1;
+  }
+  if (CrossGatherCase(&shared, 64, 32, 2560, 2560, 4) != 0 ||
+      CrossGatherCase(&shared, 57, 40, 1024, 2048, 2) != 0) {
     return 1;
   }
   // Even and uneven shares, and one rank without rows.

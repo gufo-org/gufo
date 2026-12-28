@@ -89,6 +89,28 @@ struct StartedGather {
                                StartedGather* started, std::string* error);
 void FinishGather(const StartedGather& started, hipStream_t stream);
 
+/// A gather whose joined rows only one rank needs: rank r computed its columns
+/// of all rows, sends the `rows[r]` ones that the peer keeps, and joins the
+/// `rows[1 - r]` ones it keeps itself. StartCross sends this rank's packed
+/// block at `send`; FinishCross joins `own`, its packed block of the rows it
+/// keeps, with the peer's into `out`. StartGather's rules hold for both blocks.
+struct CrossGather {
+  void* out{nullptr};
+  std::size_t rows[2]{};
+  std::size_t cols[2]{};
+  std::size_t element_bytes{4};
+};
+struct StartedCross {
+  TpCommunicator::QueuedPartial queued;
+  CrossGather gather;
+  std::uint32_t rank{0};
+};
+[[nodiscard]] bool StartCross(TpCommunicator& communicator, const void* send,
+                              const CrossGather& gather, hipStream_t stream,
+                              StartedCross* started, std::string* error);
+void FinishCross(const StartedCross& started, const void* own,
+                 hipStream_t stream);
+
 /// An array of rows that both ranks end up holding whole, while each computed
 /// a part of them. Rows take a multiple of 16 bytes and start on one.
 struct RowArray {

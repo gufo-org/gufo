@@ -219,6 +219,46 @@ void FinishGather(const StartedGather& started, hipStream_t stream) {
                 stream, block.out_stride);
 }
 
+bool StartCross(TpCommunicator& communicator, const void* send,
+                const CrossGather& gather, hipStream_t stream,
+                StartedCross* started, std::string* error) {
+  const std::uint32_t rank = communicator.rank();
+  std::size_t sent[2];
+  for (int r = 0; r < 2; ++r) {
+    sent[r] = gather.rows[r] * gather.cols[r] * gather.element_bytes;
+  }
+  const std::size_t bytes = std::max(sent[0], sent[1]);
+  if ((gather.element_bytes != 2 && gather.element_bytes != 4) ||
+      sent[0] % sizeof(float) != 0 || sent[1] % sizeof(float) != 0 ||
+      bytes > communicator.MaxPartialBytes()) {
+    if (error != nullptr) {
+      *error = "TP gather of " + std::to_string(bytes) +
+               " bytes does not fit one exchange";
+    }
+    return false;
+  }
+  started->gather = gather;
+  started->rank = rank;
+  if (!communicator.QueuePartial(bytes, &started->queued, error)) {
+    return false;
+  }
+  const auto& q = started->queued;
+  StagePartial(static_cast<const float*>(send), q.send,
+               sent[rank] / sizeof(float), q.arrivals, q.ready, q.arrived,
+               q.value, stream);
+  return true;
+}
+
+void FinishCross(const StartedCross& started, const void* own,
+                 hipStream_t stream) {
+  const auto& q = started.queued;
+  WaitValue(q.arrived, q.value, q.wait_ticks, q.timed_out, stream);
+  const CrossGather& gather = started.gather;
+  GatherColumns(own, q.peer, gather.out, gather.rows[1 - started.rank],
+                gather.cols[0], gather.cols[1], gather.element_bytes,
+                started.rank, stream);
+}
+
 bool StartRows(TpCommunicator& communicator, std::span<const RowArray> arrays,
                std::size_t rows, std::size_t split, hipStream_t stream,
                StartedRows* started, std::string* error) {

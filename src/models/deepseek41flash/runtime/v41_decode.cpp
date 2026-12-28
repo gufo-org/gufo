@@ -974,6 +974,10 @@ struct ds41_decoder : Activations {
    * half's state pass; 0 without one. */
   gufo::distributed::StartedGather sd_started[2];
   uint32_t sd_split = 0;
+  /* Whether each rank of a TP2 pair keeps the mHC state of its own rows alone
+   * (state_share), and the exchanges that bring it their sd, in two halves. */
+  bool state_divided = false;
+  gufo::distributed::StartedCross sd_crossed[2];
   /* The installed request LoRA (null: none) and the plan before it, whose
    * last launches may still run. lora_scratch holds the rank vectors of a
    * decode batch's rows, lora_status a word per checked logit row, and
@@ -1412,6 +1416,41 @@ bool engram_tail_matches(const int64_t* tail,
   return std::equal(now, now + DS41_ENGRAM_MAX_NGRAM - 1, tail);
 }
 
+/* The rows of a pass whose per-row work this GPU does. A TP2 pair divides a
+ * prefill pass's rows for the work that both ranks would otherwise repeat, and
+ * exchanges the results: every such kernel's rows are independent, so they are
+ * the undivided pass's. Both ranks derive one split from n alone. */
+constexpr uint32_t kOverlapRows = 512;
+struct RowShare {
+  uint32_t first = 0, count = 0;
+  uint32_t split = 0;  // rank 0's rows
+  bool all = true;
+};
+RowShare row_share(const ds41_decoder* d, uint32_t n, bool whole) {
+  const ds41_tp* tp = d->engine->tp;
+  if (!tp || whole || n < kOverlapRows || n <= d->decode_rows)
+    return {.first = 0, .count = n, .split = n, .all = true};
+  const uint32_t split = (n / 2 + 127) / 128 * 128;
+  return {.first = tp->rank == 0 ? 0 : split,
+          .count = tp->rank == 0 ? split : n - split,
+          .split = split,
+          .all = false};
+}
+
+/* The rows whose mHC state this GPU holds: its share in the encoder layers of a
+ * divided pass, whose other rows' state only the peer has. */
+RowShare state_share(const ds41_decoder* d, uint32_t n) {
+  return row_share(d, n, !d->state_divided);
+}
+/* Passes this long divide the state: both ranks' shares are then whole tiles
+ * of the batched kernels, also of the rows before the replay boundary. */
+constexpr uint32_t kDivideStateRows = 1024;
+
+/* The first of two halves of m rows. */
+uint32_t first_half(uint32_t m) {
+  return std::min<uint32_t>(m - 1, (m / 2 + 127) / 128 * 128);
+}
+
 /* The Engram projection of d->engram_in. For a few tokens each rank of a TP2
  * pair computes half of each part's rows, and the first part crosses the link
  * while the second runs; a prompt's rows would take longer to gather than to
@@ -1458,6 +1497,38 @@ bool engram_project(ds41_decoder* d, const ds41_tensor* w, uint32_t n) {
   return true;
 }
 
+/* Joins the Engram columns that the ranks of a divided pass read (`own`: this
+ * rank's of all n rows) for the rows `mine`, into engram_in from its start. */
+bool cross_engram(ds41_decoder* d, const float* own, uint32_t n,
+                  const RowShare& mine) {
+  ds41_tp* tp = d->engine->tp;
+  const size_t cols0 =
+      (size_t)rank0_engram_columns(tp, n) * DS41_ENGRAM_HEAD_DIM;
+  const size_t cols[2] = {cols0, kEngramIn - cols0};
+  const uint32_t kept[2] = {mine.split, n - mine.split};
+  const uint32_t rank = tp->rank, theirs = mine.first ? 0 : mine.split;
+  const uint32_t per = (uint32_t)(tp->communicator->MaxPartialBytes() /
+                                  (std::max(cols[0], cols[1]) * sizeof(float)));
+  for (uint32_t r = 0; r < std::max(kept[0], kept[1]); r += per) {
+    const auto part = [&](uint32_t rows) {
+      return (size_t)std::min(per, rows - std::min(r, rows));
+    };
+    gufo::distributed::StartedCross started;
+    if (!gufo::distributed::StartCross(
+            *tp->communicator,
+            own + (uint64_t)(theirs + std::min(r, kept[1 - rank])) * cols[rank],
+            {.out = d->engram_in + (uint64_t)r * kEngramIn,
+             .rows = {part(kept[1]), part(kept[0])},
+             .cols = {cols[0], cols[1]},
+             .element_bytes = sizeof(float)},
+            nullptr, &started, &tp->error))
+      return false;
+    gufo::distributed::FinishCross(
+        started, own + (uint64_t)(mine.first + r) * cols[rank], nullptr);
+  }
+  return true;
+}
+
 /* Adds layer il's Engram term from rows read by engram_pool; a TP2 pair
  * gathers the columns its ranks read. */
 bool engram(ds41_decoder* d, uint32_t il, HostRows rows, uint32_t n) {
@@ -1467,21 +1538,24 @@ bool engram(ds41_decoder* d, uint32_t il, HostRows rows, uint32_t n) {
                  row_bytes = width * sizeof(float);
   const ds41_tp* tp = d->engine->tp;
   float* in = tp ? static_cast<float*>(tp_own(d)) : d->engram_in;
+  const RowShare mine = state_share(d, n);
   if ((width && hipMemcpyAsync(in, rows.lo, lo * row_bytes,
                                hipMemcpyHostToDevice, 0) != hipSuccess) ||
       (n > lo && hipMemcpyAsync(in + lo * width, rows.hi, (n - lo) * row_bytes,
                                 hipMemcpyHostToDevice, 0) != hipSuccess) ||
-      (tp &&
+      (tp && !mine.all && !cross_engram(d, in, n, mine)) ||
+      (tp && mine.all &&
        !tp_gather(d, in, d->engram_in, n, kEngramIn,
                   (uint64_t)rank0_engram_columns(tp, n) * DS41_ENGRAM_HEAD_DIM,
                   sizeof(float))))
     return false;
-  if (!engram_project(d, l->engram_kv, n) ||
+  if (!engram_project(d, l->engram_kv, mine.count) ||
       !lora_add(d, il, DS41_LORA_ENGRAM_KV, d->engram_in, false, d->engram_kv,
-                n))
+                mine.count))
     return false;
-  return ds41_v41_engram_gate(d->h, d->engram_kv, f32(d, l->engram_gate), kHc,
-                              kDim, DS41_RMS_EPS, n) == 0;
+  return ds41_v41_engram_gate(d->h + (uint64_t)mine.first * kHc * kDim,
+                              d->engram_kv, f32(d, l->engram_gate), kHc, kDim,
+                              DS41_RMS_EPS, mine.count) == 0;
 }
 
 /* Up to this many tokens hc_mix is one kernel, which can overlap others. */
@@ -1785,27 +1859,6 @@ bool keep_captures(ds41_decoder* d, uint32_t il, uint32_t n) {
   return rings.flush();
 }
 
-/* The rows of a pass whose per-row work this GPU does. A TP2 pair divides a
- * prefill pass's rows for the work that both ranks would otherwise repeat, and
- * exchanges the results: every such kernel's rows are independent, so they are
- * the undivided pass's. Both ranks derive one split from n alone. */
-constexpr uint32_t kOverlapRows = 512;
-struct RowShare {
-  uint32_t first = 0, count = 0;
-  uint32_t split = 0;  // rank 0's rows
-  bool all = true;
-};
-RowShare row_share(const ds41_decoder* d, uint32_t n, const Joint* joint) {
-  const ds41_tp* tp = d->engine->tp;
-  if (!tp || joint || n < kOverlapRows || n <= d->decode_rows)
-    return {.first = 0, .count = n, .split = n, .all = true};
-  const uint32_t split = (n / 2 + 127) / 128 * 128;
-  return {.first = tp->rank == 0 ? 0 : split,
-          .count = tp->rank == 0 ? split : n - split,
-          .split = split,
-          .all = false};
-}
-
 /* A TP2 prefill pass's two gathers after attention (oa, then attn_out) in two
  * halves of rows, so each half's transfer runs while the GPU computes the
  * other half: o_a(A) o_a(B) o_b(A) o_b(B), each half's gather started after
@@ -1878,6 +1931,82 @@ bool output_overlapped(ds41_decoder* d, const ds41_tensor* wo_a,
     FinishGather(out[i], nullptr);
   return true;
 }
+
+/* output_overlapped for a divided pass, which needs attn_out for this rank's
+ * rows only. Each rank sends its columns of oa for its own rows first, so the
+ * peer can compute o_b's columns for them and send those back while each
+ * computes the columns that it keeps. */
+bool output_divided(ds41_decoder* d, const ds41_tensor* wo_a,
+                    const uint8_t* wo_a_dev, const ds41_tensor* wo_b,
+                    uint32_t groups, bool o_half, uint32_t n,
+                    const RowShare& mine) {
+  using gufo::distributed::FinishCross;
+  using gufo::distributed::StartCross;
+  using gufo::distributed::StartedCross;
+  ds41_tp* tp = d->engine->tp;
+  const void* wo_b_dev = dev(d, wo_b);
+  if (!wo_b_dev)
+    return false;
+  const uint64_t qd = q_dim(d);
+  const uint64_t x_bytes = o_half ? sizeof(uint16_t) : sizeof(float);
+  const uint32_t oa_rows = groups * DS41_N_LORA_O;
+  const uint64_t oa_full = (uint64_t)DS41_N_OUT_GROUP * DS41_N_LORA_O;
+  const uint32_t ob_rows = (uint32_t)(wo_b->elements / wo_b->dim[0]);
+  auto* const own_a = static_cast<uint16_t*>(tp_own(d));
+  auto* const own_b = reinterpret_cast<float*>(
+      reinterpret_cast<char*>(own_a) +
+      ((uint64_t)n * oa_rows * sizeof(uint16_t) + 255) / 256 * 256);
+  auto* const oa = reinterpret_cast<uint16_t*>(d->oa);
+  const uint32_t theirs = mine.first ? 0 : mine.split;
+  const uint32_t others = n - mine.count;
+  const size_t split = mine.split, rest = n - mine.split;
+  const auto project_a = [&](uint64_t f, uint32_t m) {
+    return ds41_v41_dense_f16(
+               (int)wo_a->type, wo_a_dev,
+               reinterpret_cast<const char*>(d->o) + f * qd * x_bytes,
+               own_a + f * oa_rows, DS41_N_LORA_O, m, kGroupDim, groups,
+               (o_half ? DS41_V41_DENSE_X_HALF : 0) |
+                   DS41_V41_DENSE_OUT_HALF) == 0;
+  };
+  const auto project_b = [&](uint64_t f, uint32_t m) {
+    return ds41_v41_dense_f16((int)wo_b->type, wo_b_dev, oa + f * oa_full,
+                              own_b + f * ob_rows, ob_rows, m,
+                              (uint32_t)wo_b->dim[0], 1,
+                              DS41_V41_DENSE_X_HALF) == 0;
+  };
+  const auto start_a = [&](uint64_t send, uint64_t keep, size_t rows0,
+                           size_t rows1, StartedCross* started) {
+    return StartCross(*tp->communicator, own_a + send * oa_rows,
+                      {.out = oa + keep * oa_full,
+                       .rows = {rows0, rows1},
+                       .cols = {ds41_tp_split::kOutputARows,
+                                oa_full - ds41_tp_split::kOutputARows},
+                       .element_bytes = sizeof(uint16_t)},
+                      nullptr, started, &tp->error);
+  };
+  StartedCross a[2], b;
+  if (!project_a(mine.first, mine.count) ||
+      !start_a(mine.first, theirs, split, rest, &a[0]) ||
+      !project_a(theirs, others) ||
+      !start_a(theirs, mine.first, rest, split, &a[1]))
+    return false;
+  FinishCross(a[0], own_a + (uint64_t)theirs * oa_rows, nullptr);
+  if (!project_b(theirs, others) ||
+      !StartCross(
+          *tp->communicator, own_b + (uint64_t)theirs * ob_rows,
+          {.out = d->attn_out + (uint64_t)mine.first * kDim,
+           .rows = {rest, split},
+           .cols = {ds41_tp_split::kDimRows, kDim - ds41_tp_split::kDimRows},
+           .element_bytes = sizeof(float)},
+          nullptr, &b, &tp->error))
+    return false;
+  FinishCross(a[1], own_a + (uint64_t)mine.first * oa_rows, nullptr);
+  if (!project_b(mine.first, mine.count))
+    return false;
+  FinishCross(b, own_b + (uint64_t)mine.first * ob_rows, nullptr);
+  return true;
+}
+
 /* Whether the chains of layer l's compressor and indexer run on the ticket
  * beside q_b (compress_beside). */
 bool compresses_beside(const ds41_decoder* d, const ds41_layer_weights* l,
@@ -1974,7 +2103,7 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
         return false;
     return true;
   };
-  const RowShare mine = row_share(d, n, joint);
+  const RowShare mine = row_share(d, n, joint != nullptr);
 
   /* q_a and kv share the input; one token takes both in one launch. */
   const ds41_tensor* wqa = l->attn_q_a;
@@ -2410,8 +2539,13 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
   if (tp && oa_half && n >= kOverlapRows &&
       dense_f16(wo_a->type, DS41_N_LORA_O, kGroupDim, n) &&
       dense_f16(wo_b->type, (uint32_t)(wo_b->elements / wo_b->dim[0]),
-                (uint32_t)wo_b->dim[0], n))
-    return output_overlapped(d, wo_a, wo_a_dev, wo_b, groups, o_half, n);
+                (uint32_t)wo_b->dim[0], n)) {
+    const RowShare kept = state_share(d, n);
+    return kept.all
+               ? output_overlapped(d, wo_a, wo_a_dev, wo_b, groups, o_half, n)
+               : output_divided(d, wo_a, wo_a_dev, wo_b, groups, o_half, n,
+                                kept);
+  }
   if (dense_f16(wo_a->type, DS41_N_LORA_O, kGroupDim, n)) {
     if (ds41_v41_dense_f16((int)wo_a->type, wo_a_dev, d->o, oa, DS41_N_LORA_O,
                            n, kGroupDim, groups,
@@ -2742,14 +2876,15 @@ bool join_prediction(ds41_decoder* d) {
 }
 
 /* Routes layer `target` on xn and records the prediction with the store. */
-void predict_layer(ds41_decoder* d, uint32_t target, uint32_t n) {
+void predict_layer(ds41_decoder* d, uint32_t target, uint32_t n,
+                   uint32_t first = 0) {
   const ds41_weights* w = d->engine->weights;
   const ds41_layer_weights* nl = &w->layer[target];
   const uint32_t used = DS41_N_EXPERT_USED;
   const uint64_t rows = (uint64_t)d->capacity * DS41_N_EXPERT_USED;
   int32_t* ids = d->pred_pinned + (size_t)target * rows;
   const bool routed =
-      router_logits(d, target, n) &&
+      router_logits(d, target, n, d->xn + (uint64_t)first * kDim) &&
       ds41_v41_route(d->router, f32(d, nl->ffn_exp_probs_b), d->pred_ids,
                      d->pred_w, n_expert(d), used, DS41_EXPERT_WEIGHT_SCALE, n,
                      nullptr, 0) == 0;
@@ -2769,7 +2904,10 @@ void predict_next_layer(ds41_decoder* d, uint32_t il, uint32_t n) {
   if (d->tracing || !d->engine->expert_store || !d->pred_ok ||
       il + 1 >= d->pass_end || n <= DS41_DECODER_MAX_JOINT)
     return;
-  predict_layer(d, il + 1, n);
+  /* A divided pass has the input of this rank's rows, whose experts are nearly
+   * all of the pass's. */
+  const RowShare mine = state_share(d, n);
+  predict_layer(d, il + 1, mine.count, mine.first);
 }
 
 /* A prompt batch's first layer has no layer before it to predict its
@@ -3022,6 +3160,21 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
     landing = &d->landing;
   }
   const uint32_t ranks = ranked ? kRankedWidth : 0;
+  /* A divided pass routes its own rows, while the FP16 rows that the state
+   * pass left of them cross the link; the routes follow. */
+  const RowShare mine = state_share(d, n);
+  gufo::distributed::StartedRows inputs;
+  if (!mine.all) {
+    auto* x16 = d->xn_half ? const_cast<uint16_t*>(d->xn_half)
+                           : reinterpret_cast<uint16_t*>(d->g6);
+    const uint64_t at = (uint64_t)mine.first * kDim;
+    const gufo::distributed::RowArray array{x16, kDim * sizeof(uint16_t)};
+    if ((!d->xn_half &&
+         ds41_v41_to_half(d->xn + at, x16 + at, (uint64_t)mine.count * kDim)) ||
+        !gufo::distributed::StartRows(*tp->communicator, {&array, 1}, n,
+                                      mine.split, nullptr, &inputs, &tp->error))
+      return false;
+  }
   if (fused_router) {
     hipStream_t stream = side_router ? d->router_stream : nullptr;
     if (side_router &&
@@ -3049,25 +3202,43 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
         hipEventRecord(d->routes_ready, stream) != hipSuccess)
       return false;
   } else {
-    if (!router_logits(d, il, n) ||
-        ds41_v41_route(d->router, f32(d, l->ffn_exp_probs_b), d->route_ids,
-                       d->route_w, n_expert(d), used, DS41_EXPERT_WEIGHT_SCALE,
-                       n, ranked, ranks))
+    const uint64_t at = (uint64_t)mine.first * used;
+    if (!router_logits(d, il, mine.count,
+                       d->xn + (uint64_t)mine.first * kDim) ||
+        ds41_v41_route(d->router, f32(d, l->ffn_exp_probs_b), d->route_ids + at,
+                       d->route_w + at, n_expert(d), used,
+                       DS41_EXPERT_WEIGHT_SCALE, mine.count, ranked, ranks))
       return false;
   }
   /* Image positions select with the image bias (the gate's bias_vl). */
   for (const auto& [first, end] : d->image_runs) {
     /* This layer's rows are the positions from d->pos. */
-    const uint32_t lo = std::max(first, d->pos), hi = std::min(end, d->pos + n);
+    const uint32_t row0 = d->pos + mine.first;
+    const uint32_t lo = std::max(first, row0),
+                   hi = std::min(end, row0 + mine.count);
     if (lo >= hi)
       continue;
     const uint64_t r = lo - d->pos;
-    if (ds41_v41_route(d->router + r * n_expert(d),
+    if (ds41_v41_route(d->router + (uint64_t)(lo - row0) * n_expert(d),
                        d->engine->image_bias + (uint64_t)il * n_expert(d),
                        d->route_ids + r * used, d->route_w + r * used,
                        n_expert(d), used, DS41_EXPERT_WEIGHT_SCALE, hi - lo,
                        nullptr, 0))
       return false;
+  }
+  if (!mine.all) {
+    /* A route row takes 24 bytes: pairs of them make whole vectors. */
+    static_assert(2 * DS41_N_EXPERT_USED * sizeof(float) % 16 == 0);
+    const size_t pair_bytes = 2 * (size_t)used * sizeof(float);
+    const gufo::distributed::RowArray routes[2] = {{d->route_ids, pair_bytes},
+                                                   {d->route_w, pair_bytes}};
+    gufo::distributed::StartedRows routed;
+    if (!gufo::distributed::StartRows(*tp->communicator, routes, (n + 1) / 2,
+                                      mine.split / 2, nullptr, &routed,
+                                      &tp->error))
+      return false;
+    gufo::distributed::FinishRows(inputs, nullptr);
+    gufo::distributed::FinishRows(routed, nullptr);
   }
   /* Rows whose last-layer output nothing reads skip their routed experts:
    * a dropped route reads and computes nothing. */
@@ -3096,7 +3267,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   auto* mid16 = reinterpret_cast<uint16_t*>(d->u6);
   auto* mid16_own = tp ? reinterpret_cast<uint16_t*>(mid) : mid16;
   bool mid_half = false;
-  if (f16_gate && !d->xn_half &&
+  if (f16_gate && !d->xn_half && mine.all &&
       ds41_v41_to_half(d->xn, reinterpret_cast<uint16_t*>(d->g6),
                        (uint64_t)n * kDim))
     return false;
@@ -3587,9 +3758,39 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   if (overlap) {
     /* Each half's sums leave as soon as they are taken; block() finishes
      * each half before its rows' state pass. */
-    const uint32_t h = std::min<uint32_t>(n - 1, (n / 2 + 127) / 128 * 128);
-    const uint32_t first[2] = {0, h}, count[2] = {h, n - h};
     float* own = static_cast<float*>(tp_own(d));
+    /* A divided pass sends the peer the sums of its rows, and keeps the rest.
+     */
+    if (!mine.all) {
+      const auto sum = [&](uint64_t f, uint32_t m) {
+        return ds41_v41_slot_sum(d->down6 + f * DS41_N_EXPERT_USED * dim_out,
+                                 d->sd + f * dim_out, DS41_N_EXPERT_USED,
+                                 own + f * dim_out, dim_out, m) == 0;
+      };
+      const uint32_t kept[2] = {mine.split, n - mine.split};
+      const uint32_t half[2] = {first_half(kept[0]), first_half(kept[1])};
+      const uint32_t rank = tp->rank, theirs = mine.first ? 0 : mine.split;
+      for (uint32_t i = 0; i < 2; i++) {
+        const auto part = [&](uint32_t r) {
+          return i ? kept[r] - half[r] : half[r];
+        };
+        const uint64_t f = theirs + (i ? half[1 - rank] : 0);
+        const uint64_t out = mine.first + (i ? half[rank] : 0);
+        if (!sum(f, part(1 - rank)) ||
+            !gufo::distributed::StartCross(
+                *tp->communicator, own + f * dim_out,
+                {.out = d->sd + out * kDim,
+                 .rows = {part(1), part(0)},
+                 .cols = {tp->rows.down, kDim - tp->rows.down},
+                 .element_bytes = sizeof(float)},
+                nullptr, &d->sd_crossed[i], &tp->error))
+          return false;
+      }
+      d->sd_split = half[rank];
+      return sum(mine.first, mine.count);
+    }
+    const uint32_t h = first_half(n);
+    const uint32_t first[2] = {0, h}, count[2] = {h, n - h};
     for (int i = 0; i < 2; i++)
       if (ds41_v41_slot_sum(
               d->down6 + (uint64_t)first[i] * DS41_N_EXPERT_USED * dim_out,
@@ -3679,11 +3880,16 @@ bool block(ds41_decoder* d, uint32_t il, int prev, int next, uint32_t n,
    * after the attention expand); the collapse uses the pre-mix that was
    * known before the mix. */
   if (n >= kStatePassTokens && n > d->decode_rows) {
+    const RowShare mine = state_share(d, n);
+    const uint64_t f0 = mine.first, x0 = f0 * kDim, p0 = f0 * kHc,
+                   c0 = f0 * kHc * kHc, h0 = f0 * kHc * kDim;
+    float* const mixes = d->mixes + f0 * kMixes;
     const auto sinkhorn = [&](const ds41_tensor* scale, const ds41_tensor* base,
                               float* pre, float* post, float* comb) {
-      return ds41_v41_hc_sinkhorn(d->mixes, f32(d, scale), f32(d, base), pre,
-                                  post, comb, kHc, DS41_N_HC_SINKHORN_ITER,
-                                  DS41_HC_EPS, n) == 0;
+      return ds41_v41_hc_sinkhorn(mixes, f32(d, scale), f32(d, base), pre + p0,
+                                  post + p0, comb + c0, kHc,
+                                  DS41_N_HC_SINKHORN_ITER, DS41_HC_EPS,
+                                  mine.count) == 0;
     };
     /* When the next layer's attention follows this FFN's close, the
      * attention's close leaves its expanded state unwritten and the FFN's
@@ -3707,22 +3913,21 @@ bool block(ds41_decoder* d, uint32_t il, int prev, int next, uint32_t n,
     d->xn_half = attn_half;
     if (deferred)
       d->attn_out = d->h2;
-    if (!(entered ||
-          ds41_v41_hc_state_pass(nullptr, nullptr, 0, nullptr, nullptr, d->h,
-                                 nullptr, d->pre[prev], f32(d, l->attn_norm),
-                                 d->xn, d->xn_half ? attn_half : nullptr,
-                                 f32(d, l->hc_attn_fn), d->mixes, kHc, kDim,
-                                 eps, n) == 0) ||
+    if (!(entered || ds41_v41_hc_state_pass(
+                         nullptr, nullptr, 0, nullptr, nullptr, d->h + h0,
+                         nullptr, d->pre[prev] + p0, f32(d, l->attn_norm),
+                         d->xn + x0, attn_half + x0, f32(d, l->hc_attn_fn),
+                         mixes, kHc, kDim, eps, mine.count) == 0) ||
         !sinkhorn(l->hc_attn_scale, l->hc_attn_base, d->pre[next], d->post,
                   d->comb) ||
         !adapted_attention(d, il, n, joint))
       return false;
     d->xn_half = deferred ? ffn_half : nullptr;
     if (ds41_v41_hc_state_pass(
-            d->attn_out, nullptr, 0, d->post, d->comb, d->h,
-            deferred ? nullptr : d->h2, d->pre[next], f32(d, l->ffn_norm),
-            d->xn, deferred ? ffn_half : nullptr, f32(d, l->hc_ffn_fn),
-            d->mixes, kHc, kDim, eps, n) ||
+            d->attn_out + x0, nullptr, 0, d->post + p0, d->comb + c0, d->h + h0,
+            deferred ? nullptr : d->h2 + h0, d->pre[next] + p0,
+            f32(d, l->ffn_norm), d->xn + x0, deferred ? ffn_half + x0 : nullptr,
+            f32(d, l->hc_ffn_fn), mixes, kHc, kDim, eps, mine.count) ||
         !sinkhorn(l->hc_ffn_scale, l->hc_ffn_base, d->pre[prev], d->ffn_post,
                   d->ffn_comb) ||
         !moe(d, il, n))
@@ -3749,10 +3954,17 @@ bool block(ds41_decoder* d, uint32_t il, int prev, int next, uint32_t n,
     if (const uint32_t split = d->sd_split) {
       d->sd_split = 0;
       const uint64_t hd = (uint64_t)kHc * kDim;
-      const uint32_t first[2] = {0, split}, count[2] = {split, n - split};
+      const uint32_t first[2] = {mine.first, mine.first + split},
+                     count[2] = {split, mine.count - split};
+      const uint64_t own_cols = l->ffn_down_exps->dim[1];
       for (int i = 0; i < 2; i++) {
-        gufo::distributed::FinishGather(d->sd_started[i], nullptr);
         const uint64_t f = first[i];
+        if (mine.all)
+          gufo::distributed::FinishGather(d->sd_started[i], nullptr);
+        else
+          gufo::distributed::FinishCross(
+              d->sd_crossed[i],
+              static_cast<const float*>(tp_own(d)) + f * own_cols, nullptr);
         const bool ok =
             then ? close(f, count[i])
                  : ds41_v41_hc_expand_sum(
@@ -3767,10 +3979,11 @@ bool block(ds41_decoder* d, uint32_t il, int prev, int next, uint32_t n,
       return true;
     }
     if (!then)
-      return ds41_v41_hc_expand_sum(d->down6, d->sd, ffn_rows(d), d->h2,
-                                    d->ffn_post, d->ffn_comb, d->h, kHc, kDim,
-                                    n) == 0;
-    if (!close(0, n))
+      return ds41_v41_hc_expand_sum(d->down6, d->sd + x0, ffn_rows(d),
+                                    d->h2 + h0, d->ffn_post + p0,
+                                    d->ffn_comb + c0, d->h + h0, kHc, kDim,
+                                    mine.count) == 0;
+    if (!close(f0, mine.count))
       return false;
     *mixed = true;
     return true;
@@ -4762,17 +4975,50 @@ bool replay_boundary(ds41_decoder* d, uint32_t il, int prev, uint32_t skip,
   const ds41_layer_weights* l = &d->engine->weights->layer[il];
   const uint64_t hd = (uint64_t)kHc * kDim;
   const uint32_t kept = n - skip;
+  /* A divided pass compresses this rank's rows and exchanges them, and the
+   * state of the rows that the decoder layers run on both ranks. */
+  const RowShare mine = state_share(d, n);
+  if (!mine.all) {
+    ds41_tp* tp = d->engine->tp;
+    const uint32_t split = std::min(mine.split, skip);
+    const uint32_t f = std::min(mine.first, skip),
+                   m = std::min(mine.first + mine.count, skip) - f;
+    const gufo::distributed::RowArray keys{d->ckv, kHeadDim * sizeof(float)};
+    const gufo::distributed::RowArray state[2] = {
+        {d->h + skip * hd, hd * sizeof(float)},
+        {d->pre[prev] + (uint64_t)skip * kHc, kHc * sizeof(float)}};
+    gufo::distributed::StartedRows rows, held;
+    if (ds41_v41_hc_state_pass(
+            nullptr, nullptr, 0, nullptr, nullptr, d->h + f * hd, nullptr,
+            d->pre[prev] + (uint64_t)f * kHc, f32(d, l->attn_norm), d->xn,
+            nullptr, f32(d, l->hc_attn_fn), d->mixes, kHc, kDim, DS41_RMS_EPS,
+            m) ||
+        !linear(d, l->attn_compressor_kv, d->xn,
+                d->ckv + (uint64_t)f * kHeadDim, m) ||
+        !gufo::distributed::StartRows(*tp->communicator, {&keys, 1}, skip,
+                                      split, nullptr, &rows, &tp->error) ||
+        (kept && !gufo::distributed::StartRows(*tp->communicator, state, kept,
+                                               mine.split - split, nullptr,
+                                               &held, &tp->error)))
+      return false;
+    gufo::distributed::FinishRows(rows, nullptr);
+    if (kept)
+      gufo::distributed::FinishRows(held, nullptr);
+    d->state_divided = false;
+  }
   /* The attention input as block() derives it for this many rows. */
   const bool collapsed =
-      skip >= kStatePassTokens
-          ? ds41_v41_hc_state_pass(nullptr, nullptr, 0, nullptr, nullptr, d->h,
-                                   nullptr, d->pre[prev], f32(d, l->attn_norm),
-                                   d->xn, nullptr, f32(d, l->hc_attn_fn),
-                                   d->mixes, kHc, kDim, DS41_RMS_EPS, skip) == 0
-          : ds41_v41_hc_collapse_norm(d->h, d->pre[prev], f32(d, l->attn_norm),
-                                      d->xn, kHc, kDim, DS41_RMS_EPS,
-                                      skip) == 0;
-  if (!collapsed || !linear(d, l->attn_compressor_kv, d->xn, d->ckv, skip) ||
+      !mine.all || (skip >= kStatePassTokens
+                        ? ds41_v41_hc_state_pass(
+                              nullptr, nullptr, 0, nullptr, nullptr, d->h,
+                              nullptr, d->pre[prev], f32(d, l->attn_norm),
+                              d->xn, nullptr, f32(d, l->hc_attn_fn), d->mixes,
+                              kHc, kDim, DS41_RMS_EPS, skip) == 0
+                        : ds41_v41_hc_collapse_norm(
+                              d->h, d->pre[prev], f32(d, l->attn_norm), d->xn,
+                              kHc, kDim, DS41_RMS_EPS, skip) == 0);
+  if (!collapsed ||
+      (mine.all && !linear(d, l->attn_compressor_kv, d->xn, d->ckv, skip)) ||
       ds41_v41_rms_norm(d->ckv, f32(d, l->attn_compressor_norm), d->latent,
                         skip, kHeadDim, DS41_RMS_EPS) ||
       !store_compressed(d, il, d->pos, skip, 1))
@@ -5042,6 +5288,8 @@ int eval_rows(ds41_decoder* d, const int* tokens, uint32_t n,
   ok = ok && ds41_v41_init_hc(d->xn, d->h, d->pre[0], kHc, kDim, n) == 0;
   d->pass_end = kept ? DS41_N_LAYER : DS41_FIRST_DECODER_LAYER;
   d->trace_tail = skip && kept <= kTraceRows ? kept : 0;
+  d->state_divided = d->engine->tp && skip && n >= kDivideStateRows &&
+                     !layer_fn && !d->tracing;
   ok = ok && predict_first_layer(d, n);
 
   const int prev = 0;
@@ -5088,6 +5336,7 @@ int eval_rows(ds41_decoder* d, const int* tokens, uint32_t n,
   d->window_floor = 0;
   d->pass_end = DS41_N_LAYER;
   d->trace_tail = 0;
+  d->state_divided = false;
   d->last_ffn_rows = UINT32_MAX;
 
   /* Final mix and norm for the requested rows, then the vocabulary projection
