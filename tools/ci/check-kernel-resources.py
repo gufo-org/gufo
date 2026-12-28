@@ -239,6 +239,15 @@ def key(mangled: str) -> str:
     return re.sub(r"\d+ROCPRIM_\d+_NS", "ROCPRIM_NS", mangled)
 
 
+def add_kernel(kernels: dict[str, dict], name: str, kernel: dict) -> None:
+    """Add a kernel. Two source files can each have a kernel with the same mangled
+    name, for example in an anonymous namespace: keep the larger value of each field."""
+    seen = kernels.get(name)
+    if seen:
+        kernel = {f: v if f == "arch" else max(v, seen[f]) for f, v in kernel.items()}
+    kernels[name] = kernel
+
+
 def binary_kernels(path: str, bundler: str | None, target: str = "gfx1151") -> dict[str, dict]:
     """Kernels of one GPU target; a multi-target binary holds each kernel once per target."""
     data = Path(path).read_bytes()
@@ -257,13 +266,13 @@ def binary_kernels(path: str, bundler: str | None, target: str = "gfx1151") -> d
             if arch.split(":")[0] != target:
                 continue
             for k in code_object_kernels(payload):
-                kernels[key(k[".name"])] = {
+                add_kernel(kernels, key(k[".name"]), {
                     "arch": arch,
                     "scratch": int(k.get(".private_segment_fixed_size", 0)),
                     "vgpr": int(k.get(".vgpr_count", 0)),
                     "vgpr_spill": int(k.get(".vgpr_spill_count", 0)),
                     "sgpr_spill": int(k.get(".sgpr_spill_count", 0)),
-                }
+                })
     if not kernels:
         raise SystemExit(f"{path}: no AMDGPU kernels found for {target}")
     return kernels

@@ -122,6 +122,13 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("0 paired by function name, 3 one side only", text)
 
+    def test_same_name_in_two_files_keeps_the_larger_values(self):
+        for order in ((kernel(768, 24, 9), kernel(0, 72)), (kernel(0, 72), kernel(768, 24, 9))):
+            kernels = {}
+            for k in order:
+                RESOURCES.add_kernel(kernels, self.OLD, k)
+            self.assertEqual(kernels, {self.OLD: kernel(768, 72, 9)})
+
     def test_function_name(self):
         for demangled, name in {
             "void a::(anonymous namespace)::k<(a::T)1, 5u>(void (*)(int), int)":
