@@ -22,6 +22,12 @@ struct DecisionRunnerOptions {
   ParsedOptions provider_options{};
 };
 
+/// The media a decision runner accepts besides text.
+struct DecisionMedia {
+  bool images{false};
+  bool audio{false};
+};
+
 /// Abstract capability runner for decision models: a request of typed
 /// questions about text and media, answered with calibrated typed values.
 /// The JSON shapes are the model's own (for d1, the /v1/systemone body).
@@ -31,8 +37,13 @@ public:
   /// Throws std::invalid_argument for a request the model rejects; other
   /// exceptions are failures. Calls are serialized by the host.
   [[nodiscard]] virtual json::Value Decide(const json::Value& request) = 0;
-  /// Accepts image and audio inputs besides text.
+  /// Accepts media besides text; Media() tells which.
   [[nodiscard]] virtual bool Multimodal() const { return false; }
+  /// The media it accepts, which `/v1/models` lists. A runner that does not
+  /// override it and is Multimodal() counts as one for images and audio.
+  [[nodiscard]] virtual DecisionMedia Media() const {
+    return {.images = Multimodal(), .audio = Multimodal()};
+  }
   /// Public model ID when the service names none.
   [[nodiscard]] virtual std::string ModelId() const { return {}; }
 };

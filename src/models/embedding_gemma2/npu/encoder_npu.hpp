@@ -20,6 +20,12 @@
 
 namespace gufo::models::embedding_gemma2::npu {
 
+/// The media that requests can have.
+struct Media {
+  bool images{true};  ///< or video
+  bool audio{true};
+};
+
 class Encoder {
 public:
   ~Encoder();
@@ -29,9 +35,10 @@ public:
   /// Loads the text weights from `model_dir` onto the NPU. Null with `error`
   /// set when the NPU, its designs or the weights are unavailable.
   /// `per_product` takes the way of hosts without AVX-512 BF16, for tests.
+  /// `media` is for the announced memory only.
   [[nodiscard]] static std::unique_ptr<Encoder> Create(
       const std::string& model_dir, std::string* error = nullptr,
-      bool per_product = false);
+      bool per_product = false, Media media = {});
 
   /// The checkpoint's configuration.
   [[nodiscard]] const ModelConfig& config() const;

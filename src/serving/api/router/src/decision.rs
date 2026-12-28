@@ -3,8 +3,8 @@
 
 use crate::app::Call;
 use crate::ffi::{
-    GUFO_API_DECIDE_ANSWERED, GUFO_API_DECIDE_INVALID_REQUEST, GufoApiDecision,
-    GufoApiDecisionRunner,
+    GUFO_API_AUDIO, GUFO_API_DECIDE_ANSWERED, GUFO_API_DECIDE_INVALID_REQUEST, GUFO_API_IMAGE,
+    GUFO_API_TEXT, GufoApiDecision, GufoApiDecisionRunner,
 };
 use crate::host::{Host, Raised, ask, bytes, view, visit_bytes};
 use crate::memory::copy;
@@ -68,9 +68,10 @@ impl<'a> Decider<'a> {
         self.service.names()
     }
 
-    /// Whether requests may hold images and audio besides text.
-    pub fn multimodal(self) -> bool {
-        self.runner.multimodal
+    /// The `GUFO_API_*` bits of what requests may hold.
+    pub fn modalities(self) -> u32 {
+        let media = [(self.runner.images, GUFO_API_IMAGE), (self.runner.audio, GUFO_API_AUDIO)];
+        media.iter().filter(|(taken, _)| *taken).fold(GUFO_API_TEXT, |all, (_, bit)| all | bit)
     }
 
     fn parse(self, body: &[u8]) -> Result<Parsed<'a>, Raised> {

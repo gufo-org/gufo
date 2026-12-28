@@ -11,6 +11,7 @@
 #include <future>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <semaphore>
 #include <sstream>
 #include <stdexcept>
@@ -41,6 +42,7 @@ struct Provider {
   bool probe{true};
   bool create{true};
   bool multimodal{false};
+  std::optional<gufo::ext::DecisionMedia> media{};
   int throws{0};
   std::string resolve;
   std::string id;
@@ -87,6 +89,9 @@ struct FakeDecider : gufo::ext::DecisionRunner {
     return answer;
   }
   bool Multimodal() const override { return provider.multimodal; }
+  gufo::ext::DecisionMedia Media() const override {
+    return provider.media ? *provider.media : DecisionRunner::Media();
+  }
   std::string ModelId() const override { return provider.id; }
 };
 
@@ -118,7 +123,11 @@ void Describe(const server::DecisionService& service) {
       gufo::json::parse(gufo::test::RouteAnswer(host, request).body);
   const auto& models = listed.find("data")->items();
   transcript << "  service: id='" << models.at(0).find("id")->str()
-             << "' multimodal=" << service.host().multimodal << " aliases=";
+             << "' inputs=";
+  for (const auto& input :
+       models.at(0).find("architecture")->find("input_modalities")->items())
+    transcript << '[' << input.str() << ']';
+  transcript << " aliases=";
   for (std::size_t i = 1; i < models.size(); ++i)
     transcript << '[' << models[i].find("id")->str() << ']';
   transcript << '\n';
@@ -208,6 +217,10 @@ void Services() {
   provider.id = "runner-name";
   create("runner's name");
   create("served name", "first");
+  provider.media = gufo::ext::DecisionMedia{.images = true};
+  create("images only", "images");
+  provider.media = gufo::ext::DecisionMedia{.images = true, .audio = true};
+  create("images and audio", "both");
   provider = {};
   provider.probe = false;
   create("another model");

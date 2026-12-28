@@ -1516,7 +1516,8 @@ image, and embedding services. Entries provide `id`, `object`, `created` and `ow
 entry also provides `context_length` and `architecture.input_modalities`: `["text"]`
 for text-only serving or `["text", "image"]` when a vision encoder is loaded.
 Image support reflects the loaded projector, not the model name; launching a
-vision-capable model without its projector advertises text only. Audio/video
+vision-capable model without its projector advertises text only. A decision
+model's entry lists text and the media its runner declares. Audio/video
 entries describe their capability. Send the returned model ID in requests.
 Repeat `--served-model-name` to serve one model under several IDs; the
 first is primary. Text routes report the ID the request named; the other
@@ -2705,12 +2706,16 @@ not count as GPU memory, so neither number includes it. An n-gram table kept in
 RAM is in none of them. `growth_mib` is session state that is mapped only as
 conversations grow. `later_mib` is what a default request takes at its peak
 beside the ready model, for image, video and music models, which load or
-allocate on demand; 0 for the others. A larger image or more inputs take more.
+allocate on demand. A larger image or more inputs take more.
 It stands for one image of the default size, for the longest song of the default
 limits, and for a MiniMax H3 video of five seconds at 512x512 with the `exact`
 preset. A video request has to name its duration, and a longer or larger one
 needs more. The 9.2 GiB of the video decoder are not in it: the server keeps them
-beside the transformer only while memory is free.
+beside the transformer only while memory is free. For EmbeddingGemma 2 with
+`--npu` it is the most that images, video and audio take on the NPU, whose
+programs for them open with the first such request; 0 when the model's files
+allow neither. It is 0 for all others. `growth_mib` of speech synthesis with
+`--npu` is the cache of its talker at eight long outputs at once.
 `error_mib` is how far the need may be off: 1 GiB for every engine that counts
 its need with the code that allocates. It is absent where the
 need cannot be relied on, for example with adapters, whose memory it does not

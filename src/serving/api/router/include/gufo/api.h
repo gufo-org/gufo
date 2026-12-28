@@ -158,8 +158,9 @@ typedef struct GufoApiDecisionRunner {
   /* NULL without a decision model. */
   const GufoDecisionService* service;
   void* context;
-  /* Takes images and audio besides text. */
-  bool multimodal;
+  /* What it takes besides text. */
+  bool images;
+  bool audio;
   /* 1 with `request`, or -1 with `error` when `body` is not JSON. */
   int (*parse)(GufoHttpSliceView body, GufoApiDecision** request,
                GufoHttpBytesSink error, void* out);

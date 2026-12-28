@@ -540,6 +540,10 @@ void Qwen3Decoder::Resize(int sequences, int capacity,
     m.capacity = old_capacity;
     throw;
   }
+  if (next[0].data() == nullptr) {  // on a counting device
+    m.states = std::move(next);
+    return;
+  }
   // Before the cache are the norm weights of its queries and keys.
   for (Buffer& s : next)
     if (s) {

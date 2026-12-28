@@ -548,9 +548,11 @@ struct TalkerNpuRuntime::Impl {
     const auto& pc = model.config.code_predictor;
     auto counting = gufo::npu::Device::Counting();
     OpenPrograms(counting, tc);
-    gufo::ext::AnnounceNeed({.npu_bytes = counting.counted_bytes() +
+    const std::uint64_t at_ready = counting.counted_bytes();
+    gufo::ext::AnnounceNeed({.npu_bytes = at_ready +
                                           SpeechDecoderNpuRuntime::NpuBytes() +
                                           gufo::npu::kDriverBytes,
+                             .growth_bytes = CountCacheGrowth(counting),
                              .error_bytes = gufo::ext::kCountedNeedErrorBytes});
     engine.device = gufo::npu::Device::Open();
     engine.bfp = {};
@@ -871,6 +873,22 @@ struct TalkerNpuRuntime::Impl {
       sequences *= 2;
     if (sequences != fused.sequences() || capacity != fused.capacity())
       ResizeCache(sequences, capacity);
+  }
+  // What the cache takes beyond its first size when it grows to its largest:
+  // the last step holds the one of half that size too.
+  std::uint64_t CountCacheGrowth(const gufo::npu::Device& counting) {
+    if (!fused)
+      return 0;
+    const auto bytes = [&](std::size_t sequences, std::size_t capacity) {
+      const std::uint64_t before = counting.counted_bytes();
+      ResizeCache(int(sequences), int(capacity));
+      return counting.counted_bytes() - before;
+    };
+    const std::size_t first = std::size_t(fused.capacity());
+    if (first >= maximum_tokens)
+      return 0;
+    return bytes(kMaxSlots / 2, maximum_tokens) +
+           bytes(kMaxSlots, maximum_tokens) - bytes(kMaxSlots, first);
   }
   void ResizeCache(int sequences, int capacity) {
     std::array<int, kMaxSlots> kept{};

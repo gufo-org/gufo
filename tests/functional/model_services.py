@@ -179,19 +179,25 @@ def main():
                 scripts = ('embedding_video.py',) if args.embedding_suite == 'smoke' else (
                     'embeddings.py', 'embedding_images.py', 'embedding_audio.py', 'embedding_video.py')
                 report['embedding_suite'] = args.embedding_suite
-                for script in scripts:
-                    with evidence.case(script):
-                        launch = [sys.executable, str(HERE / script), '--base-url', url + '/v1',
-                                  '--model', public_model, '--output', str(output / (script + '.json'))]
-                        if script == 'embedding_video.py' and args.embedding_suite == 'smoke':
-                            launch += ['--smoke']
-                        if args.npu:  # bfp16 NPU products
-                            launch += ['--reference-cosine', str(NPU_REFERENCE_COSINE)]
-                        if script in ('embedding_audio.py', 'embedding_video.py'):
-                            launch += ['--server-log', str(output / 'server.log')]
-                        with (output / (script + '.log')).open('w') as log:
-                            result = subprocess.run(launch, stdout=log, stderr=subprocess.STDOUT, timeout=600)
-                        assert result.returncode == 0, f'see {script}.log'
+                with PeakMemory(process.pid, npu=args.npu) as peak:
+                    for script in scripts:
+                        with evidence.case(script):
+                            launch = [sys.executable, str(HERE / script), '--base-url', url + '/v1',
+                                      '--model', public_model, '--output', str(output / (script + '.json'))]
+                            if script == 'embedding_video.py' and args.embedding_suite == 'smoke':
+                                launch += ['--smoke']
+                            if args.npu:  # bfp16 NPU products
+                                launch += ['--reference-cosine', str(NPU_REFERENCE_COSINE)]
+                            if script in ('embedding_audio.py', 'embedding_video.py'):
+                                launch += ['--server-log', str(output / 'server.log')]
+                            with (output / (script + '.log')).open('w') as log:
+                                result = subprocess.run(launch, stdout=log, stderr=subprocess.STDOUT, timeout=600)
+                            assert result.returncode == 0, f'see {script}.log'
+                if args.npu:
+                    # The programs for media open with the first of them.
+                    with evidence.case('memory-peak'):
+                        report['memory_peak'] = check_memory_peak(
+                            'server.log', lines, peak.mib, at_most=True)
             elif args.service == 'image':
                 import image_service
                 report['loras'] = {name: sha256(path) for name, path in loras.items()}
