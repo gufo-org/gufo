@@ -10,7 +10,9 @@ checks with greedy decoding:
 - toggling stock and steered requests one after another reproduces each
   request's solo tokens and logprob bits;
 - concurrent pairs (stock beside steered, two steered requests, ablation
-  beside addition) reproduce the same solo bits, and each pair overlapped.
+  beside addition) reproduce the same solo bits, and each pair overlapped;
+- a sole steering registration mixes stock and steered requests (and distinct
+  scales) in shared decode passes on qwen4exp while preserving solo bits (#2458).
 
 With speculative decoding, steered requests must accept drafts.
 """
@@ -21,6 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 import http.client
 from pathlib import Path
 import random
+import re
 import socket
 import struct
 import time
@@ -134,6 +137,7 @@ def main():
     with socket.socket() as reserve:
         reserve.bind(("127.0.0.1", 0))
         port = reserve.getsockname()[1]
+    base_command = list(command)
     command += ["--host", "127.0.0.1", "--port", str(port), "--sessions", "2",
                 "--steering-ablation", f"{vector}:0", "--steering-addition", f"{vector}:0"]
     report = {**provenance(), "command": command, "speculative": mode,
@@ -141,11 +145,11 @@ def main():
               "status": "running", "checks": {}}
     recorded = []  # execution_coverage reads draft counters from *.requests.json
 
-    def request(kind, prompt):
+    def request(kind, prompt, target_port=port, selections=SELECTIONS):
         body = json.dumps({"prompt": PROMPTS[prompt], "max_tokens": MAX_TOKENS,
                            "temperature": 0, "cache_prompt": False, "logprobs": 1,
-                           "lora": SELECTIONS[kind]})
-        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
+                           "lora": selections[kind]})
+        connection = http.client.HTTPConnection("127.0.0.1", target_port, timeout=600)
         start = time.monotonic()
         try:
             connection.request("POST", "/v1/completions", body,
@@ -215,6 +219,65 @@ def main():
                 report["checks"]["steered_drafts"] = [accepted, sum(r["drafts"][1] for r in steered)]
                 if accepted == 0:
                     raise AssertionError("steered requests accepted no drafts")
+        # Single-registration mixed-batch check (#2458): stock and steered
+        # requests (and distinct scales) share decode passes on qwen4exp while
+        # remaining bit-identical to solo runs.
+        if arch == "qwen4exp":
+            for kind, flag, default_scale, alt_scale in (
+                ("ablation", "--steering-ablation", 2, 1),
+                ("addition", "--steering-addition", 4, 2),
+            ):
+                with socket.socket() as reserve:
+                    reserve.bind(("127.0.0.1", 0))
+                    mixed_port = reserve.getsockname()[1]
+                mixed_sels = {
+                    "stock": [{"id": 0, "scale": 0}],
+                    kind: [{"id": 0, "scale": default_scale}],
+                    f"{kind}_alt": [{"id": 0, "scale": alt_scale}],
+                }
+                mixed_cmd = base_command + [
+                    "--host", "127.0.0.1", "--port", str(mixed_port),
+                    "--sessions", "2", flag, f"{vector}:0",
+                ]
+                mixed_log = output / f"mixed-{kind}.log"
+                mixed_pairs = (("stock", kind), (kind, "stock"), (kind, f"{kind}_alt"))
+                mixed_results = []
+                with server(mixed_cmd, mixed_log, 900):
+                    alt_solo = dict(solo)
+                    for prompt in range(len(PROMPTS)):
+                        r = request(f"{kind}_alt", prompt, mixed_port, mixed_sels)
+                        alt_solo[(f"{kind}_alt", prompt)] = (r["tokens"], r["logprobs"])
+                    with ThreadPoolExecutor(2) as pool:
+                        for prompt in range(len(PROMPTS)):
+                            for first, second in mixed_pairs:
+                                pair = [
+                                    pool.submit(request, first, prompt, mixed_port, mixed_sels),
+                                    pool.submit(request, second, (prompt + 1) % len(PROMPTS),
+                                                mixed_port, mixed_sels),
+                                ]
+                                a, b = (f.result() for f in pair)
+                                overlap = min(a["end"], b["end"]) - max(a["start"], b["start"])
+                                if overlap <= 0:
+                                    raise AssertionError(
+                                        f"mixed {kind} {first}/{second} p{prompt} did not overlap"
+                                    )
+                                for r in (a, b):
+                                    mixed_results.append({
+                                        **r,
+                                        "tag": f"mixed.{kind}.{first}+{second}.{r['kind']}.p{r['prompt']}",
+                                    })
+                bad = mismatches(mixed_results, alt_solo)
+                log_text = mixed_log.read_text(errors="replace")
+                batched = len(re.findall(r"\bbatch_width=[2-9]\d*\b", log_text))
+                report["checks"][f"mixed_{kind}"] = {
+                    "requests": len(mixed_results),
+                    "mismatches": bad,
+                    "batched_completions": batched,
+                }
+                if bad:
+                    raise AssertionError(f"mixed {kind} requests left their solo bits: {bad}")
+                if batched == 0:
+                    raise AssertionError(f"mixed {kind} pairs never shared a decode batch on qwen4exp")
         write_json(output / "steering.requests.json", {"requests": recorded})
         report["execution"] = execution_coverage(output, mode)
         if mode != "off" and not report["execution"]["draft_execution_observed"]:

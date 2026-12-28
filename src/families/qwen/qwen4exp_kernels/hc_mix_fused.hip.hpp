@@ -720,10 +720,16 @@ __device__ __forceinline__ void CodeEnd() {
   asm volatile(".Lgufo_code_end_%c0:" : : "i"(kId));
 }
 
+__device__ __forceinline__ const float* FirstSteerScales(const float* scales) {
+  return scales;
+}
+
 template<int kTokens, std::uint32_t kGeomHidden, std::uint32_t kGeomRank,
-         bool kSteer = false, HcMixWeights kWeights = HcMixWeights::kQ8_0>
+         bool kSteer = false, HcMixWeights kWeights = HcMixWeights::kQ8_0,
+         typename... Extra>
 __launch_bounds__(kThreads) __global__
-    void HcMixQ8FusedKernel(HcFusedMix a, HcFusedState* st) {
+    void HcMixQ8FusedKernel(HcFusedMix a, HcFusedState* st, Extra... extra) {
+  constexpr bool kPerRowSteer = sizeof...(Extra) != 0;
   MarkStart(a.mark);
   // This launch's geometry (Flash-Next 2560 x rank 320, Qwen4-35B-A3B 2048 x
   // rank 256), shadowing the namespace maxima HcFusedState is sized for.
@@ -755,8 +761,9 @@ __launch_bounds__(kThreads) __global__
   __shared__ float4 lo_f[kC12 ? kTokens * kFusedRank / 4 : 1];
   __shared__ uint4 stage_s[kC12 ? C12StageWords(kTokens) : 1];
   // One per kernel: the labels are the object file's.
-  constexpr unsigned kCode = kFusedHidden * 64 + kTokens * 4 +
-                             static_cast<unsigned>(kWeights) * 2 + kSteer;
+  constexpr unsigned kCode = kFusedHidden * 128 + kTokens * 8 +
+                             static_cast<unsigned>(kWeights) * 4 +
+                             kPerRowSteer * 2 + kSteer;
   WarmCode<kCode>();
   bool xn_ready = false;
   __shared__ float gate_s[kTokens][kFusedStreams][32];
@@ -840,8 +847,16 @@ __launch_bounds__(kThreads) __global__
       b[c] = src[i < hidden ? i : hidden - 1];
     }
     // Each stream's item reduces the same row in the same order.
-    if constexpr (kSteer)
+    if constexpr (kPerRowSteer) {
+      const float steer_coeff = FirstSteerScales(extra...)[t];
+      if (steer_coeff != 0.0f) {
+        auto term = a.steer;
+        term.coefficient = steer_coeff;
+        ::gufo::hip::SteerHeldRow(b, sv, term, hidden, steer_partial);
+      }
+    } else if constexpr (kSteer) {
       ::gufo::hip::SteerHeldRow(b, sv, a.steer, hidden, steer_partial);
+    }
     const float w =
         2.0f * SigmoidF(inject_sum.Sum() / static_cast<float>(streams));
     float ss = 0.0f;
@@ -1359,6 +1374,25 @@ inline void LaunchHcMixQ8Fused(const HcFusedMix& mix, HcFusedState* state,
   }
 }
 
+template<HcMixWeights kWeights, int kTokens, int kMaxTokens,
+         std::uint32_t kHidden, std::uint32_t kRank>
+inline void LaunchHcMixQ8FusedMixedSteer(const HcFusedMix& mix,
+                                         HcFusedState* state,
+                                         const float* steer_scales,
+                                         std::uint32_t n_tokens,
+                                         hipStream_t stream) {
+  if (n_tokens == kTokens) {
+    hipLaunchKernelGGL((HcMixQ8FusedKernel<kTokens, kHidden, kRank, true,
+                                           kWeights, const float*>),
+                       dim3(kRank / kFusedWaves + kHidden / 32), dim3(kThreads),
+                       0, stream, mix, state, steer_scales);
+  } else if constexpr (kTokens < kMaxTokens) {
+    LaunchHcMixQ8FusedMixedSteer<kWeights, kTokens + 1, kMaxTokens, kHidden,
+                                 kRank>(mix, state, steer_scales, n_tokens,
+                                        stream);
+  }
+}
+
 }  // namespace hc_fused_detail
 
 /// Device bytes of HcMixQ8Fused's counters and intermediates. Allocate them
@@ -1375,8 +1409,10 @@ inline std::size_t HcMixQ8FusedStateBytes() {
 /// otherwise.
 template<Geometry G>
 bool HcMixQ8Fused(void* state, const HcFusedMix& mix, std::uint32_t n_tokens,
-                  hipStream_t stream) {
+                  hipStream_t stream, const float* steer_scales = nullptr) {
   using namespace hc_fused_detail;
+  constexpr std::uint32_t kMixedMaxTokens =
+      G.hc_rank <= 256 ? kFusedMaxTokens : 8;
   if (state == nullptr || n_tokens == 0 || n_tokens > kFusedMaxTokens ||
       mix.hidden != G.hidden || mix.rank != G.hc_rank ||
       mix.streams != kFusedStreams || mix.gamma == nullptr ||
@@ -1388,12 +1424,19 @@ bool HcMixQ8Fused(void* state, const HcFusedMix& mix, std::uint32_t n_tokens,
   }
   const auto launch = [&]<HcMixWeights kWeights>() {
     auto* fused = static_cast<HcFusedState*>(state);
-    if (mix.steer.v != nullptr)
+    if (mix.steer.v != nullptr && steer_scales != nullptr) {
+      if (n_tokens < 2 || n_tokens > kMixedMaxTokens)
+        return false;
+      LaunchHcMixQ8FusedMixedSteer<kWeights, 2, kMixedMaxTokens, G.hidden,
+                                   G.hc_rank>(mix, fused, steer_scales,
+                                              n_tokens, stream);
+    } else if (mix.steer.v != nullptr) {
       LaunchHcMixQ8Fused<kWeights, 1, G.hidden, G.hc_rank, true>(
           mix, fused, n_tokens, stream);
-    else
+    } else {
       LaunchHcMixQ8Fused<kWeights, 1, G.hidden, G.hc_rank, false>(
           mix, fused, n_tokens, stream);
+    }
     return true;
   };
   if (mix.weights == HcMixWeights::kQ8_0)

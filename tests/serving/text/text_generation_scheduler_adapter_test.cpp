@@ -333,7 +333,7 @@ public:
     reg.mixed_decode = true;
     return reg;
   }
-  // The host must ignore the opt-in on a steering vector.
+  // Steering vectors opt in with the same mixed_decode capability.
   gufo::ext::TextLoraRegistration RegisterSteering(
       const std::string& path, gufo::ext::TextAdapterKind kind) override {
     auto reg = AdapterRunner::RegisterSteering(path, kind);
@@ -433,12 +433,41 @@ TEST_CASE("Mixed decode groups leave selection identity exact") {
       CHECK_FALSE(a.DecodeCompatible(request(other)));
     }
   }
-  server::TextLoraRegistry steering(
-      runner, {{{"s", 1, ext::TextAdapterKind::kSteeringAblation}}, false});
-  CHECK_FALSE(server::RequestLora(steering.Admit({}), nullptr)
-                  .DecodeCompatible(server::RequestLora(
-                      steering.Admit(std::span(&off, 1)), nullptr)));
+  for (auto kind : {ext::TextAdapterKind::kSteeringAblation,
+                    ext::TextAdapterKind::kSteeringAddition}) {
+    const auto alt = kind == ext::TextAdapterKind::kSteeringAblation
+                         ? ext::TextAdapterKind::kSteeringAddition
+                         : ext::TextAdapterKind::kSteeringAblation;
+    for (bool multiple : {false, true}) {
+      ext::TextLoraOptions files{{{"s", 1, kind}}, false};
+      if (multiple)
+        files.files.push_back({"s", 0, alt});
+      server::TextLoraRegistry steering(runner, files);
+      const server::RequestLora steered(steering.Admit({}), nullptr);
+      const server::RequestLora stock(steering.Admit(std::span(&off, 1)),
+                                      nullptr);
+      const server::RequestLora scaled(steering.Admit(std::span(&half, 1)),
+                                       nullptr);
+      CHECK_FALSE(stock.Compatible(steered));
+      CHECK(steered.Selection() != stock.Selection());
+      CHECK(steered.Selection() != scaled.Selection());
+      CHECK(steered.DecodeCompatible(stock) == !multiple);
+      CHECK(stock.DecodeCompatible(scaled) == !multiple);
+      CHECK(scaled.DecodeCompatible(steered) == !multiple);
+      if (multiple) {
+        const server::RequestLora second(steering.Admit(std::span(&other, 1)),
+                                         nullptr);
+        CHECK_FALSE(stock.DecodeCompatible(second));
+        CHECK_FALSE(steered.DecodeCompatible(second));
+      }
+    }
+  }
   AdapterRunner strict(control);
+  server::TextLoraRegistry strict_steering(
+      strict, {{{"s", 1, ext::TextAdapterKind::kSteeringAblation}}, false});
+  CHECK_FALSE(server::RequestLora(strict_steering.Admit({}), nullptr)
+                  .DecodeCompatible(server::RequestLora(
+                      strict_steering.Admit(std::span(&off, 1)), nullptr)));
   server::TextLoraRegistry registry(strict, {{{"a", 1}}, false});
   CHECK_FALSE(server::RequestLora(registry.Admit({}), nullptr)
                   .DecodeCompatible(server::RequestLora(

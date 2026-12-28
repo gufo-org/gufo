@@ -1152,6 +1152,10 @@ bool Executor::ReadLoraStatus(const float* logits, std::uint32_t rows,
   if (!Check(hipMemsetAsync(flags, 0, rows * sizeof(*flags), stream_),
              "adapter status reset", error_msg))
     return false;
+  // A screened head quantizes s_.mixed with fmaxf, which can hide a NaN row
+  // before bounds are written; check the F32 head input before checking bounds.
+  if (screen_selections_ != nullptr)
+    hip::CheckLoraLogits(s_.mixed, flags, rows, config().hidden_size, stream_);
   pass_lora_->check_logits(logits, flags, rows, config().vocab_size, stream_);
   return Check(hipMemcpyAsync(tokens_host_, flags, rows * sizeof(*flags),
                               hipMemcpyDeviceToHost, stream_),

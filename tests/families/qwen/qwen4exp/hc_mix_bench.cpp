@@ -278,8 +278,8 @@ int main(int argc, char** argv) {
             mix.moe_gate_stride = 257;
             mix.moe_k = kSlots;
           }
-          if (!q::testing::OpsForHidden(kHidden).hc_mix_q8_fused(state, mix, n,
-                                                                 stream))
+          if (!q::testing::OpsForHidden(kHidden).hc_mix_q8_fused(
+                  state, mix, n, stream, nullptr))
             throw std::runtime_error("fused mixer rejected");
         }
       };

@@ -238,13 +238,14 @@ bool Executor::HcMixBatch(const DeviceMixer& m, const float* res, bool normed,
 void Executor::CombineBatch(float* res, const float* gamma,
                             std::uint32_t rows) const {
   const auto& c = config();
+  const hip::SteeringTerm steer = std::exchange(steer_, {});
   DropReadyQ8();
   q8t_src_ = nullptr;
   if (gamma != nullptr && UnpaddedQ8(c.HcDim())) {
     if (rows <= kDecodeRows &&
         HcCombineQ8_1(res, s_.block_out, s_.inject, inject_parts_, gamma, s_.xn,
                       s_.xn_q8_1, rows, c.hidden_size, c.hc_count, c.rms_eps,
-                      stream_)) {
+                      stream_, steer, steer_scales_)) {
       xn_q8_ready_ = {s_.xn, s_.xn_q8_1, rows, c.HcDim()};
       return;
     }
@@ -254,7 +255,7 @@ void Executor::CombineBatch(float* res, const float* gamma,
             Q8TiledBytes(scratch_rows_, model_->max_q8_cols()) &&
         HcCombineQ8_1(res, s_.block_out, s_.inject, inject_parts_, gamma, s_.xn,
                       s_.x_q8t, rows, c.hidden_size, c.hc_count, c.rms_eps,
-                      stream_)) {
+                      stream_, steer, steer_scales_)) {
       q8t_src_ = s_.xn;
       q8t_rows_ = rows;
       q8t_cols_ = c.HcDim();
@@ -262,7 +263,8 @@ void Executor::CombineBatch(float* res, const float* gamma,
     }
   }
   HcCombine(res, s_.block_out, s_.inject, inject_parts_, gamma, s_.xn, rows,
-            c.hidden_size, c.hc_count, c.rms_eps, stream_, true);
+            c.hidden_size, c.hc_count, c.rms_eps, stream_, true, steer,
+            steer_scales_);
 }
 
 bool Executor::MtpForwardBatch(std::span<const MtpBatchItem> items,
@@ -1002,25 +1004,46 @@ bool Executor::SupportsMixedLora(const ext::TextLoraHandle& handle) const {
   return q4;
 }
 
+bool Executor::SupportsMixedSteering(const ext::TextLoraHandle& handle) const {
+  const auto* adapter = dynamic_cast<const hip::DeviceLoraAdapter*>(&handle);
+  if (adapter == nullptr || !adapter->pairs.empty() ||
+      adapter->steers.empty() || reduce_output_hook_ ||
+      model_->tp_world_size() != 1)
+    return false;
+  for (std::size_t i = 0; i < adapter->steers.size(); ++i)
+    for (std::size_t j = i + 1; j < adapter->steers.size(); ++j)
+      if (adapter->steers[i].site == adapter->steers[j].site)
+        return false;
+  return true;
+}
+
 bool Executor::LoraBatch::Include(const Session& session) {
   const auto* next = session.lora_.get();
   const bool mix =
       mixed || (!empty_ && !hip::DeviceLoraPlan::Compatible(plan, next));
-  const bool eligible =
-      can_mix_ && session.mtp_enabled() &&
-      session.VisionLayout().images.empty() &&
-      (!next || (next->selection->size() == 1 &&
-                 (!plan || plan->selection->front().handle ==
-                               next->selection->front().handle)));
-  // Check the upload once, when an exact cohort first becomes mixed.
+  const bool single_term =
+      !next || (next->selection->size() == 1 &&
+                (!plan || plan->selection->front().handle ==
+                              next->selection->front().handle));
   const auto* adapted = plan ? plan : next;
-  if (mix &&
-      (!eligible || (!mixed && !session.owner_->SupportsMixedLora(
-                                   *adapted->selection->front().handle))))
-    return false;
+  if (mix) {
+    if (!can_mix_ || !single_term || !session.VisionLayout().images.empty())
+      return false;
+    const auto& handle = *adapted->selection->front().handle;
+    if (adapted->SteeringOnly()) {
+      if (!session.owner_->FusesSteering(adapted) ||
+          (!mixed && !session.owner_->SupportsMixedSteering(handle)))
+        return false;
+    } else {
+      if (!session.mtp_enabled() || !all_mtp_ ||
+          (!mixed && !session.owner_->SupportsMixedLora(handle)))
+        return false;
+    }
+  }
   plan = adapted;
   mixed = mix;
-  can_mix_ = eligible;
+  can_mix_ = can_mix_ && single_term && session.VisionLayout().images.empty();
+  all_mtp_ = all_mtp_ && session.mtp_enabled();
   empty_ = false;
   return true;
 }
@@ -1327,6 +1350,8 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
       return Fail(error, "decode batch mixes adapter selections");
   }
   const auto* plan = lora.plan;
+  const bool mixed_steer =
+      lora.mixed && plan != nullptr && plan->SteeringOnly();
   for (const auto& item : items) {
     item.session->screen_pass_ = 0;
     if (!MaterializeGdn(*item.session, error,
@@ -1383,9 +1408,9 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
     return Fail(error, "decode batch exceeds executor capacity");
   }
   // Up to kScreenRows rows take the head's decode route, which screens
-  // (Forward's `screen`).
+  // (Forward's `screen`). Mixed steering never adapts the output head.
   std::vector<ScreenItem> screens;
-  if (screen_scratch_ != nullptr && plan == nullptr && !wide &&
+  if (screen_scratch_ != nullptr && (plan == nullptr || mixed_steer) && !wide &&
       rows <= kScreenRows && !reduce_output_hook_)
     for (const auto& item : items)
       if (item.screen != nullptr &&
@@ -1607,6 +1632,25 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
       }
     }
   }
+  if (mixed_steer) {
+    if ((batch_steer_scales_host_ == nullptr &&
+         !Check(host_allocations_.Allocate(&batch_steer_scales_host_,
+                                           kDecodeBatchRows * sizeof(float)),
+                error)) ||
+        (batch_steer_scales_ == nullptr &&
+         !Check(hip::AllocateDevice(&batch_steer_scales_,
+                                    kDecodeBatchRows * sizeof(float)),
+                error)))
+      return false;
+    for (std::size_t i = 0; i < items.size(); ++i) {
+      const float scale =
+          items[i].session->lora_
+              ? items[i].session->lora_->selection->front().scale
+              : 0.0f;
+      std::fill_n(batch_steer_scales_host_ + offsets[i], items[i].tokens.size(),
+                  scale);
+    }
+  }
   const Scratch base = s_;
   // Every exit restores the ordinary single-session scratch view. Enqueued
   // work is drained before a caller can reuse its pinned staging buffers.
@@ -1633,6 +1677,12 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
         return false;
       }
     }
+    if (mixed_steer &&
+        !Check(hipMemcpyAsync(batch_steer_scales_, batch_steer_scales_host_,
+                              rows * sizeof(float), hipMemcpyHostToDevice,
+                              stream_),
+               error))
+      return false;
     if (batch_attention &&
         !Check(hipMemcpyAsync(attn_batch_table_, attn_batch_host_,
                               attn_table_bytes, hipMemcpyHostToDevice, stream_),
@@ -2003,7 +2053,8 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
            TargetHead(rows, true, error) &&
            (plan == nullptr || ReadLoraStatus(batch_logits_, rows, error));
   };
-  const PassLora pass_lora{*this, plan};
+  const PassLora pass_lora{*this, plan, mixed_steer,
+                           mixed_steer ? batch_steer_scales_ : nullptr};
   std::array<LoraRun, kBatchSessions> runs{};
   std::array<std::optional<hip::DeviceLoraPlan::Submission>, kBatchSessions>
       submissions;

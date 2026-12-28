@@ -178,7 +178,8 @@ void HcCombine(float* res, const float* block_out, const float* inject,
                std::uint32_t inject_parts, const float* gamma, float* xn,
                std::uint32_t n_tokens, std::uint32_t hidden,
                std::uint32_t streams, float eps, hipStream_t stream,
-               bool decode = false, const hip::SteeringTerm& steer = {});
+               bool decode = false, const hip::SteeringTerm& steer = {},
+               const float* steer_scales = nullptr);
 /// The one-block-per-stream HcCombine that also writes xn's Q8_1 rows (as
 /// qwen4exp_mmq_quantize_q8_1 would) to `xn_q8` for a small-batch mixer down
 /// projection. False, with nothing launched, without `gamma` or unless
@@ -187,7 +188,8 @@ bool HcCombineQ8_1(float* res, const float* block_out, const float* inject,
                    std::uint32_t inject_parts, const float* gamma, float* xn,
                    void* xn_q8, std::uint32_t n_tokens, std::uint32_t hidden,
                    std::uint32_t streams, float eps, hipStream_t stream,
-                   const hip::SteeringTerm& steer = {});
+                   const hip::SteeringTerm& steer = {},
+                   const float* steer_scales = nullptr);
 /// HcMixQ8Fused, the fused decode mixer (HcFusedMix), is a Qwen4expOps entry.
 /// HcCombine writing the normalized output as F16, the width the next
 /// mixer's projection and epilogue consume on the F16 mixer input route.

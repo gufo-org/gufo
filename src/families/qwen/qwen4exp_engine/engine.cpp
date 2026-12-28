@@ -2977,8 +2977,9 @@ bool Session::EvaluateBatchImpl(std::span<const AdvanceRequest> requests,
     }
     try {
       const auto screened = exec.ScreenedPass(*session.session_);
-      if (screened == 0 && !exec.SelectBatchLogits(
-                               i, 1, session.MutableLogits(), &outcome.error))
+      if (!exec.SelectBatchLogits(
+              i, 1, screened == 0 ? session.MutableLogits() : nullptr,
+              &outcome.error))
         continue;
       session.KeepScreenedRow(screened, 0, static_cast<std::uint32_t>(i));
       session.D2Commit(false, session.tokens_.size(), 1,

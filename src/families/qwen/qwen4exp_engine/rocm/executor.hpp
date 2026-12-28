@@ -686,6 +686,7 @@ public:
   }
 
   [[nodiscard]] bool SupportsMixedLora(const ext::TextLoraHandle&) const;
+  [[nodiscard]] bool SupportsMixedSteering(const ext::TextLoraHandle&) const;
   // Check the whole cohort before changing session state. Equivalent plans
   // may use different registrations, but a mixed pass needs one handle.
   struct LoraBatch {
@@ -696,6 +697,7 @@ public:
   private:
     bool empty_{true};
     bool can_mix_{true};
+    bool all_mtp_{true};
   };
 
   /// A whole prompt of a packed pass, in a session at position zero.
@@ -1624,22 +1626,25 @@ private:
   /// fused into the combines (FusesSteering).
   struct PassLora {
     PassLora(const Executor& executor, const hip::DeviceLoraPlan* plan,
-             bool fuse = false)
+             bool fuse = false, const float* steer_scales = nullptr)
         : executor(executor),
           saved(executor.pass_lora_),
           saved_lora_runs(executor.lora_runs_),
           saved_fuse(executor.fuse_steer_),
-          saved_steer(executor.steer_) {
+          saved_steer(executor.steer_),
+          saved_steer_scales(executor.steer_scales_) {
       executor.pass_lora_ = plan;
       executor.lora_runs_ = {};
       executor.fuse_steer_ = fuse && executor.FusesSteering(plan);
       executor.steer_ = {};
+      executor.steer_scales_ = executor.fuse_steer_ ? steer_scales : nullptr;
     }
     ~PassLora() {
       executor.pass_lora_ = saved;
       executor.lora_runs_ = saved_lora_runs;
       executor.fuse_steer_ = saved_fuse;
       executor.steer_ = saved_steer;
+      executor.steer_scales_ = saved_steer_scales;
     }
     PassLora(const PassLora&) = delete;
     PassLora& operator=(const PassLora&) = delete;
@@ -1648,6 +1653,7 @@ private:
     std::span<const LoraRun> saved_lora_runs;
     bool saved_fuse;
     hip::SteeringTerm saved_steer;
+    const float* saved_steer_scales;
   };
   /// Whether a pass under `plan` folds its steering into the combines that
   /// read each write, so the deferred epilogues and fused combines stay on:
@@ -1663,6 +1669,9 @@ private:
   /// term of the write in s_.block_out the next combine reads.
   mutable bool fuse_steer_{false};
   mutable hip::SteeringTerm steer_{};
+  /// Per-token steering coefficients [n_tokens] for a mixed steering batch,
+  /// or null when every row shares steer_.coefficient.
+  mutable const float* steer_scales_{nullptr};
   /// The site of trunk layer `l`'s `slot` projection when the pass's plan
   /// updates it (never the draft block's).
   [[nodiscard]] std::optional<std::uint32_t> LoraAt(
@@ -1992,6 +2001,8 @@ private:
   mutable float* batch_logits_{nullptr};
   mutable Session::Control* batch_controls_{nullptr};
   mutable MtpCandidateLogits* batch_candidates_host_{nullptr};
+  mutable float* batch_steer_scales_host_{nullptr};
+  mutable float* batch_steer_scales_{nullptr};
   // Mapped descriptors, one slice per layer: GPU reads cannot race the host
   // preparing the next layer. ForwardBatch drains before reusing this table.
   mutable GdnBatchItem* batch_gdn_host_{nullptr};
@@ -2227,6 +2238,8 @@ private:
     bool moe{false};
     /// The steering term of block_out's write (steer_).
     hip::SteeringTerm steer{};
+    /// Per-token steering coefficients [n] for a mixed steering batch, or null.
+    const float* steer_scales{nullptr};
   };
   mutable PendingCombine pending_combine_;
   mutable std::vector<std::uint32_t> hook_layers_;
