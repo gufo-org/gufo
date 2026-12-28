@@ -75,6 +75,8 @@ bool Device::LinkStopped() const noexcept {
   return false;
 }
 
+void Device::Touch() const noexcept {}
+
 std::unique_ptr<Device> Device::Open(const std::string&, std::uint8_t, int,
                                      std::string* error) {
   (void)Unavailable(error);

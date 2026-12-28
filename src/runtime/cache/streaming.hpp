@@ -200,9 +200,11 @@ public:
   // still be queued; the queue writes this job only after each is written,
   // and drops it once one is lost. TrySubmit refuses a dependency that is
   // lost, or pending without a queued job holding it.
+  // `demoted` marks a RAM eviction, which skipped the disk spacing check.
   PersistenceJob(ResourceLedger&, DiskFileId, const DiskManifest&,
                  std::vector<PersistenceSource>,
-                 std::vector<PersistenceDependency> dependencies = {});
+                 std::vector<PersistenceDependency> dependencies = {},
+                 bool demoted = false);
   PersistenceJob(PersistenceJob&&) noexcept = default;
   PersistenceJob& operator=(PersistenceJob&&) = delete;
   PersistenceJob(const PersistenceJob&) = delete;
@@ -219,6 +221,7 @@ private:
   std::size_t transferred_sources_{};
   std::size_t pinned_bytes_{};
   std::uint64_t submitted_{};
+  bool demoted_{};
 };
 struct PersistenceQueueStats {
   std::uint64_t accepted{}, skipped{}, coalesced{}, superseded{}, completed{},
@@ -233,7 +236,11 @@ struct PersistenceQueueStats {
 // device-source locks. A job yields for at most yield_limit after its write
 // starts, so continuous load cannot hold its pins indefinitely.
 // Keep the first pending boundary and coalesce later pending ancestors into
-// their newest descendant. Generated frontiers coalesce only when the queue has
+// their newest descendant. A demoted or learned job skipped the disk spacing
+// check, so the next turn may not extend it (a prompt's end can render
+// differently as history): a prompt checkpoint never coalesces into it. With no
+// room, a demoted job that extends a queued prompt checkpoint is refused.
+// Generated frontiers coalesce only when the queue has
 // no room, keeping two newer ones. Under pressure, recent jobs
 // may replace the oldest pending non-learned job; active writes are untouched.
 // Completion reports false for superseded work, outside the queue lock.

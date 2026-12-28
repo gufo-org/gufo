@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "src/platform/crypto/sha256.hpp"
 #include "src/runtime/logging/logging.hpp"
@@ -138,7 +139,8 @@ VideoModel::Runner RunnerCall(std::shared_ptr<ext::VideoRunner> runner) {
 
 /// Why this build cannot run the model; empty when it can.
 std::string Refusal([[maybe_unused]] const std::filesystem::path& model_root,
-                    const std::filesystem::path& source_manifest) {
+                    const std::filesystem::path& source_manifest,
+                    [[maybe_unused]] const std::vector<ext::VideoLora>& loras) {
   if (source_manifest.empty())
     return "invalid MiniMax H3 video job configuration";
 #if !defined(ENGINE_ENABLE_HIP)
@@ -147,12 +149,18 @@ std::string Refusal([[maybe_unused]] const std::filesystem::path& model_root,
 #else
   const auto* provider = ext::FindVideoProvider("minimax-h3");
   std::string error;
-  if (provider != nullptr &&
-      (!provider->resolve ||
-       provider->resolve(model_root.string(), source_manifest.string(),
-                         &error)))
+  if (provider == nullptr ||
+      (provider->resolve &&
+       !provider->resolve(model_root.string(), source_manifest.string(),
+                          &error)))
+    return error.empty() ? "MiniMax H3 model not resolved" : error;
+  if (loras.empty())
     return {};
-  return error.empty() ? "MiniMax H3 model not resolved" : error;
+  if (!provider->check_loras)
+    return "the video model does not support LoRAs";
+  if (!provider->check_loras(loras, &error))
+    return error.empty() ? "the LoRAs cannot be applied" : error;
+  return {};
 #endif
 }
 
@@ -160,11 +168,13 @@ std::string Refusal([[maybe_unused]] const std::filesystem::path& model_root,
 
 VideoModel::VideoModel(std::filesystem::path model_root,
                        std::filesystem::path source_manifest, Runner runner,
-                       std::function<bool()> lost)
+                       std::function<bool()> lost,
+                       std::vector<ext::VideoLora> loras)
     : model_root_(std::move(model_root)),
       source_manifest_(std::move(source_manifest)),
       runner_(std::move(runner)),
-      lost_(std::move(lost)) {}
+      lost_(std::move(lost)),
+      loras_(std::move(loras)) {}
 
 GufoVideoJobsHost VideoModel::calls() {
   return {
@@ -206,6 +216,7 @@ bool VideoModel::Generate(void* context, void* opaque,
         .parameters = job.parameters,
         .first_frame_path = PathOf(generation->first_frame_path),
         .last_frame_path = PathOf(generation->last_frame_path),
+        .loras = self.loras_,
     };
     WipeString(&job.prompt);
     ext::VideoTelemetry telemetry;
@@ -263,9 +274,10 @@ GufoVideoHost VideoLaunch::host() {
               const auto runner = CreateRunner(self.model_root_);
               auto model = std::make_shared<VideoModel>(
                   self.model_root_, self.source_manifest_, RunnerCall(runner),
-                  [runner] { return runner && runner->DeviceLost(); });
+                  [runner] { return runner && runner->DeviceLost(); },
+                  self.loras_);
               const auto refusal =
-                  Refusal(self.model_root_, self.source_manifest_);
+                  Refusal(self.model_root_, self.source_manifest_, self.loras_);
               *calls = model->calls();
               *self.model_ = std::move(model);
               if (refusal.empty())

@@ -353,9 +353,13 @@ Arguments:
 Model & Output:
   -m, --model <DIR>         MiniMax H3 model directory
   -o, --output <MP4>        Destination MP4 path
-      --preset <NAME>       exact, exact-1344x768, fast, aggressive, or dev (default: exact)
+      --preset <NAME>       exact, exact-1344x768, fast, aggressive or dev (default: exact); with a --lora trained for few steps, turbo, turbo-960x544 or turbo-1344x768
       --first-frame <FILE>  FL2VA first-frame anchor (PNG/JPEG/WebP, display orientation)
       --last-frame <FILE>   FL2VA last-frame anchor; with --first-frame the first stretches to the canvas and the last is cover-cropped
+
+LoRA:
+      --lora <PATH>               Apply LoRA safetensors files at scale 1, in CSV order
+      --lora-scaled <PATH:SCALE>  Apply LoRA safetensors files at their scales, in CSV order
 
 Denoising:
       --seed <N>           Noise RNG seed (default: 42)
@@ -467,7 +471,7 @@ Options:
 Model:
   -m, --model <PATH>   Decision model artifact
       --mmproj <GGUF>  Image/audio projector sidecar of models that take one
-  -c, --context <N>    Longest complete decision prompt (default: 8192)
+  -c, --context <N>    Longest complete decision prompt (default: the model's, usually 8192)
 
 Input:
   -f, --request <JSON>  Request file (default: standard input)
@@ -727,9 +731,13 @@ Arguments:
 Model & Output:
   -m, --model <DIR>         MiniMax H3 model directory
   -o, --output <MP4>        Destination MP4 path
-      --preset <NAME>       exact, exact-1344x768, fast, aggressive, or dev (default: exact)
+      --preset <NAME>       exact, exact-1344x768, fast, aggressive or dev (default: exact); with a --lora trained for few steps, turbo, turbo-960x544 or turbo-1344x768
       --first-frame <FILE>  FL2VA first-frame anchor (PNG/JPEG/WebP, display orientation)
       --last-frame <FILE>   FL2VA last-frame anchor; with --first-frame the first stretches to the canvas and the last is cover-cropped
+
+LoRA:
+      --lora <PATH>               Apply LoRA safetensors files at scale 1, in CSV order
+      --lora-scaled <PATH:SCALE>  Apply LoRA safetensors files at their scales, in CSV order
 
 Denoising:
       --seed <N>           Noise RNG seed (default: 42)
@@ -939,6 +947,10 @@ Storage:
       --manifest <PATH>  Pinned H3 manifest override
       --ttl <SEC>        Completed-artifact TTL in seconds (default: 3600)
 
+LoRA:
+      --lora <PATH>               Apply LoRA safetensors files at scale 1, in CSV order
+      --lora-scaled <PATH:SCALE>  Apply LoRA safetensors files at their scales, in CSV order
+
 Server:
   -i, --host <IP>              Bind address
   -p, --port <N>               Port to listen on
@@ -1041,7 +1053,7 @@ Model:
   -m, --model <PATH>              Decision model artifact
       --mmproj <GGUF>             Image/audio projector sidecar of models that take one
       --served-model-name <NAME>  Public API model ID (repeatable; the first is primary)
-  -c, --context <N>               Longest complete decision prompt (default: 8192)
+  -c, --context <N>               Longest complete decision prompt (default: the model's, usually 8192)
 
 Server:
   -i, --host <IP>              Bind address
@@ -1167,6 +1179,10 @@ Storage:
       --root <DIR>       Storage root for persistent video jobs (default: video-jobs)
       --manifest <PATH>  Pinned H3 manifest override
       --ttl <SEC>        Completed-artifact TTL in seconds (default: 3600)
+
+LoRA:
+      --lora <PATH>               Apply LoRA safetensors files at scale 1, in CSV order
+      --lora-scaled <PATH:SCALE>  Apply LoRA safetensors files at their scales, in CSV order
 
 Server:
   -i, --host <IP>              Bind address
@@ -1359,9 +1375,13 @@ Arguments:
 Model & Output:
   -m, --model <DIR>         MiniMax H3 model directory
   -o, --output <MP4>        Destination MP4 path
-      --preset <NAME>       exact, exact-1344x768, fast, aggressive, or dev (default: exact)
+      --preset <NAME>       exact, exact-1344x768, fast, aggressive or dev (default: exact); with a --lora trained for few steps, turbo, turbo-960x544 or turbo-1344x768
       --first-frame <FILE>  FL2VA first-frame anchor (PNG/JPEG/WebP, display orientation)
       --last-frame <FILE>   FL2VA last-frame anchor; with --first-frame the first stretches to the canvas and the last is cover-cropped
+
+LoRA:
+      --lora <PATH>               Apply LoRA safetensors files at scale 1, in CSV order
+      --lora-scaled <PATH:SCALE>  Apply LoRA safetensors files at their scales, in CSV order
 
 Denoising:
       --seed <N>           Noise RNG seed (default: 42)

@@ -563,8 +563,7 @@ public:
   /// Rank 1's cache ceiling (`TpBulkKind::kCeiling`), within `timeout`.
   [[nodiscard]] std::size_t Ceiling(std::chrono::milliseconds timeout) {
     std::unique_lock<std::mutex> lock(mutex_);
-    if (!ceiling_arrived_.wait_for(lock, timeout,
-                                   [&] { return ceiling_ || ended_; })) {
+    if (!arrived_.wait_for(lock, timeout, [&] { return ceiling_ || ended_; })) {
       throw std::runtime_error(
           "rank 1's TP cache ceiling did not arrive within " +
           std::to_string(timeout.count()) + " ms (it may still be loading)");
@@ -576,29 +575,47 @@ public:
     return *ceiling_;
   }
 
+  /// Returns once rank 1 can run calls (`TpBulkKind::kReady`).
+  void AwaitReady(std::chrono::milliseconds timeout) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (!arrived_.wait_for(lock, timeout, [&] { return ready_ || ended_; })) {
+      throw std::runtime_error("rank 1 did not finish loading within " +
+                               std::to_string(timeout.count()) + " ms");
+    }
+    if (!ready_) {
+      throw std::runtime_error(
+          "the TP bulk connection ended before rank 1 finished loading: see "
+          "rank 1's log");
+    }
+  }
+
 private:
   void Read() noexcept {
     TpBulkHeader header;
     std::string error;
-    bool ceiling = false;
     while (socket_->ReceiveHeader(&header, &error)) {
-      // One ceiling, without a payload; anything else breaks the protocol.
-      if (ceiling || header.kind != TpBulkKind::kCeiling || header.bytes != 0) {
-        error = "unexpected frame";
-        break;
-      }
-      ceiling = true;
+      // One ceiling, then one ready notice, without payloads; anything else
+      // breaks the protocol.
       {
         const std::lock_guard<std::mutex> lock(mutex_);
-        ceiling_ = static_cast<std::size_t>(header.first);
+        if (header.bytes == 0 && header.kind == TpBulkKind::kCeiling &&
+            !ceiling_) {
+          ceiling_ = static_cast<std::size_t>(header.first);
+        } else if (header.bytes == 0 && header.kind == TpBulkKind::kReady &&
+                   ceiling_ && !ready_) {
+          ready_ = true;
+        } else {
+          error = "unexpected frame";
+          break;
+        }
       }
-      ceiling_arrived_.notify_all();
+      arrived_.notify_all();
     }
     {
       const std::lock_guard<std::mutex> lock(mutex_);
       ended_ = true;
     }
-    ceiling_arrived_.notify_all();
+    arrived_.notify_all();
     if (!stopping_.load()) {
       owner_->Fail("TP bulk connection lost: " + error);
     }
@@ -608,8 +625,9 @@ private:
   std::shared_ptr<TpBulkSocket> socket_;
   std::atomic<bool> stopping_{false};
   std::mutex mutex_;
-  std::condition_variable ceiling_arrived_;
+  std::condition_variable arrived_;
   std::optional<std::size_t> ceiling_;
+  bool ready_{false};
   bool ended_{false};
   std::thread reader_;
 };
@@ -1404,6 +1422,10 @@ void TpMirroredRunner::SendCacheBudget() const {
 std::size_t TpMirroredRunner::PeerCacheCeiling(
     std::chrono::milliseconds timeout) const {
   return bulk_->Ceiling(timeout);
+}
+
+void TpMirroredRunner::AwaitPeer(std::chrono::milliseconds timeout) const {
+  bulk_->AwaitReady(timeout);
 }
 
 bool TpMirroredRunner::HasDecodeFrontier(const TextRunnerState& state) const {

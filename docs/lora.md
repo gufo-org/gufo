@@ -2,7 +2,7 @@
 
 Change a model's style or behavior at run time without new weights: register
 LoRA adapters or steering vectors when the server starts, then pick them per
-request.
+request. A video server applies its LoRAs to every request.
 
 ## Text adapters
 
@@ -166,3 +166,28 @@ Generation and edit requests accept `loras`, applied in order:
 `GET /sdapi/v1/loras` lists them in the Automatic1111 shape that Open WebUI
 and SillyTavern read. Gufo accepts the PEFT, DiffSynth, ComfyUI and bare
 `lora_A`/`lora_B` or `lora_down`/`lora_up` layouts.
+
+## Video adapters
+
+[MiniMax H3](models/minimax-h3.md) reads LoRA safetensors made for the FL2VA
+model. Pass them to `gufo serve video` or `gufo video`:
+
+```sh
+gufo serve video --model "$MODEL" \
+  --lora /models/loras/h3-turbo.safetensors \
+  --lora-scaled /models/loras/h3-style.safetensors:0.6
+```
+
+- `--lora PATH` applies a file at scale 1, `--lora-scaled PATH:SCALE` at another
+  scale. Repeat either option; Gufo applies the files in order.
+- Every video of the server uses them. To change them, restart the server.
+- Gufo adds them to the weights while it loads the model, so a LoRA doesn't slow
+  down the denoising steps.
+- The `turbo` presets run six steps and need a LoRA trained for few steps. Set
+  another number with `gufo.steps` in a request or `--steps` on the command
+  line. Without a LoRA, Gufo refuses these presets.
+
+Gufo reads files with the module names of the original checkpoint or of ComfyUI,
+such as `blocks.0.attn.qkv_proj`. If a publisher offers several versions, take
+the ComfyUI one: Gufo refuses files with Diffusers names, DoRA updates, or
+changes outside the transformer blocks, token refiner and AdaLN layers.

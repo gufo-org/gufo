@@ -24,6 +24,7 @@
 #include "src/models/minimax_h3/dense.hip.hpp"
 #include "src/models/minimax_h3/dit.hpp"
 #include "src/models/minimax_h3/dit_ops.hip.hpp"
+#include "src/models/minimax_h3/h3_lora_fold.hpp"
 #include "src/models/minimax_h3/weight_loader.hpp"
 
 namespace gufo::minimax_h3 {
@@ -680,6 +681,18 @@ struct DitWeights::Impl {
                 &block->fc2);
   }
 
+  // Adds LoRA updates to a loaded block that is not packed yet.
+  static bool Fold(LoraFold& fold, Block* block, std::string* error) {
+    const std::string prefix = "blocks." + std::to_string(block->index) + ".";
+    const auto apply = [&](const char* name, DeviceBuffer& weight) {
+      return fold.Apply(prefix + name, weight.As<std::uint16_t>(), error);
+    };
+    return apply("attn.qkv_proj.weight", block->qkv) &&
+           apply("attn.out_proj.weight", block->output) &&
+           apply("mlp.fc1.weight", block->fc1) &&
+           apply("mlp.fc2.weight", block->fc2);
+  }
+
   // Packs the projections of one block after another. Every weight goes into
   // the previous allocation of its size, so one spare per size suffices.
   class Packer {
@@ -780,13 +793,17 @@ std::uint64_t DitWeights::bytes() const noexcept {
 std::shared_ptr<const DitWeights> DitWeights::Load(
     const ModelInventory& inventory, WeightLoader& loader,
     std::span<const std::size_t> blocks, bool row_parallel_attention,
-    const CancellationToken* cancellation, std::string* error) {
+    const CancellationToken* cancellation, std::string* error, LoraFold* fold) {
   auto impl = std::make_unique<Impl>();
   impl->packed = row_parallel_attention;
   impl->blocks.resize(blocks.size());
   Impl::Packer packer;
+  const auto prepare = [&](Impl::Block* block) {
+    return (fold == nullptr || Impl::Fold(*fold, block, error)) &&
+           (!impl->packed || packer.Pack(block, error));
+  };
   const WeightLoader::Drain drain(loader);
-  // Packs every block but the newest, which the disk is still reading.
+  // Prepares every block but the newest, which the disk is still reading.
   std::uint64_t loaded = loader.Position();
   for (std::size_t index = 0; index < blocks.size(); ++index) {
     Impl::Block& block = impl->blocks[index];
@@ -797,15 +814,13 @@ std::shared_ptr<const DitWeights> DitWeights::Load(
     impl->bytes += block.bytes;
     const std::uint64_t queued = loader.Position();
     if (index != 0 &&
-        (!loader.Wait(loaded, error) ||
-         (impl->packed && !packer.Pack(&impl->blocks[index - 1U], error)))) {
+        (!loader.Wait(loaded, error) || !prepare(&impl->blocks[index - 1U]))) {
       return nullptr;
     }
     loaded = queued;
   }
   if (!loader.Finish(error) ||
-      (impl->packed && !blocks.empty() &&
-       !packer.Pack(&impl->blocks.back(), error)) ||
+      (!blocks.empty() && !prepare(&impl->blocks.back())) ||
       !packer.Finish(error)) {
     return nullptr;
   }

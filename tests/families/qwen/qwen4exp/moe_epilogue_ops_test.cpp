@@ -100,10 +100,11 @@ std::vector<T> Download(HipBuffer<T>* source, std::size_t count) {
 // first products under fast-math and is not an exact F32 reference.
 std::vector<float> InjectReference(const std::vector<__half>& norm,
                                    const std::vector<float>& weights,
-                                   std::uint32_t parts) {
+                                   std::uint32_t parts,
+                                   std::size_t hidden = kHidden) {
   constexpr std::size_t kThreads = 256;
   constexpr std::size_t kStreams = 4;
-  constexpr std::size_t kDim = kStreams * kHidden;
+  const std::size_t dim = kStreams * hidden;
   std::vector<float> reference(kTokens * kStreams * parts);
   for (std::size_t t = 0; t < kTokens; ++t) {
     for (std::size_t o = 0; o < kStreams; ++o) {
@@ -111,16 +112,16 @@ std::vector<float> InjectReference(const std::vector<__half>& norm,
         std::array<float, kThreads> dots{};
         for (std::size_t lane = 0; lane < kThreads; ++lane) {
           const std::size_t i = (part * kThreads + lane) * 4;
-          if (i >= kHidden)
+          if (i >= hidden)
             continue;
-          const std::size_t first = o * kDim + i;
+          const std::size_t first = o * dim + i;
           volatile float first_product =
-              weights[first] * __half2float(norm[t * kDim + i]);
+              weights[first] * __half2float(norm[t * dim + i]);
           float dot = first_product;
           for (std::size_t s = 0; s < kStreams; ++s) {
             for (std::size_t c = s == 0 ? 1 : 0; c < 4; ++c) {
-              dot = std::fma(weights[o * kDim + s * kHidden + i + c],
-                             __half2float(norm[t * kDim + s * kHidden + i + c]),
+              dot = std::fma(weights[o * dim + s * hidden + i + c],
+                             __half2float(norm[t * dim + s * hidden + i + c]),
                              dot);
             }
           }
@@ -143,6 +144,96 @@ std::vector<float> InjectReference(const std::vector<__half>& norm,
     }
   }
   return reference;
+}
+
+/// F32 expert rows at Clef-2's width: one launch must leave the bytes of the
+/// deferred update, the separate epilogue and the separate combine.
+void CheckF32ExpertCombine() {
+  constexpr std::uint32_t kWidth = 2048;
+  constexpr std::size_t kOut = std::size_t{kTokens} * kWidth;
+  constexpr std::size_t kExpert = kOut * kSlots;
+  constexpr std::size_t kResidual = kOut * 4;
+  const auto parts = q::HcInjectPartsVec4(kWidth);
+  const std::size_t sums = std::size_t{kTokens} * 4 * parts;
+  const auto residual = MakeValues(kResidual, 0x13579U, 1.0F);
+  const auto inject_weights = MakeValues(kWidth * 4 * 4, 0xDED123U, 0.1F);
+  HipBuffer<float> expert(kExpert), weights(kTokens * kSlots), shared(kOut);
+  HipBuffer<float> gate(std::size_t{kTokens} * kGateStride), epilogue(kOut);
+  HipBuffer<float> prior(kOut), prior_w(kTokens * 4), inject(sums);
+  HipBuffer<float> gamma(4 * kWidth), next_w(inject_weights.size());
+  HipBuffer<float> res(kResidual), res_ref(kResidual), next(sums);
+  HipBuffer<__half> norm(kResidual), norm_ref(kResidual);
+  HipBuffer<std::uint8_t> q8(q::Q8TiledBytes(kTokens, 4 * kWidth));
+  HipBuffer<std::uint8_t> q8_ref(q8.bytes());
+  Upload(&expert, MakeValues(kExpert, 0x1234ABCDU, 1.0F));
+  Upload(&weights, MakeValues(kTokens * kSlots, 0xBADC0FFEU, 0.5F, 0.5F));
+  Upload(&shared, MakeValues(kOut, 0xDEADBEEFU, 1.0F));
+  Upload(&gate,
+         MakeValues(std::size_t{kTokens} * kGateStride, 0xC0FFEE11U, 3.0F));
+  Upload(&prior, MakeValues(kOut, 0xFEED123U, 0.23F));
+  Upload(&prior_w, MakeValues(kTokens * 4, 0xABC789U, 0.75F, 1.0F));
+  Upload(&inject, MakeValues(sums, 0x24680U, 0.5F));
+  Upload(&gamma, MakeValues(4 * kWidth, 0x98765U, 0.5F, 1.0F));
+  Upload(&next_w, inject_weights);
+  q::MoeEpilogue(expert.get(), weights.get(), shared.get(), gate.get(),
+                 kGateStride, epilogue.get(), kTokens, kSlots, kWidth, nullptr);
+  struct Mode {
+    bool normalize, deferred, inject_next;
+  };
+  for (const Mode mode : {Mode{false, false, false}, Mode{false, true, false},
+                          Mode{true, false, false}, Mode{true, true, false},
+                          Mode{true, true, true}}) {
+    const std::string label =
+        std::string("F32 expert combine") + (mode.normalize ? ", norm" : "") +
+        (mode.deferred ? ", deferred" : "") +
+        (mode.inject_next ? ", inject" : "") + ": different ";
+    Upload(&res, residual);
+    Upload(&res_ref, residual);
+    CheckHip(hipMemset(q8.get(), 0, q8.bytes()), "clear fused Q8");
+    CheckHip(hipMemset(q8_ref.get(), 0, q8_ref.bytes()), "clear reference Q8");
+    if (!q::HcCombineMoeF32(
+            res.get(), expert.get(), weights.get(), shared.get(), gate.get(),
+            kGateStride, kSlots, inject.get(), parts,
+            mode.normalize ? gamma.get() : nullptr,
+            mode.normalize ? norm.get() : nullptr,
+            mode.normalize ? q8.get() : nullptr, kTokens, kWidth, 4, 1e-6F,
+            nullptr, mode.deferred ? prior.get() : nullptr,
+            mode.deferred ? prior_w.get() : nullptr,
+            mode.inject_next ? next.get() : nullptr,
+            mode.inject_next ? next_w.get() : nullptr))
+      throw std::runtime_error("F32 expert combine rejected");
+    if (mode.deferred)
+      q::HcApplyDeferred(res_ref.get(), prior.get(), prior_w.get(), kTokens,
+                         kWidth, nullptr);
+    if (mode.normalize)
+      q::HcCombineF16(res_ref.get(), epilogue.get(), inject.get(), parts,
+                      gamma.get(), norm_ref.get(), q8_ref.get(), kTokens,
+                      kWidth, 4, 1e-6F, nullptr);
+    else
+      q::HcCombine(res_ref.get(), epilogue.get(), inject.get(), parts, nullptr,
+                   nullptr, kTokens, kWidth, 4, 1e-6F, nullptr);
+    const auto actual = Download(&res, kResidual);
+    const auto expected = Download(&res_ref, kResidual);
+    if (std::memcmp(actual.data(), expected.data(), res.bytes()) != 0)
+      throw std::runtime_error(label + "residual");
+    if (!mode.normalize)
+      continue;
+    const auto actual_norm = Download(&norm, kResidual);
+    const auto expected_norm = Download(&norm_ref, kResidual);
+    if (std::memcmp(actual_norm.data(), expected_norm.data(), norm.bytes()) !=
+        0)
+      throw std::runtime_error(label + "F16 norm");
+    if (Download(&q8, q8.bytes()) != Download(&q8_ref, q8_ref.bytes()))
+      throw std::runtime_error(label + "Q8 norm");
+    if (mode.inject_next) {
+      const auto actual_sums = Download(&next, sums);
+      const auto expected_sums =
+          InjectReference(expected_norm, inject_weights, parts, kWidth);
+      if (std::memcmp(actual_sums.data(), expected_sums.data(), next.bytes()) !=
+          0)
+        throw std::runtime_error(label + "inject sums");
+    }
+  }
 }
 
 }  // namespace
@@ -306,6 +397,7 @@ int main() {
         }
       }
     }
+    CheckF32ExpertCombine();
     return worst == 0.0 ? 0 : 1;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

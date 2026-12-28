@@ -78,9 +78,16 @@ constexpr std::size_t kBatchTransferStreams = 16;
 // resident IQ1_M with the drafter and vision does not leave (about 4 GiB free
 // after the sessions), so the host would refuse the load. The automatic budget,
 // half the RAM still available, may use that reserve; it shrinks as the
-// backing commits, so the host keeps at least as much as the cache takes.
-std::size_t CacheCeilingBytes() {
-  return std::max(HostSnapshotCeilingBytes(), HostSnapshotBudgetBytes());
+// backing commits, so the host keeps at least as much as the cache takes. A
+// pair splits its experts so that each rank has room above the reserve, and
+// its cache leaves some of that: below the reserve the server would give the
+// cache back.
+std::size_t CacheCeilingBytes(bool pair) {
+  constexpr std::size_t kSpareBytes = std::size_t{512} << 20;
+  const std::size_t ceiling = HostSnapshotCeilingBytes();
+  if (pair && ceiling >= 2 * kSpareBytes)
+    return ceiling - kSpareBytes;
+  return std::max(ceiling, HostSnapshotBudgetBytes());
 }
 
 bool IsSha256Hex(std::string_view value) noexcept {
@@ -610,7 +617,7 @@ public:
         model_, max_context_, component_identity_, use_dspark_);
     auto resources = hip::CreateHipComponentCacheResources(
         std::move(adapter), ledger,
-        {[] { return CacheCeilingBytes(); },
+        {[pair = tp()] { return CacheCeilingBytes(pair); },
          [](std::string_view message) {
            server::Logger::Warn("cache", message);
          },
@@ -640,6 +647,13 @@ public:
     return RequireDeepSeekState(state).session().CanContinue(prompt_tokens);
   }
 
+  // A cycle of a TP2 pair may leave its last position without logits; so does
+  // a checkpoint of it.
+  [[nodiscard]] bool HasDecodeFrontier(
+      const TextRunnerState& state) const override {
+    return RequireDeepSeekState(state).session().HasLogits();
+  }
+
   [[nodiscard]] TextRunnerDescriptor Descriptor() const override {
     // Speculative steps verify prompt-lookup copies, also without a drafter.
     return {
@@ -652,10 +666,8 @@ public:
                 .incremental_prefill = true,
                 .final_token_advance_required = false,
                 .incremental_text_is_exact = true,
-                // A TP2 pair decodes one session at a time, in DSpark
-                // cycles (PlanDecodeStep) when it runs the drafter, else one
-                // token per step.
-                .multi_token_decode = !tp() || use_dspark_,
+                // A TP2 pair decodes one session at a time.
+                .multi_token_decode = true,
                 .batched_multi_token_decode = !tp(),
                 .batched_multi_token_decode_max_width = tp() ? 1u : 8u,
                 .prefix_reuse = true,
@@ -700,7 +712,7 @@ public:
         .per_request_state_bytes = std::nullopt,
         .temporary_scratch_bytes = std::nullopt,
         .retained_snapshot_capacity_bytes = HostSnapshotBudgetBytes(),
-        .retained_snapshot_ceiling_bytes = CacheCeilingBytes(),
+        .retained_snapshot_ceiling_bytes = CacheCeilingBytes(tp()),
         .requires_device_runtime_lock = true,
         .expert_cache = experts,
     };
@@ -1118,12 +1130,12 @@ public:
           .logprobs = std::move(logprobs),
       });
     }
-    // A TP2 pair's next step runs one token at a time when less than two
-    // remain (TpExecutor::DecodeStep), and rank 0 alone then selects: the
+    // A TP2 pair takes a request's last token in a step of its own
+    // (TpMirroredRunner::DecodeStep), and rank 0 alone then selects: the
     // cycle's unevaluated last token evaluates here, on both ranks, and the
     // position counts it, since rank 1's advance only adds the advanced
     // token to it.
-    if (tp() && !step.stop && max_tokens - emitted.size() < 2) {
+    if (tp() && !step.stop && max_tokens - emitted.size() == 1) {
       if (!deepseek.session().EvaluatePending(&error))
         throw std::runtime_error("DeepSeek DSpark decode failed: " + error);
       deepseek.set_position(deepseek.session().Position());
@@ -1319,13 +1331,14 @@ public:
 
   void Idle() const override { wide_->Idle(); }
 
-  // A TP2 step is one DSpark cycle: the rank holding the drafter chooses
-  // its width and shares the block (ds41_sessions_dspark_step_batch), so the
-  // plan only marks the step as a cycle.
+  // A TP2 step is one cycle, whose prompt copies both ranks find alike. With
+  // a drafter the rank holding it chooses the block and shares it
+  // (ds41_sessions_dspark_step_batch), so the plan only marks the step as a
+  // cycle.
   [[nodiscard]] std::optional<std::uint32_t> PlanDecodeStep(
       TextRunnerState&, std::size_t max_tokens, const sampling::SamplerState&,
       std::size_t) const override {
-    if (!use_dspark_ || max_tokens < 2)
+    if (max_tokens < 2)
       return std::nullopt;
     return 1u;
   }

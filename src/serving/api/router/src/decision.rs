@@ -3,15 +3,17 @@
 
 use crate::app::Call;
 use crate::ffi::{
-    GUFO_API_DECIDE_ANSWERED, GUFO_API_DECIDE_INVALID_REQUEST, GufoApiDecision,
+    GUFO_API_AUDIO, GUFO_API_DECIDE_ANSWERED, GUFO_API_DECIDE_FAILED,
+    GUFO_API_DECIDE_INVALID_REQUEST, GUFO_API_IMAGE, GUFO_API_TEXT, GufoApiDecision,
     GufoApiDecisionRunner,
 };
 use crate::host::{Host, Raised, ask, bytes, view, visit_bytes};
 use crate::memory::copy;
 use crate::reply::Answer;
-use gufo_decision::Service;
+use gufo_decision::{Outcome, Reply, RequestHandle, Service};
 use gufo_http_server::GufoHttpSliceView;
 use gufo_serve_host::ServedNames;
+use std::ffi::{c_int, c_void};
 use std::time::Instant;
 
 /// The decision model of the server.
@@ -68,9 +70,10 @@ impl<'a> Decider<'a> {
         self.service.names()
     }
 
-    /// Whether requests may hold images and audio besides text.
-    pub fn multimodal(self) -> bool {
-        self.runner.multimodal
+    /// The `GUFO_API_*` bits of what requests may hold.
+    pub fn modalities(self) -> u32 {
+        let media = [(self.runner.images, GUFO_API_IMAGE), (self.runner.audio, GUFO_API_AUDIO)];
+        media.iter().filter(|(taken, _)| *taken).fold(GUFO_API_TEXT, |all, (_, bit)| all | bit)
     }
 
     fn parse(self, body: &[u8]) -> Result<Parsed<'a>, Raised> {
@@ -85,6 +88,40 @@ impl<'a> Decider<'a> {
             return Ok(Parsed { runner: self.runner, handle });
         }
         Err(Raised(b"no decision parser".to_vec()))
+    }
+
+    /// As `decide`, for a runner that takes several requests in one call: with
+    /// those that wait when the runner is free.
+    fn decide_batched(
+        self,
+        request: &Parsed<'_>,
+        model: &[u8],
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Option<Reply>, Raised> {
+        let handle = RequestHandle(request.handle.cast_const().cast());
+        let run = |handles: &[RequestHandle], mut answer: BatchAnswer<'_>| {
+            let requests: Vec<*const GufoApiDecision> =
+                handles.iter().map(|handle| handle.0.cast()).collect();
+            self.runner.decide_batch.map_or(requests.len(), |decide| {
+                // SAFETY: see the impl; the queue keeps every request until
+                // its answer, and `answer` outlives the call.
+                unsafe {
+                    decide(
+                        self.runner.context,
+                        requests.as_ptr(),
+                        requests.len(),
+                        view(model),
+                        Some(answer_one),
+                        (&raw mut answer).cast(),
+                    )
+                }
+            })
+        };
+        match self.service.batches().run(self.runner.max_batch, handle, cancelled, run) {
+            Outcome::Answered(reply) => Ok(Some(reply)),
+            Outcome::Cancelled => Ok(None),
+            Outcome::Lost => Err(Raised(b"the decision batch gave no answer".to_vec())),
+        }
     }
 
     /// Answers `request` as `model` once no other runs: the outcome and its
@@ -118,6 +155,28 @@ impl<'a> Decider<'a> {
         Ok(Some((outcome, text?)))
     }
 }
+
+/// Passes the answers of a batch on to the closure behind `answered`.
+#[allow(unsafe_code)]
+unsafe extern "C" fn answer_one(
+    answered: *mut c_void,
+    index: usize,
+    outcome: c_int,
+    text: *const u8,
+    len: usize,
+) {
+    gufo_ffi::guard((), || {
+        // SAFETY: `decide_batched` passes this function with a `BatchAnswer`
+        // that outlives the call, and the text is valid for this call.
+        let (answer, text) =
+            unsafe { (&mut *answered.cast::<BatchAnswer<'_>>(), gufo_ffi::input(text, len)) };
+        let reply = copy(text.unwrap_or_default())
+            .map_or_else(|Raised(text)| (GUFO_API_DECIDE_FAILED, text), |text| (outcome, text));
+        answer(index, reply);
+    });
+}
+
+type BatchAnswer<'a> = &'a mut dyn FnMut(usize, Reply);
 
 /// Why `gufo decide` has no answer.
 pub struct DecideError {
@@ -187,7 +246,12 @@ pub fn decide(host: &Host, call: &Call<'_>) -> Result<Answer, Raised> {
         return Ok(Answer::error(404, b"unknown decision model", client, "model_not_found"));
     }
     let model = &decider.service.names().primary;
-    let answer = decider.decide(&request, model, || call.cancel.is_cancelled(), None)?;
+    let cancelled = || call.cancel.is_cancelled();
+    let answer = if decider.runner.max_batch > 1 {
+        decider.decide_batched(&request, model, cancelled)?
+    } else {
+        decider.decide(&request, model, cancelled, None)?
+    };
     let Some((outcome, text)) = answer else {
         return Ok(Answer::error(499, b"decision request cancelled", client, "cancelled"));
     };

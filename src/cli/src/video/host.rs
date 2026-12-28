@@ -1,7 +1,8 @@
 //! What `gufo video` asks the video provider for, over the host's callbacks.
 
 use gufo_program_model::{
-    DescribeFn, GenerateFn, GufoCliBytes, GufoCliOut, GufoCliVideoRequest, PresetFn,
+    DescribeFn, GenerateFn, GufoCliBytes, GufoCliLoraFile, GufoCliOut, GufoCliVideoRequest,
+    PresetFn,
 };
 use std::ffi::c_void;
 
@@ -9,9 +10,10 @@ use gufo_video_parameters::{GufoVideoParameters, Parameters};
 
 use crate::dispatch::error;
 use crate::host::out::Given;
+use crate::options::lora::VideoLoras;
 
 /// The command line after the preset and its overrides.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Generation {
     pub model: Vec<u8>,
     pub output: Vec<u8>,
@@ -25,13 +27,15 @@ pub(crate) struct Generation {
     pub seed: u64,
     pub profile: bool,
     pub parameters: Parameters,
+    pub loras: VideoLoras,
 }
 
 impl Generation {
-    /// The C form, valid while `self` is.
-    fn ffi(&self) -> GufoCliVideoRequest {
+    /// The C form, valid while `self` and the LoRAs beside it are.
+    fn ffi(&self) -> (GufoCliVideoRequest, Vec<GufoCliLoraFile>) {
         let text = |bytes: &Vec<u8>| GufoCliBytes::new(bytes);
-        GufoCliVideoRequest {
+        let loras = self.loras.ffi();
+        let request = GufoCliVideoRequest {
             model: text(&self.model),
             output: text(&self.output),
             first_frame: text(&self.first_frame),
@@ -44,7 +48,10 @@ impl Generation {
             seed: self.seed,
             progress: if self.profile { Some(receive_progress) } else { None },
             parameters: self.parameters.lend(),
-        }
+            loras: loras.as_ptr(),
+            lora_count: loras.len(),
+        };
+        (request, loras)
     }
 }
 
@@ -168,9 +175,10 @@ pub(crate) unsafe fn generate(
         failed: Some(receive_failure),
         text: Some(receive_telemetry),
     };
-    // SAFETY: as the caller guarantees; `generation` and `finish` outlive the
-    // call.
-    unsafe { call(&generation.ffi(), out) };
+    let (request, _loras) = generation.ffi();
+    // SAFETY: as the caller guarantees; `generation`, its LoRAs and `finish`
+    // outlive the call.
+    unsafe { call(&request, out) };
     finish.code.unwrap_or_else(|| (finish.handle)(Err((1, NOT_REGISTERED.to_vec()))))
 }
 
@@ -223,6 +231,7 @@ mod tests {
             seed: 1,
             profile: true,
             parameters,
+            loras: VideoLoras::default(),
         };
         let mut replies = Vec::new();
         let mut handle = |reply| {

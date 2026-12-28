@@ -164,7 +164,7 @@ struct WaitBound {
 struct GdpReplay {
   GdpRowLog log{};
   int n{0};
-  std::uint32_t path{0};  // four bits a row
+  std::uint64_t path{0};  // four bits a row
   [[nodiscard]] __host__ __device__ int Row(int i) const {
     return static_cast<int>((path >> (4 * i)) & 15u);
   }

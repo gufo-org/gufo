@@ -20,6 +20,15 @@
 namespace gufo::models::qwen4exp {
 namespace {
 
+// A layer hook can interrupt prefill with a full adapted verification pass.
+// Fail at build time rather than advertise widths the executor cannot hold.
+constexpr auto kBatchVerifyRows = kMaxDecodeSessions * (1 + kMaxMtpDraftTokens);
+static_assert(kMaxDecodeSessions <= rocm::Executor::kAttentionBatchSessions);
+static_assert(kBatchVerifyRows <= rocm::Executor::kAttentionBatchRows);
+static_assert(kBatchVerifyRows <= rocm::Executor::kHookParkedRows);
+static_assert(kBatchVerifyRows <=
+              rocm::Executor::kPackedLoraFloats / hip::kLowRankMaxRank);
+
 void AssignError(std::string* error_msg, std::string_view message) {
   if (error_msg != nullptr)
     *error_msg = message;
@@ -31,14 +40,22 @@ template<class Request>
 bool Session::RunIsolatedBatch(std::span<const Request> requests,
                                std::string* error_msg,
                                const std::optional<std::uint32_t>* plan) {
-  if (requests.empty() || requests.size() > 8) {
-    AssignError(error_msg, "batch must contain 1..8 sessions");
+  if (requests.empty() || requests.size() > kMaxDecodeSessions) {
+    AssignError(error_msg, "batch must contain 1..16 sessions");
     return false;
   }
-  std::array<BatchOutcome, 8> outcomes{};
-  std::array<std::uint64_t, 8> epochs{};
-  std::array<sampling::SamplerState::DrawState, 8> draws{};
-  std::array<speculative::PromptLookup<>::State, 8> lookup_states{};
+  // Check before hooks or mutation: DFlash2's proposal arrays are smaller.
+  for (const auto& r : requests) {
+    if (r.session && requests.size() > r.session->model_->MaxBatchWidth()) {
+      AssignError(error_msg, "batch exceeds the model's session limit");
+      return false;
+    }
+  }
+  std::array<BatchOutcome, kMaxDecodeSessions> outcomes{};
+  std::array<std::uint64_t, kMaxDecodeSessions> epochs{};
+  std::array<sampling::SamplerState::DrawState, kMaxDecodeSessions> draws{};
+  std::array<speculative::PromptLookup<>::State, kMaxDecodeSessions>
+      lookup_states{};
   std::vector<Request> active;
   active.reserve(requests.size());
   rocm::Executor::LoraBatch lora;
@@ -99,7 +116,7 @@ bool Session::RunIsolatedBatch(std::span<const Request> requests,
   // dropped here (a failed hook, cancellation, an invalid request) changes
   // this rank's batch shape. Abort the pair so the peer fails at once
   // instead of waiting out its exchange timeout, and run nothing.
-  const auto tp = requests.empty()
+  const auto tp = requests.front().session == nullptr
                       ? nullptr
                       : requests.front().session->model_->TpCommunicator();
   if (tp != nullptr && active.size() != requests.size()) {

@@ -36,6 +36,8 @@ pub struct Accepted<'a> {
     pub duration_frames: i32,
     pub frames: Option<i32>,
     pub selected_frame: Option<i32>,
+    /// Denoising steps instead of the preset's.
+    pub steps: Option<i32>,
 }
 
 /// Why a request was not accepted.

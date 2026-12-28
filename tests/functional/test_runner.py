@@ -34,6 +34,7 @@ from cache_workloads import check_cache_pressure
 from cache_compaction import check_cache_compaction, ARCHIVE_LINE
 from cache_disk_spacing import check_disk_spacing
 import cache_persist
+import continuation
 from cache_growth import check_cache_growth
 from cache_depth import check_cache_depth
 from cache_rotation import check_cache_rotation, check_snapshot_budget, host_available_bytes
@@ -2476,6 +2477,41 @@ class ClaudeCodeAgentTest(unittest.TestCase):
                     self.validate_usage({"input_tokens": 10, "cache_read_input_tokens": 8,
                                          "cache_creation_input_tokens": 0, "output_tokens": 2},
                                         streaming)
+
+
+class DiskWriteWaitTests(unittest.TestCase):
+    """continuation.py waits for each case's disk writes (#2575)."""
+
+    @staticmethod
+    def result(accepted):
+        return {"usage": {"gufo": {"component_cache": {
+            "global_persistence": {"accepted_jobs": accepted}}}}}
+
+    def test_returns_once_every_accepted_write_ended(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "server.log"
+            published = "event=published tokens=8 checkpoint_id=1\n"
+            log.write_text(published)
+
+            def end_last(_):
+                log.write_text(published + "event=persistence_incomplete checkpoint_id=2 tokens=9\n")
+
+            with patch.object(continuation.time, "sleep", side_effect=end_last) as sleep:
+                continuation.await_writes("case", self.result(2), log)
+            sleep.assert_called_once()
+
+    def test_fails_when_a_write_never_ends(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "server.log"
+            log.write_text("event=published tokens=8 checkpoint_id=1\n"
+                           "event=persistence_refused reason=min_step tokens=9 checkpoint_id=2\n")
+            with self.assertRaisesRegex(RuntimeError, "case: 1 of 2 disk writes did not end within 0 s"):
+                continuation.await_writes("case", self.result(2), log, limit=0)
+
+    def test_needs_no_log_without_a_disk_queue(self):
+        self.assertEqual(continuation.await_writes(
+            "case", {"usage": {"gufo": {}}}, Path("missing")), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

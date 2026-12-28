@@ -1008,8 +1008,9 @@ bool StreamedStore::Restore(
 PersistenceJob::PersistenceJob(ResourceLedger& ledger, DiskFileId file,
                                const DiskManifest& manifest,
                                std::vector<PersistenceSource> sources,
-                               std::vector<PersistenceDependency> dependencies)
-    : file_(file) {
+                               std::vector<PersistenceDependency> dependencies,
+                               bool demoted)
+    : file_(file), demoted_(demoted) {
   // Dependency states are charged to the job whose sources create them,
   // though dependents may keep them, a few dozen bytes each, a little longer.
   std::size_t states = 0;
@@ -1458,9 +1459,14 @@ bool PersistenceQueue::TrySubmit(PersistenceJob job) {
   const auto present = [&](const auto& item) {
     return item && !chosen[&item - impl_->pending.data()];
   };
+  // Checkpoints near a queued prompt checkpoint were refused for it, so
+  // only one that passed the same spacing check may take its place.
+  const bool unspaced =
+      job.demoted_ || job.manifest_.purpose == CheckpointPurpose::kLearned;
   const auto covered = [&](const auto& other) {
     if (!present(other) ||
-        other->manifest_.purpose == CheckpointPurpose::kLearned)
+        other->manifest_.purpose == CheckpointPurpose::kLearned ||
+        (unspaced && other->manifest_.purpose == CheckpointPurpose::kPrompt))
       return false;
     const bool extended = Extends(job.manifest_, other->manifest_);
     // A generated frontier must not coalesce away the prompt checkpoint
@@ -1566,7 +1572,14 @@ bool PersistenceQueue::TrySubmit(PersistenceJob job) {
       break;
   }
   const bool redundant = replacement != impl_->pending.end();
-  if (!redundant && full && generated) {
+  // A demotion does not displace other writes for a conversation whose
+  // prompt checkpoint is queued already.
+  const bool queued_prompt =
+      job.demoted_ && std::ranges::any_of(impl_->pending, [&](const auto& o) {
+        return o && o->manifest_.purpose == CheckpointPurpose::kPrompt &&
+               Extends(job.manifest_, o->manifest_);
+      });
+  if (!redundant && full && (generated || queued_prompt)) {
     ++impl_->stats.skipped;
     return false;
   }

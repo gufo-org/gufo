@@ -35,6 +35,9 @@ Build with `nix build` and use `result/bin/gufo`. The presets are frozen in
 | `exact-1344x768` | 1344x768 | 1344x768 | 50 / 49 | 50 | 1 |
 | `fast` | 384x384 | 512x512 | 20 / 19 | 45 | 2 |
 | `aggressive` | 320x320 | 512x512 | 20 / 19 | 40 | 3 |
+| `turbo` | 512x512 | 512x512 | 7 / 6 | 50 | 1 |
+| `turbo-960x544` | 960x544 | 960x544 | 7 / 6 | 50 | 1 |
+| `turbo-1344x768` | 1344x768 | 1344x768 | 7 / 6 | 50 | 1 |
 | `dev` | 256x256 | selected 256x256 frames | 5 / 4 | 50 | 1 |
 
 `exact` follows the released Diffusers schedule. Fast and aggressive are
@@ -42,6 +45,26 @@ approximate native presets with gate-ranked block thinning and extrapolated
 velocity reuse; their schedule transitions do not all execute the transformer.
 They protect blocks 0, 1, and 49 and execute retained blocks in model order.
 Token reduction is disabled in every preset.
+
+The `turbo` presets use the released sigma shifts and refuse to run without a
+LoRA. `GET /v1/models` lists them only when the server has one; their names are
+always known, so a restarted server can still read finished jobs.
+
+### LoRAs
+
+`LoraSet` ([`h3_lora.cpp`](../../../../src/models/minimax_h3/h3_lora.cpp)) opens
+the files of `--lora` and `--lora-scaled` and checks every name, shape and value
+before a server starts. `LoraFold` adds the updates to each BF16 tensor on the
+GPU right after it is loaded and before it is packed: it sums them in F32 in file
+order and rounds once. Without a LoRA none of this code runs.
+
+The checkpoint stores the rows of `attn.qkv_proj` head by head: query, key and
+value of head 0, then of head 1. ComfyUI, and every LoRA with these module names,
+stores all query rows, then all key rows, then all value rows. `QkvCheckpointRow`
+maps one order to the other; the other tensors have the same rows in both.
+
+The server keeps the adapted weights between jobs, like the plain ones. The LoRA
+files stay mapped, because a new prompt or step count loads some tensors again.
 
 The CLI's `dev` preset uses the real 22-frame latent window, decodes frames
 0, 11, and 21, and skips audio/muxing:

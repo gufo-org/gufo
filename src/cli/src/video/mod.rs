@@ -10,11 +10,12 @@ use gufo_video_parameters::Parameters;
 use crate::dispatch::{Host, print};
 use crate::host::crt::error_text;
 use crate::options::command::{self, Bytes, path, text};
+use crate::options::lora::VideoLoras;
 use crate::video::host::{Generation, Reply};
 
 /// The parsed command line. `None` keeps the
 /// preset's value or the default.
-#[derive(Debug, Clone, PartialEq, Eq, clap::Parser)]
+#[derive(Debug, Clone, PartialEq, clap::Parser)]
 #[command(
     name = "gufo video",
     about = "Generate MiniMax H3 text-to-video on an AMD RDNA 3.5 GPU.\n\
@@ -28,7 +29,8 @@ pub(crate) struct Request {
     /// Destination MP4 path
     #[arg(short, long, value_name = "MP4", value_parser = path(), help_heading = "Model & Output")]
     pub output: Option<Bytes>,
-    /// exact, exact-1344x768, fast, aggressive, or dev (default: exact)
+    /// exact, exact-1344x768, fast, aggressive or dev (default: exact); with a --lora trained for
+    /// few steps, turbo, turbo-960x544 or turbo-1344x768
     #[arg(long, value_name = "NAME", value_parser = text(), default_value = "exact")]
     #[arg(help_heading = "Model & Output")]
     pub preset: Bytes,
@@ -39,6 +41,8 @@ pub(crate) struct Request {
     /// is cover-cropped
     #[arg(long, value_name = "FILE", value_parser = path(), help_heading = "Model & Output")]
     pub last_frame: Option<Bytes>,
+    #[command(flatten)]
+    pub loras: VideoLoras,
     /// Noise RNG seed (default: 42)
     #[arg(long, value_name = "N", default_value_t = 42, help_heading = "Denoising")]
     pub seed: u64,
@@ -119,7 +123,10 @@ pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
     let command = command::command::<Request>(&[]);
     let request = match command::parse::<Request>(command.clone(), args) {
         Err(refused) => return command::refuse(&refused),
-        Ok((request, _)) => request,
+        Ok((mut request, matches)) => {
+            request.loras.order(&matches);
+            request
+        }
     };
     let resolved = resolve(
         |name| host.video_preset(name),
@@ -232,6 +239,7 @@ fn resolve(
             seed: request.seed,
             profile: request.profile,
             parameters: p,
+            loras: request.loras,
         },
     })
 }

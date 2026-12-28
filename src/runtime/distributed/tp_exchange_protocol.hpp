@@ -1,6 +1,7 @@
 #ifndef GUFO_RUNTIME_DISTRIBUTED_TP_EXCHANGE_PROTOCOL_HPP_
 #define GUFO_RUNTIME_DISTRIBUTED_TP_EXCHANGE_PROTOCOL_HPP_
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -82,7 +83,8 @@ inline constexpr std::size_t kSmallMessageBytes = 32 * 1024;
 inline constexpr std::size_t kUniformMessageBytes = 1024 * 1024;
 /// The lengths a scope's messages travel at: every message up to
 /// kUniformMessageBytes goes at the longest padded length of the scope's
-/// small messages so far, a larger one at its own padded length. The USB4
+/// small messages so far, at least SetSmall's, a larger one at its own padded
+/// length. The USB4
 /// driver keeps its receive credit only while a queue pair's sends keep one
 /// length, so a speculative forward, whose larger exchanges would otherwise
 /// alternate with 32 KiB ones twice per layer, changes length once. Both
@@ -90,6 +92,10 @@ inline constexpr std::size_t kUniformMessageBytes = 1024 * 1024;
 /// length.
 class ScopeLengths {
 public:
+  void SetSmall(std::size_t bytes) noexcept {
+    small_ = PaddedLength(bytes < kUniformMessageBytes ? bytes
+                                                       : kUniformMessageBytes);
+  }
   /// A new scope starts at the smallest length again.
   void Reset() noexcept { length_ = 0; }
   /// The length of the scope's next message, of `bytes`.
@@ -98,11 +104,12 @@ public:
     if (bytes > kUniformMessageBytes) {
       return padded;
     }
-    length_ = padded > length_ ? padded : length_;
+    length_ = std::max({length_, padded, small_});
     return length_;
   }
 
 private:
+  std::size_t small_{0};
   std::size_t length_{0};
 };
 /// The message of an exchange of `bytes` in device windows, which both the

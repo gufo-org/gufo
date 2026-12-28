@@ -200,11 +200,14 @@ pub fn table(context: *mut c_void) -> GufoApiHost {
         decisions: GufoApiDecisionRunner {
             service: std::ptr::null(),
             context: std::ptr::null_mut(),
-            multimodal: false,
+            images: false,
+            audio: false,
             parse: None,
             free: None,
             model: None,
             decide: None,
+            max_batch: 0,
+            decide_batch: None,
         },
         media: std::ptr::null(),
         video: std::ptr::null(),
@@ -643,17 +646,24 @@ fn the_services_say_what_they_serve() {
         table.embeddings.service = &raw const ready;
         table.rerank.service = &raw const rerank;
         table.decisions.service = &raw const decision;
-        table.decisions.multimodal = true;
+        (table.decisions.images, table.decisions.audio) = (true, true);
     };
     assert_eq!(facts(&every), ("e".into(), "e 0,alias 0,r 0,alias 0,d 7".into(), "gufo_embedding"));
     assert_eq!(
         facts(&|table| {
             every(table);
             table.embeddings.service = &raw const unready;
-            table.decisions.multimodal = false;
+            (table.decisions.images, table.decisions.audio) = (false, false);
         }),
         ("r".into(), "r 0,alias 0,d 1".into(), "gufo_embedding")
     );
+    for (images, audio, listed) in [(true, false, "d 3"), (false, true, "d 5")] {
+        let one = facts(&|table| {
+            table.decisions.service = &raw const decision;
+            (table.decisions.images, table.decisions.audio) = (images, audio);
+        });
+        assert_eq!(one.1, listed);
+    }
 }
 
 #[test]

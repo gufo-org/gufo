@@ -211,6 +211,13 @@ public:
       throw std::runtime_error("TP bulk cache ceiling failed: " + error);
     }
   }
+  /// This rank can run calls (`TpBulkKind::kReady`).
+  void SendReady() {
+    std::string error;
+    if (!socket_->Send({.kind = TpBulkKind::kReady}, {}, &error)) {
+      throw std::runtime_error("TP bulk ready notice failed: " + error);
+    }
+  }
   void Start() {
     in_ = std::thread([this] { ReceiveLoop(); });
   }
@@ -653,6 +660,15 @@ bool TpExecutor::FinishPeerStore(std::chrono::milliseconds bound,
   return notices;
 }
 
+std::size_t PeerCacheOffer(const ext::TextRunnerResourceClaim& claim,
+                           std::size_t sessions) {
+  const auto ceiling = claim.retained_snapshot_ceiling_bytes.value_or(
+      claim.retained_snapshot_capacity_bytes.value_or(0));
+  return claim.expert_cache.store
+             ? std::min(ceiling, ext::AutomaticRetainedBytes(claim, sessions))
+             : ceiling;
+}
+
 TpExecutor::TpExecutor(
     std::shared_ptr<TextModelRunner> runner, std::size_t state_count,
     std::shared_ptr<TpBulkSocket> bulk, std::shared_ptr<TpCallScope> scope,
@@ -694,16 +710,14 @@ TpExecutor::TpExecutor(
   choices_.resize(states_.size());
   // As rank 0's cache does: backing is sized and committed once the slots
   // exist, from what the host still holds then.
-  const auto ceiling = [&] {
-    const auto claim = runner_->ResourceClaim();
-    const auto measured = claim.retained_snapshot_capacity_bytes.value_or(0);
-    return claim.retained_snapshot_ceiling_bytes.value_or(measured);
-  }();
+  const auto claim = runner_->ResourceClaim();
+  const auto ceiling = claim.retained_snapshot_ceiling_bytes.value_or(
+      claim.retained_snapshot_capacity_bytes.value_or(0));
   // Rank 0 commits its cache's backing once its slots exist too; in
   // automatic mode it sizes that backing within this ceiling.
   std::vector<EarlyNotice> early;
   if (peer_budget) {
-    bulk_->SendCeiling(ceiling);
+    bulk_->SendCeiling(PeerCacheOffer(claim, state_count));
     store.ram_bytes = bulk_->ReceiveBudget(&early, budget_timeout);
   }
   // Only the host's ceiling bounds it here: in automatic mode rank 0 uses
@@ -728,6 +742,9 @@ TpExecutor::TpExecutor(
   Logger::Info("tp", "event=tp_peer_store_configured ram_bytes=" +
                          std::to_string(store.ram_bytes) + " disk_mirror=" +
                          (store.disk_directory.empty() ? "off" : "on"));
+  // Rank 0's cache does the same for its own experts, if it streams them.
+  FitExpertCache(*runner_, claim.expert_cache, *resources_, store.ram_bytes,
+                 store.ram_bytes);
   const bool disk_tier = !store.disk_directory.empty();
   store_ = std::make_unique<cache::TpPeerStore>(resources_->allocate,
                                                 std::move(store));
@@ -757,9 +774,40 @@ TpExecutor::TpExecutor(
   // otherwise build its own inside the first constrained request, while rank 0
   // waits for it in the request's first exchange.
   (void)runner_->PrepareConstraintVocabulary();
+  if (claim.expert_cache.store) {
+    relief_thread_ = std::jthread(
+        [this, relief = ExpertCacheRelief(claim.expert_cache.store)](
+            std::stop_token stop) { RelieveExperts(std::move(stop), relief); });
+  }
+  if (peer_budget) {
+    bulk_->SendReady();
+  }
 }
 
 TpExecutor::~TpExecutor() = default;
+
+void TpExecutor::RelieveExperts(std::stop_token stop,
+                                ExpertCacheRelief relief) {
+  // The scheduler's idle interval on rank 0.
+  constexpr std::chrono::seconds kInterval{1};
+  std::condition_variable_any wake;
+  std::unique_lock<std::mutex> lock(execute_mutex_);
+  while (!stop.stop_requested()) {
+    (void)wake.wait_for(lock, stop, kInterval, [] { return false; });
+    if (stop.stop_requested() || !requests_.empty()) {
+      continue;
+    }
+    try {
+      auto sample = ext::SampleHostMemory();
+      if (const auto reserve = relief.Reserve(sample)) {
+        sample = relief.Sample(sample, *reserve);
+        relief.Relieve(sample, *reserve, ext::SampleHostMemory);
+      }
+    } catch (...) {
+      // Keeping that memory until the next interval is still correct.
+    }
+  }
+}
 
 bool TpExecutor::TakeIndex(const TpControlCommand& command,
                            std::string* error) {
@@ -845,6 +893,7 @@ bool TpExecutor::Execute(const TpControlCommand& command,
                          const Respond& respond, std::string* error) {
   // Anything that escapes a call's own handling breaks the pair, as a
   // protocol failure does: a caller cannot tell how far the command got.
+  const std::lock_guard<std::mutex> lock(execute_mutex_);
   try {
     return ExecuteCommand(command, respond, error);
   } catch (const std::exception& exception) {

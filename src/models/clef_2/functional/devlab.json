@@ -1,0 +1,14 @@
+{
+  "assets": {},
+  "models": {},
+  "rules": [
+    {
+      "id": "clef-2-outside-current-scope",
+      "priority": 20,
+      "paths": [
+        "src/models/clef_2/**"
+      ],
+      "owners": []
+    }
+  ]
+}

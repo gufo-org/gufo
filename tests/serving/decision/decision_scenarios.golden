@@ -1,7 +1,7 @@
 === decision service ===
 provider's name:
   create root=plain projector=side.gguf context=77 options=0
-  service: id='fake-decider' multimodal=0 aliases=
+  service: id='fake-decider' inputs=[text] aliases=
   error=''
   decide {"text":"caf\u00e9","n":[1,2.5,-0.0,1e300],"nested":{"a":null}}: {"model":"the runner's own","request":{"text":"café","n":[1,2.5,-0,1e+300],"nested":{"a":null}},"score":0.1,"third":0.3333333333333333}
   decide {"do":"refuse"}: refused 'questions: is required'
@@ -11,11 +11,19 @@ provider's name:
   decide {"do":"null"}: null
 runner's name:
   create root=plain projector=side.gguf context=77 options=0
-  service: id='runner-name' multimodal=1 aliases=
+  service: id='runner-name' inputs=[text][image][audio] aliases=
   error=''
 served name:
   create root=plain projector=side.gguf context=77 options=0
-  service: id='first' multimodal=1 aliases=
+  service: id='first' inputs=[text][image][audio] aliases=
+  error=''
+images only:
+  create root=plain projector=side.gguf context=77 options=0
+  service: id='images' inputs=[text][image] aliases=
+  error=''
+images and audio:
+  create root=plain projector=side.gguf context=77 options=0
+  service: id='both' inputs=[text][image][audio] aliases=
   error=''
 another model:
   error='no decision provider claims models/plain'

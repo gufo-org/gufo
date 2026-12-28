@@ -59,6 +59,10 @@ constexpr std::size_t kFlagBytes = 4096;
 // An exchange waits for a layer of GPU work, or a peer a layer behind:
 // spinning that long keeps the wake-up latency off every decode exchange.
 constexpr auto kSpinWindow = std::chrono::milliseconds(5);
+// A spinning wait for the GPU keeps the link's controller awake
+// (rdma::Device::Touch): decode's partials are 90-600 us apart, and after
+// 60 us without traffic a send takes about 15 us instead of 7.
+constexpr auto kTouchInterval = std::chrono::microseconds(25);
 // A GPU wait gives up well after the exchange thread's own timeout.
 constexpr auto kGpuWaitMargin = std::chrono::minutes(1);
 // How long closing the communicator waits for its abort to leave: destroying
@@ -356,6 +360,11 @@ public:
   [[nodiscard]] int device_index() const noexcept override {
     return config_.hip_device;
   }
+  void SetSmallExchangeBytes(std::size_t bytes) override {
+    std::lock_guard lock(mutex_);
+    scope_lengths_.SetSmall(bytes);
+  }
+
   [[nodiscard]] std::size_t MaxPartialBytes() const noexcept override {
     return config_.window_bytes - data_offset_;
   }
@@ -1439,6 +1448,7 @@ private:
     const auto start = Clock::now();
     const auto spin_deadline = start + kSpinWindow;
     const auto deadline = start + config_.exchange_timeout;
+    auto touch = start + kTouchInterval;
     std::uint32_t spins = 0;
     while (Flag<std::uint64_t>(kReadyOffset).load(std::memory_order_acquire) <
            value) {
@@ -1454,6 +1464,9 @@ private:
       }
       if (now >= spin_deadline) {
         std::this_thread::sleep_for(std::chrono::microseconds(20));
+      } else if (now >= touch) {
+        device_->Touch();
+        touch = now + kTouchInterval;
       } else {
         SpinPause(&spins);
       }

@@ -279,6 +279,13 @@ than in the base build:
 python3 tools/ci/check-kernel-resources.py new/bin/.gufo-wrapped --compare old/bin/.gufo-wrapped
 ```
 
+A kernel whose parameters changed is compared with the kernel of the same
+function name and template arguments. This needs `c++filt` or `llvm-cxxfilt` on
+`PATH`. The exit status is 1 if the scratch of a kernel increases, or if a
+kernel without a partner in the base build uses scratch. That includes a new
+kernel whose scratch the baseline allows, so read the list before you treat
+the status as a regression.
+
 Change the baseline only after you decide that a new allowance is correct.
 Use `--write-baseline` and record the reason with `--note`.
 

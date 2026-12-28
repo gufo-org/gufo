@@ -20,6 +20,7 @@ namespace {
 
 using gufo::distributed::GatherBlock;
 using gufo::distributed::GatherBlockBytes;
+using gufo::distributed::GatherRegionBytes;
 using gufo::distributed::TpCommunicator;
 
 #define CHECK_HIP(call)                                                   \
@@ -111,21 +112,25 @@ struct Case {
   std::size_t rows, cols0, cols1, element;
 };
 
-// A rank's packed region (its blocks at their offsets, sized for the wider
-// rank as StagePartial reads it) and the full matrix each block gathers to.
+// Each rank's packed region (sized for the wider rank, as both send) and the
+// full matrix each block gathers to.
 struct Region {
   std::vector<std::uint8_t> own[2];
   std::vector<std::vector<std::uint8_t>> expected;
-  std::vector<std::size_t> offset;
   std::size_t bytes{0};
 };
 
 Region MakeRegion(const std::vector<Case>& cases) {
   Region region;
+  std::vector<GatherBlock> blocks;
   for (const Case& c : cases) {
-    region.offset.push_back(region.bytes);
-    region.bytes += GatherBlockBytes(c.rows, c.cols0, c.cols1, c.element);
+    blocks.push_back({.rows = c.rows,
+                      .cols0 = c.cols0,
+                      .cols1 = c.cols1,
+                      .element_bytes = c.element});
   }
+  region.bytes = GatherRegionBytes(blocks);
+  std::size_t offset[2] = {};
   for (auto& own : region.own) {
     own.assign(region.bytes, 0);
   }
@@ -141,12 +146,13 @@ Region MakeRegion(const std::vector<Case>& cases) {
           for (std::size_t b = 0; b < c.element; ++b) {
             const std::uint8_t v =
                 Byte(static_cast<int>(i), row, first + column, b);
-            region.own[rank][region.offset[i] +
-                             (row * width + column) * c.element + b] = v;
+            region.own[rank][offset[rank] + (row * width + column) * c.element +
+                             b] = v;
             expected[(row * full + first + column) * c.element + b] = v;
           }
         }
       }
+      offset[rank] += GatherBlockBytes(c.rows, width, c.element);
     }
     region.expected.push_back(std::move(expected));
   }
@@ -194,8 +200,7 @@ int QueueGatherCase(Loopback* shared, const std::vector<Case>& cases) {
       const std::uint32_t rank = step == 0 ? 1 - checked : checked;
       std::vector<GatherBlock> blocks;
       for (std::size_t i = 0; i < cases.size(); ++i) {
-        blocks.push_back({.offset = region.offset[i],
-                          .out = out[rank][i],
+        blocks.push_back({.out = out[rank][i],
                           .rows = cases[i].rows,
                           .cols0 = cases[i].cols0,
                           .cols1 = cases[i].cols1,
@@ -245,8 +250,7 @@ int StartedPairCase(Loopback* shared, const Case (&cases)[2]) {
   }
   for (std::uint32_t rank = 0; rank < 2; ++rank) {
     for (int g = 0; g < 2; ++g) {
-      const GatherBlock block{.offset = 0,
-                              .out = out[rank][g],
+      const GatherBlock block{.out = out[rank][g],
                               .rows = cases[g].rows,
                               .cols0 = cases[g].cols0,
                               .cols1 = cases[g].cols1,
@@ -305,7 +309,17 @@ int Run() {
   // widths (each rank's block stays a whole number of floats).
   if (QueueGatherCase(&shared, {{1, 1280, 1024, 4}, {6, 1152, 1152, 2}}) != 0 ||
       QueueGatherCase(&shared, {{3, 6, 4, 2}, {2, 333, 7, 4}, {2, 1, 3, 2}}) !=
-          0) {
+          0 ||
+      // One launch per exchange: decode's F32 blocks, split unevenly, a block
+      // one rank sends alone, and rows that take several workgroups; then one
+      // past the size of a single launch.
+      QueueGatherCase(&shared, {{1, 2176, 128, 4}, {6, 768, 1536, 4}}) != 0 ||
+      QueueGatherCase(&shared, {{1, 2560, 2560, 4}}) != 0 ||
+      QueueGatherCase(&shared, {{2, 6144, 0, 4}}) != 0 ||
+      QueueGatherCase(&shared, {{3, 0, 333, 4}, {5, 7, 1, 4}}) != 0 ||
+      QueueGatherCase(&shared, {{6, 4096, 4096, 4}, {6, 2560, 2560, 4}}) != 0 ||
+      QueueGatherCase(&shared, {{1, 64768, 64512, 4}}) != 0 ||
+      QueueGatherCase(&shared, {{2, 70000, 70000, 4}}) != 0) {
     return 1;
   }
   // A prefill pass's halves in flight together: attention output rows of
@@ -327,8 +341,7 @@ int Run() {
 }  // namespace
 
 int main() {
-  if (GatherBlockBytes(3, 6, 4, 2) != 48 ||
-      GatherBlockBytes(1, 1280, 1024, 4) != 5120) {
+  if (GatherBlockBytes(3, 6, 2) != 48 || GatherBlockBytes(1, 1280, 4) != 5120) {
     std::fprintf(stderr, "GatherBlockBytes rounding differs\n");
     return 1;
   }

@@ -37,6 +37,9 @@ enum class TpBulkKind : std::uint32_t {
   /// exist: the most backing its store can commit. Rank 0's automatic RAM
   /// cache sizes within it (`TpMirroredRunner::PeerCacheCeiling`).
   kCeiling = 9,
+  /// Rank 1 has loaded, without a payload: its store exists, and its expert
+  /// cache is full if it streams experts (`TpMirroredRunner::AwaitPeer`).
+  kReady = 10,
 };
 
 struct TpBulkHeader {

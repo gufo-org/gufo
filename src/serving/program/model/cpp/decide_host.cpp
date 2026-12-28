@@ -10,6 +10,7 @@
 
 #include "gufo/cli.h"
 #include "gufo/ext/options.hpp"
+#include "src/runtime/diagnostics/kfd_refusal.hpp"
 #include "src/serving/api/model_service_host.hpp"
 #include "src/serving/decision/cpp/decision_runner.hpp"
 #include "src/serving/program/model/cpp/cli_host.hpp"
@@ -23,6 +24,7 @@ void Decide(GufoCliRegistry* registry, const GufoCliDecideRequest* request,
     const std::vector<std::string_view> views(tokens.begin(), tokens.end());
     auto options = gufo::ext::ParseOptions(registry->registry, "decide", views);
     refused = 1;
+    gufo::diagnostics::LogKfdMapRefusal();
     std::string text;
     const auto runner = gufo::server::OpenDecisionRunner(
         {.model_root = gufo::cli::Native(request->model),

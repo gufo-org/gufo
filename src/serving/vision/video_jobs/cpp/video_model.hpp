@@ -13,6 +13,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "src/ext/video.hpp"
 
@@ -27,7 +28,8 @@ public:
   /// `lost`: whether the runner lost its device; empty when it never does.
   VideoModel(std::filesystem::path model_root,
              std::filesystem::path source_manifest, Runner runner,
-             std::function<bool()> lost = {});
+             std::function<bool()> lost = {},
+             std::vector<ext::VideoLora> loras = {});
 
   /// Valid while this object lives. The service has its own clock and IDs.
   [[nodiscard]] GufoVideoJobsHost calls();
@@ -43,6 +45,7 @@ private:
   std::filesystem::path source_manifest_;
   Runner runner_;
   std::function<bool()> lost_;
+  std::vector<ext::VideoLora> loras_;
   std::atomic<bool> loss_logged_{false};
 };
 
@@ -52,9 +55,11 @@ public:
   /// The arguments outlive the launch; `model` receives what it opens.
   VideoLaunch(const std::filesystem::path& model_root,
               const std::filesystem::path& source_manifest,
+              const std::vector<ext::VideoLora>& loras,
               std::shared_ptr<void>* model)
       : model_root_(model_root),
         source_manifest_(source_manifest),
+        loras_(loras),
         model_(model) {}
   VideoLaunch(const VideoLaunch&) = delete;
   VideoLaunch& operator=(const VideoLaunch&) = delete;
@@ -65,6 +70,7 @@ public:
 private:
   const std::filesystem::path& model_root_;
   const std::filesystem::path& source_manifest_;
+  const std::vector<ext::VideoLora>& loras_;
   std::shared_ptr<void>* model_;
 };
 

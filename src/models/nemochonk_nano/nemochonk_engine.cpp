@@ -143,6 +143,11 @@ hipk::GdpRowLog RowLog(float* logs, int ordinal, int side, int row0 = 0) {
   return log;
 }
 
+/// GdpReplay::path of the first rows of a chain.
+constexpr std::uint64_t kChainPath = 0xFEDCBA9876543210u;
+static_assert(Engine::kMaxCopyRows <= 16 &&
+              Engine::kMaxCopyRows <= Engine::kMaxBatchRows);
+
 /// `replay` (of the first GDP block) for block `ordinal`.
 hipk::GdpReplay ReplayOf(hipk::GdpReplay replay, int ordinal) {
   if (replay.n > 0) {
@@ -929,6 +934,24 @@ Engine::~Engine() {
     (void)hipStreamDestroy(stream_);
 }
 
+namespace {
+
+/// The stream of the routed experts, on 16 of a gfx1151's 20 WGPs: the short
+/// launches of the main stream beside them otherwise wait for a slot (4-row
+/// verification 25.3 -> 25.1 ms; 18 and 14 WGPs gain less, 12 lose). Other
+/// parts, and runtimes without masks, use all of the GPU.
+hipStream_t SideStream(int wgps) {
+  hipStream_t stream = nullptr;
+  constexpr std::uint32_t kMask = 0xFFFFU;  // a bit a WGP
+  if (wgps == 20 &&
+      hipExtStreamCreateWithCUMask(&stream, 1, &kMask) == hipSuccess)
+    return stream;
+  Check(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking), "side stream");
+  return stream;
+}
+
+}  // namespace
+
 std::unique_ptr<Engine> Engine::Load(
     const std::string& model, std::size_t max_context, std::string* error,
     const std::string& mtp_model,
@@ -968,8 +991,7 @@ std::unique_ptr<Engine> Engine::Load(
     // spin-waits (prefetch, one-row expert hold) off when both streams share a
     // queue. The waits are bounded: a queue shared later costs time, not
     // correctness.
-    Check(hipStreamCreateWithFlags(&e->side_, hipStreamNonBlocking),
-          "side stream");
+    e->side_ = SideStream(prop.multiProcessorCount);
     e->side_concurrent_ = hipk::StreamsConcurrent(e->stream_, e->side_);
 
     // Plan. The blocks keep the planned shapes until the upload fills them.
@@ -1099,10 +1121,8 @@ std::unique_ptr<Engine> Engine::Load(
     if (e->mtp_loaded_)
       e->BuildSignHead();
     // Greedy and min-p rows (decode, batched decode, verification) screen
-    // the head with its two-bit sketch.
-    e->screen_head_ =
-        hipk::BuildScreen(e->stream_, e->output_, e->screen_sketch_);
-    Check(hipStreamSynchronize(e->stream_), "screen head");
+    // the head with its sketch.
+    e->BuildScreenHead();
     e->host_out_->wait_gave_up = 0;
     e->waits_.gave_up = &e->host_dev_->wait_gave_up;
     // Column copies of the relu2 down matrices for decode.
@@ -1404,6 +1424,53 @@ void Engine::BuildSignHead() {
   Check(hipStreamSynchronize(stream_), "sign head");
 }
 
+void Engine::BuildScreenHead() {
+  using C = Config;
+  // The sketch is tightest with each column scaled by sqrt(rms of the head's
+  // input there / rms of the column). The input's rms is estimated from the
+  // weights: a fit (log scale) of 5,333 head inputs of prose and code by the
+  // output norm's gain and the column's rms, and the columns furthest from
+  // it by themselves (2953 carries the model's massive activation). Only the
+  // speed depends on these numbers.
+  constexpr float kGain = 2.36F, kColumn = 0.676F;
+  constexpr std::pair<int, float> kOutliers[] = {
+      {2953, 31.1F}, {2643, 5.65F}, {1573, 4.02F}, {729, 3.25F},
+      {662, 3.18F},  {2186, 3.06F}, {466, 2.90F},  {1721, 2.77F}};
+  std::vector<float> column(C::kEmbd), gain(C::kEmbd), mean(C::kEmbd);
+  auto* energy = static_cast<float*>(screen_scratch_);
+  hipk::ColumnEnergy(stream_, output_, energy, energy + C::kEmbd);
+  Check(hipMemcpyAsync(column.data(), energy, C::kEmbd * sizeof(float),
+                       hipMemcpyDeviceToHost, stream_),
+        "screen head");
+  Check(hipMemcpyAsync(mean.data(), energy + C::kEmbd, C::kEmbd * sizeof(float),
+                       hipMemcpyDeviceToHost, stream_),
+        "screen head");
+  Check(hipMemcpyAsync(gain.data(), output_norm_, C::kEmbd * sizeof(float),
+                       hipMemcpyDeviceToHost, stream_),
+        "screen head");
+  Check(hipStreamSynchronize(stream_), "screen head");
+  for (std::size_t i = 0; i < C::kEmbd; ++i) {
+    const float rms = std::sqrt(column[i] * 16.0F / C::kVocab);
+    column[i] = std::sqrt(std::pow(std::abs(gain[i]), kGain) *
+                          std::pow(rms, kColumn - 1.0F));
+  }
+  for (const auto& [i, ratio] : kOutliers)
+    column[i] *= std::sqrt(ratio);
+  // Any positive factors do: keep them in a range that cannot overflow.
+  std::vector<float> sorted = column;
+  std::nth_element(sorted.begin(), sorted.begin() + C::kEmbd / 2, sorted.end());
+  const float median = sorted[C::kEmbd / 2];
+  for (float& f : column)
+    f = median > 0.0F && std::isfinite(median) && std::isfinite(f)
+            ? std::clamp(f / median, 1.0F / 32, 32.0F)
+            : 1.0F;
+  for (std::size_t i = 0; i < C::kEmbd; ++i)
+    mean[i] *= column[i];
+  screen_head_ = hipk::BuildScreen(stream_, output_, column.data(), mean.data(),
+                                   screen_sketch_);
+  Check(hipStreamSynchronize(stream_), "screen head");
+}
+
 Engine::StateLayout Engine::DeclareState() const {
   StateLayout L;
   using C = Config;
@@ -1592,7 +1659,9 @@ void Engine::ApplyLora(const Scratch& sc, const hip::DeviceLoraPlan* plan,
                        int rows, hipStream_t stream) const {
   if (!SiteUpdated(plan, site) || rows <= 0)
     return;
-  const bool on_side = side_ != nullptr && stream == side_ && stream != stream_;
+  // Only one auxiliary stream applies LoRA per pass: idx_side_ during
+  // resident prefill, side_ during decode. Neither may borrow main scratch.
+  const bool on_side = stream != stream_;
   const auto regime =
       sc.prefill ? hip::LowRankRegime::Matrix : hip::LowRankRegime::SmallRows;
   ApplyProjectionLora(plan->sites[site], x, x_f16, x_pitch, y, y_pitch,
@@ -1699,7 +1768,7 @@ void Engine::Head(Scratch& sc, const float* x, float* logits, int rows,
   const bool update_out = SiteUpdated(plan, out_site);
   // Screening deliberately writes -infinity to excluded rows. Never feed
   // those sentinels to an adapted request's nonfinite-logit check.
-  if (screen && !plan && screen_head_.first != nullptr &&
+  if (screen && !plan && screen_head_.prefix != nullptr &&
       rows <= kMaxBatchRows) {
     for (int r = 0; r < rows; r += hipk::kScreenRows)
       hipk::ScreenHead(
@@ -1848,11 +1917,22 @@ void Engine::MqaMixer(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
                 sc.count + r0))
           run_dense(r0, r0 + nr);
       }
-    } else if (!sc.prefill && FilterDecode(p0, rows) &&
-               hipk::IndexerTopKDecodeFiltered(
-                   st, sc.iq, sc.iw, w_scale, m.idx, static_cast<int>(n_kv), p0,
-                   rows, C::kIdxTopK, sc.score, sc.score_floats, sc.sel,
-                   sc.count, sc.tree_mode)) {
+    } else if (!sc.prefill) {
+      // The decode kernels' width: a longer copy's rows in two parts.
+      constexpr int kPart = Engine::kMaxVerifyRows;
+      for (int r0 = 0; r0 < rows; r0 += kPart) {
+        const int nr = std::min(kPart, rows - r0);
+        if (!FilterDecode(static_cast<std::size_t>(p0 + r0), nr) ||
+            !hipk::IndexerTopKDecodeFiltered(
+                st,
+                sc.iq +
+                    static_cast<std::size_t>(r0) * C::kIdxDim * C::kIdxHeads,
+                sc.iw + r0 * C::kIdxHeads, w_scale, m.idx, p0 + r0 + nr,
+                p0 + r0, nr, C::kIdxTopK, sc.score, sc.score_floats,
+                sc.sel + static_cast<std::size_t>(r0) * C::kIdxTopK,
+                sc.count + r0, sc.tree_mode))
+          run_dense(r0, r0 + nr);
+      }
     } else {
       run_dense(0, rows);
     }
@@ -2376,16 +2456,17 @@ void Engine::MoeFfn(const DeviceBlock& b, Scratch& sc, int rows,
     ApplyLora(sc, lora, latent_down_site, xs, false, kLdE, sc.lat, C::kLatent,
               rows, stream);
   };
-  // Decode and resident F16 prefill can run the shared expert beside
-  // routing. Join the latent before using it, and the shared output later.
-  const bool parallel = side_ && (sc.prefill ? xf_f16 && !streamed : !xf_f16);
+  // The indexer stream is free in resident prefill and has no CU mask.
+  // Decode uses side_. Join the latent first and the shared output later.
+  const hipStream_t shared = sc.prefill ? idx_side_ : side_;
+  const bool parallel = shared && (sc.prefill ? xf_f16 && !streamed : !xf_f16);
   if (parallel) {
     Check(hipEventRecord(fork_ev_, st), "shared expert fork");
-    Check(hipStreamWaitEvent(side_, fork_ev_, 0), "shared expert fork");
-    latent_down(side_);
-    Check(hipEventRecord(lat_ev_, side_), "latent down");
-    FfnPair(sc, b, xf, xf_f16, rows, side_, il, lora);
-    Check(hipEventRecord(join_ev_, side_), "shared expert join");
+    Check(hipStreamWaitEvent(shared, fork_ev_, 0), "shared expert fork");
+    latent_down(shared);
+    Check(hipEventRecord(lat_ev_, shared), "latent down");
+    FfnPair(sc, b, xf, xf_f16, rows, shared, il, lora);
+    Check(hipEventRecord(join_ev_, shared), "shared expert join");
   }
   const std::int32_t* ids = sc.ids;  // of the experts still to run
   if (streamed) {
@@ -3429,7 +3510,7 @@ void Engine::Decode(Session& s, std::span<const std::int32_t> tokens,
     sc.screen.reset();
     throw;
   }
-  if (!s.lora_ && sc.screen && screen_head_.first != nullptr) {
+  if (!s.lora_ && sc.screen && screen_head_.prefix != nullptr) {
     s.logits_screened_ = true;
     s.logits_margin_ = *sc.screen;
     if (!mtp_loaded_)  // with MTP, MtpFollow keeps it in h_last_
@@ -3647,7 +3728,7 @@ void Engine::DecodeBatch(std::span<Session* const> sessions,
     throw;
   }
   const bool screened =
-      !lanes[0].s->lora_ && sc.screen && screen_head_.first != nullptr;
+      !lanes[0].s->lora_ && sc.screen && screen_head_.prefix != nullptr;
   sc.screen.reset();
   // Every valid session's rows in one launch.
   static_assert(2 * kMaxDecodeBatch <= hipk::CopyList::kMax);
@@ -3736,7 +3817,7 @@ void Engine::Verify(Session& s, std::span<const std::int32_t> tokens,
                     float* logits_out, std::optional<float> screen,
                     int tree_mode) {
   const int rows = static_cast<int>(tokens.size());
-  if (rows < 1 || rows > kMaxVerifyRows)
+  if (rows < 1 || rows > kMaxCopyRows)
     throw std::logic_error("nemochonk: verify rows out of range");
   if (!verify_lanes_.empty() || verify_session_ != nullptr)
     throw std::logic_error("nemochonk: Verify before the last Accept");
@@ -3782,7 +3863,7 @@ void Engine::SetFrontierLogits(std::span<const Frontier> rows) {
     list.dst[list.n] = f.s->logits_;
     list.floats[list.n++] = Config::kVocab;
     f.s->logits_screened_ =
-        !f.s->lora_ && f.screened && screen_head_.first != nullptr;
+        !f.s->lora_ && f.screened && screen_head_.prefix != nullptr;
     f.s->logits_margin_ = 0.0f;
   }
   hipk::CopyRegions(stream_, list);
@@ -3815,7 +3896,7 @@ void Engine::AcceptBatch(std::span<const Kept> kept) {
   }
   for (std::size_t l = 0; l < lanes.size(); ++l) {
     Session& s = *lanes[l].s;
-    KeepRows(s, lanes[l].row0, keeps[l], 0x76543210u);
+    KeepRows(s, lanes[l].row0, keeps[l], kChainPath);
     s.pos_ = lanes[l].pos0 + static_cast<std::size_t>(keeps[l]);
     if (s.history_.size() > s.pos_)
       s.history_.resize(s.pos_);
@@ -3835,7 +3916,7 @@ void Engine::Accept(Session& s, int keep) {
     throw std::logic_error("nemochonk: Accept without its Verify");
   verify_session_ = nullptr;
   verify_tree_mode_ = 0;
-  KeepRows(s, 0, keep, 0x76543210u);
+  KeepRows(s, 0, keep, kChainPath);
   s.pos_ = verify_pos0_ + static_cast<std::size_t>(keep);
   if (s.history_.size() > s.pos_)
     s.history_.resize(s.pos_);
@@ -3858,7 +3939,7 @@ hipk::GdpReplay Engine::TakeReplay(Session& s) {
   return replay;
 }
 
-void Engine::KeepRows(Session& s, int row0, int n, std::uint32_t path) {
+void Engine::KeepRows(Session& s, int row0, int n, std::uint64_t path) {
   if (!verify_logged_)
     return;  // the state is past the rows
   // The session's next pass applies the kept rows, or whatever comes first

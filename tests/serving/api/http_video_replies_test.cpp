@@ -145,6 +145,8 @@ struct Runner {
           std::pair{" last=", request.last_frame_path}})
       if (!path.empty())
         out << name << path.filename().string() << ':' << fs::file_size(path);
+    for (const auto& lora : request.loras)
+      out << " lora=" << lora.path.string() << '@' << lora.strength;
     const std::scoped_lock lock(mutex);
     seen += out.str() + '\n';
   }
@@ -164,7 +166,8 @@ struct Runner {
 
 /// A video service with counted IDs and a set clock.
 struct Bench {
-  explicit Bench(const fs::path& root, std::size_t capacity = 1, int first = 0)
+  explicit Bench(const fs::path& root, std::size_t capacity = 1, int first = 0,
+                 std::vector<ext::VideoLora> loras = {})
       : next(first),
         service(std::make_shared<server::VideoJobService>(
             server::VideoJobServiceOptions{
@@ -184,6 +187,7 @@ struct Bench {
                       return runner.Run(request, cancelled, progress, opaque,
                                         error);
                     },
+                .loras = std::move(loras),
             })),
         served(Make({.video = service})) {}
 
@@ -328,7 +332,7 @@ void Options(const fs::path& base) {
                                       "[]",
                                       "{}",
                                       R"({"unknown":1})",
-                                      R"({"steps":4,"preset":"fast"})",
+                                      R"({"evaluations":4,"preset":"fast"})",
                                       R"({"preset":null})",
                                       R"({"preset":1})",
                                       R"({"preset":""})",
@@ -724,6 +728,39 @@ void Limits(const fs::path& base) {
   bench.Seen();
 }
 
+/// Few steps, and the presets that need a LoRA for them.
+void Turbo(const fs::path& base) {
+  const auto ask = [](Bench& bench) {
+    for (const std::string_view members :
+         {R"("model":"minimax-h3-turbo","seconds":5)",
+          R"("model":"minimax-h3-turbo-544","seconds":5)",
+          R"("model":"minimax-h3-turbo-544","seconds":5,"size":"960x544")",
+          R"("model":"minimax-h3-turbo-fullres","seconds":5,)"
+          R"("size":"1344x768")",
+          R"("seconds":5,"size":"960x544")",
+          R"("seconds":5,"size":"960x544","gufo":{"preset":"fast"})",
+          R"("seconds":5,"gufo":{"preset":"turbo","steps":4})",
+          R"("seconds":5,"gufo":{"preset":"fast","steps":2})",
+          R"("seconds":5,"gufo":{"steps":100})",
+          R"("seconds":5,"gufo":{"steps":1})",
+          R"("seconds":5,"gufo":{"steps":101})",
+          R"("seconds":5,"gufo":{"steps":4.5})",
+          R"("seconds":5,"gufo":{"steps":"4"})",
+          R"("seconds":5,"gufo":{"steps":null})"})
+      bench.Ask(members);
+    bench.served.Get("/v1/models");
+    bench.Seen();
+  };
+  Section("few steps without a LoRA");
+  Bench plain(base / "plain", 1000);
+  ask(plain);
+  Section("few steps with LoRAs");
+  Bench loras(base / "loras", 1000, 0,
+              {{.path = "turbo.safetensors"},
+               {.path = "style.safetensors", .strength = 0.5F}});
+  ask(loras);
+}
+
 // ---- Without a service, log lines and trace records ----
 
 void NoService(const fs::path& base) {
@@ -844,6 +881,7 @@ int main(int argc, char** argv) try {
   Restart(base);
   Content(base);
   Limits(base);
+  Turbo(base);
   std::clog.rdbuf(sink);
   LogsAndTrace(base);
   fs::remove_all(base, ignored);

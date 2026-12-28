@@ -34,30 +34,41 @@ struct TpAllReduce {
     std::shared_ptr<TpCommunicator> communicator);
 
 /// One row-split output of a gather (QueueGather): this rank's packed `rows`
-/// x `cols[rank]` block of `element_bytes`-byte elements (2 or 4) lies at
-/// `offset` bytes into the sent region on both ranks, and the joined full
-/// rows go to `out` (GatherColumns), which must not overlap the region.
+/// x `cols[rank]` block of `element_bytes`-byte elements (2 or 4) is sent, and
+/// the joined full rows go to `out` (GatherColumns), which must not overlap
+/// the sent region. A region holds its blocks one after the other, each
+/// starting on a 16-byte boundary: a rank's offsets follow its own columns.
 struct GatherBlock {
-  std::size_t offset{0};
   void* out{nullptr};
   std::size_t rows{0};
   std::size_t cols0{0};
   std::size_t cols1{0};
   std::size_t element_bytes{4};
+  std::size_t out_stride{0};  ///< elements between rows of `out`, 0 if packed
 };
-/// The bytes a block takes in the sent region: the wider rank's block,
-/// rounded to 16 bytes, so both ranks place the next block at one offset.
-[[nodiscard]] std::size_t GatherBlockBytes(std::size_t rows, std::size_t cols0,
-                                           std::size_t cols1,
-                                           std::size_t element_bytes) noexcept;
+/// The bytes a rank's block of `cols` columns takes in its region.
+[[nodiscard]] constexpr std::size_t GatherBlockBytes(
+    std::size_t rows, std::size_t cols, std::size_t element_bytes) noexcept {
+  return (rows * cols * element_bytes + 15) / 16 * 16;
+}
+/// The bytes of the wider rank's region, which both ranks send.
+[[nodiscard]] std::size_t GatherRegionBytes(
+    std::span<const GatherBlock> blocks) noexcept;
 /// Queues one exchange of the region at `own` holding `blocks` on `stream`
 /// without waiting: the GPU stages the region, waits for the peer's and joins
 /// each block, so both ranks hold the same full rows. Fails, queuing nothing,
-/// for a region over MaxPartialBytes or blocks that do not fit it in order.
-/// CheckQueued reports a failed exchange.
+/// for a region over MaxPartialBytes.
+/// CheckQueued reports a failed exchange. With `step`, a gather that takes a
+/// single launch adds one to the device counter `step->done` once the rows are
+/// stored, so a launch without the stream's barrier can wait for them alone.
+struct GatherStep {
+  std::uint32_t* done{nullptr};
+  bool counted{false};  ///< set when the gather will add its step
+};
 [[nodiscard]] bool QueueGather(TpCommunicator& communicator, const void* own,
                                std::span<const GatherBlock> blocks,
-                               hipStream_t stream, std::string* error);
+                               hipStream_t stream, std::string* error,
+                               GatherStep* step = nullptr);
 
 /// QueueGather in two halves, so the stream computes other work while the
 /// region is in flight: StartGather queues the staging of a single block's

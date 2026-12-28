@@ -1,16 +1,20 @@
-// The screened output head of greedy verification: a one-bit sketch of the Q8
-// head bounds every logit, a second bit bounds those that are left, and only
-// the rows that can still be a row's maximum are computed with the Q8 head,
-// in the arithmetic of GemvQ8. Every other logit is -inf, so a screened
+// The screened output head of greedy verification: a sketch of the Q8 head, one
+// bit for two thirds of each row's values, bounds every logit; the bits of the
+// others, then a second bit for all of them, bound those that are left, and
+// only the rows that can still be a row's maximum are computed with the Q8
+// head, in the arithmetic of GemvQ8. Every other logit is -inf, so a screened
 // row's argmax (lowest index on ties) and the logits of its candidates are
 // those of the full head.
 //
-// Codes (after RaBitQ): rows and inputs go through the same random rotation
-// (signs and Walsh-Hadamard transforms), which keeps every dot product. A
-// rotated row v is stored as c, the signs +-1 of its values and, with the
-// second bit, +-1 or +-3, and as the scale f = |v|^2 / (c.v): the error
-// e = f c - v is then orthogonal to v. The rotated input is rounded at
-// random to a few bits, x', without a bias. f c.x' estimates v.x.
+// Codes (after RaBitQ): the head's columns are multiplied and the inputs
+// divided by fixed scales, and so is the part of each along the head's mean
+// row, which keeps every dot product and makes |v| |x|, and so the bounds,
+// smaller. Both then go through the same random rotation (signs and
+// Walsh-Hadamard transforms), which keeps the products too. A rotated row v is
+// stored as c, the signs +-1 of its values (0 for those left out) and, with
+// the second bit, +-1 or +-3, and as the scale f = |v|^2 / (c.v): the error
+// e = f c - v is then orthogonal to v. The rotated input is rounded at random
+// to a few bits, x', without a bias. f c.x' estimates v.x.
 //
 // Bound: v.x - f c.x' = f c.(x - x') - e.x. Of x only the part across v
 // meets e, in a direction the rotation makes uniform on the sphere: e.x is
@@ -36,10 +40,16 @@ namespace gufo::models::nemochonk::hipk {
 
 /// Sketch of a Q8 matrix (BuildScreen).
 struct ScreenMatrix {
-  const uint4* first{nullptr};           // [n / 256][k / 128][256 rows]
-  const std::uint32_t* second{nullptr};  // [n][k / 32]
-  const float2* scales{nullptr};         // [n], one-bit and two-bit
-  float4 slack{};  // the rows' largest |v - f c| / f and |v| / f (x, y; z, w)
+  /// The signs of a row's first 2,048 values: [n / 256][16][256 rows].
+  const uint4* prefix{nullptr};
+  const std::uint32_t* rest{nullptr};   // [n][32 sign words, 96 of second bits]
+  const float* prefix_scales{nullptr};  // [n]
+  const float2* scales{nullptr};        // [n], one-bit and two-bit
+  const float* columns{nullptr};        // [k], the inputs' factors
+  const float* mean{nullptr};           // [k], the direction scaled apart
+  /// The rows' largest |v - f c| / f (x) and |v| / f (y) of the prefix, the
+  /// one-bit and the two-bit codes.
+  float2 slack[3]{};
   int n{0};
   int k{0};
 };
@@ -49,8 +59,13 @@ struct ScreenMatrix {
 
 /// The screen of `src` in `memory` (ScreenBytes), which must stay allocated;
 /// an empty one when the head has a value that is not finite, or only tiny
-/// ones. Synchronizes `s`.
+/// ones. `columns` (host, src.k positive values) are the columns' scales: any
+/// give the same logits, and the bounds are tightest near
+/// sqrt(rms of the input's value / rms of the column). `mean` (host, src.k)
+/// is the direction of the mean row after that scaling, of any length.
+/// Synchronizes `s`.
 [[nodiscard]] ScreenMatrix BuildScreen(hipStream_t s, const Q8Matrix& src,
+                                       const float* columns, const float* mean,
                                        void* memory);
 
 /// Most rows of one ScreenHead.

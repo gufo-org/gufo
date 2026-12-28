@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -25,6 +26,8 @@ namespace gufo::models::minimax_h3 {
                                                  std::string* error = nullptr);
 [[nodiscard]] bool ValidateParameters(const ext::VideoParameters& parameters,
                                       std::string* error = nullptr);
+[[nodiscard]] bool CheckLoras(std::span<const ext::VideoLora> loras,
+                              std::string* error = nullptr);
 [[nodiscard]] std::string ParametersJson(const ext::VideoParameters& parameters,
                                          std::uint64_t seed,
                                          std::string_view prompt_sha256);

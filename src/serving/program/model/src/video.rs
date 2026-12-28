@@ -1,7 +1,7 @@
 use crate::values::GufoCliOut;
 use std::ffi::c_void;
 
-use crate::GufoCliBytes;
+use crate::{GufoCliBytes, GufoCliLoraFile};
 use gufo_video_parameters::GufoVideoParameters;
 
 #[repr(C)]
@@ -18,6 +18,9 @@ pub struct GufoCliVideoRequest {
     pub seed: u64,
     pub progress: GufoCliVideoProgressFn,
     pub parameters: GufoVideoParameters,
+    /// In the order they apply, all of kind 0.
+    pub loras: *const GufoCliLoraFile,
+    pub lora_count: usize,
 }
 
 pub type GufoCliVideoProgressFn = Option<unsafe extern "C" fn(GufoCliBytes, i32, i32)>;

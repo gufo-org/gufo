@@ -14,6 +14,7 @@
 #include "src/platform/os/os_info.hpp"
 #include "src/platform/os/program_path.hpp"
 #include "src/platform/os/shutdown_signal.hpp"
+#include "src/runtime/diagnostics/kfd_refusal.hpp"
 #include "src/serving/program/model/cpp/cli_host.hpp"
 
 #ifndef GUFO_H3_SOURCE_MANIFEST
@@ -51,7 +52,8 @@ ext::VideoRequest RequestOf(const GufoCliVideoRequest& request) {
           .seed = request.seed,
           .parameters = ext::ReadVideoParameters(request.parameters),
           .first_frame_path = PathOf(request.first_frame),
-          .last_frame_path = PathOf(request.last_frame)};
+          .last_frame_path = PathOf(request.last_frame),
+          .loras = VideoLorasOf(request.loras, request.lora_count)};
 }
 
 // `opaque` is the request's GufoCliVideoProgressFn, null without `--profile`.
@@ -131,6 +133,7 @@ void VideoGenerate(const GufoCliVideoRequest* cli_request,
   if (!provider || !provider->create)
     return FlushOutput();
   std::string error;
+  diagnostics::LogKfdMapRefusal();
   const auto runner = provider->create(request.model_root.string(), &error);
   if (!runner) {
     Fail(out, 1, error);

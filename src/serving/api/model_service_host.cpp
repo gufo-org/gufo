@@ -240,7 +240,9 @@ GufoApiModelRunner RerankHost(ext::RerankRunner* runner,
 GufoApiDecisionRunner DecisionHost(ext::DecisionRunner* runner) {
   GufoApiDecisionRunner host{};
   host.context = runner;
-  host.multimodal = runner->Multimodal();
+  const auto media = runner->Media();
+  host.images = media.images;
+  host.audio = media.audio;
   host.parse = [](GufoHttpSliceView body, GufoApiDecision** request,
                   GufoHttpBytesSink error, void* out) noexcept -> int {
     return Ask(error, out, [&] {
@@ -284,6 +286,52 @@ GufoApiDecisionRunner DecisionHost(ext::DecisionRunner* runner) {
         return GUFO_API_DECIDE_FAILED;
       }
     });
+  };
+  host.max_batch = runner->MaxBatch();
+  host.decide_batch = [](void* context, const GufoApiDecision* const* requests,
+                         std::size_t count, GufoHttpSliceView model,
+                         GufoApiDecisionSink sink,
+                         void* answered) noexcept -> std::size_t {
+    std::vector<char> done;
+    const auto reply = [&](std::size_t index, int outcome,
+                           std::string_view text) {
+      if (index < done.size() && std::exchange(done[index], 1) == 0)
+        sink(answered, index, outcome,
+             reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
+    };
+    const auto refuse = [&](std::size_t index, const std::exception_ptr& why) {
+      try {
+        std::rethrow_exception(why);
+      } catch (const std::invalid_argument& e) {
+        reply(index, GUFO_API_DECIDE_INVALID_REQUEST, e.what());
+      } catch (const std::exception& e) {
+        reply(index, GUFO_API_DECIDE_FAILED, e.what());
+      } catch (...) {
+        reply(index, GUFO_API_DECIDE_FAILED, "unknown failure");
+      }
+    };
+    try {
+      done.resize(count);
+      std::vector<const json::Value*> values;
+      for (std::size_t i = 0; i < count; ++i)
+        values.push_back(&requests[i]->request);
+      return static_cast<ext::DecisionRunner*>(context)->DecideBatch(
+          values, [&](std::size_t index, json::Value answer,
+                      const std::exception_ptr& failure) {
+            if (failure) {
+              refuse(index, failure);
+              return;
+            }
+            if (model.len != 0)
+              answer["model"] = std::string(Text(model));
+            reply(index, GUFO_API_DECIDE_ANSWERED, answer.dump());
+          });
+    } catch (...) {
+      const auto why = std::current_exception();
+      for (std::size_t i = 0; i < done.size(); ++i)
+        refuse(i, why);
+    }
+    return count;
   };
   return host;
 }

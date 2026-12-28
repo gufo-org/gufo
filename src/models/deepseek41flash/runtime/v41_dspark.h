@@ -32,6 +32,9 @@ inline constexpr uint32_t DS41_DSPARK_STAGES = 3;
 inline constexpr uint32_t DS41_DSPARK_BLOCK = 5;
 /* Sessions one ds41_dspark_draft_batch takes. */
 inline constexpr uint32_t DS41_DSPARK_MAX_BATCH = 8;
+/* The 4-bit copy of a rank-256 Markov W2: codes, then scales. */
+inline constexpr uint64_t DS41_DSPARK_MARKOV_Q4_BYTES =
+    (uint64_t)DS41_N_VOCAB * (128 + 16);
 inline constexpr uint32_t DS41_DSPARK_TARGET_LAYERS = 3;
 inline constexpr uint32_t DS41_DSPARK_EXPERTS = 128;
 inline constexpr uint32_t DS41_DSPARK_EXPERTS_USED = 3;
@@ -72,8 +75,9 @@ struct ds41_dspark_model {
   /* Optional learned acceptance head: sigmoid(w . [pre-norm hidden; W1 row]
    * + bias). p is null when the drafter ships none. */
   ds41_dspark_tensor confidence, confidence_bias;
-  /* Draft-only 2-bit LM head (Q2_S64) and MALL-resident 4-bit Markov W2
-   * (Q4_M256), with the exact target output head kept for top-128 reranking. */
+  /* The sketch of the target's output head (ds41_v41_draft_head) and the 4-bit
+   * copy of Markov W2, which pick the candidates that the exact output head and
+   * markov_w2 then score. */
   void* draft_head = nullptr;
   uint64_t draft_head_bytes = 0;
   uint32_t draft_head_exact_type = 0;
@@ -93,10 +97,10 @@ bool ds41_dspark_upload(ds41_dspark_model* m);
 /* Adds what the draft scratch and a session's drafter state would allocate to
  * `count`, without a device. */
 void ds41_dspark_count(gufo::hip::LoadCount& count);
-/* Quantizes the target's output head into the draft-only Q2_S64 head.
+/* Sketches the target's output head for the drafter.
  * Failure leaves draft_head NULL (falls back to the exact target head). */
 bool ds41_dspark_prepare_head(ds41_engine* engine);
-/* The device bytes ds41_dspark_prepare_head allocates: its 2-bit head, and on
+/* The device bytes ds41_dspark_prepare_head allocates: its sketch, and on
  * a TP2 rank, whose output weight holds its vocabulary rows only, a copy of
  * the whole output weight for the exact reranking. */
 uint64_t ds41_dspark_head_bytes(const ds41_engine* engine);
@@ -149,6 +153,13 @@ struct ds41_dspark_draft_request {
   float* confidence = nullptr;
   int anchor = -1;
   uint32_t count = 0;
+  /* The rows of the drafted block, from `count` to DS41_DSPARK_BLOCK, in a pass
+   * for one session (a pass for several takes them all): fewer read fewer
+   * experts. */
+  uint32_t rows = DS41_DSPARK_BLOCK;
+  /* The decoder that verifies the drafts next, whose first weights the end of a
+   * pass for one session brings into the last level cache, or null. */
+  ds41_decoder* verifier = nullptr;
   bool drafted = false;
 };
 /* ds41_dspark_draft for up to DS41_DSPARK_MAX_BATCH distinct sessions of one
@@ -211,6 +222,10 @@ bool ds41_decoder_draw(ds41_decoder* d, uint32_t row, const float* host_row,
  * false where there is none: a TP2 rank, or a head format without one. */
 uint64_t ds41_engine_head_sketch_bytes(const ds41_engine* engine);
 bool ds41_engine_prepare_head_sketch(ds41_engine* engine);
+/* What a TP2 rank guesses its coming experts with (ds41_v41_guess_routes).
+ * Decoding goes on without it. */
+uint64_t ds41_engine_route_guess_bytes(const ds41_engine* engine);
+void ds41_engine_prepare_route_guesses(ds41_engine* engine);
 /* Device features [rows][3 * dim] of positions [*pos0, *pos0 + *rows). */
 const float* ds41_decoder_features(const ds41_decoder* d, uint32_t* pos0,
                                    uint32_t* rows);

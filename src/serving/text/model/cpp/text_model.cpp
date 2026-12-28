@@ -301,9 +301,11 @@ bool TextModel::load(std::shared_ptr<ext::TextModelRunner> runner,
     new_state->pool = runner_pool;
 #if defined(GUFO_HAS_TP2)
     // Rank 1 sizes its half of the checkpoints from what this cache
-    // committed; it waits for this before it serves.
+    // committed, and then its expert cache if it streams experts: this rank
+    // serves once rank 1 has filled it.
     if (tp_runner != nullptr) {
       tp_runner->SendCacheBudget();
+      tp_runner->AwaitPeer(impl_->tp_pair->link.load_timeout);
     }
 #endif
     auto backend = impl_->Backend();

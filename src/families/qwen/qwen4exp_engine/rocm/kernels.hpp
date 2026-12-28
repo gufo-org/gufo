@@ -24,6 +24,13 @@
 /// pointers in their GGUF encoding.
 namespace gufo::models::qwen4exp::rocm {
 
+// Sessions are indexed by the GDN activity mask; rows within a session
+// are bounded by the decode kernels and the seven rollback prefixes.
+inline constexpr std::uint32_t kDecodeSessions = 16;
+inline constexpr std::uint32_t kDecodeRows = 8;
+inline constexpr std::uint32_t kDecodeBatchRows = kDecodeSessions * kDecodeRows;
+static_assert(kDecodeSessions < 32);
+
 /// Stable per-prefix rollback addresses. Growing the depth does not move
 /// existing buffers or invalidate graphs captured for a smaller batch.
 struct RollbackRows {
@@ -231,6 +238,18 @@ void HcApplyDeferred(float* res, const float* block_out, const float* w,
 /// apart (0: hidden).
 bool HcCombineMoeF16(
     float* res, const __half* expert_out, const float* weights,
+    const float* shared_out, const float* gate, std::uint32_t gate_stride,
+    std::uint32_t used, const float* inject, std::uint32_t inject_parts,
+    const float* gamma, __half* xn, void* xn_q8, std::uint32_t n_tokens,
+    std::uint32_t hidden, std::uint32_t streams, float eps, hipStream_t stream,
+    const float* prior_out = nullptr, const float* prior_w = nullptr,
+    float* inject_out = nullptr, const float* inject_w = nullptr,
+    std::uint16_t* res16 = nullptr, bool res16_in = false,
+    const hip::SteeringTerm& steer = {}, std::size_t xn_pad = 0,
+    std::size_t expert_stride = 0);
+/// The same for F32 expert rows.
+bool HcCombineMoeF32(
+    float* res, const float* expert_out, const float* weights,
     const float* shared_out, const float* gate, std::uint32_t gate_stride,
     std::uint32_t used, const float* inject, std::uint32_t inject_parts,
     const float* gamma, __half* xn, void* xn_q8, std::uint32_t n_tokens,
@@ -477,6 +496,23 @@ bool RoutedGatedF16Gemm(const void* gate, const void* up, WeightType type,
                         std::size_t m, std::size_t k, hipStream_t stream,
                         std::size_t x_stride = 0);
 
+/// Token rows of RoutedInt8Q4K's tiles for mmq tiles of `mmq_cols` columns.
+std::uint32_t RoutedInt8TileRows(std::uint32_t mmq_cols);
+
+/// Routed Q4_K products of a prompt pass with the integer arithmetic of
+/// qwen4exp_mmq_q4_K_moe_raw, bit for bit. `tiles` (expert | tile << 16) cut
+/// the buckets of qwen4exp_mmq_routed_rows into RoutedInt8TileRows rows, and
+/// `x` rows come from qwen4exp_mmq_quantize_rows. With `w_up`, `w` is the gate
+/// and the output the SwiGLU of the two (m % 128 == 0, otherwise m % 256 == 0).
+/// F32 output rows [rows_out][m]. `mmq_cols` is the tile width the mmq launch
+/// would take (qwen4exp_mmq_set_routed_tile_cols): the order of its float sums
+/// depends on it.
+bool RoutedInt8Q4K(const void* w, const void* w_up, const void* x,
+                   const std::int32_t* tiles, std::uint32_t n_tiles,
+                   const std::int32_t* bounds, const std::int32_t* rows_in,
+                   const std::int32_t* rows_out, float* out, std::size_t m,
+                   std::size_t k, std::uint32_t mmq_cols, hipStream_t stream);
+
 /// A BF16 projection whose K is whole 2048-wide chunks, in 12.25 bits per
 /// weight (DeviceTensor::c12): per row, per 2048-weight chunk, 2048 code
 /// bytes (seven mantissa bits above the sign bit), 1024 bytes of 4-bit
@@ -711,7 +747,7 @@ struct GdnBatchItem {
   GdnChainWords chain{};
 };
 
-/// Runs the decode arithmetic for 1–8 independent requests of 1–8 rows,
+/// Runs the decode arithmetic for 1–16 independent requests of 1–8 rows,
 /// 128-wide heads and four convolution taps. `items` is device-accessible;
 /// inactive requests are untouched. The caller zeros their output rows.
 /// A non-null `out_q8_1` also receives every output row's unpadded Q8_1
@@ -1061,7 +1097,9 @@ bool IndexerDecodeFused(const IndexerFusedArgs& args, hipStream_t stream);
 
 /// Bytes of the zeroed device state RouterBatch takes.
 std::size_t RouterBatchStateBytes();
-/// A 9-64-token decode batch's router in one launch: the logits [t][m] as
+// Shared-memory limit of the slot-order kernel, not a row limit.
+inline constexpr std::uint32_t kRouterBatchSlots = 1024;
+/// A 9-128-token decode batch's router in one launch: the logits [t][m] as
 /// SmallGemmWholeRows writes them, ids and weights as RouterTopK selects
 /// them, the gate/up expert groups of qwen4exp_mmq_moe_gated_vec_routed and
 /// the down projection's slot order and runs of

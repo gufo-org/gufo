@@ -30,7 +30,7 @@ struct Qwen4expOps;
 inline constexpr std::uint32_t DecodeConcurrencyForSessions(
     std::size_t session_count) {
   return static_cast<std::uint32_t>(
-      std::clamp<std::size_t>(session_count, 1, 8));
+      std::clamp<std::size_t>(session_count, 1, 16));
 }
 
 struct CopyRowFit {

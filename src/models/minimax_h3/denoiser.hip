@@ -24,6 +24,7 @@
 #include "src/models/minimax_h3/denoiser.hpp"
 #include "src/models/minimax_h3/dit.hpp"
 #include "src/models/minimax_h3/dit_ops.hip.hpp"
+#include "src/models/minimax_h3/h3_lora_fold.hpp"
 #include "src/models/minimax_h3/weight_loader.hpp"
 
 namespace gufo::minimax_h3 {
@@ -552,6 +553,8 @@ struct DenoiserSession::Impl {
   int active_blocks{static_cast<int>(kDitBlocks)};
   int reuse_interval{1};
   bool row_parallel_attention{true};
+  // Kept until all weights are loaded.
+  std::unique_ptr<LoraFold> lora_fold;
   // Declared last: its readers stop before the weights are freed.
   std::unique_ptr<WeightLoader> loader;
 
@@ -621,6 +624,19 @@ struct DenoiserSession::Impl {
                 &weights->fc2);
   }
 
+  bool FoldRefinerBlock(std::size_t block, RefinerWeights* weights,
+                        std::string* error) {
+    const std::string prefix =
+        "token_refiner.blocks." + std::to_string(block) + ".";
+    const auto apply = [&](const char* name, DeviceBuffer& weight) {
+      return lora_fold->Apply(prefix + name, weight.As<std::uint16_t>(), error);
+    };
+    return apply("attn.qkv_proj.weight", weights->qkv) &&
+           apply("attn.out_proj.weight", weights->output) &&
+           apply("mlp.fc1.weight", weights->fc1) &&
+           apply("mlp.fc2.weight", weights->fc2);
+  }
+
   bool RefineText(std::span<const std::uint16_t> conditioning,
                   const CancellationToken* cancellation, std::string* error) {
     const auto begin = Clock::now();
@@ -673,6 +689,8 @@ struct DenoiserSession::Impl {
         !LoadRefinerBlock(0, &refiner[0], cancellation, error) ||
         !LoadRefinerBlock(1, &refiner[1], cancellation, error) ||
         !loader->Finish(error) ||
+        (lora_fold != nullptr && (!FoldRefinerBlock(0, &refiner[0], error) ||
+                                  !FoldRefinerBlock(1, &refiner[1], error))) ||
         !CopyAsync(source.data(), conditioning.data(),
                    conditioning.size_bytes(), hipMemcpyHostToDevice,
                    "copy H3 text conditioning", error)) {
@@ -1036,7 +1054,10 @@ struct DenoiserSession::Impl {
       const std::size_t width = projection.output_width;
       if (!projection.output->Allocate(rows * width * sizeof(std::uint16_t),
                                        error) ||
-          !loader->Wait(slot.loaded, error)) {
+          !loader->Wait(slot.loaded, error) ||
+          (lora_fold != nullptr &&
+           !lora_fold->Apply(projection.prefix + ".linear.weight",
+                             slot.weight.As<std::uint16_t>(), error))) {
         return false;
       }
       base_telemetry.cumulative_allocation_bytes += projection.output->bytes();
@@ -1156,15 +1177,16 @@ struct DenoiserSession::Impl {
     if (reuse->weights == nullptr ||
         !reuse->weights->Holds(selected_blocks, row_parallel_attention)) {
       reuse->weights.reset();
-      reuse->weights =
-          DitWeights::Load(*inventory, *loader, selected_blocks,
-                           row_parallel_attention, cancellation, error);
+      reuse->weights = DitWeights::Load(*inventory, *loader, selected_blocks,
+                                        row_parallel_attention, cancellation,
+                                        error, lora_fold.get());
       if (reuse->weights == nullptr) {
         return false;
       }
       base_telemetry.cumulative_allocation_bytes += reuse->weights->bytes();
     }
     const auto weights = reuse->weights;
+    lora_fold.reset();
     std::vector<std::uint16_t> rope_cos;
     std::vector<std::uint16_t> rope_sin;
     if (!BuildRope(&rope_cos, &rope_sin, error)) {
@@ -1677,6 +1699,12 @@ std::unique_ptr<DenoiserSession> DenoiserSession::Create(
   impl->loader = WeightLoader::Create(inventory, error);
   if (impl->loader == nullptr) {
     return nullptr;
+  }
+  if (options.loras != nullptr) {
+    impl->lora_fold = LoraFold::Create(*options.loras, error);
+    if (impl->lora_fold == nullptr) {
+      return nullptr;
+    }
   }
   DenoiserReuse unshared;
   if (reuse == nullptr) {

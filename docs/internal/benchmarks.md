@@ -4,6 +4,7 @@ How benchmark numbers are produced, compared and retained. The public summary
 is [benchmarks](../benchmarks.md). Measure release binaries (`nix build`, then
 `result/bin`). Per-model results and qualification gaps live in:
 
+- [Clef-2](models/clef-2/BENCHMARKS.md)
 - [DeepSeek V4.1 Flash](models/deepseek-v4.1-flash/BENCHMARKS.md)
 - [EmbeddingGemma 2](models/embeddinggemma-2/BENCHMARKS.md)
 - [Inkling 2 Mini](models/inkling-2-mini/BENCHMARKS.md)

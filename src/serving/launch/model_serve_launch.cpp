@@ -1,6 +1,7 @@
 #include "src/serving/launch/model_serve_launch.hpp"
 
 #include <gufo/api.h>
+#include <gufo/decision.h>
 
 #include <memory>
 #include <utility>
@@ -19,7 +20,8 @@ namespace {
 
 /// Loads the model; `text` receives its own name or why it cannot run.
 bool Open(const ModelServeConfig& config, const std::string& root,
-          ext::ParsedOptions options, OwnedModel* model, std::string* text) {
+          ext::ParsedOptions options, OwnedModel* model,
+          GufoDecisionLaunch* decision, std::string* text) {
   if (config.capability == ext::Capability::kEmbeddings) {
     auto runner = OpenEmbeddingRunner(
         {.model_root = root, .provider_options = std::move(options)},
@@ -40,7 +42,7 @@ bool Open(const ModelServeConfig& config, const std::string& root,
                                       .projector_path = config.projector,
                                       .maximum_context_tokens = config.context,
                                       .provider_options = std::move(options)},
-                                     text);
+                                     text, &decision->context_tokens);
     if (runner)
       model->decisions = DecisionHost(runner.get());
     model->runner = std::move(runner);
@@ -54,23 +56,27 @@ std::optional<ServeResult> LaunchModelServer(ServeLaunchContext& context,
                                              ModelServeConfig& config) {
   // Before the host: a failed launch logs event=load_failed, then unloads.
   OwnedModel model;
-  ServeHost serve_host(
-      context, [&](const std::filesystem::path& root,
-                   ext::ParsedOptions options, std::string* text) {
-        return Open(config, root.string(), std::move(options), &model, text);
-      });
+  GufoDecisionLaunch decision{};
+  ServeHost serve_host(context,
+                       [&](const std::filesystem::path& root,
+                           ext::ParsedOptions options, std::string* text) {
+                         return Open(config, root.string(), std::move(options),
+                                     &model, &decision, text);
+                       });
   // A media or image launch selects the provider before it loads the model.
   MediaLaunch media(context.registry(), config.capability, config.model,
                     serve_host, &model.runner);
   const GufoMediaHost media_host = media.host();
   GufoServeHost host = serve_host.host();
   host.modality = &media_host;
+  if (config.capability == ext::Capability::kDecision)
+    host.modality = &decision;
   ImageLaunch image(context.registry(), config.model, serve_host,
                     &model.runner);
   const GufoImageHost image_host = image.host();
   if (config.capability == ext::Capability::kImageGeneration)
     host.modality = &image_host;
-  VideoLaunch video(config.model, config.manifest, &model.runner);
+  VideoLaunch video(config.model, config.manifest, config.loras, &model.runner);
   const GufoVideoHost video_host = video.host();
   if (config.capability == ext::Capability::kVideoGeneration)
     host.modality = &video_host;

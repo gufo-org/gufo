@@ -67,6 +67,10 @@ public:
         .first_frame_path = request.first_frame_path,
         .last_frame_path = request.last_frame_path,
     };
+    req.loras.reserve(request.loras.size());
+    for (const auto& lora : request.loras) {
+      req.loras.push_back({lora.path, lora.strength});
+    }
     if (lost_) {
       if (error != nullptr)
         *error = "MiniMax H3 GPU context lost; restart the server";
@@ -201,6 +205,7 @@ void minimax_h3_provider_register(gufo::ext::Registry& registry) {
       .validate_parameters = &ValidateParameters,
       .parameters_json = &ParametersJson,
       .telemetry_json = &TelemetryJson,
+      .check_loras = &CheckLoras,
   });
 #endif
 }

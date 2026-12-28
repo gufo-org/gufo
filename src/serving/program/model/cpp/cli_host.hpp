@@ -11,6 +11,7 @@
 #include "gufo/cli.h"
 #include "gufo/ext/registry.hpp"
 #include "gufo/ext/text.hpp"
+#include "gufo/ext/video.hpp"
 #include "src/runtime/sampling/sampling.hpp"
 
 // What the C++ side gives the Rust dispatcher (include/gufo/cli.h) beyond
@@ -64,6 +65,8 @@ void Set(const GufoCliString& option, std::string* target);
 void Set(const GufoCliString& option, std::filesystem::path* target);
 // The sampling options set, and which ones the command line supplied.
 ext::TextLoraOptions TextLoraOf(const GufoCliLora& options);
+std::vector<ext::VideoLora> VideoLorasOf(const GufoCliLoraFile* files,
+                                         std::size_t count);
 void SetSampling(const GufoCliSampling& options,
                  sampling::SamplingConfig* config,
                  sampling::SamplingOverrides* supplied);

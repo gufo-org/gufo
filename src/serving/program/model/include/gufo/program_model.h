@@ -139,6 +139,7 @@ typedef struct GufoCliSampling {
 typedef struct GufoCliDecideRequest {
   GufoCliBytes model;
   GufoCliBytes mmproj;
+  /* 0 without --context: the model's own default. */
   uint64_t context;
   const GufoCliBytes* provider_options;
   size_t provider_option_count;
@@ -295,6 +296,14 @@ typedef void (*GufoCliVideoDescribeFn)(const GufoVideoParameters* parameters,
 typedef void (*GufoCliVideoProgressFn)(GufoCliBytes phase, int32_t completed,
                                        int32_t total);
 
+/* `kind`: 0 LoRA, 1 steering ablation, 2 steering addition
+   (`ext::TextAdapterKind`). */
+typedef struct GufoCliLoraFile {
+  GufoCliBytes path;
+  float scale;
+  uint8_t kind;
+} GufoCliLoraFile;
+
 /* `gufo video` after the preset and the overrides. `prompt` is the
    positionals joined with spaces. Without `has_manifest`, the pinned source
    manifest. */
@@ -311,6 +320,8 @@ typedef struct GufoCliVideoRequest {
   uint64_t seed;
   GufoCliVideoProgressFn progress; /* may be null */
   GufoVideoParameters parameters;
+  const GufoCliLoraFile* loras; /* in the order they apply, all of kind 0 */
+  size_t lora_count;
 } GufoCliVideoRequest;
 
 /* Generates the video and gives the telemetry report, or an error with the
@@ -337,14 +348,6 @@ typedef struct GufoCliServeServer {
   bool verbose;
   GufoCliUnsigned log_level;
 } GufoCliServeServer;
-
-/* `kind`: 0 LoRA, 1 steering ablation, 2 steering addition
-   (`ext::TextAdapterKind`). */
-typedef struct GufoCliLoraFile {
-  GufoCliBytes path;
-  float scale;
-  uint8_t kind;
-} GufoCliLoraFile;
 
 typedef struct GufoCliLora {
   const GufoCliLoraFile* files;
@@ -446,11 +449,13 @@ typedef struct GufoCliServeModel {
   GufoCliBytes model;
   /* The first --served-model-name; empty without one. */
   GufoCliBytes served_model_name;
-  /* Of a decision model. */
+  /* Of a decision model; a context of 0 is the model's own default. */
   GufoCliBytes mmproj;
   size_t context;
   /* Of a video model; the pinned source manifest unless set. */
   GufoCliString manifest;
+  const GufoCliLoraFile* loras; /* in the order they apply, all of kind 0 */
+  size_t lora_count;
 } GufoCliServeModel;
 
 /* The parsed `gufo serve` command line: exactly one modality is non-null.
@@ -646,6 +651,9 @@ typedef struct GufoCliMachine {
   const GufoCliRdma* rdma;
   /* Also null where nothing can be tried, as on Windows. */
   const GufoCliHostPin* host_pin;
+  /* Why no model can run on the GPU although it is found; empty when nothing
+     is known to prevent it, or the section leaves the GPU out. */
+  GufoCliBytes gpu_refusal;
 } GufoCliMachine;
 
 typedef void (*GufoCliMachineResultFn)(void* context,
@@ -717,6 +725,8 @@ typedef struct GufoCliPeersMemory {
   /* The managed part of it. */
   uint64_t need_managed_bytes;
   uint64_t need_npu_bytes; /* The part of it on the NPU. */
+  /* The part of it in host memory. */
+  uint64_t need_host_bytes;
   /* The largest error of that number measured in this setup; UINT64_MAX when
      it was never measured. */
   uint64_t need_error_bytes;
@@ -755,8 +765,11 @@ typedef struct GufoCliPeersHost {
      not tell. Without it Rust reads what the system tells. */
   bool (*machine)(GufoCliPeersMachine* found);
   /* Calls `announced` whenever the model has told its need, on the thread
-     that loads it. */
-  void (*observe_need)(void (*announced)(void));
+     that loads it, with the `need_` fields set and the others 0. */
+  void (*observe_need)(void (*announced)(const GufoCliPeersMemory* found));
+  /* Only a test sets it: the directory whose `proc` and `sys/fs/cgroup` stand
+     for the system's. Empty: `/`. */
+  GufoCliBytes cgroup_root;
 } GufoCliPeersHost;
 
 typedef struct GufoProgramModel {

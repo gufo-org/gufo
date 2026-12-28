@@ -34,12 +34,15 @@ fn keyframe(item: Option<Item<'_>>) -> Keyframe<'_> {
     }
 }
 
-const MODEL_PRESETS: [(&[u8], &[u8]); 5] = [
+const MODEL_PRESETS: [(&[u8], &[u8]); 8] = [
     (b"minimax-h3-exact", b"exact"),
     (b"minimax-h3-fast", b"fast"),
     (b"minimax-h3-aggressive", b"aggressive"),
     (b"minimax-h3-dev", b"dev"),
     (b"minimax-h3-fullres", b"exact-1344x768"),
+    (b"minimax-h3-turbo", b"turbo"),
+    (b"minimax-h3-turbo-544", b"turbo-960x544"),
+    (b"minimax-h3-turbo-fullres", b"turbo-1344x768"),
 ];
 
 pub fn decode(fields: Fields<'_>, host: &mut impl Host) -> Outcome<()> {
@@ -79,6 +82,7 @@ pub fn decode(fields: Fields<'_>, host: &mut impl Host) -> Outcome<()> {
     }
     let preset: &[u8] = match size {
         b"1344x768" => b"exact-1344x768",
+        b"960x544" => b"turbo-960x544",
         _ => b"exact",
     };
     let mut accepted = Accepted {
@@ -94,6 +98,7 @@ pub fn decode(fields: Fields<'_>, host: &mut impl Host) -> Outcome<()> {
         duration_frames,
         frames: None,
         selected_frame: None,
+        steps: None,
     };
     options::read(fields.find("gufo"), &mut accepted, model_preset)?;
     host.accept(&accepted)

@@ -36,6 +36,10 @@ public:
   [[nodiscard]] virtual std::string Describe() const = 0;
   /// The largest partial one exchange carries.
   [[nodiscard]] virtual std::size_t MaxPartialBytes() const noexcept = 0;
+  /// Says that most exchanges carry at most `bytes`, so that an operation
+  /// sends them all at one length from its start: a link may pay for a change.
+  /// Both ranks pass the same value before their first operation.
+  virtual void SetSmallExchangeBytes(std::size_t /*bytes*/) {}
   /// Memory the communicator holds until it is destroyed, for the engine to
   /// reserve: device memory, and pinned host memory (which the RDMA device
   /// may also have registered).

@@ -26,10 +26,14 @@ struct Shard {
 /* The piece for an expert tensor of `bytes` bytes at absolute offset
  * `abs_offset` holding `experts` experts back to back (expert dimension
  * outermost, as in a GGUF expert tensor of any quantization type): the shard
- * that holds the whole tensor and one expert's bytes. False when the tensor
- * is empty, does not split evenly into experts, or no shard holds it. */
+ * that holds the whole tensor and one expert's bytes. With a `stride`, the
+ * tensor's `bytes` are the same part of each expert, the first at `abs_offset`
+ * and each `stride` file bytes after the last. False when the tensor is empty,
+ * does not split evenly into experts, its parts overlap, or no shard holds
+ * it. */
 bool FindPiece(const Shard* shards, uint32_t n_shards, uint64_t abs_offset,
-               uint64_t bytes, uint32_t experts, Piece* piece);
+               uint64_t bytes, uint32_t experts, Piece* piece,
+               uint64_t stride = 0);
 
 /* A ranking from an expert order, most wanted first: entry i is
  * layer * stride + expert and starts with count n - i. */

@@ -31,6 +31,7 @@ struct VideoJobServiceOptions {
   std::function<std::int64_t()> now;
   VideoModel::Runner runner;
   std::function<bool()> device_lost;
+  std::vector<ext::VideoLora> loras;
 };
 
 /// Jobs waiting in the queue and the one running, if any.
@@ -44,7 +45,7 @@ public:
   explicit VideoJobService(VideoJobServiceOptions options)
       : options_(std::move(options)),
         model_(options_.model_root, options_.source_manifest, options_.runner,
-               options_.device_lost) {
+               options_.device_lost, options_.loras) {
     // The model's own context, but for the clock and the IDs.
     model_calls_ = model_.calls();
     GufoVideoJobsHost host = model_calls_;
@@ -86,6 +87,7 @@ public:
             static_cast<std::int64_t>(options_.artifact_ttl.count()),
         .aliases = aliases.data(),
         .aliases_len = aliases.size(),
+        .loras = !options_.loras.empty(),
     };
     jobs_.reset(gufo_video_jobs_new(
         &service, &host,

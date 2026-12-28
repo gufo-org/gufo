@@ -169,6 +169,7 @@ pub struct GufoCliMachine {
     pub npu: *const GufoCliNpu,
     pub rdma: *const GufoCliRdma,
     pub host_pin: *const GufoCliHostPin,
+    pub gpu_refusal: GufoCliBytes,
 }
 
 pub type GufoCliMachineResultFn = Option<unsafe extern "C" fn(*mut c_void, *const GufoCliMachine)>;

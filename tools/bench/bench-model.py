@@ -36,6 +36,11 @@ STORE = Path(os.environ.get("GUFO_MODELS_DIR", Path.home() / ".local/share/gufo/
 # override), a model with no variant left is refused. Single-variant models pass
 # flags without a variant prefix.
 WEIGHTS = {
+    "clef-2": {
+        "q4": {"weights": "clef-2-q4/Clef-2-Q4_K_M.gguf",
+               "mmproj": "clef-2-q4/mmproj-Clef-2-BF16.gguf"},
+        "q8": {"weights": "clef-2-q8/Clef-2-Q8_0.gguf",
+               "mmproj": "clef-2-q8/mmproj-Clef-2-BF16.gguf"}},
     "deepseek-v4.1-flash": {"default": {
         "gguf": "deepseek41/UD-IQ2_XXS/*-00001-of-*.gguf",
         "dspark": "deepseek41/*DSpark-draft*.gguf"}},

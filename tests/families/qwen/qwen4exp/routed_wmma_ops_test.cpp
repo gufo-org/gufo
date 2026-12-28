@@ -4,10 +4,12 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -997,6 +999,183 @@ void CheckPairedMmq() {
     throw std::runtime_error("paired MMQ differs from separate projections");
 }
 
+/// The Q4_K experts of a prompt pass (RoutedInt8Q4K) against the mmq tiles and
+/// SwigluKernel, bit for bit: buckets of 0, 1, 15 to 17, 128, 129 and more
+/// rows, a zero row, and activations from tiny to large, for an mmq tile width.
+void CheckInt8Experts(std::uint32_t mmq_cols) {
+  constexpr std::uint32_t experts = 12, ff = 512, hidden = 1024, used = 2;
+  constexpr std::array<std::uint32_t, experts> sizes{0,  1,   15,  16, 17, 31,
+                                                     47, 128, 129, 2,  0,  270};
+  std::vector<std::int32_t> ids;
+  for (std::uint32_t e = 0; e < experts; ++e)
+    ids.insert(ids.end(), sizes[e], static_cast<std::int32_t>(e));
+  const auto slots = static_cast<std::uint32_t>(ids.size());
+  const std::uint32_t tokens = slots / used;
+  if (tokens * used != slots)
+    throw std::runtime_error("the bucket sizes must fill every slot");
+  // Slot s of the expert order goes to slot 263 s: a bucket's tokens lie apart.
+  std::vector<std::int32_t> mixed(slots);
+  for (std::uint32_t s = 0; s < slots; ++s)
+    mixed[s * std::uint64_t{263} % slots] = ids[s];
+  const auto gate = MakeQ4K(experts, ff, hidden, 11);
+  const auto up = MakeQ4K(experts, ff, hidden, 23);
+  const auto down = MakeQ4K(experts, hidden, ff, 31);
+  std::vector<float> x(std::size_t{tokens} * hidden);
+  std::uint32_t seed = 37;
+  for (std::uint32_t t = 0; t < tokens; ++t)
+    for (std::uint32_t i = 0; i < hidden; ++i)
+      x[t * hidden + i] = Uniform(&seed, t % 3 == 0   ? 0.01F
+                                         : t % 3 == 1 ? 2.0F
+                                                      : 60.0F);
+  std::fill_n(x.begin() + 5 * hidden, hidden, 0.0F);
+  std::vector<std::int32_t> tiles;
+  for (std::uint32_t e = 0; e < experts; ++e)
+    for (std::uint32_t j = 0; j * q::RoutedInt8TileRows(mmq_cols) < sizes[e];
+         ++j)
+      tiles.push_back(static_cast<std::int32_t>(e | (j << 16)));
+  auto* wg = Upload(gate.packed);
+  auto* wu = Upload(up.packed);
+  auto* wd = Upload(down.packed);
+  auto* dx = Upload(x);
+  auto* di = Upload(mixed);
+  auto* dt = Upload(tiles);
+  auto* bounds = Upload(std::vector<std::int32_t>(experts + 1));
+  auto* by_token = Upload(std::vector<std::int32_t>(slots));
+  auto* by_slot = Upload(std::vector<std::int32_t>(slots));
+  const std::vector<float> mid(std::size_t{slots} * ff, 7.0F);
+  const std::vector<float> wide(std::size_t{slots} * hidden, 7.0F);
+  auto* ref_mid = Upload(mid);
+  auto* ref_up = Upload(mid);
+  auto* ref_down = Upload(wide);
+  auto* got_mid = Upload(mid);
+  auto* got_down = Upload(wide);
+  auto* quantized = Upload(std::vector<std::uint8_t>(
+      std::max(std::size_t{tokens} * hidden, std::size_t{slots} * ff) / 128 *
+      144));
+  qwen4exp_mmq_set_routed_max_expert_rows(270);
+  qwen4exp_mmq_set_routed_tile_cols(static_cast<int>(mmq_cols));
+  if (qwen4exp_mmq_q4_K_moe_pair_unique(wg, wu, dx, di, ref_mid, ref_up, ff,
+                                        hidden, tokens, experts, used,
+                                        nullptr) != 0)
+    throw std::runtime_error("reference gate/up failed");
+  q::Swiglu(ref_mid, ref_up, mid.size(), nullptr);
+  if (qwen4exp_mmq_q4_K_moe_raw(wd, ref_mid, di, ref_down, hidden, ff, slots,
+                                experts, 1, nullptr) != 0)
+    throw std::runtime_error("reference down failed");
+  qwen4exp_mmq_set_routed_max_expert_rows(0);
+  qwen4exp_mmq_set_routed_tile_cols(0);
+  if (qwen4exp_mmq_routed_rows(di, bounds, by_token, by_slot, tokens, experts,
+                               used, nullptr) != 0)
+    throw std::runtime_error("routed rows failed");
+  const auto n_tiles = static_cast<std::uint32_t>(tiles.size());
+  if (qwen4exp_mmq_quantize_rows(dx, quantized, hidden, tokens, nullptr) != 0 ||
+      !q::RoutedInt8Q4K(wg, wu, quantized, dt, n_tiles, bounds, by_token,
+                        by_slot, got_mid, ff, hidden, mmq_cols, nullptr) ||
+      qwen4exp_mmq_quantize_rows(ref_mid, quantized, ff, slots, nullptr) != 0 ||
+      !q::RoutedInt8Q4K(wd, nullptr, quantized, dt, n_tiles, bounds, by_slot,
+                        by_slot, got_down, hidden, ff, mmq_cols, nullptr))
+    throw std::runtime_error("integer routed GEMM rejected the shape");
+  const auto same = [&](const std::vector<float>& a,
+                        const std::vector<float>& b, const char* what) {
+    std::size_t different = 0;
+    for (std::size_t i = 0; i < a.size(); ++i)
+      different += std::bit_cast<std::uint32_t>(a[i]) !=
+                   std::bit_cast<std::uint32_t>(b[i]);
+    if (different != 0)
+      throw std::runtime_error(std::string("integer routed ") + what +
+                               " differs from the mmq tiles in " +
+                               std::to_string(different) + " of " +
+                               std::to_string(a.size()) + " values, width " +
+                               std::to_string(mmq_cols));
+  };
+  same(Download(ref_mid, mid.size()), Download(got_mid, mid.size()), "SwiGLU");
+  same(Download(ref_down, wide.size()), Download(got_down, wide.size()),
+       "down");
+  for (void* pointer : std::initializer_list<void*>{
+           wg, wu, wd, dx, di, dt, bounds, by_token, by_slot, ref_mid, ref_up,
+           ref_down, got_mid, got_down, quantized})
+    CheckHip(hipFree(pointer), "integer experts free");
+}
+
+/// The Q8_0 experts of a prompt pass give a token the same bytes wherever it
+/// lies in its expert's bucket: in token order, reversed and shifted.
+void CheckQ8BucketPlace() {
+  constexpr std::uint32_t experts = 2, ff = 512, hidden = 2048;
+  constexpr std::uint32_t tokens = 301, padded = 304;
+  const auto gate = MakeQ8_0(experts, ff, hidden, 41);
+  const auto up = MakeQ8_0(experts, ff, hidden, 43);
+  const auto down = MakeQ8_0(experts, hidden, ff, 47);
+  std::vector<__half> x(std::size_t{tokens} * hidden);
+  std::uint32_t seed = 53;
+  for (std::uint32_t t = 0; t < tokens; ++t)
+    for (std::uint32_t i = 0; i < hidden; ++i)
+      x[t * hidden + i] = __float2half(Uniform(&seed, t % 3 == 0   ? 0.01F
+                                                      : t % 3 == 1 ? 2.0F
+                                                                   : 60.0F));
+  std::vector<std::int32_t> tiles;
+  for (std::int32_t e = 0; e < std::int32_t{experts}; ++e)
+    for (std::int32_t j = 0; j * 128 < std::int32_t{tokens}; ++j)
+      tiles.push_back(e | (j << 16));
+  const auto n_tiles = static_cast<std::uint32_t>(tiles.size());
+  auto* wg = Upload(gate.packed);
+  auto* wu = Upload(up.packed);
+  auto* wd = Upload(down.packed);
+  auto* dx = Upload(x);
+  auto* dt = Upload(tiles);
+  auto* bounds =
+      Upload(std::vector<std::int32_t>{0, padded, std::int32_t{2 * padded}});
+  std::vector<__half> first_mid;
+  std::vector<__half> first_down;
+  for (const int order : {0, 1, 2}) {
+    std::vector<std::int32_t> by_token(2 * padded, -1);
+    std::vector<std::int32_t> by_slot(2 * padded, -1);
+    for (std::uint32_t e = 0; e < experts; ++e)
+      for (std::uint32_t t = 0; t < tokens; ++t) {
+        const auto at = order == 0   ? t
+                        : order == 1 ? tokens - 1 - t
+                                     : (t + 37) % tokens;
+        by_token[e * padded + at] = static_cast<std::int32_t>(t);
+        by_slot[e * padded + at] = static_cast<std::int32_t>(2 * t + e);
+      }
+    auto* rows_token = Upload(by_token);
+    auto* rows_slot = Upload(by_slot);
+    auto* in_place = Upload(std::vector<__half>(std::size_t{2} * padded * ff));
+    auto* mid = Upload(std::vector<__half>(std::size_t{2} * tokens * ff));
+    auto* out = Upload(std::vector<__half>(std::size_t{2} * tokens * hidden));
+    const auto type = q::WeightType::kQ8_0;
+    if (!q::RoutedGatedF16Gemm(wg, wu, type, dx, dt, n_tiles, bounds,
+                               rows_token, rows_slot, mid, ff, hidden,
+                               nullptr) ||
+        !q::RoutedGatedF16Gemm(wg, wu, type, dx, dt, n_tiles, bounds,
+                               rows_token, nullptr, in_place, ff, hidden,
+                               nullptr) ||
+        !q::RoutedF16Gemm(wd, type, in_place, dt, n_tiles, 128, bounds, nullptr,
+                          rows_slot, nullptr, nullptr, out, hidden, ff,
+                          nullptr))
+      throw std::runtime_error("Q8_0 bucket place launch rejected the shape");
+    const auto got_mid = Download(mid, std::size_t{2} * tokens * ff);
+    const auto got_down = Download(out, std::size_t{2} * tokens * hidden);
+    if (order == 0) {
+      first_mid = got_mid;
+      first_down = got_down;
+      if (std::all_of(got_down.begin(), got_down.end(),
+                      [](__half v) { return __half2float(v) == 0.0F; }))
+        throw std::runtime_error("Q8_0 bucket place wrote no rows");
+    } else if (std::memcmp(first_mid.data(), got_mid.data(),
+                           got_mid.size() * sizeof(__half)) != 0 ||
+               std::memcmp(first_down.data(), got_down.data(),
+                           got_down.size() * sizeof(__half)) != 0) {
+      throw std::runtime_error("a Q8_0 expert row depends on its bucket place");
+    }
+    for (void* pointer : std::initializer_list<void*>{rows_token, rows_slot,
+                                                      in_place, mid, out})
+      CheckHip(hipFree(pointer), "Q8_0 bucket place free");
+  }
+  std::cout << "Q8_0 experts: same bytes in three bucket orders\n";
+  for (void* pointer : std::initializer_list<void*>{wg, wu, wd, dx, dt, bounds})
+    CheckHip(hipFree(pointer), "Q8_0 bucket place free");
+}
+
 /// Decode-shaped gated experts (640 x 2560, top-10 of 32): a multi-token
 /// launch must equal one launch per token bit for bit, with and without
 /// caller-quantized rows, because a batched decode cycle and an isolated
@@ -1116,7 +1295,7 @@ void CheckWideQ8Routing() {
 /// launch bit for bit, whatever batch it shares, or the text of a request
 /// would depend on its neighbours and on its own draft lengths.
 void CheckGatedWideShape() {
-  constexpr int experts = 64, rows = 512, cols = 2048, used = 8, tokens = 32;
+  constexpr int experts = 64, rows = 512, cols = 2048, used = 8, tokens = 128;
   for (const auto type : {q::WeightType::kQ4_K, q::WeightType::kQ5_K}) {
     const auto a = type == q::WeightType::kQ4_K
                        ? MakeQ4K(experts, rows, cols, 303)
@@ -1150,7 +1329,7 @@ void CheckGatedWideShape() {
               experts, used, nullptr))
         throw std::runtime_error("single-token gated launch failed");
     const auto reference = Download(single, count);
-    for (const int n : {2, 3, 4, 5, 6, 7, 8, 9, 12, 16, 24, 32}) {
+    for (const int n : {2, 3, 4, 5, 6, 7, 8, 9, 12, 16, 24, 32, 64, 65, 128}) {
       CheckHip(hipMemset(batch, 0xff, count * sizeof(float)), "hipMemset");
       if (qwen4exp_mmq_moe_gated_vec(static_cast<int>(type), wa, wb, dx, di,
                                      batch, rows, cols, n, experts, used,
@@ -1171,7 +1350,7 @@ void CheckGatedWideShape() {
       }
     }
     std::cout << TypeName(type)
-              << " gated 512x2048 top-8: 2..32 tokens equal per-token "
+              << " gated 512x2048 top-8: 2..128 tokens equal per-token "
                  "launches\n";
     for (void* p : {static_cast<void*>(wa), static_cast<void*>(wb),
                     static_cast<void*>(dx), static_cast<void*>(di),
@@ -2089,6 +2268,9 @@ int main() {
     CheckVectorGrouping(VectorShape::kNarrowGate);
     CheckVectorGrouping(VectorShape::kDown);
     CheckPairedMmq();
+    for (const std::uint32_t mmq_cols : {16U, 32U, 48U, 64U, 80U})
+      CheckInt8Experts(mmq_cols);
+    CheckQ8BucketPlace();
     bool ok = true;
     // Gate/up view: 64 experts, top-10, 640 x 2560 Q4_K.
     ok = Ok(Run(q::WeightType::kQ4_K, 300, 10, 64, 640, 2560, 0x1234ABCDU)) &&

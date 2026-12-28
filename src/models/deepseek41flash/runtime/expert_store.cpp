@@ -85,7 +85,8 @@ bool histogram_ranking(const ds41_expert_store& store, const char* path,
 }
 
 /* Each layer's gate, up and down expert tensors, found in the shard that holds
- * them. False when one is missing. */
+ * them. A TP2 rank's rows are a part of every expert. False when one is
+ * missing. */
 bool expert_layout(const ds41_model* model, const ds41_weights* weights,
                    gufo::expert_stream::Layout* out) {
   gufo::expert_stream::Layout& layout = *out;
@@ -105,9 +106,10 @@ bool expert_layout(const ds41_model* model, const ds41_weights* weights,
                                     w.ffn_down_exps};
     for (const ds41_tensor* t : tensors) {
       gufo::expert_stream::Piece piece;
-      if (!t || !gufo::expert_stream::FindPiece(shards.data(), model->n_shards,
-                                                t->abs_offset, t->bytes,
-                                                weights->n_expert, &piece))
+      if (!t || !gufo::expert_stream::FindPiece(
+                    shards.data(), model->n_shards, t->abs_offset, t->bytes,
+                    weights->n_expert, &piece,
+                    ds41_tensor_is_slice(t) ? ds41_tensor_expert_stride(t) : 0))
         return false;
       layout.layers[layer].push_back(piece);
     }
@@ -210,18 +212,25 @@ bool ds41_expert_store_prepare(
     ds41_expert_store* store, uint32_t layer, const int32_t* routes,
     uint32_t n_tokens, const void** gate, const void** up, const void** down,
     bool (*overlap)(void*, const ds41_expert_overlap*), void* overlap_context,
-    hipEvent_t routes_ready, uint32_t route_width) {
+    hipEvent_t routes_ready, uint32_t route_width,
+    const gufo::expert_stream::LandingRoutes* landing) {
   if (!store || !gate || !up || !down)
     return false;
   const void* tables[3] = {};
   if (!store->store->Prepare(layer, routes, n_tokens, tables, overlap,
                              overlap_context, routes_ready, nullptr,
-                             route_width))
+                             route_width, landing))
     return false;
   *gate = tables[0];
   *up = tables[1];
   *down = tables[2];
   return true;
+}
+
+const void* const* ds41_expert_store_last_table(const ds41_expert_store* store,
+                                                uint32_t layer,
+                                                uint32_t piece) {
+  return store ? store->store->LastTable(layer, piece) : nullptr;
 }
 
 bool ds41_expert_store_prefetch(ds41_expert_store* store, uint32_t layer,

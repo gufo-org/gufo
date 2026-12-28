@@ -284,13 +284,18 @@ public:
   static constexpr int kLastPassRows = nemochonk::kLastPassRows;
   /// Most rows one Verify runs (the token plus its drafts).
   static constexpr int kMaxVerifyRows = 8;
+  /// The same for one session's copy of its context, which needs no drafting:
+  /// Verify runs a chain of up to so many rows, VerifyBatch does not.
+  static constexpr int kMaxCopyRows = 16;
   /// Most MTP drafts a step (the layer was trained for three); how many of
   /// them a pass verifies is up to VerifyPlanner and BatchVerifyPlanner. The
   /// checks' fixed policy drafts on only after a draft of probability
   /// kDraftGate.
   static constexpr int kDraftDepth = 3;
-  /// Most drafts a long context match proposes (NemoChonkMtpDraftBackend).
+  /// Most drafts a context match proposes, and most of a long match of a
+  /// session that decodes alone (RunNemoChonkTreeStep).
   static constexpr int kLookupDepth = kMaxVerifyRows - 1;
+  static constexpr int kCopyDepth = kMaxCopyRows - 1;
   static constexpr float kDraftGate = 0.7f;
   /// Most boundaries one PrefillThrough captures inside its pass.
   static constexpr int kMaxPassCheckpoints = hipk::RowCaptures::kMax;
@@ -491,7 +496,7 @@ public:
   /// output head rank the whole vocabulary; the best kShortlist rows (the
   /// best kShortlist / 128 of each 2048 ids) get their Q8 logits.
   void MtpDraft(Session& s, std::int32_t token, int step);
-  /// Runs `tokens` (at most kMaxVerifyRows) like Decode, recording the
+  /// Runs `tokens` (at most kMaxCopyRows) like Decode, recording the
   /// recurrent state after each row so that Accept can keep any prefix.
   /// Logits of every row go to `logits_out` [rows][vocab]. Accept must
   /// follow before any other call on this engine.
@@ -596,6 +601,7 @@ private:
                            bool stream, bool managed) const;
   /// Fills the sign head from the output head.
   void BuildSignHead();
+  void BuildScreenHead();
   Engine() = default;
   struct StateLayout {
     mem::StateDeclaration state;
@@ -678,7 +684,7 @@ private:
   /// Records that the session keeps n rows of the last Verify or
   /// VerifyBatch: its log rows row0 + (path & 15), row0 + ((path >> 4) & 15),
   /// ... (Session::PendingRollback).
-  void KeepRows(Session& s, int row0, int n, std::uint32_t path);
+  void KeepRows(Session& s, int row0, int n, std::uint64_t path);
   /// Turns to the other log for a pass that records its rows, settling the
   /// sessions that still have kept rows there.
   void NextLog();
@@ -828,7 +834,8 @@ private:
   // lat_ev_ returns the latent, join_ev_ the shared expert's update.
   hipStream_t side_{};
   hipEvent_t fork_ev_{}, lat_ev_{}, join_ev_{};
-  // The MQA indexer's head weights (idx_ev_), beside side_'s experts.
+  // The MQA indexer's head weights (idx_ev_), beside side_'s experts; in
+  // prompt passes the latent down and the shared expert.
   hipStream_t idx_side_{};
   hipEvent_t idx_ev_{};
   unsigned* gdp_sync_{nullptr};  // hipk::GdpDecodeFused counters (stream_)

@@ -742,7 +742,7 @@ mod tests {
                     model: Some(b"d".to_vec()),
                     mmproj: None,
                     request: None,
-                    context: 8192,
+                    context: None,
                     jsonl: true,
                     provider_options: vec![b"--decide-level=2".to_vec()],
                 }

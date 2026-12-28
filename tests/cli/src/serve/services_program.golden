@@ -800,6 +800,26 @@ exit=0
   | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] unloaded
+long: 200 {"object":"list","data":[{"id":"fake-decision-model","object":"model","created":N,"owned_by":"gufo","capability":"decision","architecture":{"input_modalities":["text","image","audio"]}}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=decision artifact=<dir>/long rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded long options=0 projector= context=16384
+  | [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=fake-decision-model context_tokens=16384 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+long --context 4096: 200 {"object":"list","data":[{"id":"fake-decision-model","object":"model","created":N,"owned_by":"gufo","capability":"decision","architecture":{"input_modalities":["text","image","audio"]}}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=decision artifact=<dir>/long rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded long options=0 projector= context=4096
+  | [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=fake-decision-model context_tokens=4096 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
 === decision lifecycle ===
 GET /health: 200 {"status":"ok"}
 GET /ready: 200 {"status":"ready","model":"fake-decision-model"}
@@ -1031,6 +1051,22 @@ decide --model <dir>/model --mmproj side.gguf --context 77
 exit=0
   out| {"model":"the runner's own","request":{}}
   err| [ERROR] [model] loaded model options=0 projector=side.gguf context=77
+  err| [ERROR] [model] began answer
+  err| [ERROR] [model] finished answer
+  err| Decision: N ms
+  err| [ERROR] [model] unloaded
+decide --model <dir>/long
+exit=0
+  out| {"model":"the runner's own","request":{}}
+  err| [ERROR] [model] loaded long options=0 projector= context=16384
+  err| [ERROR] [model] began answer
+  err| [ERROR] [model] finished answer
+  err| Decision: N ms
+  err| [ERROR] [model] unloaded
+decide --model <dir>/long --context 77
+exit=0
+  out| {"model":"the runner's own","request":{}}
+  err| [ERROR] [model] loaded long options=0 projector= context=77
   err| [ERROR] [model] began answer
   err| [ERROR] [model] finished answer
   err| Decision: N ms

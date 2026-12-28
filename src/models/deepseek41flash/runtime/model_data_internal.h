@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 #include <gufo/ext/platform/mapped_file.hpp>
 
 #include "model.h"
@@ -186,9 +187,15 @@ struct ds41_weights {
   /* Routed experts per layer: DS41_MAX_EXPERT, or fewer in an expert-pruned
    * build. Every router, bias and expert tensor holds this many. */
   uint32_t n_expert;
-  /* Device [layer][expert][embd]: F32 routers whose values are all BF16
-   * (Unsloth stores the BF16 router widened) narrowed back, or NULL. The
-   * F32 tensors then stay on the host. */
+  /* Resident MXFP4 experts are packed as they load (DS41_V41_MXFP4_ROWS), and
+   * their memory is planned so. */
+  bool pack_experts;
+  /* Set when every F32 router holds only BF16 values (Unsloth stores the BF16
+   * router widened) and narrows to router_bf16. The F32 tensors then stay on
+   * the host. */
+  bool routers_narrowed;
+  /* Device [layer][expert][embd] copy of the narrowed routers. NULL on the F32
+   * path and until upload_routers runs. */
   uint16_t* router_bf16;
   /* Engram n-gram hash constants (metadata). Each head hashes into its own
    * bucket range of the shared table: head_offsets are absolute rows. */
@@ -221,6 +228,15 @@ double ds41_now_seconds(void);
 uint64_t ds41_align_up(uint64_t value, uint64_t alignment);
 const char* ds41_tensor_type_name(uint32_t type);
 uint64_t ds41_routed_expert_row_bytes(const ds41_tensor* tensor);
+/* Narrows the F32 routers to BF16 when that is exact and records the decision
+ * in `w->routers_narrowed`. Returns the [layer][expert][embd] copy, or empty
+ * (the F32 path) for BF16 routers or any value BF16 cannot hold. */
+std::vector<uint16_t> ds41_narrow_f32_routers(ds41_weights* w, const ds41_model* m);
+/* Bytes of the tensors uploaded to the device; nothing in the Engram file is
+ * resident. Once `weights->routers_narrowed` is set, counts the BF16 router
+ * copy in place of the F32 routers. */
+uint64_t ds41_model_resident_bytes(const ds41_model* m, const ds41_weights* weights = nullptr,
+                                   bool streaming = false);
 /* Binds every tensor of the V4.1 layout in `m` into `w` and checks its type and
  * shape, throwing std::runtime_error for an unsupported or misshapen tensor.
  * Reads no tensor data and no metadata. */

@@ -41,7 +41,7 @@ impl Host for Fake {
         self.call("accept", b"")?;
         let text = |t: &[u8]| String::from_utf8_lossy(t).into_owned();
         self.accepted = Some(format!(
-            "{} {} {} {} {} {} seed={} d={} f={:?} s={:?} {:?} {:?}",
+            "{} {} {} {} {} {} seed={} d={} f={:?} s={:?} {:?} {:?}{}",
             text(a.model),
             text(a.prompt),
             text(a.size),
@@ -53,7 +53,8 @@ impl Host for Fake {
             a.frames,
             a.selected_frame,
             a.first_frame,
-            a.last_frame
+            a.last_frame,
+            a.steps.map(|steps| format!(" steps={steps}")).unwrap_or_default()
         ));
         Ok(())
     }
@@ -168,8 +169,28 @@ fn members_and_defaults() {
         "minimax-h3-dev p 512x512 1 dev ppm seed=0 d=22 f=Some(22) s=Some(3) None None"
     );
     assert_eq!(
-        json(r#"{"model":"minimax-h3-turbo","prompt":"p","seconds":"1"}"#),
+        json(r#"{"model":"minimax-h3-quick","prompt":"p","seconds":"1"}"#),
         "400 invalid_model unsupported video model"
+    );
+    for (model, size, preset) in [
+        ("minimax-h3-turbo", "512x512", "turbo"),
+        ("minimax-h3-turbo-544", "960x544", "turbo-960x544"),
+        ("minimax-h3-turbo-fullres", "1344x768", "turbo-1344x768"),
+    ] {
+        let body = format!(
+            r#"{{"model":"{model}","prompt":"p","seconds":"5","size":"{size}","gufo":{{"steps":4}}}}"#
+        );
+        assert_eq!(
+            json(&body),
+            format!(
+                "{model} p {size} 5 {preset} mp4 seed=42 d=121 f=None s=None None None steps=4"
+            )
+        );
+    }
+    // The size alone selects the Turbo preset, as no other one makes it.
+    assert_eq!(
+        json(r#"{"model":"minimax-h3","prompt":"p","seconds":"5","size":"960x544"}"#),
+        "minimax-h3 p 960x544 5 turbo-960x544 mp4 seed=42 d=121 f=None s=None None None"
     );
     let mismatch =
         r#"{"model":"minimax-h3-fast","prompt":"p","seconds":"1","gufo":{"preset":"exact"}}"#;
@@ -178,9 +199,15 @@ fn members_and_defaults() {
         "400 preset_model_mismatch model alias and 'gufo.preset' must select the same preset"
     );
     assert_eq!(
-        with(r#","gufo":{"steps":1}"#),
+        with(r#","gufo":{"evaluations":4}"#),
         "400 invalid_strix_options 'gufo' must contain only supported video options"
     );
+    for steps in ["1", "101", "-2", "2.5", "\"4\"", "null"] {
+        assert_eq!(
+            with(&format!(r#","gufo":{{"steps":{steps}}}"#)),
+            "400 invalid_steps 'gufo.steps' must be an integer between 2 and 100"
+        );
+    }
     assert_eq!(with(r#","gufo":{"seed":1.5}"#).split(' ').nth(1), Some("invalid_seed"));
     assert_eq!(with(r#","gufo":{"frames":-1}"#).split(' ').nth(1), Some("invalid_frames"));
     assert_eq!(

@@ -820,8 +820,10 @@ documented by the model's provider (for example the LFM3-Audio extension).
 
 `POST /v1/systemone` (`gufo serve decision`) answers one JSON decision
 request with the loaded model; a `model` field, when present, must name it.
-Malformed JSON and requests the model rejects return 400, and requests are
-serialized over the one loaded model. A request whose client disconnects while
+Malformed JSON and requests the model rejects return 400. Requests are
+serialized over the one loaded model. A runner may take several that wait
+together (`DecisionRunner::MaxBatch`), in the order of their arrival; this
+changes no answer. A request whose client disconnects while
 it waits for its turn never reaches the model and is recorded as 499
 `cancelled`; one that already runs finishes.
 
@@ -847,7 +849,10 @@ data URL or upload, is empty, exceeds 20 MiB, or does not decode returns 400
 and return 400 `unsupported_input_reference`. See
 [keyframe conditioning](models/minimax-h3/README.md#cli-and-server).
 H3 accepts `seconds` as a JSON number or string (including multipart), at
-`512x512` or `1344x768`. Durations from 5 seconds are converted to 24-fps frames
+`512x512`, `1344x768` or `960x544`; the last one selects `turbo-960x544`, and
+every Turbo preset answers 400 `invalid_preset` on a server without a LoRA.
+`gufo.steps` (2 to 100) replaces the preset's number of denoising steps.
+Durations from 5 seconds are converted to 24-fps frames
 and rounded up to the official VAE grid (`17n + 5`), within upstream's
 15-second ceiling: 5 → 124 frames, 10 → 243, 14 → 345. The maximum is
 `14.375` seconds (345 frames); `15` would round to 362 frames and is rejected,
@@ -1516,7 +1521,8 @@ image, and embedding services. Entries provide `id`, `object`, `created` and `ow
 entry also provides `context_length` and `architecture.input_modalities`: `["text"]`
 for text-only serving or `["text", "image"]` when a vision encoder is loaded.
 Image support reflects the loaded projector, not the model name; launching a
-vision-capable model without its projector advertises text only. Audio/video
+vision-capable model without its projector advertises text only. A decision
+model's entry lists text and the media its runner declares. Audio/video
 entries describe their capability. Send the returned model ID in requests.
 Repeat `--served-model-name` to serve one model under several IDs; the
 first is primary. Text routes report the ID the request named; the other
@@ -1661,9 +1667,13 @@ and keeps its half of rank 0's checkpoints. Other models refuse
   the two ranks sum their partial results over an RDMA link after each mixer
   and MoE block.
 - DeepSeek V4.1 Flash: each host holds its half of the rows of every split
-  tensor, routed experts included, all resident in memory (about 93 GiB per
-  host for `UD-Q2_K_XL`; the Engram tables stay on disk). The ranks exchange
-  their halves of each split output over the link, so each one sees the full
+  tensor, routed experts included (about 93 GiB per host for `UD-Q2_K_XL`; the
+  Engram tables stay on disk). The hosts may differ in memory size: while they
+  load, rows of the routed experts move to the one with more room, and a rank
+  whose share still doesn't fit streams it from its own SSD through an expert
+  cache. Each rank reads the share of the Engram rows its drive's measured
+  speed allows. The log line `tp_rank_weights` has the split. The ranks exchange
+  their parts of each split output over the link, so each one sees the full
   result one host computes, and greedy output matches one host's. With
   `--speculative dspark` the drafter loads on the rank with more memory left,
   which logs `tp_drafter_placement`; the pair fails to start when it fits
@@ -1858,7 +1868,11 @@ exist, rank 1 sends rank 0 the most cache backing it can hold
 stays within it (`ram_cache_limited` when that is below rank 0's own size).
 Rank 1 then sizes its checkpoint store from the backing rank 0's cache
 committed; only an explicit `--cache-ram-bytes` on rank 0 can exceed what
-rank 1 holds, and rank 1 then refuses to start. Its disk tier
+rank 1 holds, and rank 1 then refuses to start. A rank 1 that streams experts
+offers the size its own automatic cache would take, and fills its expert cache
+once its store exists. Rank 0 reports ready only when rank 1 has loaded, that
+fill included. Between requests, each rank gives expert cache memory back when
+other programs need it, and takes it again later. Rank 1's disk tier
 holds rank 1's half of what rank 0's retains, so both need `--cache-disk` with
 the same `--cache-disk-bytes`, or neither.
 
@@ -2673,7 +2687,7 @@ and only the steps that would make enough room. It stays silent when a number is
 missing: a need without an error, a server of an older version on the
 bus, no bus, a container that shows its own `/proc/meminfo`, a machine with ZFS,
 whose cache is missing in the available memory, or GPU memory reserved by the
-BIOS. Memory cgroup limits are not part of it. The 4 GiB at which servers begin
+BIOS. The 4 GiB at which servers begin
 to give back their caches are not asked for on top; they cover the
 error of the needs, and a larger error raises the threshold. The need is that of
 the moment at which a model is ready. For a model that loads on demand it also
@@ -2681,6 +2695,23 @@ has the peak of a default request (`later_mib`), and what such a server does not
 hold yet counts as taken for the others. The buffers of the first passes and
 conversations (`growth_mib`) take more later, so two servers that fit now can
 still run short.
+
+Under a memory limit of a cgroup, as in a container, the server also warns on a
+line of its own (`Not enough memory for this model below the memory limit`). It
+checks when the model announces its need, before the model allocates, and needs
+no bus. It reads the room below the limit at the level on the path of its cgroup
+that leaves the least. The room is the limit less what the cgroup holds, with
+file pages and reclaimable slab counted as free. It warns when the host memory
+of the need (`host_mib`), its managed memory (`managed_mib`) and its NPU buffers
+(`npu_mib`, with what a request takes there later, `later_mib`) exceed that room
+by 1 GiB or more, and says how far to raise the limit. The kernel charges host and managed memory as anonymous memory, and NPU
+buffers as shared memory. GPU memory is left out because the kernel does not
+always charge it to the cgroup. The check assumes one server per memory cgroup,
+and counts another server in it as any other program. It stays silent for a need
+without an error, where the cgroup can swap, where a number of the cgroup is
+missing, and on cgroup v1 (no `memory.max`). The host and managed parts are what
+the model planned for the GPU memory free at the announcement. If that changes
+during the load, more or less of the model goes there.
 
 A model whose weights find no room below the driver's limit for the GPU puts them
 into managed memory. That counts against the memory of the machine and not
@@ -2697,12 +2728,16 @@ not count as GPU memory, so neither number includes it. An n-gram table kept in
 RAM is in none of them. `growth_mib` is session state that is mapped only as
 conversations grow. `later_mib` is what a default request takes at its peak
 beside the ready model, for image, video and music models, which load or
-allocate on demand; 0 for the others. A larger image or more inputs take more.
+allocate on demand. A larger image or more inputs take more.
 It stands for one image of the default size, for the longest song of the default
 limits, and for a MiniMax H3 video of five seconds at 512x512 with the `exact`
 preset. A video request has to name its duration, and a longer or larger one
 needs more. The 9.2 GiB of the video decoder are not in it: the server keeps them
-beside the transformer only while memory is free.
+beside the transformer only while memory is free. For EmbeddingGemma 2 with
+`--npu` it is the most that images, video and audio take on the NPU, whose
+programs for them open with the first such request; 0 when the model's files
+allow none of them. It is 0 for all others. `growth_mib` of speech synthesis
+with `--npu` is the cache of its talker at eight long outputs at once.
 `error_mib` is how far the need may be off: 1 GiB for every engine that counts
 its need with the code that allocates. It is absent where the
 need cannot be relied on, for example with adapters, whose memory it does not

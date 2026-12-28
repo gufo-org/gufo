@@ -492,6 +492,10 @@ bool Session::CanContinue(std::size_t prompt_end) const {
                                    static_cast<std::uint32_t>(prompt_end));
 }
 
+bool Session::HasLogits() const {
+  return ds41_session_has_logits(session_);
+}
+
 bool Session::DsparkStep(std::size_t max_tokens, std::uint32_t max_draft_tokens,
                          std::vector<int>* emitted, std::string* error_msg,
                          const ds41_dspark_sampler* sampler, bool stop_at_eos) {

@@ -153,10 +153,9 @@ public:
   /// Accepts this session's pending verification (no device wait).
   void Settle();
 
-  /// One MTP step of 1 to kMaxVerifyRows rows, a chain or a 4-row tree by
-  /// expected time (RunNemoChonkTreeStep). Returns std::nullopt when context
-  /// lookup hits (so the caller uses the wider lookup=7 chain) or when tree
-  /// verification does not apply.
+  /// One step of the session alone (RunNemoChonkTreeStep): a copy of its
+  /// context, or the MTP head's drafts as a chain or a 4-row tree. Returns
+  /// std::nullopt when tree verification does not apply.
   [[nodiscard]] std::optional<speculative::SpeculativeVerifier::StepResult>
   TryVerifyGreedyTree(sampling::TokenId current_token, std::uint32_t budget,
                       const GuidedDrafting* guide = nullptr);

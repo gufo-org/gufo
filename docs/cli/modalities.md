@@ -17,15 +17,16 @@ speech, images, video, reranking and decisions.
   ([LoRA and steering](../lora.md#image-adapters)).
 - **Video:** `gufo serve video` and `gufo video`; see
   [MiniMax H3](../models/minimax-h3.md) and
-  [Video in the terminal](#video-in-the-terminal).
+  [Video in the terminal](#video-in-the-terminal). Both apply LoRAs with `--lora`
+  ([LoRA and steering](../lora.md#video-adapters)).
 - **Reranking:** `gufo serve rerank --model DIR` scores documents against a
   query; see [Qwen3-Reranker 0.6B](../models/qwen3-reranker-0.6b.md). Models from
   extensions may add their own options.
 - **Decisions:** `gufo serve decision --model PATH` answers at
   `POST /v1/systemone`, and `gufo decide --model PATH --request request.json`
   (or `--jsonl` on standard input) answers without HTTP. `--context` limits
-  the whole prompt, 8192 tokens by default. The model defines the request and
-  response shapes.
+  the whole prompt; the default comes from the model and is 8192 tokens unless
+  its page says otherwise. The model defines the request and response shapes.
 
 ## Speech in the terminal
 

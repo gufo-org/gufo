@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""CPU-only regressions for compressed HIP bundle extraction."""
+"""CPU-only regressions for HIP bundle extraction and the comparison of two builds."""
 
+import contextlib
 import importlib.util
+import io
 import os
 from pathlib import Path
 import struct
@@ -51,6 +53,90 @@ class KernelResourcesTest(unittest.TestCase):
         with mock.patch.object(RESOURCES.os.path, "isfile", return_value=False):
             with self.assertRaisesRegex(SystemExit, "offload bundler not found"):
                 RESOURCES.find_bundler("/missing/bundler")
+
+
+def kernel(scratch=0, vgpr=24, vgpr_spill=0):
+    return {"arch": "gfx1151", "scratch": scratch, "vgpr": vgpr,
+            "vgpr_spill": vgpr_spill, "sgpr_spill": 0}
+
+
+class CompareTest(unittest.TestCase):
+    # Mangled name -> demangled name. The table keeps the test independent of
+    # the demangler on the machine.
+    NAMES = {
+        "_Z4gemmILi8ELb1EEvPKf": "void gemm<8, true>(float const*)",
+        "_Z4gemmILi8ELb1EEvPKfi": "void gemm<8, true>(float const*, int)",
+        "_Z4gemmILi8ELb1EEvPKfj": "void gemm<8, true>(float const*, unsigned int)",
+        "_Z4gemmILi8ELb1EEvPKfm": "void gemm<8, true>(float const*, unsigned long)",
+        "_Z4gemmILi4ELb1EEvPKfi": "void gemm<4, true>(float const*, int)",
+    }
+    OLD, INT, UINT, ULONG, OTHER = NAMES
+
+    def compare(self, base, cand):
+        out = io.StringIO()
+        with mock.patch.object(RESOURCES, "demangle",
+                               side_effect=lambda names: {n: self.NAMES[n] for n in names}), \
+             contextlib.redirect_stdout(out):
+            return RESOURCES.compare(base, cand), out.getvalue()
+
+    def test_equal_signature(self):
+        status, _ = self.compare({self.OLD: kernel()}, {self.OLD: kernel()})
+        self.assertEqual(status, 0)
+        status, _ = self.compare({self.OLD: kernel()}, {self.OLD: kernel(16)})
+        self.assertEqual(status, 1)
+
+    def test_changed_signature_is_compared(self):
+        status, text = self.compare({self.OLD: kernel()}, {self.INT: kernel(768, 240, 191)})
+        self.assertEqual(status, 1)
+        self.assertIn(self.NAMES[self.INT], text)
+        self.assertIn("scratch increased in 1,", text)
+        self.assertIn("1 paired by function name, 0 one side only", text)
+        status, _ = self.compare({self.OLD: kernel(768)}, {self.INT: kernel(768)})
+        self.assertEqual(status, 0)
+
+    def test_more_spills_alone_are_listed(self):
+        # The same as for an equal signature: listed, exit status 0.
+        for name in (self.OLD, self.INT):
+            status, text = self.compare({self.OLD: kernel(64, 240, 1)}, {name: kernel(64, 240, 9)})
+            self.assertEqual(status, 0)
+            self.assertIn(self.NAMES[name], text)
+
+    def test_new_kernel_with_scratch_fails(self):
+        # Other template arguments make another kernel.
+        status, text = self.compare({self.OLD: kernel()}, {self.OLD: kernel(), self.OTHER: kernel(32)})
+        self.assertEqual(status, 1)
+        self.assertIn("no partner in base", text)
+        self.assertIn(self.NAMES[self.OTHER], text)
+        status, _ = self.compare({self.OLD: kernel()}, {self.OLD: kernel(), self.OTHER: kernel()})
+        self.assertEqual(status, 0)
+
+    def test_removed_kernel_with_scratch_is_only_listed(self):
+        status, text = self.compare({self.OLD: kernel(), self.OTHER: kernel(32)}, {self.OLD: kernel()})
+        self.assertEqual(status, 0)
+        self.assertIn("only in base", text)
+        self.assertIn(self.NAMES[self.OTHER], text)
+
+    def test_overloads_stay_unpaired(self):
+        status, text = self.compare({self.OLD: kernel(16)},
+                                    {self.UINT: kernel(16), self.ULONG: kernel()})
+        self.assertEqual(status, 1)
+        self.assertIn("0 paired by function name, 3 one side only", text)
+
+    def test_same_name_in_two_files_keeps_the_larger_values(self):
+        for order in ((kernel(768, 24, 9), kernel(0, 72)), (kernel(0, 72), kernel(768, 24, 9))):
+            kernels = {}
+            for k in order:
+                RESOURCES.add_kernel(kernels, self.OLD, k)
+            self.assertEqual(kernels, {self.OLD: kernel(768, 72, 9)})
+
+    def test_function_name(self):
+        for demangled, name in {
+            "void a::(anonymous namespace)::k<(a::T)1, 5u>(void (*)(int), int)":
+                "a::(anonymous namespace)::k<(a::T)1, 5u>",
+            "a::plain(int*)": "a::plain",
+            "_ZNot_demangled": "_ZNot_demangled",
+        }.items():
+            self.assertEqual(RESOURCES.function_name(demangled), name)
 
 
 if __name__ == "__main__":

@@ -173,6 +173,10 @@
       "ctest": "video_jobs_scenario_test"
     },
     {
+      "target": "minimax_h3_lora_test",
+      "ctest": "minimax_h3_lora_test"
+    },
+    {
       "target": "minimax_h3_sampling_test",
       "ctest": "minimax_h3_sampling_test"
     },

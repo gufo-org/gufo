@@ -182,16 +182,23 @@ def drm_bytes(pid, driver="amdgpu", figure="drm-total-gtt"):
 
 
 class PeakMemory:
-    """The most GPU memory a server holds while the block runs, in MiB."""
+    """The most GPU memory a server holds while the block runs, in MiB.
 
-    def __init__(self, pid):
-        self.pid, self.mib = pid, 0
+    `npu`: with the buffers of the NPU driver, which are its shared memory.
+    """
+
+    def __init__(self, pid, npu=False):
+        self.pid, self.npu, self.mib = pid, npu, 0
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._watch, daemon=True)
 
     def _watch(self):
         while not self._stop.wait(.02):
-            self.mib = max(self.mib, drm_bytes(self.pid) >> 20)
+            held = drm_bytes(self.pid)
+            if self.npu:
+                status = Path(f"/proc/{self.pid}/status").read_text()
+                held += int(re.search(r"RssShmem:\s+(\d+)", status)[1]) * 1024
+            self.mib = max(self.mib, held >> 20)
 
     def __enter__(self):
         self._thread.start()
@@ -642,7 +649,11 @@ def main():
                 for label, extra in cache_cases:
                     if run(label, "continuation.py", [
                             "--url", base_url, "--model", model, "--prefix-repetitions", "16",
-                            "--output", str(output / (label + ".json")), *extra]):
+                            "--output", str(output / (label + ".json")), *extra,
+                            # Only here: a wait in every group would leave
+                            # disk-spacing no write queue to build on.
+                            *(["--server-log", str(output / "server.log")]
+                              if disk_enabled and label == "text-cancel" else [])]):
                         ready_to_restore.append(label)
                 persist = run("cache-persist", "cache_persist.py", [
                     "--url", base_url, "--model", model,
