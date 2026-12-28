@@ -11,6 +11,7 @@ Decode GEMVs (`M = 1`) are 80–98% DRAM-bandwidth-bound on RDNA 3.5 (`210–239
   - **Ragged multi-row Q8 groups (`17..36` rows):** Handles odd concurrency cohorts without dropping to slow fallbacks.
   - **2 rows/wave on long-K (`K > 4096`) multi-token calls:** Cuts `dense_down` (`3072×12288`) at `rows = 3` by −33% (`144 → 214 GB/s`).
   - **Cooperative 4 KiB LDS wave-per-token F16 `SmallGemm` (`m >= 512, k % 2048 == 0, n = 1..8`):** 44–55 VGPRs (16 waves/SIMD), 1.38×–3.32× faster across `n = 1..8`.
+  - **One-row kernels extended to `rows = 2..8`:** Faster one-row kernels gave Qwen4 35B-A3B UD-Q8_K_XL +9.8% decode without a drafter, but only +1.2% with MTP and +1.3% with DFlash2, because verification passes kept the old kernels. Extending them to eight rows, with faster drafts, brought that to +5.6% and +4.8%, bit-identical.
 - **Anti-patterns & reopening:**
   - 2–4 rows/wave on single-token BF16 (`171 → 106–145 GB/s`) or short-K Q4_K/Q5_K/Q6_K (1 row/warp won +1.2–1.6% AR).
   - Oversized batch specializations (e.g. `<40>` columns or `8`-way Markov screen): register/I-cache bloat regressed C8 — capping at `<20>` / `<4>` (two fast passes) won.
