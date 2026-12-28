@@ -28,10 +28,10 @@
   ],
   "models": [
     {
-      "id": "clef-2-q8",
+      "id": "clef-2-q4",
       "provider": "clef-2",
       "license": "apache-2.0",
-      "description": "Clef-2 decision model, Q8_0 GGUF",
+      "description": "Clef-2 decision model, Q4_K_M GGUF",
       "components": [
         {
           "role": "weights",
@@ -42,7 +42,7 @@
             "revision": "0f829642292033e265c970c513f618e83ae95078"
           },
           "include": [
-            "Clef-2-Q8_0.gguf"
+            "Clef-2-Q4_K_M.gguf"
           ]
         },
         {
@@ -60,10 +60,10 @@
       ]
     },
     {
-      "id": "clef-2-q4",
+      "id": "clef-2-q8",
       "provider": "clef-2",
       "license": "apache-2.0",
-      "description": "Clef-2 decision model, Q4_K_M GGUF",
+      "description": "Clef-2 decision model, Q8_0 GGUF",
       "components": [
         {
           "role": "weights",
@@ -74,7 +74,7 @@
             "revision": "0f829642292033e265c970c513f618e83ae95078"
           },
           "include": [
-            "Clef-2-Q4_K_M.gguf"
+            "Clef-2-Q8_0.gguf"
           ]
         },
         {

@@ -3,9 +3,9 @@
 Developer detail behind the [public model page](../../../models/clef-2.md).
 [Benchmarks](BENCHMARKS.md) · [Quality](QUALITY.md) · [Experiments](EXPERIMENTS.md)
 
-Supported target: `ggml-org/Clef-2-GGUF` revision `0f829642292033e2`, Q8_0 and
-Q4_K_M, with the BF16 projector (`models.lock.json`). The GGUF has the
-architecture `clef2`: the tensors of `qwen4exp` with its metadata under
+Supported target: `ggml-org/Clef-2-GGUF` revision `0f829642292033e2`, Q4_K_M
+(the default) and Q8_0, with the BF16 projector (`models.lock.json`). The GGUF
+has the architecture `clef2`: the tensors of `qwen4exp` with its metadata under
 `clef2.*`, and the decision head as `dec.blk.*`, `decision.*` and
 `token_types`. The behavior follows `joint_schema_model.py` of
 `Cloudflare/clef-2` revision `0fe0dd34811ce740`.

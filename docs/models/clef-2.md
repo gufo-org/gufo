@@ -15,15 +15,18 @@ in for the backbone: its weights differ.
 
 | Model | Experts | Download |
 | --- | --- | ---: |
-| `clef-2-q8` | Q8_0 | 49.1 GB |
 | `clef-2-q4` | Q4_K | 33.0 GB |
+| `clef-2-q8` | Q8_0 | 49.1 GB |
 
-Both downloads come with the image projector (0.9 GB).
+Both downloads come with the image projector (0.9 GB). `clef-2-q4` is the usual
+choice. `clef-2-q8` needs 16 GB more memory; it is faster for longer prompts
+(from about 1,000 tokens) and for several short requests at once, and its
+probabilities are slightly closer to those of the official model.
 
 ## Run
 
 ```sh
-gufo serve decision --model clef-2-q8
+gufo serve decision --model clef-2-q4    # or clef-2-q8
 curl -sS http://127.0.0.1:8080/v1/systemone \
   -H 'Content-Type: application/json' \
   -d '{"model":"clef-2",
@@ -36,7 +39,7 @@ curl -sS http://127.0.0.1:8080/v1/systemone \
                     "criteria":["can wait","this week","today"]}}}'
 ```
 
-`gufo decide --model clef-2-q8 --request request.json` answers without HTTP.
+`gufo decide --model clef-2-q4 --request request.json` answers without HTTP.
 
 ## Requests
 
@@ -67,7 +70,7 @@ The prompt holds up to 16,384 tokens by default, as in the official
 implementation; `--context` changes this. A state that does not fit is cut at
 its end without an error. Questions that do not fit return 400.
 
-With Q8_0, short requests that arrive together share a pass: several clients
+With `clef-2-q8`, short requests that arrive together share a pass: several clients
 get more answers per second, with the same answers. In a single burst of four,
 the slowest answer comes earlier, but the median one later.
 

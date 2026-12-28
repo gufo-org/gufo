@@ -7,19 +7,19 @@
     "label": "Clef-2"
   },
   "files": {
-    "weights": "Clef-2-Q8_0.gguf or Clef-2-Q4_K_M.gguf (ggml-org/Clef-2-GGUF)",
+    "weights": "Clef-2-Q4_K_M.gguf or Clef-2-Q8_0.gguf (ggml-org/Clef-2-GGUF)",
     "mmproj": "mmproj-Clef-2-BF16.gguf (ggml-org/Clef-2-GGUF)"
   },
   "variants": {
-    "q8": {
-      "label": "Q8_0",
+    "q4": {
+      "label": "Q4_K_M",
       "requires": [
         "weights",
         "mmproj"
       ]
     },
-    "q4": {
-      "label": "Q4_K_M",
+    "q8": {
+      "label": "Q8_0",
       "requires": [
         "weights",
         "mmproj"
@@ -35,9 +35,9 @@
     ]
   },
   "tables": {
-    "requests-q8": {
-      "variant": "q8",
-      "title": "Decision requests (Q8_0)",
+    "requests-q4": {
+      "variant": "q4",
+      "title": "Decision requests (Q4_K_M)",
       "description": "One request at a time; the words are those of the text beside the questions, and a picture or a recording adds to them.",
       "fixed": {
         "concurrency": 1
@@ -86,9 +86,9 @@
         }
       ]
     },
-    "requests-q4": {
-      "variant": "q4",
-      "title": "Decision requests (Q4_K_M)",
+    "requests-q8": {
+      "variant": "q8",
+      "title": "Decision requests (Q8_0)",
       "description": "One request at a time; the words are those of the text beside the questions, and a picture or a recording adds to them.",
       "fixed": {
         "concurrency": 1
@@ -147,9 +147,9 @@
         "load_ready_s"
       ]
     },
-    "memory-q8": {
-      "variant": "q8",
-      "title": "Memory occupation (Q8_0)",
+    "memory-q4": {
+      "variant": "q4",
+      "title": "Memory occupation (Q4_K_M)",
       "description": "Peak device memory of the server over its longest canonical text request, the 16-question one, or one with a picture or a recording.",
       "fixed": {},
       "axes": [
@@ -171,9 +171,9 @@
         }
       ]
     },
-    "memory-q4": {
-      "variant": "q4",
-      "title": "Memory occupation (Q4_K_M)",
+    "memory-q8": {
+      "variant": "q8",
+      "title": "Memory occupation (Q8_0)",
       "description": "Peak device memory of the server over its longest canonical text request, the 16-question one, or one with a picture or a recording.",
       "fixed": {},
       "axes": [
