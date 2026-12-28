@@ -287,13 +287,16 @@ enum class MixerReference { Scalar, Batch };
 
 // With `with_moe`, the fused launch also runs the MoE epilogue that writes
 // block_out (reference: MoeEpilogue, then the mixer reading it).
+// With `no_block`, the mixer follows no combine: the launch gets zero block
+// output and partials, must leave the residual as it was, and its norm must be
+// RmsNormRows', which such mixers otherwise run on their own.
 // Flash-Next's 2560 x rank 320 by default; Qwen4-35B-A3B's is 2048 x 256.
 // Each launches through its own geometry's default operator table.
 template<std::uint32_t kHidden = 2560, std::uint32_t kRank = 320>
 void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
                            float input_scale = 1.0F,
                            MixerReference reference = MixerReference::Scalar,
-                           bool with_moe = false) {
+                           bool with_moe = false, bool no_block = false) {
   constexpr std::size_t kDim = std::size_t{kStreams} * kHidden;
   constexpr float kEps = 1e-6F;
   const std::uint32_t parts = q::HcInjectParts(kHidden);
@@ -305,9 +308,13 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
   const auto down = MakeQ8_0(kRank * kDim / 32, 0x5EED0001U + tokens);
   const auto up = MakeQ8_0(kDim * kRank / 32, 0x5EED0002U + tokens);
   const auto res = MakeValues(rows, 0x0123ABCDU + tokens, input_scale);
-  const auto block_out =
+  auto block_out =
       MakeValues(mixed_count, 0x0BADF00DU + tokens, 0.25F * input_scale);
-  const auto inject = MakeValues(inject_count, 0xC0FFEE00U + tokens, 0.05F);
+  auto inject = MakeValues(inject_count, 0xC0FFEE00U + tokens, 0.05F);
+  if (no_block) {
+    std::ranges::fill(block_out, 0.0F);
+    std::ranges::fill(inject, 0.0F);
+  }
   auto gamma = MakeValues(kDim, 0x6A6A6A6AU, 0.25F);
   for (float& g : gamma) {
     g += 1.0F;
@@ -396,9 +403,13 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
   if (reference == MixerReference::Batch) {
     // Current production CombineBatch/HcMixBatch reference, not the scalar
     // HcCombineQ8_1/SiluScaleQ8_1 sequence used by the original fused test.
-    q::HcCombine(ref.res.get(), d_block_out.get(), d_inject.get(), parts,
-                 d_gamma.get(), ref.xn.get(), tokens, kHidden, kStreams, kEps,
-                 nullptr, true);
+    if (no_block)
+      q::RmsNormRows(ref.res.get(), d_gamma.get(), ref.xn.get(), tokens, kDim,
+                     kStreams, kEps, nullptr);
+    else
+      q::HcCombine(ref.res.get(), d_block_out.get(), d_inject.get(), parts,
+                   d_gamma.get(), ref.xn.get(), tokens, kHidden, kStreams, kEps,
+                   nullptr, true);
     if (qwen4exp_mmq_quantize_q8_1(ref.xn.get(), ref.xn_q8.get(), tokens, kDim,
                                    nullptr) != 0 ||
         qwen4exp_mmq_q8_0_dense_vec_preq(
@@ -573,7 +584,8 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
   }
   std::cout << "HC fused decode mixer exact at " << tokens << " tokens"
             << (with_inject ? " with" : " without") << " inject"
-            << (with_moe ? " and the MoE epilogue" : "") << "\n";
+            << (with_moe ? " and the MoE epilogue" : "")
+            << (no_block ? ", no combine before it" : "") << "\n";
 }
 
 }  // namespace
@@ -666,6 +678,16 @@ int main() {
         for (float scale : {0.0001F, 1.0F, 10000.0F})
           CheckFusedDecodeMixer<2048, 256>(n, with_inject, scale,
                                            MixerReference::Batch);
+    // Mixers without a combine before them: the first layer's, the draft
+    // layer's and the heads'.
+    for (std::uint32_t n = 1; n <= 12; ++n)
+      for (float scale : {0.0001F, 1.0F, 10000.0F}) {
+        if (n <= 8)
+          CheckFusedDecodeMixer(n, n % 2 == 1, scale, MixerReference::Batch,
+                                false, true);
+        CheckFusedDecodeMixer<2048, 256>(n, n % 2 == 0, scale,
+                                         MixerReference::Batch, false, true);
+      }
     CheckFusedProjection(96);
     CheckFusedProjection(2049);
     for (std::uint32_t n : {7U, 96U, 1619U})

@@ -1,5 +1,18 @@
 # Qwen3.8 Flash-Next experiments
 
+## One-bit head sketch and HC mixer loads (December 28, 2026)
+
+UD-Q4_K_XL, ROCm 10.1, gfx1151, against `main` at `86d565c98`. Served decode
+gains 1.0% without a drafter, 1.2% with MTP and 1.1% with DFlash2, with the same
+texts: see the [table](../qwen4-35b-a3b/BENCHMARKS.md#decode-with-and-without-drafters-december-28-2026)
+and [each change](../qwen4-35b-a3b/EXPERIMENTS.md), made for Qwen4 35B-A3B.
+
+| Experiment | Outcome |
+| --- | --- |
+| Head sketch of one bit per value for every row and a second bit for the rows left, instead of two dithered bits | **Retained**. Head time for 1, 2, 4 and 8 rows: 786 → 422, 802 → 450, 948 → 479 and 1,410 → 639 µs, with 163 MB instead of 179. |
+| One-token HC mixer loads up to 32 steps of its down weights before the combine ends and keeps the input in LDS | **Retained**, included above. |
+| Mixers that follow no combine in the fused launch, and read-ahead inside a draft | **Retained**, included above. |
+
 ## Recurrence of several users (December 26, 2026)
 
 UD-Q4_K_XL, and Qwen4 35B-A3B UD-Q4_K_XL, ROCm 10.1, gfx1151, against `main` at

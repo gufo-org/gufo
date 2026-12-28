@@ -842,6 +842,7 @@ bool EncodeC12(const std::uint16_t* bf, const std::uint16_t* values,
     const std::size_t last = std::min(rows, (w + 1) * chunk);
     for (std::size_t r = w * chunk; r < last; ++r) {
       std::uint8_t* row = out + r * row_bytes;
+      std::memset(row, 0, row_bytes);
       for (std::size_t b0 = 0; b0 < cols; b0 += 32) {
         const std::size_t k0 = b0 / chunk_k * chunk_k;
         const std::size_t in = b0 - k0;  // within the chunk

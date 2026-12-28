@@ -75,9 +75,10 @@ bool Executor::GatedDense(const DeviceLayer& l, const float* x, float* out,
         SmallGemmC12Pair({gate.c12, gate.c12_side}, {up.c12, up.c12_side}, x,
                          out, s_.shexp_gate, n_tokens, gate.rows, up.rows,
                          gate.cols, stream_)) ||
-       SmallGemmPair(gate.data, up.data, WeightType::kF16, x, out,
-                     s_.shexp_gate, n_tokens, gate.rows, up.rows, gate.cols,
-                     stream_));
+       (gate.data != nullptr && up.data != nullptr &&
+        SmallGemmPair(gate.data, up.data, WeightType::kF16, x, out,
+                      s_.shexp_gate, n_tokens, gate.rows, up.rows, gate.cols,
+                      stream_)));
   if (!paired && (!Dense(gate, x, out, n_tokens, error_msg) ||
                   !Dense(up, x, s_.shexp_gate, n_tokens, error_msg))) {
     return false;
@@ -289,10 +290,17 @@ bool Executor::Dense(const DeviceTensor& w, const float* x, float* out,
     return true;
   }
   if (!MatrixRows(n_tokens)) {
+    if (SmallGemmC11(w.c11, x, out, n_tokens, w.rows, w.cols, c11_claims_,
+                     stream_))
+      return true;
     if (w.c12 != nullptr &&
         SmallGemmC12({w.c12, w.c12_side, w.type == GgmlType::kBF16}, x, out,
                      n_tokens, w.rows, w.cols, stream_))
       return true;
+    if (w.data == nullptr) {
+      AssignError(error_msg, "C12 projection refused its input");
+      return false;
+    }
     SmallGemm(w.data, SmallType(w.type), x, out, n_tokens, w.rows, w.cols,
               stream_);
     return true;
@@ -580,6 +588,15 @@ bool Executor::FusedDownInput(const DeviceLayer& l) const {
           d.type == GgmlType::kQ6_K || d.type == GgmlType::kQ8_0);
 }
 
+bool Executor::OneExpertLaunch(const DeviceLayer& l,
+                               std::uint32_t n_tokens) const {
+  const auto& g = l.ffn_gate_exps;
+  return qwen4exp_mmq_moe_one_launch(
+      static_cast<int>(g.type), static_cast<int>(l.ffn_down_exps.type),
+      static_cast<int>(g.rows), static_cast<int>(g.cols),
+      static_cast<int>(config().num_experts_used), static_cast<int>(n_tokens));
+}
+
 bool Executor::FusedMixer(const DeviceMixer& m, std::uint32_t n_tokens) const {
   // Model geometry and Q8_0 projections only: a mixer in another format
   // keeps the separate kernels.
@@ -719,6 +736,26 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
   if (!normed)
     EnsureRes32(n_tokens);  // the mixer's grouped norm reads the residual
   mixed_q8_ready_ = {};     // `mixed` is rewritten below
+  if (!normed && !half_only && !no_f32 && pending_combine_.mixer == nullptr &&
+      FusedMixer(m, n_tokens)) {
+    // The first mixer of a pass, the one after the PLE layer and the heads'
+    // follow no combine. Adding zero leaves `res` as it is, and the combine's
+    // norm is RmsNormRows', so they take the single launch as well.
+    pending_combine_ = {&m,
+                        const_cast<float*>(res),
+                        m.norm.f32(),
+                        mix_zeros_,
+                        mix_zeros_,
+                        1,
+                        s_.xn,
+                        s_.xn_q8_1,
+                        n_tokens,
+                        false,
+                        {}};
+    xn_half_ = false;
+    xn_q8_ready_ = {s_.xn, s_.xn_q8_1, n_tokens, c.HcDim()};
+    normed = true;
+  }
   if (pending_combine_.mixer != nullptr) {
     const PendingCombine p = pending_combine_;
     pending_combine_ = {};
@@ -753,9 +790,9 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
           c.rms_eps,
           1.0F / static_cast<float>(c.hc_count)};
       if (mix_next_ != nullptr && !mix_next_->empty()) {
-        mix.next = mix_next_->c12 != nullptr ? mix_next_->c12 : mix_next_->data;
-        mix.next_bytes =
-            std::min(kMixNextBytes, DecodeWeightBytes(*mix_next_)) / 16 * 16;
+        const auto [data, size] = DecodeWeights(*mix_next_, n_tokens);
+        mix.next = data;
+        mix.next_bytes = std::min(kMixNextBytes, size) / 16 * 16;
       }
       mix.steer = p.steer;
       if (p.moe) {
@@ -1500,8 +1537,12 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
   if (!projections_ready && !convolved)
     AddMixerInputs(l, x, n_tokens, LoraRegime(n_tokens));
   if (project_output && !PrefetchOutputEarly(l.ssm_in, n_tokens))
-    Prefetch(n_tokens, &l.ssm_out,
-             n_tokens == 1 ? kPrefetchOutputBytes : kPrefetchRowsOutputBytes);
+    Prefetch(
+        n_tokens, &l.ssm_out,
+        n_tokens == 1 || l.ssm_out.c12 ? kPrefetchOutputBytes
+                                       : kPrefetchRowsOutputBytes,
+        nullptr, 0,
+        n_tokens == 1 && l.ssm_out.c12 ? kPrefetchBf16Blocks : kPrefetchBlocks);
   // GatedDeltaNet runs a decode pass's alpha/beta projection itself, inside
   // its fused launch where it has one.
   GdnAlphaBeta alpha_beta;
@@ -2275,7 +2316,8 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
   if (decode_overlap_ && SharedExpertOverlaps(l, n_tokens) &&
       (n_tokens == 1 || l.shexp_gate.type == GgmlType::kQ8_0))
     Prefetch(n_tokens, &l.shexp_gate, WeightBytes(l.shexp_gate), &l.shexp_up,
-             WeightBytes(l.shexp_up));
+             WeightBytes(l.shexp_up),
+             l.shexp_gate.c12 ? kPrefetchBf16Blocks : kPrefetchBlocks);
   // Router logits and the shared-expert gate come out of one GEMM.
   // A decode pass projects and selects in one launch (see RouterFusedKernel).
   const bool fused =
@@ -2583,95 +2625,6 @@ bool Executor::DefaultMoeFfn(const DeviceLayer& l,
   return MoeExperts(l, x, out, n_tokens, error_msg) && JoinSide(error_msg);
 }
 
-namespace executor_detail {
-
-/// Bytes of a weight in its stored layout (0 for an unhandled type).
-std::size_t WeightBytes(const DeviceTensor& w) {
-  const std::size_t n = std::size_t{w.rows} * w.cols * w.experts;
-  switch (w.type) {
-    case GgmlType::kQ8_0:
-      return n / 32 * 34;
-    case GgmlType::kF16:
-    case GgmlType::kBF16:
-      return n * 2;
-    case GgmlType::kF32:
-      return n * 4;
-    default:
-      return 0;
-  }
-}
-
-/// Bytes a decode step reads of a dense weight: decode widths read a BF16
-/// projection's 12.25-bit copy (SmallGemmC12).
-std::size_t DecodeWeightBytes(const DeviceTensor& w) {
-  return w.c12 != nullptr ? std::size_t{w.rows} * w.cols / 32 * kC12BlockBytes
-                          : WeightBytes(w);
-}
-
-}  // namespace executor_detail
-
-bool Executor::PrefetchOutputEarly(const DeviceTensor& input,
-                                   std::uint32_t n_tokens) {
-  return n_tokens == 1 && input.type == GgmlType::kQ8_0;
-}
-
-void Executor::Prefetch(std::uint32_t n_tokens, const DeviceTensor* a,
-                        std::size_t a_bytes, const DeviceTensor* b,
-                        std::size_t b_bytes) const {
-  if (!decode_prefetch_ || prefill_phase || n_tokens > kVecBatch)
-    return;
-  PrefetchRanges ranges;
-  for (auto [w, bytes] : {std::pair{a, a_bytes}, std::pair{b, b_bytes}}) {
-    if (w == nullptr || w->empty() || bytes == 0)
-      continue;
-    bytes = std::min(bytes, DecodeWeightBytes(*w)) / 16 * 16;
-    if (bytes == 0)
-      continue;
-    ranges.data[ranges.count] = w->c12 != nullptr ? w->c12 : w->data;
-    ranges.bytes[ranges.count++] = bytes;
-  }
-  if (ranges.count == 0)
-    return;
-  if (hipEventRecord(prefetch_fork_, stream_) != hipSuccess ||
-      hipStreamWaitEvent(side_stream_, prefetch_fork_, 0) != hipSuccess)
-    return;
-  PrefetchRangesKernelLaunch(ranges, kPrefetchBlocks, side_stream_);
-  prefetch_pending_ = true;
-}
-
-void Executor::PrefetchStep() const {
-  const auto& layers = model_->layers();
-  if (!decode_prefetch_ || layers.empty())
-    return;
-  const DeviceLayer& l = layers.front();
-  PrefetchRanges ranges;
-  const auto add = [&](const DeviceTensor* w, std::size_t bytes) {
-    if (w == nullptr || w->empty() || ranges.count == PrefetchRanges::kMax)
-      return;
-    bytes = std::min(bytes, DecodeWeightBytes(*w)) / 16 * 16;
-    if (bytes == 0)
-      return;
-    ranges.data[ranges.count] = w->c12 != nullptr ? w->c12 : w->data;
-    ranges.bytes[ranges.count++] = bytes;
-  };
-  add(&l.hc_attn.down, kStepPrefetchMixerBytes);
-  add(&l.hc_attn.up, kStepPrefetchMixerBytes);
-  add(l.linear ? &l.ssm_in : &l.attn_qkv, kStepPrefetchInputBytes);
-  if (ranges.count == 0 || hipEventRecord(step_fork_, stream_) != hipSuccess ||
-      hipStreamWaitEvent(side_stream_, step_fork_, 0) != hipSuccess)
-    return;
-  PrefetchRangesKernelLaunch(ranges, kPrefetchBlocks, side_stream_);
-}
-
-void Executor::JoinPrefetch() const {
-  if (!prefetch_pending_)
-    return;
-  prefetch_pending_ = false;
-  if (hipEventRecord(prefetch_done_, side_stream_) != hipSuccess ||
-      hipStreamWaitEvent(stream_, prefetch_done_, 0) != hipSuccess)
-    (void)hipStreamSynchronize(side_stream_);
-}
-
 void Executor::EnsureRes32(std::uint32_t rows) const {
   if (!res16_live_)
     return;
@@ -2853,9 +2806,9 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
     if (lora)
       AddLoraSlots(*lora, s_.gate_e, s_.down_e, slots, s_.ids);
   } else if (const void* ready = ReadyQ8(x, n_tokens, c.hidden_size);
-             n_tokens == 1 && !gated_ready_ && ready != nullptr &&
-             FusedDownInput(l)) {
-    // One token: the gated launch also quantizes the down input.
+             !gated_ready_ && ready != nullptr && FusedDownInput(l) &&
+             (n_tokens == 1 || OneExpertLaunch(l, n_tokens))) {
+    // The gated launch also quantizes the down input, or computes both.
     const auto& g = l.ffn_gate_exps;
     const auto& d = l.ffn_down_exps;
     if (qwen4exp_mmq_moe_gated_down_vec(
@@ -2863,6 +2816,7 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
             s_.gate_e, static_cast<int>(d.type), d.data, s_.down_e,
             static_cast<int>(g.rows), static_cast<int>(g.cols),
             static_cast<int>(g.experts), static_cast<int>(used),
+            static_cast<int>(n_tokens),
             static_cast<std::uint32_t*>(moe_down_q8_state_), stream_) != 0) {
       AssignError(error_msg, "routed expert vector projections failed");
       return false;

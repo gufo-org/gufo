@@ -1266,6 +1266,9 @@ private:
   bool FusedMixer(const DeviceMixer& m, std::uint32_t n_tokens) const;
   /// Whether a one-token pass quantizes its down input in the gated launch.
   bool FusedDownInput(const DeviceLayer& l) const;
+  /// Whether qwen4exp_mmq_moe_gated_down_vec takes a layer's rows in one
+  /// launch.
+  bool OneExpertLaunch(const DeviceLayer& l, std::uint32_t n_tokens) const;
   /// Hashes the batch's n-gram rows and starts reading them from disk, so
   /// the read overlaps the layers before the PLE one.
   bool PleFetch(Session& s, std::span<const std::int32_t> tokens,
@@ -1330,11 +1333,22 @@ private:
                         std::string* error_msg, bool last_only,
                         bool projections_ready, bool project_output,
                         PassCheckpoints checkpoints) const;
+  /// Blocks per prefetch launch: five or seven are slower for Flash-Next and
+  /// both Qwen4-35B-A3B formats.
+  static constexpr std::uint32_t kPrefetchBlocks = 6;
+  /// Nine for a decode row's BF16 SSM output projection beside the recurrence
+  /// and BF16 shared expert beside the router (Qwen4 UD-Q8).
+  static constexpr std::uint32_t kPrefetchBf16Blocks = 9;
   /// Queues reads of the first `bytes` of each weight on side_stream_
   /// once the main stream reaches this point (decode passes only).
   void Prefetch(std::uint32_t n_tokens, const DeviceTensor* a,
                 std::size_t a_bytes, const DeviceTensor* b = nullptr,
-                std::size_t b_bytes = 0) const;
+                std::size_t b_bytes = 0,
+                std::uint32_t blocks = kPrefetchBlocks) const;
+  /// Queues reads of the draft head's sketch beside the kernels between the
+  /// draft layer's experts and that head.
+  void PrefetchDraftHead() const;
+  void QueuePrefetch(const PrefetchRanges& ranges, std::uint32_t blocks) const;
   /// Whether a pass prefetches a layer's output projection beside its
   /// `input` projection instead of after it: one-token steps with Q8_0
   /// inputs. Beside BF16 ones (Qwen4 UD-Q8) steps were 3-8% slower, and
@@ -1398,15 +1412,22 @@ private:
   DeviceTensor DraftTable(const Session& session) const noexcept;
   /// Logits of the session's draft table: its own rows with empty slots at
   /// -infinity, then the rows of the shared DeviceModel::draft_extension()
-  /// groups it holds, in group order; draft_table_rows values in all.
+  /// groups it holds, in group order; draft_table_rows values in all. The
+  /// prefix's launch left its largest sketch logit in `sketch_max` if the
+  /// table is SketchedExtension.
   bool DraftTableLogits(const Session& session, const float* x, float* logits,
+                        std::uint32_t* sketch_max,
                         std::string* error_msg) const;
+  /// Whether the session's table holds extension rows read through a sketch.
+  [[nodiscard]] bool SketchedExtension(const Session& session) const noexcept;
   /// The Q4_K draft prefix's logits of `rows` (1-8) draft rows, rows
   /// draft_output().rows apart, through its two-bit sketch (DraftLogits'
   /// route for each row); *sketched stays false, with nothing launched, for
-  /// a head without one.
+  /// a head without one. Rows set in `keep_max` leave their largest sketch
+  /// logit in word 2 + row of the sketch's counters.
   bool DraftSketchLogits(const float* x, std::uint32_t rows, float* logits,
-                         bool* sketched, std::string* error_msg) const;
+                         std::uint32_t keep_max, bool* sketched,
+                         std::string* error_msg) const;
   /// Small-head draft logits: prefix rows, then the table rows with empty
   /// slots at -infinity. The prefix rows near the largest logit are exact;
   /// the rest come from DeviceModel::draft_sketch() when the head has one.
@@ -2184,8 +2205,12 @@ private:
   mutable bool prefetch_deferred_{false};
   [[nodiscard]] std::size_t HookParkBytes() const;
   bool RunLayerHook(Session& session, std::string* error_msg) const;
-  void* hc_fused_state_{nullptr};   ///< HcMixQ8Fused's counters (zeroed)
-  void* gdn_fused_state_{nullptr};  ///< GatedDeltaNet's fused-pass counters
+  void* hc_fused_state_{nullptr};  ///< HcMixQ8Fused's counters (zeroed)
+  /// kFusedMixerRows zero rows: the block output and inject logits of a fused
+  /// mixer that follows no combine (HcMix).
+  float* mix_zeros_{nullptr};
+  void* gdn_fused_state_{nullptr};      ///< GatedDeltaNet's fused-pass counters
+  std::uint32_t* c11_claims_{nullptr};  ///< SmallGemmC11's (zeroed)
   void* gdn_batch_fused_state_{nullptr};  ///< the same, per batched request
   void* router_fused_state_{nullptr};     ///< RouterFused's counters
   void* router_batch_state_{nullptr};     ///< RouterBatch's counters

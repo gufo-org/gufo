@@ -258,7 +258,9 @@ std::shared_ptr<Model> Model::Load(
   m->device_ = rocm::DeviceModel::Upload(
       *m->weights_, m->mtp_weights_.get(), *m->source_, error_msg,
       partition ? &*partition : nullptr,
-      [&](rocm::DeviceModel& planned) { m->Announce(planned, vocab); });
+      [&](rocm::DeviceModel& planned) { m->Announce(planned, vocab); },
+      m->builtin_traversal_ ? rocm::DeviceModel::RowUse::kBuiltinStages
+                            : rocm::DeviceModel::RowUse::kExtension);
   if (!m->device_) {
     return nullptr;
   }

@@ -44,6 +44,82 @@ Q6_K experts change the text). Served greedy MTP over the 11 prompts of
 `docs/internal/models/qwen3.8-27b/artifacts/speculative-corpus.json`
 (256 tokens, one session): geometric mean 93.7 → 94.5 tok/s.
 
+## Decode with and without drafters, December 28, 2026
+
+`main` at `86d565c98` against the [decode changes of December
+28](EXPERIMENTS.md), ROCm 10.1, gfx1151, `gufo serve` at its default settings,
+one user. The same ten requests for every row, of 32 to 60,556 prompt tokens and
+100 to 400 output tokens, nine greedy and one sampled with a seed. Decode speed
+is their geometric mean; the ranges are over single requests. All texts are
+identical, and the time to the first token doesn't change.
+
+| Model | Drafter | main (tok/s) | tok/s | Change | Range |
+| --- | --- | ---: | ---: | ---: | ---: |
+| UD-Q8_K_XL | None | 50.60 | 55.76 | +10.2% | +9.9% to +10.4% |
+| UD-Q8_K_XL | MTP | 97.09 | 102.51 | +5.6% | +5.0% to +6.1% |
+| UD-Q8_K_XL | DFlash2 | 91.69 | 96.08 | +4.8% | +4.4% to +5.2% |
+| UD-Q4_K_XL | None | 67.18 | 69.03 | +2.8% | +2.6% to +2.9% |
+| UD-Q4_K_XL | MTP | 128.83 | 131.60 | +2.2% | +1.8% to +2.3% |
+| UD-Q4_K_XL | DFlash2 | 124.30 | 126.19 | +1.5% | +1.0% to +2.4% |
+| Flash-Next UD-Q4_K_XL | None | 35.30 | 35.65 | +1.0% | +0.8% to +1.2% |
+| Flash-Next UD-Q4_K_XL | MTP | 61.55 | 62.29 | +1.2% | +1.0% to +1.4% |
+| Flash-Next UD-Q4_K_XL | DFlash2 | 58.32 | 58.99 | +1.1% | +0.9% to +1.3% |
+
+Drafted decoding gains less because a verification pass reads the same weights
+as a one-token pass and then the experts of every further token.
+
+By kind of request, UD-Q8_K_XL, 300 to 500 output tokens, tok/s. All texts are
+identical here, too:
+
+| Request | None | MTP | DFlash2 |
+| --- | ---: | ---: | ---: |
+| Greedy, code | 51.5 → 56.9 | 100.8 → 106.6 | 105.7 → 110.6 |
+| Greedy, prose | 51.5 → 56.9 | 91.2 → 96.6 | 89.8 → 94.3 |
+| Greedy, after 8K tokens | 50.6 → 55.8 | 98.9 → 104.4 | 92.8 → 97.3 |
+| Sampled, code | 51.4 → 56.8 | 87.0 → 92.1 | 92.0 → 96.4 |
+| Sampled, prose | 51.4 → 56.7 | 85.2 → 90.1 | 80.4 → 84.7 |
+| Sampled, Italian | 51.3 → 56.6 | 74.0 → 79.1 | 77.5 → 81.5 |
+| JSON schema, greedy | 62.4 → 68.4 | 85.7 → 91.1 | 73.7 → 77.3 |
+| JSON schema, sampled | 63.0 → 69.1 | 81.7 → 86.9 | 73.3 → 77.4 |
+| Tool call, greedy | 52.8 → 58.3 | 104.2 → 109.7 | 101.5 → 106.2 |
+| Tool call, sampled | 52.8 → 58.2 | 111.5 → 116.9 | 133.7 → 138.9 |
+| Geometric mean | +10.2% | +5.9% | +4.9% |
+
+`gufo bench -p 2048 -n 128 -r 1 --speculative off`, means of two
+alternating runs:
+
+| File | Depth | main tg128 | tg128 | Change |
+| --- | ---: | ---: | ---: | ---: |
+| UD-Q8_K_XL | 0 | 51.55 | 56.86 | +10.3% |
+| UD-Q8_K_XL | 8,192 | 50.72 | 55.84 | +10.1% |
+| UD-Q8_K_XL | 32,768 | 50.44 | 55.53 | +10.1% |
+| UD-Q8_K_XL | 131,072 | 49.69 | 54.63 | +10.0% |
+| UD-Q4_K_XL | 0 | 68.50 | 70.39 | +2.8% |
+| UD-Q4_K_XL | 8,192 | 66.98 | 68.66 | +2.5% |
+| UD-Q4_K_XL | 32,768 | 66.56 | 68.19 | +2.4% |
+
+Prefill is level. Three alternating runs of six repeats each with UD-Q8_K_XL,
+once the machine is warm: 3,923–3,926 → 3,915–3,918 tok/s for 2,048 tokens after
+8,192, and 3,612–3,619 → 3,613–3,614 after 32,768.
+
+Several users with UD-Q8_K_XL, total tok/s of greedy requests, the same texts.
+Best of three rounds against `761e35580`; eight users with MTP, whose rounds vary
+by 6%, are medians of twelve against `86d565c98`:
+
+| Users | None | MTP | DFlash2 |
+| ---: | ---: | ---: | ---: |
+| 2 | 77.8 → 82.8 | 103.5 → 107.9 | 107.3 → 110.9 |
+| 4 | 117.3 → 121.3 | 142.1 → 147.7 | 148.4 → 150.1 |
+| 8 | 162.4 → 166.6 | 160.4 → 160.9 | 178.8 → 180.5 |
+
+Sixteen users with MTP who write in 14 languages, against `86d565c98`: greedy
+179.7 → 181.1 tok/s, sampled 175.2 → 175.1. Each text is the same as for the
+request alone.
+
+GPU memory of UD-Q8_K_XL falls by 1.3 GB (without a drafter 54.1 → 52.7 GB after
+the first request). With MTP, UD-Q4_K_XL takes 61 MB more, for the sketch of the
+[draft vocabulary extension](README.md#mtp-draft-vocabulary-extension).
+
 ## Decode with a screened head, December 22, 2026
 
 `main` `e355a35d8` against the [screened head, read-ahead and draft
