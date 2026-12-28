@@ -1341,9 +1341,11 @@ no source exists, and each cache pays one null pointer in `Events`.
 - `tests/functional/continuation.py` covers cancellation, reasoning replay,
   images and restart persistence against a live server. After a restart,
   greedy and exact restores must reproduce their output; sampled restores may
-  re-prefill less than one disk step. After each case it waits up to 10 s for
-  the accepted disk writes to end and fails if they do not: a full write queue
-  may drop the oldest waiting checkpoint for another conversation's.
+  re-prefill less than one disk step. After each `text-cancel` case it waits up
+  to 10 s for the accepted disk writes to end and fails if they do not: a full
+  write queue may drop the oldest waiting checkpoint for another
+  conversation's. The other groups do not wait, so that `disk-spacing` still
+  meets a busy queue.
 - `tests/functional/cache_disk_spacing.py`, part of the `cache` suite, checks
   disk checkpoint spacing for a growing conversation, the restore after
   restart, and that a learned branch boundary is still written.
