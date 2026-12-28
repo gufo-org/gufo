@@ -33,7 +33,11 @@
  * deviation than exact inputs.
  *
  * kRounding covers the float sums of the exact logit and of the sketch's,
- * under 2e-3 of sqrt(sum_b s_b^2 |x_b|^2) together. */
+ * under 2e-3 of sqrt(sum_b s_b^2 |x_b|^2) together.
+ *
+ * Halves. A TP2 rank selects among its own rows, the tokens from `first` on,
+ * and keeps the selection's nomination: the larger of the two ranks' is the
+ * whole head's. */
 #include <hip/hip_runtime.h>
 
 #include <cmath>
@@ -42,6 +46,7 @@
 
 #include "ds41_draw.hpp"
 #include "ds41_gemv_formats.hpp"
+#include "ds41_launch.hpp"
 #include "ds41_v41.h"
 
 namespace {
@@ -277,8 +282,12 @@ template<int kRows>
 __global__ void __launch_bounds__(kGroup* kScreenWaves)
     screen_kernel(const void* __restrict__ sketch,
                   const Unit* __restrict__ units, Scratch* __restrict__ sc,
-                  float* __restrict__ bounds, uint32_t rows,
-                  ds41_v41_draws draws) {
+                  float* __restrict__ bounds, uint32_t rows, uint32_t first,
+                  ds41_v41_draws draws, uint64_t* __restrict__ started,
+                  uint32_t group_bytes) {
+  /* `started` is an argument of its own: after an atomic that may alias the
+   * units the compiler takes no scalar loads of them. */
+  ds41_meter_add({started, group_bytes});
   static_assert(kRows <= kScreenWaves && kUnits % kScreenWaves == 0);
   __shared__ float part[kScreenWaves][kRows][2][kGroup];
   __shared__ unsigned long long block_best[kRows];
@@ -339,7 +348,7 @@ __global__ void __launch_bounds__(kGroup* kScreenWaves)
       e += part[w][wave][1][lane];
     }
     e = kSlack * sqrtf(e);
-    const float g = ds41_draw_noise(draws, wave, row);
+    const float g = ds41_draw_noise(draws, wave, first + row);
     const float s = v + g;
     bounds[(uint64_t)wave * rows + row] =
         s + e + kMargin * (fabsf(v) + fabsf(g) + e);
@@ -391,7 +400,8 @@ __device__ __forceinline__ float exact_logits(const uint8_t* __restrict__ w,
 template<int kType>
 __global__ void __launch_bounds__(256)
     nominee_kernel(const uint8_t* __restrict__ w, const float* __restrict__ x,
-                   Scratch* __restrict__ sc, ds41_v41_draws draws) {
+                   Scratch* __restrict__ sc, uint32_t first,
+                   ds41_v41_draws draws) {
   __shared__ unsigned long long top[kExactRows];
   __shared__ uint32_t ids[kExactRows];
   __shared__ float partial[8][32], scores[kExactRows];
@@ -414,7 +424,7 @@ __global__ void __launch_bounds__(256)
   if (i < 32 && i % 8 == 0) {
     const int r = i / 8;
     const float s =
-        isfinite(v) ? v + ds41_draw_noise(draws, t, ids[r]) : -INFINITY;
+        isfinite(v) ? v + ds41_draw_noise(draws, t, first + ids[r]) : -INFINITY;
     scores[r] = top[r] != 0 && isfinite(s) ? s : -INFINITY;
   }
   __syncthreads();
@@ -429,14 +439,15 @@ __global__ void __launch_bounds__(256)
 }
 
 /* The exact score of every row whose bound reaches the threshold (or is not
- * a number); the last block stores each input's best row, -1 without a finite
- * one. */
+ * a number); the last block stores each input's best token, -1 without a
+ * finite one, or with `keys` its nomination, 0 without one. */
 template<int kType>
 __global__ void __launch_bounds__(kChunk)
     rescore_kernel(const uint8_t* __restrict__ w, const float* __restrict__ x,
                    const float* __restrict__ bounds, Scratch* __restrict__ sc,
-                   int32_t* __restrict__ tokens, uint32_t rows, uint32_t n,
-                   ds41_v41_draws draws) {
+                   int32_t* __restrict__ tokens,
+                   unsigned long long* __restrict__ keys, uint32_t rows,
+                   uint32_t first, uint32_t n, ds41_v41_draws draws) {
   __shared__ uint32_t list[kChunk + kExactRows], ids[kExactRows], count;
   __shared__ float partial[8][32];
   __shared__ unsigned long long best;
@@ -460,7 +471,7 @@ __global__ void __launch_bounds__(kChunk)
       const float v =
           exact_logits<kType>(w, x + (uint64_t)t * kDim, ids, partial);
       if (i < 32 && i % 8 == 0) {
-        const float s = v + ds41_draw_noise(draws, t, ids[i / 8]);
+        const float s = v + ds41_draw_noise(draws, t, first + ids[i / 8]);
         if (isfinite(v) && isfinite(s))
           atomicMax(&best, nomination(s, ids[i / 8]));
       }
@@ -480,7 +491,11 @@ __global__ void __launch_bounds__(kChunk)
   __threadfence();
   if (i < n) {
     const unsigned long long key = atomicAdd(&sc->best[i], 0ull);
-    tokens[i] = key != 0 ? (int32_t)nominated_row(key) : -1;
+    /* A nomination's lower word falls as its row grows. */
+    if (keys)
+      keys[i] = key != 0 ? key - first : 0;
+    else
+      tokens[i] = key != 0 ? (int32_t)(first + nominated_row(key)) : -1;
   }
   if (i == 0)
     sc->done = 0;
@@ -557,19 +572,22 @@ int build(const void* w, uint32_t rows, void* sketch) {
 
 template<int kType>
 void rescore(const void* w, const float* x, const float* bounds, Scratch* sc,
-             int32_t* tokens, uint32_t rows, uint32_t n,
-             const ds41_v41_draws& draws) {
+             int32_t* tokens, unsigned long long* keys, uint32_t rows,
+             uint32_t first, uint32_t n, const ds41_v41_draws& draws) {
   const auto* wp = static_cast<const uint8_t*>(w);
-  nominee_kernel<kType><<<n, 256>>>(wp, x, sc, draws);
+  nominee_kernel<kType><<<n, 256>>>(wp, x, sc, first, draws);
   rescore_kernel<kType><<<(rows + kChunk - 1) / kChunk, kChunk>>>(
-      wp, x, bounds, sc, tokens, rows, n, draws);
+      wp, x, bounds, sc, tokens, keys, rows, first, n, draws);
 }
 
 template<int kRows>
 void screen(const void* sketch, Scratch* sc, float* bounds, uint32_t rows,
-            const ds41_v41_draws& draws) {
+            uint32_t first, const ds41_v41_draws& draws) {
+  const ds41_read_meter meter =
+      ds41_meter_launch(rows / kGroup, kUnits * kGroup * sizeof(uint4));
   screen_kernel<kRows><<<rows / kGroup, kGroup * kScreenWaves>>>(
-      sketch, sc->units[0], sc, bounds, rows, draws);
+      sketch, sc->units[0], sc, bounds, rows, first, draws, meter.started,
+      meter.group_bytes);
 }
 
 }  // namespace
@@ -580,6 +598,13 @@ extern "C" uint64_t ds41_v41_head_sketch_bytes(int type, uint32_t rows,
       rows % kGroup != 0)
     return 0;
   return sizeof(Header) + (uint64_t)rows * kUnits * (16 + 2);
+}
+
+extern "C" const void* ds41_v41_head_sketch_codes(const void* sketch,
+                                                  uint32_t rows,
+                                                  uint64_t* bytes) {
+  *bytes = (uint64_t)rows * kUnits * sizeof(uint4);
+  return static_cast<const Header*>(sketch) + 1;
 }
 
 extern "C" int ds41_v41_head_sketch(int type, const void* w, uint32_t rows,
@@ -594,12 +619,14 @@ extern "C" int ds41_v41_head_sketch(int type, const void* w, uint32_t rows,
 extern "C" int ds41_v41_head_select(int type, const void* w, const void* sketch,
                                     const float* x, uint32_t rows, uint32_t n,
                                     const ds41_v41_draws* draws, float* bounds,
-                                    void* scratch, int32_t* tokens) {
-  if (!w || !sketch || !x || !draws || !bounds || !scratch || !tokens ||
-      n == 0 || n > DS41_V41_MAX_DRAWS ||
+                                    void* scratch, int32_t* tokens,
+                                    uint32_t first, uint64_t* keys) {
+  if (!w || !sketch || !x || !draws || !bounds || !scratch ||
+      !tokens == !keys || n == 0 || n > DS41_V41_MAX_DRAWS ||
       ds41_v41_head_sketch_bytes(type, rows, kDim) == 0)
     return 1;
   auto* sc = static_cast<Scratch*>(scratch);
+  auto* own = reinterpret_cast<unsigned long long*>(keys);
   for (uint32_t at = 0; at < n; at += kMaxRows) {
     const uint32_t count = min(n - at, (uint32_t)kMaxRows);
     ds41_v41_draws part{};
@@ -609,39 +636,44 @@ extern "C" int ds41_v41_head_select(int type, const void* w, const void* sketch,
     }
     const float* xt = x + (uint64_t)at * kDim;
     const uint32_t blocks = count * 2 * kUnits;
+    int32_t* const tokens_at = tokens ? tokens + at : nullptr;
+    unsigned long long* const keys_at = own ? own + at : nullptr;
     prepare_kernel<<<(blocks + 255) / 256, 256>>>(xt, sc, blocks);
     switch (count) {
       case 1:
-        screen<1>(sketch, sc, bounds, rows, part);
+        screen<1>(sketch, sc, bounds, rows, first, part);
         break;
       case 2:
-        screen<2>(sketch, sc, bounds, rows, part);
+        screen<2>(sketch, sc, bounds, rows, first, part);
         break;
       case 3:
-        screen<3>(sketch, sc, bounds, rows, part);
+        screen<3>(sketch, sc, bounds, rows, first, part);
         break;
       case 4:
-        screen<4>(sketch, sc, bounds, rows, part);
+        screen<4>(sketch, sc, bounds, rows, first, part);
         break;
       case 5:
-        screen<5>(sketch, sc, bounds, rows, part);
+        screen<5>(sketch, sc, bounds, rows, first, part);
         break;
       case 6:
-        screen<6>(sketch, sc, bounds, rows, part);
+        screen<6>(sketch, sc, bounds, rows, first, part);
         break;
       case 7:
-        screen<7>(sketch, sc, bounds, rows, part);
+        screen<7>(sketch, sc, bounds, rows, first, part);
         break;
       default:
-        screen<8>(sketch, sc, bounds, rows, part);
+        screen<8>(sketch, sc, bounds, rows, first, part);
         break;
     }
     if (type == 8)
-      rescore<8>(w, xt, bounds, sc, tokens + at, rows, count, part);
+      rescore<8>(w, xt, bounds, sc, tokens_at, keys_at, rows, first, count,
+                 part);
     else if (type == 13)
-      rescore<13>(w, xt, bounds, sc, tokens + at, rows, count, part);
+      rescore<13>(w, xt, bounds, sc, tokens_at, keys_at, rows, first, count,
+                  part);
     else
-      rescore<14>(w, xt, bounds, sc, tokens + at, rows, count, part);
+      rescore<14>(w, xt, bounds, sc, tokens_at, keys_at, rows, first, count,
+                  part);
   }
   return launched("head select");
 }

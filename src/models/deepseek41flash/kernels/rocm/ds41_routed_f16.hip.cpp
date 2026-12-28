@@ -28,6 +28,7 @@
 
 #include <cstdint>
 
+#include "ds41_mxfp4_rows.hpp"
 #include "ds41_v41.h"
 #include "mmq/ggml-common.h"
 
@@ -627,6 +628,86 @@ struct Format<39> {
   }
 };
 
+/* MXFP4 with a row's exponents after its codes (ds41_mxfp4_rows.hpp). */
+template<>
+struct Format<DS41_V41_MXFP4_ROWS> : Format<39> {
+  static constexpr int kBytes = 128, kWords = 32;
+  static __device__ __forceinline__ Sub sub(const Raw<kWords>& b, int ib,
+                                            uint32_t exponent) {
+    return {b.w[4 * ib], b.w[4 * ib + 1], b.w[4 * ib + 2], b.w[4 * ib + 3],
+            pack_half2(__builtin_bit_cast(float, exponent << 23), 0.0f)};
+  }
+};
+
+/* Sub-blocks of a lane's row, and the bytes from one row to the next. Block(sb)
+ * is what the sub-blocks need beside block sb's own bytes: Load reads it for
+ * the row, and Fill puts it in the workgroup's `Shared`. */
+template<int kType>
+struct RowReader {
+  using F = Format<kType>;
+  struct Shared {};
+  struct Loaded {};
+  static __device__ __forceinline__ uint32_t Bytes(uint32_t blocks) {
+    return blocks * F::kBytes;
+  }
+  static __device__ __forceinline__ Loaded Load(const uint8_t*, uint32_t) {
+    return {};
+  }
+  static __device__ __forceinline__ void Fill(Shared&, const Loaded&,
+                                              uint32_t) {}
+  static __device__ __forceinline__ uint32_t Block(const Shared&, uint32_t) {
+    return 0;
+  }
+  static __device__ __forceinline__ typename F::Sub Sub(
+      const Raw<F::kWords>& block, uint32_t, int ib) {
+    return F::sub(block, ib);
+  }
+};
+/* A block's eight exponents in three-bit fields, and above them the lowest one
+ * of the row. In LDS, as a tile of 128 slots leaves no registers for the
+ * row's. */
+template<>
+struct RowReader<DS41_V41_MXFP4_ROWS> {
+  using F = Format<DS41_V41_MXFP4_ROWS>;
+  struct Shared {
+    uint32_t exponents[DS41_V41_MXFP4_ROWS_K / 256][256];
+  };
+  struct Loaded {
+    ds41_mxfp4_rows::Exponents tasks[8];
+  };
+  static __device__ __forceinline__ uint32_t Bytes(uint32_t blocks) {
+    return ds41_mxfp4_rows::RowBytes(blocks);
+  }
+  static __device__ __forceinline__ Loaded Load(const uint8_t* row,
+                                                uint32_t blocks) {
+    Loaded loaded;
+#pragma unroll
+    for (int t = 0; t < 8; ++t)
+      loaded.tasks[t] = ds41_mxfp4_rows::Load(row, blocks, t);
+    return loaded;
+  }
+  static __device__ __forceinline__ void Fill(Shared& shared,
+                                              const Loaded& loaded,
+                                              uint32_t blocks) {
+    for (uint32_t sb = 0; sb < blocks; ++sb) {
+      uint32_t word = loaded.tasks[0].base << 24;
+#pragma unroll
+      for (int t = 0; t < 8; ++t)
+        word |= loaded.tasks[t].Above(sb) << (3 * t);
+      shared.exponents[sb][threadIdx.x] = word;
+    }
+  }
+  static __device__ __forceinline__ uint32_t Block(const Shared& shared,
+                                                   uint32_t sb) {
+    return shared.exponents[sb][threadIdx.x];
+  }
+  static __device__ __forceinline__ F::Sub Sub(const Raw<F::kWords>& block,
+                                               uint32_t exponents, int ib) {
+    return F::sub(block, ib,
+                  (exponents >> 24) + ((exponents >> (3 * ib)) & 7u));
+  }
+};
+
 /* Lane L's word from lane L ^ 16, without the destination's old value
  * (fetch-inactive and bound-control set; every lane is active here), so no
  * register is copied for it before each permute. */
@@ -680,6 +761,8 @@ __global__ __launch_bounds__(256) void routed_f16_kernel(
   constexpr int kParts = 256 / kSlots;        // threads staging one slot
   constexpr int kVec = kStageK / kParts / 8;  // 16-byte words per thread
   __shared__ typename F::Tables tables;
+  using Row = RowReader<kType>;
+  __shared__ typename Row::Shared row_shared;
   constexpr bool kSwizzle = !F::kShareActivations;
   __shared__ __attribute__((
       aligned(16))) _Float16 act[2][kSlots * kActPitch<kSwizzle>];
@@ -705,7 +788,7 @@ __global__ __launch_bounds__(256) void routed_f16_kernel(
 
   constexpr int kWaveRows = kPair ? 16 : 32;
   const uint32_t r_wave = blockIdx.x * 8 * kWaveRows + wave * kWaveRows;
-  const uint64_t row_bytes = (uint64_t)k / 256 * F::kBytes;
+  const uint64_t row_bytes = Row::Bytes(k / 256);
   const uint8_t* wp[2];
   uint32_t row[2];
 #pragma unroll
@@ -742,6 +825,10 @@ __global__ __launch_bounds__(256) void routed_f16_kernel(
   const uint16_t* xs =
       s_slot >= 0 ? x + (uint64_t)x_row * k + kStageK / kParts * sq : nullptr;
   const int as = kStageK / kParts * sq;  // column of the first word
+  const int h = lane / 16;
+  const uint8_t* own = h ? wp[1] : wp[0];
+  const uint32_t blocks = k / 256;
+  const typename Row::Loaded loaded = Row::Load(own, blocks);
   u32x4 next[kVec];
   if (xs) {
 #pragma unroll
@@ -756,14 +843,16 @@ __global__ __launch_bounds__(256) void routed_f16_kernel(
    * swaps only the compact 3-5 word Sub across halves. Ordinary loads: the
    * 50-byte blocks share cache lines with the next block, which nontemporal
    * loads fetched again from DRAM. */
-  const int h = lane / 16;
-  const uint8_t* own = h ? wp[1] : wp[0];
-  const uint32_t blocks = k / 256;
   Block next_blk = load_raw<F::kWords>(own);
+  Row::Fill(row_shared, loaded, blocks);
+  uint32_t next_beside = Row::Block(row_shared, 0);
   for (uint32_t sb = 0; sb < blocks; ++sb) {
     Block mine = next_blk;
-    if (sb + 1 < blocks)
+    const uint32_t beside = next_beside;
+    if (sb + 1 < blocks) {
       next_blk = load_raw<F::kWords>(own + (uint64_t)(sb + 1) * F::kBytes);
+      next_beside = Row::Block(row_shared, sb + 1);
+    }
     if constexpr (!F::kAligned)
       mine = realign(mine,
                      (reinterpret_cast<uintptr_t>(own) + sb * F::kBytes) & 3);
@@ -781,7 +870,7 @@ __global__ __launch_bounds__(256) void routed_f16_kernel(
       for (int jj = 0; jj < kStageK / 32; ++jj) {
         const int ib = stage * (kStageK / 32) + jj;
         typename F::Sub sub[2];
-        share_sub(F::sub(mine, ib), h, sub);
+        share_sub(Row::Sub(mine, beside, ib), h, sub);
 #pragma unroll
         for (int e2 = 0; e2 < 2; ++e2) {
           /* Each half-wave decodes one of the two groups (half h group
@@ -1005,6 +1094,13 @@ extern "C" int ds41_v41_routed_f16_range(
       launch_routed<39>(tile_slots, a, b, ta, tb, expert_bytes, x, x_div, rows,
                         bounds, tiles, n_tiles, route_w, limit, y, y_half, m, k,
                         lo, hi, sorted);
+      break;
+    case DS41_V41_MXFP4_ROWS:
+      if (k > DS41_V41_MXFP4_ROWS_K)
+        return 1;
+      launch_routed<DS41_V41_MXFP4_ROWS>(
+          tile_slots, a, b, ta, tb, expert_bytes, x, x_div, rows, bounds, tiles,
+          n_tiles, route_w, limit, y, y_half, m, k, lo, hi, sorted);
       break;
     default:
       return 1;

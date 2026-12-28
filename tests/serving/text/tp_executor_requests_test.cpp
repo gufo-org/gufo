@@ -1,3 +1,4 @@
+#include "tests/serving/text/fake_expert_cache.hpp"
 #include "tests/serving/text/tp_executor_test_support.hpp"
 #include "tests/support/doctest.hpp"
 
@@ -402,6 +403,67 @@ TEST_CASE("RankZeroSizesCacheWithinRankOne") {
   const auto run = pair.Run(prompt, 6, {}, {}, {}, true);
   Require(run.worker_error.empty(), what + ": " + run.worker_error);
   pair.RequireSameCalls(what);
+}
+
+// Rank 0 serves only once rank 1 says it has loaded: rank 1 may still be
+// reading the experts it streams long after its cache ceiling arrived.
+TEST_CASE("RankZeroWaitsForRankOneToLoad") {
+  using namespace std::chrono_literals;
+  const auto inner = std::make_shared<ToyRunner>(ToyOptions{});
+  constexpr std::size_t kAmple = std::size_t{1} << 40;
+  gufo::cache::ResourceLedger ledger{{kAmple, kAmple, kAmple, kAmple}};
+  const auto hello = gufo::server::tp_detail::EncodeDescriptors(
+      inner->CreateComponentCacheResources(ledger, 0)->adapter->Components());
+  const auto wait = [&](bool ready) {
+    std::shared_ptr<TpBulkSocket> bulk0, bulk1;
+    std::string error, failure;
+    Require(TpBulkSocket::Pair(&bulk0, &bulk1, &error), error);
+    Require(bulk1->Send({.kind = TpBulkKind::kHello, .bytes = hello.size()},
+                        hello, &error) &&
+                bulk1->Send({.kind = TpBulkKind::kCeiling, .first = 1U << 20},
+                            {}, &error),
+            error);
+    gufo::server::TpMirroredRunner runner(
+        inner, std::make_shared<CaptureSink>(), bulk0, LinkOptions());
+    Require(runner.PeerCacheCeiling(10s) == 1U << 20, "the ceiling arrives");
+    if (ready) {
+      Require(bulk1->Send({.kind = TpBulkKind::kReady}, {}, &error), error);
+    }
+    try {
+      runner.AwaitPeer(ready ? 10s : 50ms);
+    } catch (const std::exception& exception) {
+      failure = exception.what();
+    }
+    runner.EndBulk();
+    bulk1->Shutdown();
+    return failure;
+  };
+  const auto missing = wait(false);
+  Require(
+      missing.find("did not finish loading within 50 ms") != std::string::npos,
+      "rank 0 waits only so long: " + missing);
+  const auto ready = wait(true);
+  Require(ready.empty(), "the ready notice ends the wait: " + ready);
+}
+
+// A rank 1 that streams experts offers rank 0's automatic cache what its own
+// automatic cache would take, not all its host can hold.
+TEST_CASE("StreamingRankOffersItsAutomaticCache") {
+  gufo::ext::TextRunnerResourceClaim claim{};
+  claim.retained_snapshot_capacity_bytes = 10U << 20;
+  Require(gufo::server::PeerCacheOffer(claim, 2) == 10U << 20,
+          "the measured size stands in for a missing ceiling");
+  claim.retained_snapshot_ceiling_bytes = 20U << 20;
+  claim.expert_cache.prompt_cache_share_per_session_bytes = 1U << 20;
+  Require(gufo::server::PeerCacheOffer(claim, 2) == 20U << 20,
+          "a rank with resident experts offers its whole ceiling");
+  FakeExpertCache experts;
+  claim.expert_cache.store = &experts;
+  Require(gufo::server::PeerCacheOffer(claim, 2) == 2U << 20,
+          "a streaming rank offers its share per session");
+  claim.retained_snapshot_ceiling_bytes = 1U << 20;
+  Require(gufo::server::PeerCacheOffer(claim, 2) == 1U << 20,
+          "its host's ceiling bounds the offer");
 }
 
 // Rank 0's disk tier may drop a file it already announced while it opens,

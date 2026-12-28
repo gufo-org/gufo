@@ -820,6 +820,7 @@ public:
         gufo::server::TextRunnerRamCacheOptions{}, std::move(limit));
     if (peer_budget) {
       mirrored_->SendCacheBudget();
+      mirrored_->AwaitPeer(options.load_timeout);
       executor_load.join();
     }
     scheduler_ = std::make_shared<TextGenerationScheduler>(pool_);

@@ -186,6 +186,9 @@ struct ds41_weights {
   /* Routed experts per layer: DS41_MAX_EXPERT, or fewer in an expert-pruned
    * build. Every router, bias and expert tensor holds this many. */
   uint32_t n_expert;
+  /* Resident MXFP4 experts are packed as they load (DS41_V41_MXFP4_ROWS), and
+   * their memory is planned so. */
+  bool pack_experts;
   /* Device [layer][expert][embd]: F32 routers whose values are all BF16
    * (Unsloth stores the BF16 router widened) narrowed back, or NULL. The
    * F32 tensors then stay on the host. */

@@ -43,54 +43,144 @@ std::vector<uint8_t> RandomDense(const Dense& t, std::size_t blocks,
   return data;
 }
 
+/* The routed experts of a pair's rank as MXFP4 and as DS41_V41_MXFP4_ROWS, for
+ * 1 to 6 tokens: gate and up, then the down projection. */
+int PackedRows() {
+  constexpr int kExperts = 192, kUsed = 6, kRounds = 48;
+  std::mt19937 rng(11);
+  for (const bool down : {false, true}) {
+    const uint32_t m = down ? 2560 : 1152, k = down ? 2304 : 5120;
+    const uint64_t rows = uint64_t{m} * kExperts;
+    const uint64_t bytes[2] = {uint64_t{m} * k / 32 * 17,
+                               uint64_t{m} * DS41_V41_MXFP4_ROW_BYTES(k)};
+    std::vector<uint8_t> host(rows * k / 32 * 17);
+    for (std::size_t i = 0; i < host.size(); ++i)
+      host[i] = static_cast<uint8_t>(i % 17 ? rng() : 120 + rng() % 4);
+    void* w[2][2] = {};
+    uint32_t* misfits = nullptr;
+    (void)hipMalloc(&misfits, sizeof(*misfits));
+    for (int part = 0; part < 2 - down; ++part) {
+      (void)hipMalloc(&w[0][part], host.size());
+      (void)hipMalloc(&w[1][part], bytes[1] * kExperts);
+      (void)hipMemcpy(w[0][part], host.data(), host.size(),
+                      hipMemcpyHostToDevice);
+      if (ds41_v41_pack_mxfp4(w[0][part], w[1][part], rows, k, misfits,
+                              nullptr) != 0)
+        return 1;
+    }
+    (void)hipFree(misfits);
+    for (const int n : {1, 2, 3, 4, 6}) {
+      const uint32_t slots = static_cast<uint32_t>(n * kUsed);
+      std::vector<int32_t> ids(static_cast<std::size_t>(kRounds) * slots);
+      for (std::size_t i = 0; i < ids.size(); ++i)
+        ids[i] = static_cast<int32_t>(i * 61 % kExperts);
+      constexpr std::size_t kPlan =
+          DS41_V41_EXPERT_PLAN_INTS(DS41_V41_EXPERT_PLAN_SLOTS);
+      int32_t *dids = nullptr, *plan = nullptr;
+      float *x = nullptr, *y = nullptr;
+      (void)hipMalloc(&dids, ids.size() * sizeof(int32_t));
+      (void)hipMalloc(&plan, kRounds * kPlan * sizeof(int32_t));
+      (void)hipMalloc(&x, std::size_t{slots} * k * sizeof(float));
+      (void)hipMalloc(&y, std::size_t{slots} * m * sizeof(float));
+      (void)hipMemset(x, 0, std::size_t{slots} * k * sizeof(float));
+      (void)hipMemcpy(dids, ids.data(), ids.size() * sizeof(int32_t),
+                      hipMemcpyHostToDevice);
+      for (int r = 0; r < kRounds; ++r)
+        (void)ds41_v41_expert_plan(dids + r * slots, slots, plan + r * kPlan);
+      double us[2] = {};
+      for (int turn = 0; turn < 4; ++turn) {
+        const int i = turn % 2;
+        const int type = i ? DS41_V41_MXFP4_ROWS : 39;
+        hipEvent_t a, b;
+        (void)hipEventCreate(&a);
+        (void)hipEventCreate(&b);
+        (void)hipEventRecord(a, 0);
+        for (int r = 0; r < kRounds; ++r) {
+          if (n > 1)
+            (void)ds41_v41_gemv_experts_grouped(
+                type, w[i][0], w[i][1], nullptr, down ? 0.0f : 10.0f, bytes[i],
+                plan + r * kPlan, slots, n, x, k, down ? 1 : kUsed, y, m, k);
+          else if (down)
+            (void)ds41_v41_gemv_experts(type, w[i][0], bytes[i],
+                                        dids + r * slots, slots, x, k, 1, y, m,
+                                        k);
+          else
+            (void)ds41_v41_gemv_experts_swiglu(type, w[i][0], w[i][1], bytes[i],
+                                               dids + r * slots, slots, x, 0, 1,
+                                               nullptr, 10.0f, y, m, k);
+        }
+        (void)hipEventRecord(b, 0);
+        (void)hipEventSynchronize(b);
+        float ms = 0;
+        (void)hipEventElapsedTime(&ms, a, b);
+        us[i] = ms * 1000.0 / kRounds;
+      }
+      const double read = static_cast<double>(slots) * (2 - down);
+      std::printf(
+          "%-7s n=%d  MXFP4 %7.1f us %5.1f GB/s  rows %7.1f us %5.1f GB/s  "
+          "%+.1f%%\n",
+          down ? "down" : "gate/up", n, us[0], read * bytes[0] / us[0] / 1e3,
+          us[1], read * bytes[1] / us[1] / 1e3, 100.0 * (us[1] / us[0] - 1.0));
+      for (void* p : {static_cast<void*>(dids), static_cast<void*>(plan),
+                      static_cast<void*>(x), static_cast<void*>(y)})
+        (void)hipFree(p);
+    }
+    for (auto& type : w)
+      for (void* p : type)
+        (void)hipFree(p);
+  }
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   if (ds41_mmq_init(0) != 0)
     return 1;
   Dense dense = {13, 176, 256, 0};
-  if (argc > 1 && std::strcmp(argv[1], "Q2_S64") == 0) {
-    /* The DSpark draft head (129280 x 5120, quantized from random Q8_0) at
-     * every token width the runtime launches. */
+  if (argc > 1 && std::strcmp(argv[1], "draft_head") == 0) {
+    /* The DSpark draft head (129280 x 5120, sketched from random Q8_0) at the
+     * widths its kernel has. */
     constexpr uint32_t m = 129280, k = 5120;
     std::mt19937 rng(7);
     std::vector<uint8_t> q8(static_cast<std::size_t>(m) * k / 32 * 34);
     for (std::size_t i = 0; i < q8.size(); ++i)
       q8[i] =
           static_cast<uint8_t>(i % 34 < 2 ? (i % 34 ? 0x20 : rng()) : rng());
-    const std::size_t q2_bytes =
-        static_cast<std::size_t>(m) * (k / 256) * DS41_V41_Q2S64_BLOCK_BYTES;
-    void *src = nullptr, *q2 = nullptr;
+    const std::size_t head_bytes = ds41_v41_draft_head_bytes(m, k);
+    void *src = nullptr, *head = nullptr;
     float *x = nullptr, *y = nullptr;
-    const uint32_t widths[] = {1, 2, 4, 5, 8, 10, 16, 20};
+    const uint32_t widths[] = {1, 5, 10, 20};
     (void)hipMalloc(&src, q8.size());
-    (void)hipMalloc(&q2, q2_bytes);
+    (void)hipMalloc(&head, head_bytes);
     (void)hipMalloc(&x, 20ull * k * 4);
     (void)hipMalloc(&y, 20ull * m * 4);
     (void)hipMemset(x, 0, 20ull * k * 4);
     (void)hipMemcpy(src, q8.data(), q8.size(), hipMemcpyHostToDevice);
-    if (ds41_v41_quantize_q2s64(8, src, q2, m, k) != 0)
+    if (ds41_v41_draft_head_encode(8, src, head, m, k) != 0)
       return 1;
     for (const uint32_t n : widths) {
       for (int r = 0; r < 4; ++r)
-        ds41_v41_gemv_q2s64(q2, x, y, m, k, n);
+        (void)ds41_v41_draft_head(head, x, y, m, k, n);
       hipEvent_t a, b;
       (void)hipEventCreate(&a);
       (void)hipEventCreate(&b);
       constexpr int kReps = 32;
       (void)hipEventRecord(a, 0);
       for (int r = 0; r < kReps; ++r)
-        ds41_v41_gemv_q2s64(q2, x, y, m, k, n);
+        (void)ds41_v41_draft_head(head, x, y, m, k, n);
       (void)hipEventRecord(b, 0);
       (void)hipEventSynchronize(b);
       float ms = 0;
       (void)hipEventElapsedTime(&ms, a, b);
       const double us = ms * 1000.0 / kReps;
-      std::printf("q2s64 head n=%-2u %8.1f us %6.1f GB/s\n", n, us,
-                  q2_bytes / us / 1e3);
+      std::printf("draft head n=%-2u %8.1f us %6.1f GB/s\n", n, us,
+                  head_bytes / us / 1e3);
     }
     return 0;
   }
+  if (argc > 1 && std::strcmp(argv[1], "mxfp4_rows") == 0)
+    return PackedRows();
   if (argc > 1 && std::strcmp(argv[1], "Q6_K") == 0)
     dense = {14, 210, 256, 208};
   else if (argc > 1 && std::strcmp(argv[1], "Q8_0") == 0)

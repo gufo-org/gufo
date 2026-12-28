@@ -7,6 +7,27 @@ namespace {
 
 constexpr unsigned kThreads = 256;
 
+__device__ __forceinline__ bool Failed(const std::uint64_t* arrived) {
+  return __hip_atomic_load(arrived, __ATOMIC_ACQUIRE,
+                           __HIP_MEMORY_SCOPE_SYSTEM) == kArrivedFailed;
+}
+
+__device__ __forceinline__ void SpinUntil(const std::uint64_t* flag,
+                                          std::uint64_t value,
+                                          std::uint64_t ticks,
+                                          std::uint32_t* timed_out) {
+  const std::uint64_t start = wall_clock64();
+  while (__hip_atomic_load(flag, __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_SYSTEM) <
+         value) {
+    if (wall_clock64() - start > ticks) {
+      __hip_atomic_store(timed_out, 1u, __ATOMIC_RELAXED,
+                         __HIP_MEMORY_SCOPE_SYSTEM);
+      return;
+    }
+    __builtin_amdgcn_s_sleep(1);
+  }
+}
+
 // Every thread's copies reach the system scope before its block is counted;
 // the last block to finish publishes `value`, so the host that reads it also
 // sees the whole partial. A failed communicator's window is left alone, and
@@ -19,8 +40,7 @@ __global__ void StagePartialKernel(const float* __restrict__ partial,
                                    std::uint64_t value, bool vectorized) {
   __shared__ bool failed;
   if (threadIdx.x == 0) {
-    failed = __hip_atomic_load(arrived, __ATOMIC_ACQUIRE,
-                               __HIP_MEMORY_SCOPE_SYSTEM) == kArrivedFailed;
+    failed = Failed(arrived);
   }
   __syncthreads();
   if (failed) {
@@ -52,15 +72,86 @@ __global__ void StagePartialKernel(const float* __restrict__ partial,
 
 __global__ void WaitValueKernel(const std::uint64_t* flag, std::uint64_t value,
                                 std::uint64_t ticks, std::uint32_t* timed_out) {
-  const std::uint64_t start = wall_clock64();
-  while (__hip_atomic_load(flag, __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_SYSTEM) <
-         value) {
-    if (wall_clock64() - start > ticks) {
-      __hip_atomic_store(timed_out, 1u, __ATOMIC_RELAXED,
+  SpinUntil(flag, value, ticks, timed_out);
+}
+
+// StagePartial, WaitValue and GatherColumns in one launch, whose blocks all fit
+// the device at once: each waits for the ones that still stage. The low half
+// of `arrivals` counts the blocks that have staged, the high half those that
+// have stored their rows; the last of these clears it.
+constexpr unsigned kExchangeThreads = 1024;
+__global__ void __launch_bounds__(kExchangeThreads)
+    ExchangeColumnsKernel(ExchangeColumnsJob job) {
+  constexpr std::uint32_t kStored = 1U << 16U;
+  __shared__ bool failed;
+  const std::uint32_t thread = threadIdx.x;
+  const std::uint32_t blocks = gridDim.x;
+  const std::uint32_t first = blockIdx.x * kExchangeThreads + thread;
+  const std::uint32_t stride = blocks * kExchangeThreads;
+  if (thread == 0) {
+    failed = Failed(job.arrived);
+  }
+  __syncthreads();
+  if (!failed) {
+    for (std::uint32_t i = first; i < job.vectors; i += stride) {
+      job.send[i] = job.own[i];
+    }
+    __threadfence_system();
+    __syncthreads();
+  }
+  if (thread == 0) {
+    // A communicator that failed stays so: the last block sees it too.
+    const bool last = blocks == 1 || (__hip_atomic_fetch_add(
+                                          job.arrivals, 1u, __ATOMIC_ACQ_REL,
+                                          __HIP_MEMORY_SCOPE_SYSTEM) %
+                                      kStored) == blocks - 1;
+    if (last && !failed && (blocks == 1 || !Failed(job.arrived))) {
+      __hip_atomic_store(job.ready, job.value, __ATOMIC_RELEASE,
                          __HIP_MEMORY_SCOPE_SYSTEM);
+    }
+    SpinUntil(job.arrived, job.value, job.wait_ticks, job.timed_out);
+  }
+  __syncthreads();
+  // Every wave drops what its caches hold from before the peer's data landed.
+  __threadfence_system();
+  for (std::uint32_t b = 0; b < job.count; ++b) {
+    const auto& block = job.blocks[b];
+    const float4* columns0 =
+        (job.rank == 0 ? job.own : job.peer) + block.offset0;
+    const float4* columns1 =
+        (job.rank == 0 ? job.peer : job.own) + block.offset1;
+    const std::uint32_t line = block.cols0 + block.cols1;
+    const std::uint32_t count = block.rows * line;
+    for (std::uint32_t i = first; i < count; i += stride) {
+      const std::uint32_t row = i / line;
+      const std::uint32_t column = i - row * line;
+      block.out[i] = column < block.cols0
+                         ? columns0[row * block.cols0 + column]
+                         : columns1[row * block.cols1 + (column - block.cols0)];
+    }
+  }
+  if (blocks == 1 && job.done == nullptr) {
+    return;
+  }
+  // Each wave completes its own stores: the barrier orders only the waves.
+  __scoped_atomic_thread_fence(__ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
+  __syncthreads();
+  if (thread != 0) {
+    return;
+  }
+  if (blocks != 1) {
+    if (__hip_atomic_fetch_add(job.arrivals, kStored, __ATOMIC_ACQ_REL,
+                               __HIP_MEMORY_SCOPE_SYSTEM) /
+            kStored !=
+        blocks - 1) {
       return;
     }
-    __builtin_amdgcn_s_sleep(1);
+    __hip_atomic_store(job.arrivals, 0u, __ATOMIC_RELAXED,
+                       __HIP_MEMORY_SCOPE_SYSTEM);
+  }
+  if (job.done != nullptr) {
+    __hip_atomic_fetch_add(job.done, 1u, __ATOMIC_RELEASE,
+                           __HIP_MEMORY_SCOPE_AGENT);
   }
 }
 
@@ -80,7 +171,7 @@ __global__ void GatherColumnsKernel(const std::uint16_t* __restrict__ block0,
                                     const std::uint16_t* __restrict__ block1,
                                     std::uint16_t* __restrict__ out,
                                     std::size_t rows, std::size_t units0,
-                                    std::size_t units1) {
+                                    std::size_t units1, std::size_t out_line) {
   const std::size_t line = units0 + units1;
   const std::size_t count = rows * line;
   const std::size_t stride = static_cast<std::size_t>(gridDim.x) * blockDim.x;
@@ -89,17 +180,27 @@ __global__ void GatherColumnsKernel(const std::uint16_t* __restrict__ block0,
        i < count; i += stride) {
     const std::size_t row = i / line;
     const std::size_t unit = i - row * line;
-    out[i] = unit < units0 ? block0[row * units0 + unit]
-                           : block1[row * units1 + (unit - units0)];
+    out[row * out_line + unit] = unit < units0
+                                     ? block0[row * units0 + unit]
+                                     : block1[row * units1 + (unit - units0)];
   }
 }
 
 }  // namespace
 
+void ExchangeColumns(const ExchangeColumnsJob& job, hipStream_t stream) {
+  // 64 KiB, a token's largest exchange, take one block as long as two.
+  constexpr std::uint32_t kBlockVectors = (64U << 10U) / sizeof(float4);
+  hipLaunchKernelGGL(
+      ExchangeColumnsKernel,
+      dim3((std::max(job.vectors, 1U) + kBlockVectors - 1) / kBlockVectors),
+      dim3(kExchangeThreads), 0, stream, job);
+}
+
 void GatherColumns(const void* own, const void* peer, void* out,
                    std::size_t rows, std::size_t cols0, std::size_t cols1,
                    std::size_t element_bytes, std::uint32_t rank,
-                   hipStream_t stream) {
+                   hipStream_t stream, std::size_t out_stride) {
   const std::size_t units = element_bytes / 2;
   const std::size_t count = rows * (cols0 + cols1) * units;
   if (count == 0) {
@@ -112,7 +213,8 @@ void GatherColumns(const void* own, const void* peer, void* out,
   hipLaunchKernelGGL(
       GatherColumnsKernel, dim3(blocks), dim3(kThreads), 0, stream,
       rank == 0 ? mine : theirs, rank == 0 ? theirs : mine,
-      static_cast<std::uint16_t*>(out), rows, cols0 * units, cols1 * units);
+      static_cast<std::uint16_t*>(out), rows, cols0 * units, cols1 * units,
+      (out_stride != 0 ? out_stride : cols0 + cols1) * units);
 }
 
 void AddPeerPartial(const float* peer, float* data, std::size_t count,

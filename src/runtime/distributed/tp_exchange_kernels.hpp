@@ -32,6 +32,35 @@ void WaitValue(const std::uint64_t* flag, std::uint64_t value,
                std::uint64_t ticks, std::uint32_t* timed_out,
                hipStream_t stream);
 
+/// StagePartial, WaitValue and GatherColumns of a small exchange in one
+/// launch: a decoded token makes about 160 of them, and each launch that
+/// waits for the one before costs about 2 us. `own`, `send` and `peer` hold up
+/// to kExchangeColumnsBlocks column blocks; every size and offset counts
+/// 16-byte vectors, on which the buffers are aligned.
+inline constexpr std::uint32_t kExchangeColumnsBlocks = 2;
+struct ExchangeColumnsJob {
+  const float4* own{nullptr};
+  float4* send{nullptr};
+  const float4* peer{nullptr};
+  std::uint32_t* arrivals{nullptr};  ///< as StagePartial's
+  std::uint64_t* ready{nullptr};
+  const std::uint64_t* arrived{nullptr};
+  std::uint64_t value{0};
+  std::uint64_t wait_ticks{0};
+  std::uint32_t* timed_out{nullptr};
+  struct Block {
+    float4* out;
+    std::uint32_t offset0, offset1;  ///< in each rank's region
+    std::uint32_t rows, cols0, cols1;
+  } blocks[kExchangeColumnsBlocks]{};
+  std::uint32_t vectors{0};  ///< sent
+  std::uint32_t count{0};    ///< blocks
+  std::uint32_t rank{0};
+  /// A device counter that gains a step once the rows are stored, or null.
+  std::uint32_t* done{nullptr};
+};
+void ExchangeColumns(const ExchangeColumnsJob& job, hipStream_t stream);
+
 /// Adds `count` floats of the peer's partial to this rank's in place. Both
 /// ranks add the same two operands, so their sums are bit-identical.
 void AddPeerPartial(const float* peer, float* data, std::size_t count,
@@ -43,11 +72,12 @@ void AddPeerPartial(const float* peer, float* data, std::size_t count,
 /// is this rank's block and `peer` the other rank's, each row-major and
 /// packed. For row-split TP the matrix is the full output each rank computes
 /// a block of; a copy, so both ranks hold the same bits. `out` must not
-/// overlap `own` or `peer`.
+/// overlap `own` or `peer`; its rows start `out_stride` elements apart, or
+/// follow each other (0).
 void GatherColumns(const void* own, const void* peer, void* out,
                    std::size_t rows, std::size_t cols0, std::size_t cols1,
                    std::size_t element_bytes, std::uint32_t rank,
-                   hipStream_t stream);
+                   hipStream_t stream, std::size_t out_stride = 0);
 
 }  // namespace gufo::distributed
 

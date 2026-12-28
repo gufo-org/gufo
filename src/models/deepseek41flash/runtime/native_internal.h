@@ -48,6 +48,11 @@ struct ds41_engine {
    * (ds41_engine_prepare_head_sketch). */
   void* head_sketch;
   void* head_scratch;
+  /* A TP2 rank's route sketches, one after the other by layer, and
+   * [layer][DS41_V41_ROUTE_GUESSES] guessed experts, or NULL
+   * (ds41_engine_prepare_route_guesses). */
+  void* route_sketches;
+  int32_t* route_guesses;
 };
 
 /* Maps the GGUF at `path` (the first shard of a split build) and parses its

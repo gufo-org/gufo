@@ -34,6 +34,7 @@
 #include <cstdint>
 #include <type_traits>
 
+#include "ds41_q8_levels.hpp"
 #include "ds41_v41.h"
 
 namespace {
@@ -193,55 +194,6 @@ struct Q4K {
   }
 };
 
-struct Q2S64 {
-  static constexpr int kBlockBytes = DS41_V41_Q2S64_BLOCK_BYTES;
-  static constexpr bool kHalfBlock = false;
-  struct Lane {
-    uint2 scales;
-    uint32_t qs[16];
-  };
-  static __device__ __forceinline__ Lane load(const uint8_t* b, int h, int) {
-    Lane q;
-    q.scales = *reinterpret_cast<const uint2*>(b);
-    const int sh = 4 * h;
-#pragma unroll
-    for (int i = 0; i < 8; ++i) {
-      const uint2 pair = *reinterpret_cast<const uint2*>(b + 8 + 8 * i);
-      q.qs[2 * i] = pair.x >> sh;
-      q.qs[2 * i + 1] = pair.y >> sh;
-    }
-    return q;
-  }
-  static __device__ __forceinline__ uint32_t affine(const Lane& q, int j) {
-    const uint32_t sw = j < 4 ? q.scales.x : q.scales.y;
-    const uint16_t hs =
-        static_cast<uint16_t>((sw >> (16 * ((j >> 1) & 1))) & 0xffffu);
-    const float d = static_cast<float>(__builtin_bit_cast(_Float16, hs));
-    return __builtin_bit_cast(uint32_t,
-                              half2_t{static_cast<_Float16>(2.0f * d),
-                                      static_cast<_Float16>(-3.0f * d)});
-  }
-  static __device__ __forceinline__ void decode8(const Lane& q, int j, int part,
-                                                 uint32_t aff, uint32_t* out) {
-    const uint32_t w = q.qs[2 * j + part];
-    const uint32_t b0 = w & 0x03030303u;
-    const uint32_t b1 = (w >> 2) & 0x03030303u;
-    const half2_t s = __builtin_bit_cast(half2_t, aff);
-    const half2_t scale = {s.x, s.x}, bias = {s.y, s.y};
-    const half2_t magic = {static_cast<_Float16>(-1024.0f),
-                           static_cast<_Float16>(-1024.0f)};
-    const uint32_t p[4] = {__builtin_amdgcn_perm(b0, kHalfMagic, 0x01050004u),
-                           __builtin_amdgcn_perm(b0, kHalfMagic, 0x03070206u),
-                           __builtin_amdgcn_perm(b1, kHalfMagic, 0x01050004u),
-                           __builtin_amdgcn_perm(b1, kHalfMagic, 0x03070206u)};
-#pragma unroll
-    for (int i = 0; i < 4; ++i) {
-      const half2_t v = __builtin_bit_cast(half2_t, p[i]) + magic;
-      out[i] = __builtin_bit_cast(uint32_t, v* scale + bias);
-    }
-  }
-};
-
 struct Q5K {
   static constexpr int kBlockBytes =
       176;  // d, dmin, scales[12], qh[32], qs[128]
@@ -393,6 +345,81 @@ struct Q8 {
   }
 };
 
+/* Eight blocks of FP8 levels (ds41_q8_levels.hpp), in halves of four as Q8.
+ * Half h of a wave takes pairs 8 h .. 8 h + 7, which are both its parts: the
+ * low bits' words 2 h and 2 h + 1, the signs, and the trits, of which bytes 0
+ * and 2 of word 5 + h hold five and the shared bytes the rest. */
+struct Q8LevelsLane {
+  uint2 low[4];
+  uint3 rest[4];
+  uint32_t h;
+};
+
+struct Q8Levels {
+  static constexpr int kBlockBytes = 8 * ds41_q8_levels::kBlockBytes;
+  static constexpr bool kHalfBlock = true;
+  using Lane = Q8LevelsLane;
+  static __device__ __forceinline__ Lane load(const uint8_t* b, int h, int n) {
+    Lane q;
+    b += 4 * ds41_q8_levels::kBlockBytes * n;
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+      const uint8_t* block = b + ds41_q8_levels::kBlockBytes * j;
+      q.low[j] = *reinterpret_cast<const uint2*>(block + 8 * h);
+      q.rest[j] = *reinterpret_cast<const uint3*>(block + 16);
+    }
+    q.h = h;
+    return q;
+  }
+  static __device__ __forceinline__ uint32_t affine(const Lane& q, int j) {
+    return ds41_q8_levels::MaxCode(q.rest[j].z);
+  }
+  static __device__ __forceinline__ void decode8(const Lane& q, int j, int part,
+                                                 uint32_t code, uint32_t* out) {
+#pragma clang fp reassociate(off)
+    namespace levels = ds41_q8_levels;
+    const levels::Scale s = levels::ScaleOf(code);
+    const uint32_t signs = q.rest[j].x >> (8 * q.h);
+    uint32_t own = ((q.h ? q.rest[j].z : q.rest[j].y) << 3) & levels::kTritByte;
+    /* Half 1 starts three digits into the shared bytes. */
+    uint32_t shared = (q.rest[j].y >> 8) & 0x00FF00FFu;
+    shared = ((shared * (q.h ? 27u : 1u)) << 3) & levels::kTritByte;
+    uint32_t pair[8];
+#pragma unroll
+    for (int p = 0; p < 8; ++p) {
+      uint32_t trit = levels::NextTrit(p < 5 ? &own : &shared);
+      if (p == 7 && q.h)
+        trit = (q.rest[j].z << 3) & levels::kTritDigit;
+      pair[p] = __builtin_bit_cast(
+          uint32_t,
+          levels::Round(
+              levels::LowBits(p < 4 ? q.low[j].x : q.low[j].y, signs, p) | trit,
+              s));
+    }
+    /* Twice the scale times half the value: the product the Q8_0 block has. */
+    const half2_t scale = {s.half + s.half, s.half + s.half};
+    const half2_t zero = {static_cast<_Float16>(-768.0f),
+                          static_cast<_Float16>(-768.0f)};
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+      const uint32_t a = pair[2 * i], b = pair[2 * i + 1];
+      const uint32_t values = part ? __builtin_amdgcn_perm(b, a, 0x07060302u)
+                                   : __builtin_amdgcn_perm(b, a, 0x05040100u);
+      out[i] = __builtin_bit_cast(
+          uint32_t, (__builtin_bit_cast(half2_t, values) + zero) * scale);
+    }
+  }
+};
+
+/* Bytes from one row of k weights to the next. */
+template<typename F>
+__host__ __device__ constexpr uint64_t RowBytes(uint32_t k) {
+  if constexpr (std::is_same_v<F, Q8Levels>)
+    return ds41_q8_levels::RowBytes(k);
+  else
+    return (uint64_t)(k / 256) * F::kBlockBytes;
+}
+
 /* Lane L's word from lane L ^ 16. With fetch-inactive and bound-control set
  * the instruction does not keep its destination's old value (every lane is
  * active here anyway), so the compiler no longer copies or zeroes a
@@ -431,7 +458,7 @@ __global__ __launch_bounds__(kThreads) void dense_f16_kernel(
     uint32_t chunk_tiles) {
   __shared__ __attribute__((aligned(16))) _Float16 act[2][kTokens * kPitch];
   const int tid = threadIdx.x, wave = tid / 32, lane = tid % 32, h = lane / 16;
-  const uint64_t row_bytes = (uint64_t)k / 256 * F::kBlockBytes;
+  const uint64_t row_bytes = RowBytes<F>(k);
   /* Workgroups run in index order: group, then chunks of chunk_tiles token
    * tiles, chunks of chunk_rows row blocks, tiles, row blocks. */
   const uint32_t per_group = row_blocks * tiles;
@@ -685,7 +712,7 @@ int dense_launch(const DenseArgs& a, const DenseChunks* order) {
   auto* y2 = static_cast<Y*>(a.out2);
   const uint32_t blocks =
       (a.m + kRows - 1) / kRows + (a.m2 + kRows - 1) / kRows;
-  const uint64_t row_bytes = (uint64_t)a.k / 256 * F::kBlockBytes;
+  const uint64_t row_bytes = RowBytes<F>(a.k);
   /* Launches `tiles` tiles of kTokens tokens from token `first` on. */
   const auto launch = [&]<bool kFull, int kTokens>(uint32_t first,
                                                    uint32_t tiles) {
@@ -736,7 +763,8 @@ int dense_io(const DenseArgs& a, uint32_t io, const DenseChunks* order) {
 /* `order` replaces dense_chunks' choice (benchmarks). */
 int dense_run(int type, const DenseArgs& a, uint32_t io,
               const DenseChunks* order = nullptr) {
-  if ((type != 8 && type != 12 && type != 13 && type != 14) ||
+  if ((type != 8 && type != DS41_V41_Q8_LEVELS && type != 12 && type != 13 &&
+       type != 14) ||
       a.m % (kRows / 2) != 0 || a.m2 % (kRows / 2) != 0 || a.k % 256 != 0 ||
       a.n == 0 || a.groups == 0 || (a.m2 && a.groups != 1) ||
       (io & ~(DS41_V41_DENSE_X_HALF | DS41_V41_DENSE_OUT_HALF |
@@ -745,6 +773,8 @@ int dense_run(int type, const DenseArgs& a, uint32_t io,
        ((io & DS41_V41_DENSE_OUT_HALF) || a.groups != 1 || a.m2 != 0 ||
         a.m % 512 != 0)))
     return 1;
+  if (type == DS41_V41_Q8_LEVELS)
+    return dense_io<Q8Levels>(a, io, order);
   return type == 8    ? dense_io<Q8>(a, io, order)
          : type == 12 ? dense_io<Q4K>(a, io, order)
          : type == 13 ? dense_io<Q5K>(a, io, order)
@@ -752,16 +782,6 @@ int dense_run(int type, const DenseArgs& a, uint32_t io,
 }
 
 }  // namespace
-
-extern "C" int ds41_v41_dense_f16_q2s64(const void* w, const float* x,
-                                        float* out, uint32_t m, uint32_t n,
-                                        uint32_t k) {
-  if (!w || !x || !out || m % kRows != 0 || k % 256 != 0 || n == 0)
-    return 1;
-  return dense_launch<Q2S64, float, float>(
-      {static_cast<const uint8_t*>(w), x, out, m, n, k, 1, nullptr, nullptr, 0},
-      nullptr);
-}
 
 extern "C" int ds41_v41_dense_f16(int type, const void* w, const void* x,
                                   void* out, uint32_t m, uint32_t n, uint32_t k,

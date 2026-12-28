@@ -17,6 +17,7 @@
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include "src/platform/os/library.hpp"
 #include "src/platform/os/os_info.hpp"
@@ -239,6 +240,18 @@ std::vector<int> ReadCpuList(const std::filesystem::path& path) {
   return out;
 }
 
+// The PCI function behind a verbs device, the nearest ancestor of its sysfs
+// device with MSI interrupts; empty without one.
+std::filesystem::path PciFunction(const std::filesystem::path& device) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  fs::path at = fs::canonical(device / "device", ec);
+  while (!ec && !at.empty() && at != at.root_path() &&
+         !fs::exists(at / "msi_irqs", ec))
+    at = at.parent_path();
+  return ec || at == at.root_path() ? fs::path() : at;
+}
+
 }  // namespace
 
 std::vector<int> InterruptCpus() {
@@ -247,13 +260,8 @@ std::vector<int> InterruptCpus() {
   std::error_code ec;
   for (const auto& entry :
        fs::directory_iterator("/sys/class/infiniband", ec)) {
-    // The nearest ancestor of the device with MSI interrupts: its PCI
-    // function.
-    fs::path at = fs::canonical(entry.path() / "device", ec);
-    while (!ec && !at.empty() && at != at.root_path() &&
-           !fs::exists(at / "msi_irqs", ec))
-      at = at.parent_path();
-    if (ec || at.empty() || at == at.root_path())
+    const fs::path at = PciFunction(entry.path());
+    if (at.empty())
       continue;
     for (const auto& irq : fs::directory_iterator(at / "msi_irqs", ec)) {
       const auto list =
@@ -355,6 +363,8 @@ struct Device::Impl {
   Gid gid{};
   std::uint32_t mtu{0};
   LinkLayer link_layer{LinkLayer::kUnspecified};
+  // The PCI function's configuration space, for Touch; -1 without one.
+  int pci_config{-1};
 
   // What the asynchronous events reported, under `events_mutex`.
   std::mutex events_mutex;
@@ -379,6 +389,9 @@ struct Device::Impl {
   }
 
   ~Impl() {
+    if (pci_config >= 0) {
+      ::close(pci_config);
+    }
     if (pd != nullptr) {
       verbs->dealloc_pd(pd);
     }
@@ -517,6 +530,15 @@ bool Device::LinkStopped() const noexcept {
   return impl_->link_stopped.load(std::memory_order_acquire);
 }
 
+void Device::Touch() const noexcept {
+  std::uint32_t id = 0;
+  if (impl_->pci_config >= 0 &&
+      ::pread(impl_->pci_config, &id, sizeof(id), 0) !=
+          static_cast<ssize_t>(sizeof(id))) {
+    ::close(std::exchange(impl_->pci_config, -1));
+  }
+}
+
 std::unique_ptr<Device> Device::Open(const std::string& name, std::uint8_t port,
                                      int gid_index, std::string* error) {
   const Verbs* verbs = LoadVerbs(error);
@@ -595,6 +617,12 @@ std::unique_ptr<Device> Device::Open(const std::string& name, std::uint8_t port,
   if (impl->pd == nullptr) {
     SetError(error, Errno("RDMA protection domain", errno));
     return nullptr;
+  }
+  if (const auto function =
+          PciFunction(std::filesystem::path("/sys/class/infiniband") / name);
+      !function.empty()) {
+    impl->pci_config =
+        ::open((function / "config").c_str(), O_RDONLY | O_CLOEXEC);
   }
   return std::unique_ptr<Device>(new Device(std::move(impl)));
 }

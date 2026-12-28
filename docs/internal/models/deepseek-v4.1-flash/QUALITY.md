@@ -85,10 +85,13 @@ Measured on ISTA-DASLab's `IQ1_M` build during development.
   bit-identical to their isolated evaluations.
 - **Token selection.** `deepseek41flash.head_screen` checks the sketch's bound
   on every row and the selected token against the whole head, greedy and
-  drawn by key. On one machine, a request sampled by temperature alone gives
-  the same text for a seed with and without DSpark; that text differs from the
-  one versions before December 24, 2026 gave. A pair draws by key without
-  DSpark and keeps the earlier draw with it, so there the two texts differ.
+  drawn by key. A request sampled by temperature alone gives the same text for
+  a seed on one machine and on a pair, with and without DSpark; that text
+  differs from the one versions before December 24, 2026 gave.
+- **Packed weights.** `deepseek41flash.q8_levels` checks that a packed `Q8_0`
+  matrix decodes to the same values and that every matvec and dense product
+  over it gives the bits of the `Q8_0` one. The loader makes the first check
+  for every matrix it packs.
 - **Drafter.** `dspark_reference.py` recomputes a draft on the CPU from the
   inputs `ds41_load_probe --dspark-dump` writes; the drafts match the GPU
   exactly, and the head logits agree to cosine 0.9995-0.9998.
@@ -121,6 +124,11 @@ gate. Measured December 15-16, 2026 with `UD-Q2_K_XL`, greedy:
 - **One host.** The 128-slot routed tiles also run on one host. Against `main`,
   alternated main / branch / main / branch with a 90 GiB expert cache, both long
   prompts and all 12 greedy prompts gave identical hashes on every leg.
+- **Unequal pair.** On December 27, 2026, with `UD-Q4_K_XL` on a 128 and a
+  192 GiB host, nine replies of 16 to 384 tokens after prompts of up to 38,896
+  had the text and the log probabilities of the 192 GiB host alone, eight greedy
+  and one seeded. With DSpark, eight more replies drawn at temperature 1 had the
+  text they have without it.
 - **Tests.** `distributed_tp_queue_gather_test` runs both ranks in one process
   over a loopback and checks queued multi-block gathers and two started
   gathers in flight byte for byte; `mmq_typed` checks the routed kernel at both

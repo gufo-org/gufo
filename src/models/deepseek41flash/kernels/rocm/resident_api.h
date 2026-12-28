@@ -35,13 +35,24 @@ int ds41_gpu_set_model_shards(const gufo::platform::PlatformFile* files,
 int ds41_gpu_cache_model_range(const void* model_map, uint64_t model_size,
                                uint64_t offset, uint64_t bytes,
                                const char* label);
-/* Uploads the `row_bytes` at `column` of each of `rows` rows of `stride`
- * bytes from `offset`, packed, as the range at offset + column of
- * rows * row_bytes bytes: a TP2 rank's rows of every expert. */
-int ds41_gpu_cache_model_rows(const void* model_map, uint64_t model_size,
-                              uint64_t offset, uint64_t rows, uint64_t stride,
-                              uint64_t column, uint64_t row_bytes,
-                              const char* label);
+/* Queues the upload of the `row_bytes` at `offset` and at every `stride` from
+ * there, `rows` of them, one after the other to `device`. Only those bytes are
+ * read. Returns a position for ds41_gpu_wait_upload, or 0 on failure. Any
+ * thread may call these two once a range is cached. */
+uint64_t ds41_gpu_upload_rows(const void* model_map, uint64_t offset,
+                              uint64_t rows, uint64_t stride,
+                              uint64_t row_bytes, void* device);
+/* Waits until that upload is complete; 0 if any upload failed. */
+int ds41_gpu_wait_upload(uint64_t position);
+/* Logs the progress: `bytes` beside the ranges are loaded. */
+void ds41_gpu_note_loading(uint64_t bytes);
+/* Memory for a range that the caller fills: freed with the model or by
+ * ds41_gpu_free_model_range, and found by ds41_gpu_model_ptr once it is
+ * added. */
+void* ds41_gpu_new_model_range(uint64_t bytes, const char* label);
+void ds41_gpu_free_model_range(void* device);
+void ds41_gpu_add_model_range(const void* model_map, uint64_t offset,
+                              uint64_t bytes, void* device);
 /* Waits for pending uploads and frees the staging buffers. */
 int ds41_gpu_release_model_staging(void);
 /* Device address of a model range, uploaded first if it is not resident yet;

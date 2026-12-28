@@ -29,10 +29,11 @@ std::uint8_t Byte(std::size_t row, std::size_t column, std::size_t b) {
 }
 
 int RunCase(std::size_t rows, std::size_t cols0, std::size_t cols1,
-            std::size_t element) {
+            std::size_t element, std::size_t out_stride) {
   const std::size_t full = cols0 + cols1;
+  const std::size_t stride = out_stride != 0 ? out_stride : full;
   const std::size_t widths[2] = {cols0, cols1};
-  std::vector<std::uint8_t> expected(rows * full * element);
+  std::vector<std::uint8_t> expected(rows * stride * element, 0xA5);
   std::vector<std::uint8_t> blocks[2];
   for (std::uint32_t rank = 0; rank < 2; ++rank) {
     const std::size_t first = rank == 0 ? 0 : cols0;
@@ -42,7 +43,7 @@ int RunCase(std::size_t rows, std::size_t cols0, std::size_t cols1,
         for (std::size_t b = 0; b < element; ++b) {
           const std::uint8_t value = Byte(row, first + column, b);
           blocks[rank][(row * widths[rank] + column) * element + b] = value;
-          expected[(row * full + first + column) * element + b] = value;
+          expected[(row * stride + first + column) * element + b] = value;
         }
       }
     }
@@ -59,7 +60,7 @@ int RunCase(std::size_t rows, std::size_t cols0, std::size_t cols1,
     CHECK_HIP(hipMemset(out, 0xA5, expected.size()));
     gufo::distributed::GatherColumns(device_blocks[rank],
                                      device_blocks[1 - rank], out, rows, cols0,
-                                     cols1, element, rank, nullptr);
+                                     cols1, element, rank, nullptr, out_stride);
     CHECK_HIP(hipGetLastError());
     std::vector<std::uint8_t> got(expected.size());
     CHECK_HIP(hipMemcpy(got.data(), out, got.size(), hipMemcpyDeviceToHost));
@@ -89,7 +90,8 @@ int main() {
                                   {64, 4096, 4096, 2}, {3, 1, 2, 2},
                                   {5, 333, 7, 4},      {1024, 1152, 1152, 4}};
   for (const auto& c : cases) {
-    if (RunCase(c[0], c[1], c[2], c[3]) != 0) {
+    if (RunCase(c[0], c[1], c[2], c[3], 0) != 0 ||
+        RunCase(c[0], c[1], c[2], c[3], c[1] + c[2] + 5) != 0) {
       return 1;
     }
   }

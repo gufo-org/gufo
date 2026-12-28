@@ -29,6 +29,13 @@ uint8_t Byte(uint32_t layer, uint32_t projection, uint32_t expert,
                               index * 3);
 }
 
+/* The rows of every expert a TP2 rank holds. */
+struct Rows {
+  static constexpr uint32_t kAll = 8;
+  uint32_t first = 0;
+  uint32_t count = kAll;
+};
+
 struct Fixture {
   ds41_model model{};
   ds41_weights weights{};
@@ -80,6 +87,21 @@ struct Fixture {
     model.shard_size[1] = offsets[1];
   }
 
+  /* Narrows every expert tensor to `rows`, as ds41_tensor_take_rank_rows
+   * does: the experts' parts then lie a whole expert apart in the file. */
+  void Take(const Rows& rows) {
+    for (auto& layer : tensors)
+      for (ds41_tensor& t : layer) {
+        const uint64_t row_bytes = t.bytes / weights.n_expert / Rows::kAll;
+        t.dim[1] = rows.count;
+        t.dim[2] = weights.n_expert;
+        t.full_rows = Rows::kAll;
+        t.first_row = rows.first;
+        t.abs_offset += rows.first * row_bytes;
+        t.bytes = row_bytes * rows.count * weights.n_expert;
+      }
+  }
+
   ~Fixture() {
     for (int fd : fds)
       if (fd >= 0)
@@ -88,20 +110,23 @@ struct Fixture {
 };
 
 bool CheckStage(uint32_t layer, const std::vector<int32_t>& ids,
-                const std::array<const void*, 3>& table, bool mixed = false) {
+                const std::array<const void*, 3>& table, bool mixed = false,
+                const Rows& part = {}) {
   for (uint32_t p = 0; p < 3; ++p) {
     const auto* const* entries = static_cast<const uint8_t* const*>(table[p]);
     std::vector<const uint8_t*> rows(DS41_MAX_EXPERT);
     if (hipMemcpy(rows.data(), entries, rows.size() * sizeof(rows[0]),
                   hipMemcpyDeviceToHost) != hipSuccess)
       return false;
-    std::vector<uint8_t> bytes(Size(mixed, layer, p));
+    const uint64_t row_bytes = Size(mixed, layer, p) / Rows::kAll;
+    std::vector<uint8_t> bytes(row_bytes * part.count);
     for (int32_t e : ids) {
       if (hipMemcpy(bytes.data(), rows[e], bytes.size(),
                     hipMemcpyDeviceToHost) != hipSuccess)
         return false;
       for (uint64_t i = 0; i < bytes.size(); ++i)
-        if (bytes[i] != Byte(layer, p, static_cast<uint32_t>(e), i))
+        if (bytes[i] != Byte(layer, p, static_cast<uint32_t>(e),
+                             part.first * row_bytes + i))
           return false;
     }
   }
@@ -154,14 +179,104 @@ bool PassWait() {
   return ok;
 }
 
+/* A TP2 rank's store reads and caches its rows of each expert alone: seeded,
+ * as a run of neighbouring misses, as misses taken into cache slots, and
+ * prefetched, in both shards and with layers of different sizes. */
+bool RankRows() {
+  constexpr uint32_t kExperts = 16;
+  constexpr uint64_t kExpertBytes = 512 + 768 + 1024;
+  bool ok = true;
+  const auto check = [&](bool pass, const char* label, const Rows& rows) {
+    if (!pass)
+      std::fprintf(stderr, "rank rows [%u, +%u) check failed: %s\n", rows.first,
+                   rows.count, label);
+    ok = pass && ok;
+  };
+  int32_t* routes = nullptr;
+  if (hipMalloc(&routes, 16 * 6 * sizeof(int32_t)) != hipSuccess)
+    return false;
+  for (const Rows rows : {Rows{0, 3}, Rows{3, 5}})
+    for (const bool seeded : {false, true}) {
+      Fixture f(true, kExperts);
+      f.Take(rows);
+      const uint64_t own = kExpertBytes / Rows::kAll * rows.count;
+      ds41_expert_store* store =
+          f.ok ? ds41_expert_store_create(&f.model, &f.weights,
+                                          seeded ? 0 : 4 * own)
+               : nullptr;
+      auto* handle = ds41_expert_store_handle(store);
+      if (!store || !handle->Fit(uint64_t{1} << 30)) {
+        check(false, "create and fit", rows);
+        ds41_expert_store_destroy(store);
+        continue;
+      }
+      if (!seeded) {
+        (void)handle->Release(UINT64_MAX);
+        (void)handle->Restore();
+      }
+      const auto run = [&](uint32_t layer, const std::vector<int32_t>& ids) {
+        std::array<const void*, 3> table{};
+        return hipMemcpy(routes, ids.data(), ids.size() * sizeof(int32_t),
+                         hipMemcpyHostToDevice) == hipSuccess &&
+               ds41_expert_store_prepare(store, layer, routes,
+                                         static_cast<uint32_t>(ids.size() / 6),
+                                         &table[0], &table[1], &table[2]) &&
+               CheckStage(layer, ids, table, true, rows);
+      };
+      std::vector<int32_t> all(kExperts * 6);
+      for (size_t i = 0; i < all.size(); ++i)
+        all[i] = static_cast<int32_t>(i % kExperts);
+      for (const uint32_t layer : {0u, 1u, DS41_N_LAYER - 1})
+        check(run(layer, all), "every expert of a layer", rows);
+      for (int i = 0; i < 3; ++i)
+        check(run(2, {5, 6, 7, 5, 6, 7}), "neighbouring experts", rows);
+      const int32_t next[]{4, 5, 15};
+      const bool submitted = ds41_expert_store_prefetch(store, 3, next, 3);
+      for (int i = 0; i < 2000 && !ds41_expert_store_prefetch_idle(store); ++i)
+        usleep(1000);
+      check(submitted != seeded, "prefetch of uncached experts", rows);
+      check(run(3, {4, 5, 15, 4, 5, 15}), "prefetched experts", rows);
+      const auto stats = ds41_expert_store_get_stats(store);
+      check(stats.total_expert_bytes ==
+                (DS41_N_LAYER / 2 * 3) * kExperts * own / 2,
+            "the rank's bytes alone", rows);
+      check(seeded ? stats.bytes_read == 0 : stats.bytes_read > 0,
+            "reads only what is not cached", rows);
+      ds41_expert_store_destroy(store);
+    }
+  (void)hipFree(routes);
+  return ok;
+}
+
+/* A part of each expert must lie inside its expert and the last part inside
+ * the shard. */
+bool PieceBounds() {
+  using gufo::expert_stream::FindPiece;
+  gufo::expert_stream::Shard shard;
+  shard.file = 0;
+  shard.offset = 1000;
+  shard.size = 400;
+  gufo::expert_stream::Piece piece;
+  const auto found = [&](uint64_t at, uint64_t bytes, uint64_t stride) {
+    return FindPiece(&shard, 1, at, bytes, 4, &piece, stride);
+  };
+  return found(1000, 400, 0) && piece.bytes == 100 && piece.stride == 100 &&
+         found(1060, 160, 100) && piece.offset == 60 && piece.bytes == 40 &&
+         piece.stride == 100 &&
+         !found(1061, 160, 100) &&  // ends past the shard
+         !found(1000, 400, 99) && !found(1000, 401, 0);
+}
+
 }  // namespace
 
 int main() {
-  if (!PassWait())
+  if (!PassWait() || !PieceBounds())
     return 1;
   int devices = 0;
   if (hipGetDeviceCount(&devices) != hipSuccess || devices == 0)
     return 77;
+  if (!RankRows())
+    return 1;
   Fixture f;
   if (!f.ok)
     return 1;
