@@ -18,7 +18,7 @@ pub use compatibility::Compatibility;
 pub use fingerprint::Fingerprint;
 pub use host::Host;
 pub use inventory::{GttAdvice, Inventory};
-pub use sysfs::{Gtt, Sysfs};
+pub use sysfs::{CgroupRoom, Gtt, Sysfs};
 
 #[cfg(test)]
 mod tests;

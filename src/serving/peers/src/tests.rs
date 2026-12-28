@@ -6,9 +6,10 @@ use crate::fit::shortage;
 use crate::message::{
     self, LIST_BYTES, List, MAX_CONNECTIONS, Malformed, Message, Peer, STATUS_BYTES, Status,
 };
-use crate::server::{END_WAIT, Started, launch, within};
+use crate::server::{CgroupCheck, END_WAIT, Started, announce, launch, within};
 use crate::weights::weight_bytes;
-use crate::{Config, Machine, Memory, Need, State};
+use crate::{Config, Log, Machine, Memory, Need, State};
+use gufo_machine_inventory::CgroupRoom;
 use gufo_testing::TempDir;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
@@ -168,6 +169,7 @@ fn need(gib: u64) -> Need {
         state_bytes: 0,
         managed_bytes: 0,
         npu_bytes: 0,
+        host_bytes: 0,
         later_bytes: 0,
     }
 }
@@ -188,6 +190,9 @@ struct Process {
     /// that began counts itself in `readings`.
     driver: Arc<Mutex<()>>,
     readings: Arc<AtomicU64>,
+    /// The room below the memory limit of the cgroup, if it tells one.
+    room: Arc<Mutex<Option<CgroupRoom>>>,
+    cgroup: CgroupCheck,
 }
 
 impl Process {
@@ -212,16 +217,22 @@ impl Process {
         let booked = held.clone();
         let available = Arc::new(AtomicU64::new(120 * GIB));
         let left = available.clone();
+        let room = Arc::new(Mutex::new(None));
+        let told = room.clone();
+        let write: Arc<Log> = Arc::new(move |level, text| {
+            let text = std::str::from_utf8(text).unwrap();
+            let _ = line.send(format!("level={level} {text} "));
+        });
+        let cgroup: Arc<dyn Fn() -> Option<CgroupRoom> + Send + Sync> =
+            Arc::new(move || *told.lock().unwrap());
+        let check = CgroupCheck::new(write.clone(), cgroup.clone());
         let config = Config {
             data: base.to_owned(),
             version: "test".to_owned(),
             kind: "llm",
             model: model.to_owned(),
             beat,
-            log: Arc::new(move |level, text| {
-                let text = std::str::from_utf8(text).unwrap();
-                let _ = line.send(format!("level={level} {text} "));
-            }),
+            log: write,
             memory: Arc::new(move || {
                 let found = Memory {
                     held_bytes: memory.0.load(Ordering::Relaxed),
@@ -246,6 +257,7 @@ impl Process {
                     hidden_cache: false,
                 })
             }),
+            cgroup,
         };
         let started = launch(config, boot.to_owned(), 10 * GIB).unwrap();
         Self {
@@ -260,12 +272,14 @@ impl Process {
             need,
             driver,
             readings,
+            room,
+            cgroup: check,
         }
     }
 
     fn announce(&self, need: Need) {
         *self.need.lock().unwrap() = Some(need);
-        self.started.bus.need_announced();
+        announce(&self.cgroup, Some(&self.started), Some(need));
     }
 
     fn set_state(&self, state: State) {
@@ -823,6 +837,7 @@ fn the_end_waits_only_a_moment_for_a_stuck_thread() {
         }),
         memory: Arc::new(Memory::default),
         machine: Arc::new(|| None),
+        cgroup: Arc::new(|| None),
     };
     let started = launch(config, "boot".to_owned(), 0).unwrap();
     stuck.recv_timeout(SOON).unwrap();
@@ -1328,4 +1343,109 @@ fn the_list_survives_a_change_of_the_host() {
         let list = asking.join().unwrap().unwrap();
         assert_eq!(list.len(), 1);
     });
+}
+
+/// A need with `host` GiB of host memory.
+fn hosted(gib: u64, host: u64) -> Need {
+    Need { host_bytes: host * GIB, ..need(gib) }
+}
+
+const BELOW: &str = "below the memory limit of this process's cgroup";
+
+/// A cgroup with a limit of 32 GiB and `free` GiB left below it.
+fn room(free: u64) -> CgroupRoom {
+    CgroupRoom { limit_bytes: 32 * GIB, room_bytes: free * GIB }
+}
+
+/// No warning comes within a few beats.
+fn assert_no_warning(process: &Process) {
+    let end = Instant::now() + BEAT * 5;
+    while let Some(wait) = end.checked_duration_since(Instant::now()) {
+        if let Ok(line) = process.log.recv_timeout(wait) {
+            assert!(!line.starts_with("level=2 "), "{line}");
+        }
+    }
+}
+
+#[test]
+fn a_server_warns_when_host_memory_exceeds_its_cgroup() {
+    let base = TempDir::new("peers");
+    let process = Process::new(&base, "bound", LONG);
+    models(&base, 1);
+    *process.room.lock().unwrap() = Some(room(30));
+    process.announce(hosted(45, 40));
+    let line = process.warning();
+    assert!(line.contains(BELOW), "{line}");
+    assert!(
+        line.contains("40.0 GiB of what it needs counts against the limit of 32.0 GiB"),
+        "{line}"
+    );
+    assert!(line.contains("about 10.0 GiB more than is free below it"), "{line}");
+    assert!(line.contains("by at least 10.0 GiB"), "{line}");
+    assert_no_warning(&process);
+}
+
+#[test]
+fn a_server_with_room_below_its_cgroup_limit_says_nothing() {
+    let base = TempDir::new("peers");
+    let process = Process::new(&base, "roomy", LONG);
+    models(&base, 1);
+    *process.room.lock().unwrap() = Some(room(40));
+    process.announce(hosted(45, 40));
+    assert_no_warning(&process);
+}
+
+#[test]
+fn a_need_without_an_error_says_nothing_of_the_cgroup() {
+    let base = TempDir::new("peers");
+    let process = Process::new(&base, "unsure", LONG);
+    models(&base, 1);
+    *process.room.lock().unwrap() = Some(room(30));
+    process.announce(Need { error_bytes: None, ..hosted(45, 40) });
+    assert_no_warning(&process);
+}
+
+/// The check of a cgroup with `free` GiB left below its limit, with no bus,
+/// and the lines it logs.
+fn without_a_bus(free: u64) -> (CgroupCheck, Receiver<String>) {
+    let (line, lines) = channel();
+    let log: Arc<Log> = Arc::new(move |level, text| {
+        let _ = line.send(format!("level={level} {}", std::str::from_utf8(text).unwrap()));
+    });
+    (CgroupCheck::new(log, Arc::new(move || Some(room(free)))), lines)
+}
+
+#[test]
+fn the_cgroup_is_checked_without_a_bus() {
+    let (check, lines) = without_a_bus(30);
+    announce(&check, None, Some(hosted(45, 40)));
+    let line = lines.try_recv().unwrap();
+    assert!(line.starts_with("level=2 ") && line.contains(BELOW), "{line}");
+}
+
+#[test]
+fn only_the_first_need_is_checked_against_the_cgroup() {
+    let (check, lines) = without_a_bus(30);
+    announce(&check, None, Some(hosted(45, 40)));
+    announce(&check, None, Some(hosted(45, 41)));
+    assert!(lines.try_recv().is_ok());
+    assert!(lines.try_recv().is_err());
+}
+
+#[test]
+fn a_short_machine_and_cgroup_each_get_a_line() {
+    let base = TempDir::new("peers");
+    let process = Process::new(&base, "both", LONG);
+    models(&base, 1);
+    *process.room.lock().unwrap() = Some(room(30));
+    process.announce(hosted(130, 40));
+    let (first, second) = (process.warning(), process.warning());
+    assert!(first.contains(BELOW), "{first}");
+    assert!(
+        second
+            .contains("Not enough memory for this model: it needs 130.0 GiB, about 10.0 GiB more"),
+        "{second}"
+    );
+    assert!(!second.contains(BELOW), "{second}");
+    assert_no_warning(&process);
 }

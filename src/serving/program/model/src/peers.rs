@@ -14,6 +14,7 @@ pub struct GufoCliPeersMemory {
     pub need_bytes: u64,
     pub need_managed_bytes: u64,
     pub need_npu_bytes: u64,
+    pub need_host_bytes: u64,
     /// `u64::MAX` when it was never measured.
     pub need_error_bytes: u64,
     pub need_weight_bytes: u64,
@@ -41,7 +42,10 @@ pub struct GufoCliPeersHost {
     pub memory: Option<unsafe extern "C" fn(found: *mut GufoCliPeersMemory)>,
     /// Only tests set it, to a machine of their own; else Rust reads the real one.
     pub machine: Option<unsafe extern "C" fn(found: *mut GufoCliPeersMachine) -> bool>,
-    pub observe_need: Option<unsafe extern "C" fn(announced: extern "C" fn())>,
+    pub observe_need:
+        Option<unsafe extern "C" fn(announced: extern "C" fn(found: *const GufoCliPeersMemory))>,
+    /// Only tests set it, to a directory of their own; empty is `/`.
+    pub cgroup_root: GufoCliBytes,
 }
 
 impl GufoCliPeersMemory {

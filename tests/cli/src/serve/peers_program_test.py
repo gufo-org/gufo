@@ -25,6 +25,9 @@ from services_program_test import Server
 
 BEAT_MS = 300
 LIMIT = 30
+NODE = "Not enough memory for this model:"
+CGROUP = ("Not enough memory for this model below the memory limit of this "
+          "process's cgroup: ")
 
 
 class Bus:
@@ -48,12 +51,16 @@ class Bus:
         server.name = name
         return server
 
-    def read(self):
-        """What the host tells: its ID, and state and PID by name."""
+    def ask(self):
+        """What the host tells."""
         with contextlib.closing(socket.socket(socket.AF_UNIX)) as client:
             client.settimeout(1)
             client.connect(str(self.socket))
-            line = json.loads(client.makefile().readline())
+            return json.loads(client.makefile().readline())
+
+    def read(self):
+        """What the host tells: its ID, and state and PID by name."""
+        line = self.ask()
         members = [(member["status"], member["responding"])
                    for member in line["members"]]
         host = next(status["model"] for status, _ in members
@@ -61,6 +68,18 @@ class Bus:
         return host, {
             status["model"]: status["state"] if responding else "silent"
             for status, responding in members}
+
+    def until_need(self, name):
+        """Waits until the bus has the need of the server `name`."""
+        deadline = time.monotonic() + LIMIT
+        while time.monotonic() < deadline:
+            with contextlib.suppress(OSError, ValueError):
+                if any(member["status"]["model"] == name
+                       and member["status"]["need_bytes"]
+                       for member in self.ask()["members"]):
+                    return
+            time.sleep(0.005)
+        raise AssertionError(f"no need of {name}")
 
     def until(self, servers, state="ready", **other):
         """Waits until exactly `servers` are there; the host's name."""
@@ -251,7 +270,72 @@ def too_large(bus):
     for server in (a, fits):
         assert not any("Not enough" in line for line in server.lines), (
             server.lines)
-    assert sum("Not enough" in line for line in b.lines) == 1, b.lines
+    assert sum(NODE in line for line in b.lines) == 1, b.lines
+
+
+def cgroup_limit(bus):
+    """A server warns before it loads what does not fit below the memory limit
+    of its cgroup, with or without a bus, and then loads it. The node check
+    is its own."""
+    machine = {"GUFO_TEST_PEERS_AVAILABLE_GIB": "120"}
+
+    def cgroup(limit):
+        """A cgroup of `limit` GiB that holds 2, with no swap."""
+        tree = Path(bus.root, f"cgroup-{limit}")
+        group = tree / "sys/fs/cgroup/a"
+        group.mkdir(parents=True, exist_ok=True)
+        Path(tree, "proc/self").mkdir(parents=True, exist_ok=True)
+        Path(tree, "proc/self/cgroup").write_text("0::/a\n")
+        Path(tree, "proc/meminfo").write_text("SwapTotal: 0 kB\n")
+        (group / "memory.max").write_text(str(limit << 30))
+        (group / "memory.current").write_text(str(2 << 30))
+        (group / "memory.stat").write_text(
+            "active_file 0\ninactive_file 0\nslab_reclaimable 0\n")
+        return {"GUFO_TEST_PEERS_CGROUP_ROOT": str(tree)}
+
+    def alone(label, need, limit):
+        """A server of its own bus, with a model of `need` that loads on."""
+        root = Path(bus.root, label)
+        root.mkdir()
+        own = Bus(bus.program, str(root))
+        Path(root, "waits-model").mkdir()
+        Path(root, "waits-model", "need").write_text(need)
+        return own, own.start(label, model="waits-model", **machine,
+                              **cgroup(limit))
+
+    limited = (
+        f"{CGROUP}40.0 GiB of what it needs counts against the limit of "
+        "32.0 GiB, about 10.0 GiB more than is free below it.")
+    _, short = alone("short", "45 0 0 40", 32)
+    short.wait(limited)
+    assert not any(NODE in line for line in short.lines), short.lines
+    kill(short)
+    _, managed = alone("managed", "45 40", 32)
+    managed.wait(limited)
+    assert not any(NODE in line for line in managed.lines), managed.lines
+    kill(managed)
+    _, both = alone("both", "130 0 0 40", 32)
+    both.wait("it needs 170.0 GiB, about 50.0 GiB more than can be made free.")
+    lines = list(both.lines)
+    first, second = (next(number for number, line in enumerate(lines)
+                          if text in line) for text in (limited, NODE))
+    assert first < second, lines
+    kill(both)
+    own, roomy = alone("roomy", "45 0 0 40", 64)
+    own.until_need("roomy")
+    assert not any("Not enough" in line for line in roomy.lines), roomy.lines
+    kill(roomy)
+    # No bus forms where the data directory is a file; the check does not
+    # need it.
+    root = Path(bus.root, "nobus")
+    Path(root, "waits-model").mkdir(parents=True)
+    Path(root, "waits-model", "need").write_text("45 0 0 40")
+    Path(root, "gufo").write_text("")
+    server = Bus(bus.program, str(root)).start(
+        "nobus", model="waits-model", **machine, **cgroup(32))
+    server.wait(limited)
+    server.wait("event=peers_unavailable")
+    kill(server)
 
 
 def loads_on_demand(bus):
@@ -266,7 +350,7 @@ def loads_on_demand(bus):
     huge.wait("it needs 130.0 GiB, about 10.0 GiB more than can be made free.")
     huge.listening()
     end(huge)
-    assert sum("Not enough" in line for line in huge.lines) == 1, huge.lines
+    assert sum(NODE in line for line in huge.lines) == 1, huge.lines
     video = bus.start("video", model="video", **machine)
     bus.until([video])
     large = bus.start("large", model="waits-large", **machine)
@@ -346,7 +430,8 @@ def run(program, scenario):
 
 def main():
     scenarios = (three, killed_host, stopped_host, stopped_member, loading,
-                 too_large, loads_on_demand, at_once, replaced_socket, mute_host, no_directory)
+                 too_large, cgroup_limit, loads_on_demand, at_once,
+                 replaced_socket, mute_host, no_directory)
     try:
         with ThreadPoolExecutor(4) as pool:
             for result in [pool.submit(run, sys.argv[1], scenario)

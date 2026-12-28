@@ -29,7 +29,21 @@ struct GufoCliServer : gufo::server::LoadedServer {
 namespace gufo::cli {
 namespace {
 
-void (*need_announced)() = nullptr;
+void (*need_announced)(const GufoCliPeersMemory*) = nullptr;
+
+void SetNeed(GufoCliPeersMemory* found,
+             const std::optional<ext::MemoryNeed>& need) noexcept {
+  found->need_bytes = need ? need->ready_bytes() : 0;
+  found->need_managed_bytes = need ? need->managed_bytes : 0;
+  found->need_npu_bytes = need ? need->npu_bytes : 0;
+  found->need_host_bytes = need ? need->host_bytes : 0;
+  found->need_error_bytes = need && need->error_bytes
+                                ? *need->error_bytes
+                                : std::numeric_limits<std::uint64_t>::max();
+  found->need_weight_bytes = need ? need->weight_bytes : 0;
+  found->need_state_bytes = need ? need->state_bytes : 0;
+  found->need_later_bytes = need ? need->later_bytes : 0;
+}
 
 std::span<const GufoCliServePair> Pairs(const GufoCliServePair* items,
                                         std::size_t count) {
@@ -244,23 +258,18 @@ const GufoCliPeersHost& PeersHost() noexcept {
             found->npu_bytes =
                 need && need->npu_bytes ? ext::ReadProcessNpuBytes() : 0;
             found->held_bytes = ext::ReadProcessGttBytes() + found->npu_bytes;
-            found->need_bytes = need ? need->ready_bytes() : 0;
-            found->need_managed_bytes = need ? need->managed_bytes : 0;
-            found->need_npu_bytes = need ? need->npu_bytes : 0;
+            SetNeed(found, need);
             found->managed_bytes = hip::ManagedBytes();
-            found->need_error_bytes =
-                need && need->error_bytes
-                    ? *need->error_bytes
-                    : std::numeric_limits<std::uint64_t>::max();
-            found->need_weight_bytes = need ? need->weight_bytes : 0;
-            found->need_state_bytes = need ? need->state_bytes : 0;
-            found->need_later_bytes = need ? need->later_bytes : 0;
             found->cached_bytes = mem::ReleasableMemory::Process().bytes();
           },
       .observe_need =
-          [](void (*announced)()) noexcept {
+          [](void (*announced)(const GufoCliPeersMemory*)) noexcept {
             need_announced = announced;
-            ext::SetNeedObserver([]() noexcept { need_announced(); });
+            ext::SetNeedObserver([]() noexcept {
+              GufoCliPeersMemory found{};
+              SetNeed(&found, ext::AnnouncedNeed());
+              need_announced(&found);
+            });
           },
   };
   return kHost;

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::host::{Hip, HipDevice, HipProperties, OsCpu, OsMemory};
-use crate::{Compatibility, Fingerprint, Host, Inventory, Sysfs};
+use crate::{CgroupRoom, Compatibility, Fingerprint, Host, Inventory, Sysfs};
 
 fn machines() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/machines")
@@ -225,4 +225,145 @@ fn a_cgroup_that_is_not_utf8_has_its_limits() {
     assert_eq!(sysfs.cgroup_memory_limit(), Some(4096));
     fs::write(group.join("memory.max"), "1024\n").unwrap();
     assert_eq!(sysfs.cgroup_memory_limit(), Some(1024));
+}
+
+/// A cgroup `a` with the files named, as paths from the root of the tree;
+/// `proc/meminfo` says no swap unless the files do.
+fn cgroup_room(files: &[(&str, &str)]) -> Option<(u64, u64)> {
+    let tree = Tree::new();
+    tree.write("proc/self/cgroup", "0::/a\n");
+    tree.write("proc/meminfo", "SwapTotal:             0 kB\n");
+    for (path, text) in files {
+        tree.write(path, text);
+    }
+    tree.sysfs().cgroup_memory_room().map(|room| (room.limit_bytes, room.room_bytes))
+}
+
+fn stat(active: u64, inactive: u64, slab: u64) -> String {
+    format!(
+        "anon 7\nfile {}\nactive_file {active}\ninactive_file {inactive}\nfile_dirty 40\n\
+         slab_reclaimable {slab}\n",
+        active + inactive
+    )
+}
+
+#[test]
+fn the_room_below_a_cgroup_limit_counts_what_the_kernel_takes_back() {
+    let held = |current, stat: &str| {
+        cgroup_room(&[
+            ("sys/fs/cgroup/a/memory.max", "100"),
+            ("sys/fs/cgroup/a/memory.current", current),
+            ("sys/fs/cgroup/a/memory.stat", stat),
+        ])
+    };
+    assert_eq!(held("80", &stat(30, 10, 5)), Some((100, 65)));
+    assert_eq!(held("80", &stat(0, 10, 0)), Some((100, 30)));
+    assert_eq!(held("80", &stat(30, 0, 0)), Some((100, 50)));
+    assert_eq!(held("20", &stat(50, 50, 5)), Some((100, 100)));
+    assert_eq!(held("120", &stat(0, 0, 0)), Some((100, 0)));
+}
+
+#[test]
+fn a_cgroup_level_without_its_numbers_tells_nothing() {
+    let level = |stat: Option<&str>, current: Option<&str>| {
+        let mut files = vec![("sys/fs/cgroup/a/memory.max", "100")];
+        files.extend(current.map(|current| ("sys/fs/cgroup/a/memory.current", current)));
+        files.extend(stat.map(|stat| ("sys/fs/cgroup/a/memory.stat", stat)));
+        files.push(("sys/fs/cgroup/memory.max", "200"));
+        files.push(("sys/fs/cgroup/memory.current", "100"));
+        files.push((
+            "sys/fs/cgroup/memory.stat",
+            "active_file 0\ninactive_file 0\nslab_reclaimable 0\n",
+        ));
+        cgroup_room(&files)
+    };
+    let full = "active_file 30\ninactive_file 10\nslab_reclaimable 5\n";
+    assert_eq!(level(Some(full), Some("80")), Some((100, 65)));
+    assert_eq!(level(None, Some("80")), Some((200, 100)));
+    assert_eq!(level(Some("active_file 30\ninactive_file 10\n"), Some("80")), Some((200, 100)));
+    assert_eq!(
+        level(Some("active_file x\ninactive_file 10\nslab_reclaimable 5\n"), Some("80")),
+        Some((200, 100))
+    );
+    assert_eq!(level(Some(full), None), Some((200, 100)));
+}
+
+#[test]
+fn the_level_with_the_least_room_decides() {
+    let stat = "active_file 0\ninactive_file 0\nslab_reclaimable 0\n";
+    let levels = |parent: &str, child: &str, child_max: &str| {
+        cgroup_room(&[
+            ("sys/fs/cgroup/memory.max", "200"),
+            ("sys/fs/cgroup/memory.current", parent),
+            ("sys/fs/cgroup/memory.stat", stat),
+            ("sys/fs/cgroup/a/memory.max", child_max),
+            ("sys/fs/cgroup/a/memory.current", child),
+            ("sys/fs/cgroup/a/memory.stat", stat),
+        ])
+    };
+    assert_eq!(levels("150", "10", "100"), Some((200, 50)));
+    assert_eq!(levels("100", "50", "100"), Some((100, 50)));
+    assert_eq!(levels("150", "50", "100"), Some((200, 50)));
+    assert_eq!(levels("150", "10", "max"), Some((200, 50)));
+    let all_max = cgroup_room(&[
+        ("sys/fs/cgroup/memory.max", "max"),
+        ("sys/fs/cgroup/memory.current", "1"),
+        ("sys/fs/cgroup/memory.stat", stat),
+        ("sys/fs/cgroup/a/memory.max", "max"),
+        ("sys/fs/cgroup/a/memory.current", "1"),
+        ("sys/fs/cgroup/a/memory.stat", stat),
+    ]);
+    assert_eq!(all_max, None);
+}
+
+#[test]
+fn a_cgroup_that_can_swap_has_no_room_to_tell() {
+    let stat = "active_file 0\ninactive_file 0\nslab_reclaimable 0\n";
+    let with = |meminfo: &str, swap_max: Option<(&str, &str)>| {
+        let mut files = vec![
+            ("sys/fs/cgroup/memory.max", "200"),
+            ("sys/fs/cgroup/memory.current", "150"),
+            ("sys/fs/cgroup/memory.stat", stat),
+            ("sys/fs/cgroup/a/memory.max", "max"),
+            ("sys/fs/cgroup/a/memory.current", "1"),
+            ("sys/fs/cgroup/a/memory.stat", stat),
+            ("proc/meminfo", meminfo),
+        ];
+        files.extend(swap_max);
+        cgroup_room(&files)
+    };
+    assert_eq!(with("SwapTotal: 8 kB\n", Some(("sys/fs/cgroup/a/memory.swap.max", "max"))), None);
+    assert_eq!(
+        with("SwapTotal: 0 kB\n", Some(("sys/fs/cgroup/a/memory.swap.max", "max"))),
+        Some((200, 50))
+    );
+    assert_eq!(
+        with("SwapTotal: 8 kB\n", Some(("sys/fs/cgroup/memory.swap.max", "0"))),
+        Some((200, 50))
+    );
+    assert_eq!(with("MemTotal: 8 kB\n", None), None);
+    let tree = Tree::new();
+    tree.write("proc/self/cgroup", "0::/a\n");
+    tree.write("sys/fs/cgroup/a/memory.max", "100");
+    tree.write("sys/fs/cgroup/a/memory.current", "1");
+    tree.write("sys/fs/cgroup/a/memory.stat", stat);
+    assert_eq!(tree.sysfs().cgroup_memory_room(), None);
+}
+
+#[test]
+fn a_cgroup_path_that_leaves_its_root_has_no_room() {
+    let tree = Tree::new();
+    tree.write("proc/meminfo", "SwapTotal: 0 kB\n");
+    tree.write("sys/fs/cgroup/memory.max", "100");
+    tree.write("sys/fs/cgroup/memory.current", "1");
+    tree.write("sys/fs/cgroup/memory.stat", "active_file 0\ninactive_file 0\nslab_reclaimable 0\n");
+    tree.write("proc/self/cgroup", "0::/../x\n");
+    assert_eq!(tree.sysfs().cgroup_memory_room(), None);
+    tree.write("proc/self/cgroup", "4:memory:/x\n");
+    assert_eq!(tree.sysfs().cgroup_memory_room(), None);
+    tree.write("proc/self/cgroup", "0::/\n");
+    assert_eq!(
+        tree.sysfs().cgroup_memory_room(),
+        Some(CgroupRoom { limit_bytes: 100, room_bytes: 99 })
+    );
 }

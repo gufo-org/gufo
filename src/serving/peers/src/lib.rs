@@ -30,10 +30,11 @@ mod server;
 #[cfg(target_os = "linux")]
 mod weights;
 
-pub use machine::read_machine;
+pub use machine::{read_cgroup, read_machine};
 pub use message::{Peer, Status};
 pub use server::{Running, list, need_announced, prepare, set_state, start};
 
+use gufo_machine_inventory::CgroupRoom;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -56,6 +57,8 @@ pub struct Config {
     pub memory: Arc<dyn Fn() -> Memory + Send + Sync>,
     /// `None` when the system does not tell it, or in terms that do not fit.
     pub machine: Arc<dyn Fn() -> Option<Machine> + Send + Sync>,
+    /// `None` when the cgroup of this process tells no room below its limit.
+    pub cgroup: Arc<dyn Fn() -> Option<CgroupRoom> + Send + Sync>,
 }
 
 /// The memory of the machine, which the GPU shares.
@@ -102,6 +105,8 @@ pub struct Need {
     pub managed_bytes: u64,
     /// The part of it on the NPU.
     pub npu_bytes: u64,
+    /// The part of it in host memory.
+    pub host_bytes: u64,
     /// The largest error of the number measured in this setup; none when it was
     /// never measured.
     pub error_bytes: Option<u64>,
