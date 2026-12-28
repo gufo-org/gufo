@@ -1,19 +1,14 @@
-// Compares prompts in a shared pass with each prompt alone, bit for bit:
-//
-//   clef_2_pack_check MODEL.gguf [MMPROJ.gguf|- [TOKENS.json]]
-//
-// TOKENS.json is an object with `input_ids`; without it the tokens are a fixed
-// pseudorandom sequence. Every group runs in every rotation, forwards and
-// backwards, so members change their place, their neighbours and their
-// alignment. With the projector some members hold an image.
+// Prompts in a shared pass against each prompt alone, bit for bit. Every group
+// runs in every rotation, forwards and backwards, so members change their
+// place, their neighbours and their alignment; some fail or are cancelled.
+// Needs a GPU, GUFO_CLEF_2_MODEL with Q8_0 experts and, for members with an
+// image, GUFO_CLEF_2_MMPROJ.
 #include <hip/hip_runtime_api.h>
 
 #include <algorithm>
-#include <chrono>
 #include <compare>
 #include <cstdint>
-#include <cstring>
-#include <fstream>
+#include <cstdlib>
 #include <gufo/ext/families/qwen/models/flash_next/model.hpp>
 #include <gufo/ext/families/qwen/models/flash_next/stages.hpp>
 #include <gufo/ext/families/qwen/models/flash_next/weight_source.hpp>
@@ -21,9 +16,7 @@
 #include <gufo/ext/families/qwen/vision/encoder.hpp>
 #include <gufo/ext/families/qwen/vision/prompt.hpp>
 #include <gufo/ext/image.hpp>
-#include <gufo/ext/json.hpp>
 #include <iostream>
-#include <iterator>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -33,13 +26,8 @@
 
 namespace {
 using namespace gufo::models;
-using Clock = std::chrono::steady_clock;
 
 constexpr std::size_t kSessions = 8;
-
-double Milliseconds(Clock::time_point from) {
-  return std::chrono::duration<double, std::milli>(Clock::now() - from).count();
-}
 
 qwen4exp::HiddenSink Into(std::vector<float>* out) {
   return [out](const qwen4exp::HiddenRows& rows, std::string*) {
@@ -54,30 +42,25 @@ qwen4exp::HiddenSink Into(std::vector<float>* out) {
 }
 }  // namespace
 
-int main(int argc, char** argv) {
-  if (argc < 2) {
-    std::cerr << "usage: clef_2_pack_check MODEL.gguf [MMPROJ.gguf|- "
-                 "[TOKENS.json]]\n";
-    return 2;
+int main() {
+  const char* path = std::getenv("GUFO_CLEF_2_MODEL");
+  const char* mmproj = std::getenv("GUFO_CLEF_2_MMPROJ");
+  int devices = 0;
+  if (path == nullptr || hipGetDeviceCount(&devices) != hipSuccess ||
+      devices == 0) {
+    std::cout << "skipped: needs a GPU and GUFO_CLEF_2_MODEL\n";
+    return 77;
   }
   std::vector<std::int32_t> tokens;
-  if (argc > 3) {
-    std::ifstream input(argv[3]);
-    const auto document = gufo::json::parse(
-        std::string(std::istreambuf_iterator<char>(input), {}));
-    for (const auto& id : document.find("input_ids")->items())
-      tokens.push_back(static_cast<std::int32_t>(id.as_size()));
-  }
   for (std::uint32_t state = 1; tokens.size() < 8192;) {
     state = state * 1664525U + 1013904223U;
     tokens.push_back(static_cast<std::int32_t>((state >> 8) % 100000));
   }
-  const std::string projector =
-      argc > 2 && std::string(argv[2]) != "-" ? argv[2] : "";
+  const std::string projector = mmproj == nullptr ? "" : mmproj;
   std::string error;
   constexpr std::uint32_t kContext = 4097;
   const auto model = qwen4exp::Model::Load(
-      argv[1],
+      path,
       qwen4exp::ModelOptions{.max_context = kContext,
                              .vision_model_path = projector,
                              .traits = &qwen4_35b_a3b::Traits(),
@@ -90,7 +73,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   if (!model->CanPack()) {
-    std::cout << "SKIP: this model's experts do not allow shared passes\n";
+    std::cout << "skipped: this model's experts do not allow shared passes\n";
     return 77;
   }
   std::vector<std::unique_ptr<qwen4exp::Session>> sessions;
@@ -278,40 +261,5 @@ int main(int argc, char** argv) {
   }
   std::cout << (failures == 0 ? "PASS" : "FAIL") << ": " << packs << " packs, "
             << failures << " differences\n";
-
-  // Equal prompts, one after another against together.
-  const qwen4exp::HiddenSink wait = [](const qwen4exp::HiddenRows& rows,
-                                       std::string*) {
-    return hipStreamSynchronize(static_cast<hipStream_t>(rows.stream)) ==
-           hipSuccess;
-  };
-  for (auto& session : sessions)
-    session->ConfigureVision(nullptr);
-  // {prompts, length}: 579 tokens at every pack size, and longer ones.
-  for (const auto& [count, length] :
-       {std::pair<std::size_t, std::size_t>{2, 579},
-        {3, 579},
-        {4, 579},
-        {7, 579},
-        {4, 1000}}) {
-    std::vector<std::vector<std::int32_t>> prompts;
-    for (std::size_t i = 0; i < count; ++i)
-      prompts.push_back(prompt({i * length, length}));
-    for (int round = 0; round < 3; ++round) {
-      auto start = Clock::now();
-      for (std::size_t i = 0; i < count; ++i)
-        if (!sessions[i]->Encode(prompts[i], wait, &error))
-          ++failures;
-      const double serial = Milliseconds(start);
-      std::vector<qwen4exp::Session::EncodeItem> items;
-      for (std::size_t i = 0; i < count; ++i)
-        items.push_back({sessions[i].get(), prompts[i], &wait});
-      start = Clock::now();
-      if (!qwen4exp::Session::EncodePack(items, &error))
-        ++failures;
-      std::cout << count << " x " << length << ": one by one " << serial
-                << " ms, together " << Milliseconds(start) << " ms\n";
-    }
-  }
   return failures == 0 ? 0 : 1;
 }

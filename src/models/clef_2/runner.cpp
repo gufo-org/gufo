@@ -33,11 +33,16 @@ namespace vision = models::qwen::vision;
 constexpr std::string_view kArchitecture = "clef2";
 constexpr std::string_view kName = "Clef-2";
 
+constexpr std::uint32_t kPatchPixels = vision::kPatchSize * vision::kMergeSize;
+
 /// The files of `images`: base64 data URLs only, because requests are answered
-/// one after another and a download would hold up all of them.
-std::vector<core::Image> ReadImages(const json::Value& request) {
+/// one after another and a download would hold up all of them. Stops at the
+/// first image whose tokens exceed `context`.
+std::vector<core::Image> ReadImages(const json::Value& request, bool encoder,
+                                    std::uint32_t context) {
   const auto* videos = request.find("videos");
-  if (videos != nullptr && !videos->is_null() && !videos->empty())
+  if (videos != nullptr && !videos->is_null() &&
+      !(videos->is_array() && videos->empty()))
     throw std::invalid_argument("videos are not supported");
   const auto* images = request.find("images");
   std::vector<core::Image> out;
@@ -45,15 +50,45 @@ std::vector<core::Image> ReadImages(const json::Value& request) {
     return out;
   if (!images->is_array())
     throw std::invalid_argument("images must be an array");
+  if (!encoder && !images->empty())
+    throw std::invalid_argument(
+        "image input requires the model's matching mmproj");
   core::ImageReadBudget budget;
+  std::size_t tokens = 0;
   for (const auto& image : images->items()) {
     if (!image.is_string() || !image.str().starts_with("data:"))
       throw std::invalid_argument("images must be base64 data URLs");
     out.push_back(vision::ResizeImage(
         core::DecodeImage(core::ReadImageUrl(image.str(), budget)),
         tokenization::ChatMessage::ImageDetail::kAuto));
+    tokens += std::size_t{out.back().height / kPatchPixels} *
+              (out.back().width / kPatchPixels);
+    if (tokens > context)
+      throw std::invalid_argument("the images exceed the context of " +
+                                  std::to_string(context) + " tokens");
   }
   return out;
+}
+
+/// Takes the bytes of every text in `value` from `budget`; false when they
+/// exceed it.
+bool TextFits(const json::Value& value, std::size_t* budget) {
+  const auto take = [budget](std::size_t bytes) {
+    const bool fits = bytes <= *budget;
+    *budget -= std::min(bytes, *budget);
+    return fits;
+  };
+  if (value.is_string())
+    return take(value.str().size());
+  if (value.is_array())
+    return std::ranges::all_of(value.items(), [&](const json::Value& item) {
+      return take(1) && TextFits(item, budget);
+    });
+  if (value.is_object())
+    return std::ranges::all_of(value.members(), [&](const auto& member) {
+      return take(member.first.size() + 1) && TextFits(member.second, budget);
+    });
+  return true;
 }
 
 void HashNumber(crypto::Sha256Hasher& hash, std::uint32_t value) {
@@ -73,6 +108,9 @@ constexpr std::size_t kPackRequests = 4;
 /// burst gets worse. Both limits are measured with Q8_0.
 constexpr std::size_t kPackRequestRows = 600;
 constexpr std::size_t kPackRows = 1750;
+/// The most text of a request that joins a pack. Far above what fits: it only
+/// keeps the first request from waiting while a huge one is tokenized.
+constexpr std::size_t kPackRequestBytes = 16 * kPackRequestRows;
 
 /// The context of a pack's further sessions.
 std::uint32_t PackContext(std::uint32_t context) {
@@ -102,9 +140,12 @@ public:
   std::size_t DecideBatch(std::span<const json::Value* const> requests,
                           const BatchAnswer& answer) override {
     std::vector<Prepared> pack;
+    const std::size_t most =
+        std::min<std::size_t>(kPackRows, model_->PrefillThroughCapacity());
     std::size_t rows = 0;
     for (const auto* request : requests) {
-      if (!pack.empty() && pack.front().tokens.size() > kPackRequestRows)
+      if (!pack.empty() &&
+          (pack.front().tokens.size() > kPackRequestRows || !Joins(*request)))
         break;
       std::optional<Prepared> next;
       try {
@@ -117,7 +158,7 @@ public:
       }
       const auto n = next->tokens.size();
       // A short request does not wait for a much longer one, either.
-      if (!pack.empty() && (n > kPackRequestRows || rows + n > kPackRows ||
+      if (!pack.empty() && (n > kPackRequestRows || rows + n > most ||
                             2 * n > 3 * pack.front().tokens.size()))
         break;
       rows += n;
@@ -127,14 +168,7 @@ public:
       RunPack(pack, answer);
       return pack.size();
     }
-    json::Value value;
-    std::exception_ptr failure;
-    try {
-      value = Run(pack.front());
-    } catch (...) {
-      failure = std::current_exception();
-    }
-    answer(0, std::move(value), failure);
+    RunAlone(pack.front(), 0, answer);
     return 1;
   }
 
@@ -152,9 +186,19 @@ private:
     std::vector<std::int32_t> tokens;
   };
 
+  /// Whether `request` may join a pack, before any work for it: its images
+  /// would be decoded while the first request waits.
+  static bool Joins(const json::Value& request) {
+    const auto* images = request.find("images");
+    std::size_t budget = kPackRequestBytes;
+    return (images == nullptr || images->is_null()) &&
+           TextFits(request, &budget);
+  }
+
   Prepared Prepare(const json::Value& request) {
     Validate(request);
-    auto images = ReadImages(request);
+    auto images =
+        ReadImages(request, model_->VisionEncoder() != nullptr, context_);
     auto prompt = std::make_shared<vision::Prompt>();
     if (!images.empty())
       AddImages(std::move(images), prompt.get());
@@ -170,6 +214,11 @@ private:
     session_->ConfigureVision(request.prompt->images.empty() ? nullptr
                                                              : request.prompt);
     head_->Begin(request.encoded);
+    // Also after a failure: the wide passes of a long prompt hold gigabytes.
+    struct Release {
+      const qwen4exp::Model& model;
+      ~Release() { model.ReleaseWidePasses(); }
+    } release{*model_};
     std::string error;
     const bool ran = session_->Encode(
         request.tokens,
@@ -180,9 +229,19 @@ private:
         &error);
     if (!ran)
       throw std::runtime_error(std::string(kName) + ": " + error);
-    const auto logits = head_->Finish();
-    model_->ReleaseWidePasses();
-    return Answer(*request.request, request.encoded, logits);
+    return Answer(*request.request, request.encoded, head_->Finish());
+  }
+
+  void RunAlone(const Prepared& request, std::size_t index,
+                const BatchAnswer& answer) {
+    json::Value value;
+    std::exception_ptr failure;
+    try {
+      value = Run(request);
+    } catch (...) {
+      failure = std::current_exception();
+    }
+    answer(index, std::move(value), failure);
   }
 
   /// Makes the sessions of `count` further requests, once. Without memory for
@@ -199,8 +258,10 @@ private:
     return true;
   }
 
-  /// Runs `pack` in one pass. The heads follow one by one,
-  /// and each request is answered after its own.
+  /// Runs `pack` in one pass. The heads follow one by one, and each request is
+  /// answered after its own. When the pass fails as a whole, for example
+  /// without memory for the further sessions' states, the requests run one at
+  /// a time.
   void RunPack(std::span<const Prepared> pack, const BatchAnswer& answer) {
     std::vector<char> answered(pack.size());
     std::vector<qwen4exp::HiddenSink> sinks;
@@ -209,27 +270,36 @@ private:
     for (std::size_t i = 0; i < pack.size(); ++i) {
       const auto& request = pack[i];
       auto& session = i == 0 ? *session_ : *more_[i - 1];
-      session.ConfigureVision(request.prompt->images.empty() ? nullptr
-                                                             : request.prompt);
       sinks.push_back([&, i](const qwen4exp::HiddenRows& rows, std::string*) {
         const auto& own = pack[i];
         head_->Begin(own.encoded);
         head_->Consume(rows.position, rows.rows, rows.data, rows.stream);
         auto value = Answer(*own.request, own.encoded, head_->Finish());
-        answered[i] = 1;
         answer(i, std::move(value), nullptr);
+        answered[i] = 1;
         return true;
       });
       items.push_back({&session, request.tokens, &sinks[i]});
     }
     std::string error;
-    const bool ran = qwen4exp::Session::EncodePack(items, &error);
+    bool ran = false;
+    try {
+      for (std::size_t i = 0; i < pack.size(); ++i)
+        items[i].session->ConfigureVision(
+            pack[i].prompt->images.empty() ? nullptr : pack[i].prompt);
+      ran = qwen4exp::Session::EncodePack(items, &error);
+    } catch (const std::exception&) {
+      ran = false;
+    }
     for (std::size_t i = 0; i < pack.size(); ++i) {
-      if (answered[i] == 0)
-        answer(
-            i, {},
-            std::make_exception_ptr(std::runtime_error(
-                std::string(kName) + ": " + (ran ? items[i].error : error))));
+      if (answered[i] != 0)
+        continue;
+      if (ran)
+        answer(i, {},
+               std::make_exception_ptr(std::runtime_error(
+                   std::string(kName) + ": " + items[i].error)));
+      else
+        RunAlone(pack[i], i, answer);
     }
   }
 
@@ -237,9 +307,6 @@ private:
   /// `prompt->tokens`, and the images at their positions in the whole prompt.
   void AddImages(std::vector<core::Image> images, vision::Prompt* prompt) {
     const auto& encoder = model_->VisionEncoder();
-    if (encoder == nullptr)
-      throw std::invalid_argument(
-          "image input requires the model's matching mmproj");
     const auto start = tokenize_("<|vision_start|>");
     const auto end = tokenize_("<|vision_end|>");
     const auto offset = tokenize_(PromptHead()).size();
@@ -249,12 +316,11 @@ private:
     identity.Update(
         {reinterpret_cast<const std::uint8_t*>(encoder_identity.data()),
          encoder_identity.size()});
-    constexpr auto kSide = vision::kPatchSize * vision::kMergeSize;
     for (auto& image : images) {
       tokens.insert(tokens.end(), start.begin(), start.end());
       const vision::ImageGrid grid{
           static_cast<std::uint32_t>(offset + tokens.size()),
-          image.height / kSide, image.width / kSide};
+          image.height / kPatchPixels, image.width / kPatchPixels};
       const auto count = std::size_t{grid.height} * grid.width;
       if (count > context_ || tokens.size() > context_ - count)
         throw std::invalid_argument("the images exceed the context of " +

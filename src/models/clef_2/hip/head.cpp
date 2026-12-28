@@ -34,6 +34,9 @@ constexpr std::size_t kSliceRows = 2048;
 /// Query rows (options or questions) the scratch holds from the load on; a
 /// request with more grows it.
 constexpr std::size_t kQueryRows = 256;
+/// The fewest tokens of a question or an option with its framing in the
+/// prompt: the context bounds the query rows of any request.
+constexpr std::size_t kQueryTokens = 8;
 /// Floats per query row: the row, its normalized form, query, key, value, the
 /// attention output and the feed-forward.
 constexpr std::size_t kQueryFloats = std::size_t{6} * kWidth + kFeedForward;
@@ -335,6 +338,8 @@ struct JointHead::Impl {
     if (lexical == nullptr || lexical->dimensions.size() != 2 ||
         lexical->dimensions[0] != kHidden)
       throw std::runtime_error("unexpected output.weight");
+    // The requests read its rows: refuse a type they cannot read now.
+    (void)ReadFloats(*lexical, 0, kHidden);
     vocabulary = lexical->dimensions[1];
     const auto tokens = std::size_t{max_tokens} * kWidth;
     memory = Buffer<float>(tokens);
@@ -640,7 +645,8 @@ std::uint64_t JointHead::DeviceBytes(std::uint32_t max_tokens) {
   return kElements + kElements / kQ8Block * sizeof(float) +
          sizeof(float) *
              (std::uint64_t{max_tokens} * kWidth * 3 + kSliceRows * kHidden +
-              kQueryRows * (kHidden + kQueryFloats));
+              std::max<std::uint64_t>(kQueryRows, max_tokens / kQueryTokens) *
+                  (kHidden + kQueryFloats));
 }
 
 void JointHead::Begin(const EncodedRequest& request) {
@@ -649,6 +655,7 @@ void JointHead::Begin(const EncodedRequest& request) {
     throw std::invalid_argument("prompt does not fit the decision head");
   head.request = &request;
   head.stream = nullptr;
+  head.queued_ranges.clear();  // of a request that failed
   head.spans.clear();
   for (const auto& question : request.questions) {
     head.spans.push_back(question.instructions);

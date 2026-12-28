@@ -19,8 +19,8 @@
         "gguf:clef2"
       ],
       "model_ids": [
-        "clef-2-q8",
-        "clef-2-q4"
+        "clef-2-q4",
+        "clef-2-q8"
       ],
       "target": "gufo_clef_2_hip",
       "entry": "clef_2_provider_register"
@@ -129,7 +129,7 @@
       ],
       "role": "test"
     },
-    "clef_2_pack_check": {
+    "clef_2_pack_test": {
       "requires": [
         "hip",
         "testing"
@@ -161,7 +161,7 @@
   },
   "docs": {
     "title": "Clef-2",
-    "inputs": "Q8_0 or Q4_K_M GGUF; state, images and typed questions to calibrated answers",
+    "inputs": "Q4_K_M or Q8_0 GGUF; state, images and typed questions to calibrated answers",
     "guide": "docs/models/clef-2.md"
   },
   "tests": [

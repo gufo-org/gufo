@@ -82,9 +82,9 @@ the same path as before.
   F32. Needs `GUFO_CLEF_2_MODEL`.
 - `clef_2.decide`: whole requests against the official implementation in F32.
   Needs `GUFO_CLEF_2_MODEL`.
-- `clef_2_pack_check` compares prompts in a shared pass with each prompt alone,
-  bit for bit, with failing and cancelled requests among them. It takes the
-  model, and optionally the projector.
+- `clef_2.pack`: prompts in a shared pass against each prompt alone, bit for
+  bit, with failing and cancelled requests among them. Needs the Q8_0 file in
+  `GUFO_CLEF_2_MODEL`.
 - `clef_2_hidden_dump` writes the backbone's hidden states, for comparisons
   with `reference/run_official.py`.
 

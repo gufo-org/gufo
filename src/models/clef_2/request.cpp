@@ -189,8 +189,11 @@ std::vector<double> Softmax(const std::vector<float>& logits) {
   const float top = std::ranges::max(logits);
   std::vector<float> weights;
   float sum = 0;
-  for (const float logit : logits)
+  for (const float logit : logits) {
+    if (!std::isfinite(logit))
+      throw std::runtime_error("the decision head gave no finite result");
     sum += weights.emplace_back(std::exp(logit - top));
+  }
   std::vector<double> probabilities;
   for (const float weight : weights)
     probabilities.push_back(weight / sum);

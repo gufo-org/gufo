@@ -88,14 +88,19 @@ if(TARGET clef_2_hidden_dump)
   target_compile_definitions(clef_2_hidden_dump PRIVATE ENGINE_ENABLE_HIP=1)
 endif()
 
-# Developer tool: prompts in a shared pass against each prompt alone.
+# Prompts in a shared pass against each prompt alone.
 gufo_extension_target(
-  NAME clef_2_pack_check
-  SOURCES tests/pack_check.cpp
+  NAME clef_2_pack_test
+  SOURCES tests/pack_test.cpp
   LINK_LIBRARIES gufo_clef_2_hip hip::host
 )
-if(TARGET clef_2_pack_check)
-  target_compile_definitions(clef_2_pack_check PRIVATE ENGINE_ENABLE_HIP=1)
+if(TARGET clef_2_pack_test)
+  target_compile_definitions(clef_2_pack_test PRIVATE ENGINE_ENABLE_HIP=1)
+  add_test(NAME clef_2.pack COMMAND clef_2_pack_test)
+  set_tests_properties(clef_2.pack PROPERTIES
+    LABELS "gpu;hip;rdna35;clef-2-gpu;quality;external-model"
+    RESOURCE_LOCK clef_2_model
+    SKIP_RETURN_CODE 77)
 endif()
 
 # Whole requests against the official implementation.

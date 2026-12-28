@@ -1014,6 +1014,7 @@
   {
    "id": "special-text",
    "limit": 0.001,
+   "limit_q4": 0.005,
    "input_tokens": 159,
    "request": {
     "model": "Cloudflare/clef-2",
@@ -1064,6 +1065,7 @@
   {
    "id": "image",
    "limit": 0.002,
+   "limit_q4": 0.01,
    "input_tokens": 397,
    "request": {
     "model": "Cloudflare/clef-2",
