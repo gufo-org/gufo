@@ -42,6 +42,8 @@ struct Machine<'a> {
     hip_device_index: i32,
     gpu_supported: bool,
     gpu_product: &'a [u8],
+    /// Why no model can run on it, written by the host; empty when it can.
+    gpu_refusal: &'a [u8],
     gtt: Option<GttAdvice>,
     npu: Option<Npu<'a>>,
     rdma: Option<Rdma<'a>>,
@@ -165,6 +167,7 @@ impl<'a> Machine<'a> {
                 .unwrap_or(-1),
             gpu_supported: inventory.supported_gpu(),
             gpu_product: inventory.product().as_bytes(),
+            gpu_refusal: bytes(machine.gpu_refusal),
             gtt: inventory.gtt_advice().filter(|_| with_gtt),
             npu: npu.map(|npu| Npu {
                 device_count: npu.device_count,
@@ -319,6 +322,10 @@ fn gpu_check(machine: &Machine<'_>, errors: &mut Vec<Vec<u8>>) -> Check {
             ]
             .concat(),
         )
+    } else if !machine.gpu_refusal.is_empty() {
+        // HIP still lists the GPU, but aborts when a model loads.
+        errors.push([product, b" cannot be used"].concat());
+        (Status::Fail, [product, b" cannot be used: ", machine.gpu_refusal].concat())
     } else if machine.gpu_availability.starts_with(b"available (no HIP device") {
         // HIP enumerates devices but none is this card, so inference would
         // run on another GPU.

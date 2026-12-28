@@ -42,6 +42,7 @@ podman run --rm \
   copy of your runtime's default profile and pass it with
   `--security-opt seccomp=<file>`. The host can block them too: check that
   `sysctl kernel.io_uring_disabled` prints 0 there.
-- On Fedora and other SELinux hosts, a misleading "Memory critical" error from
-  ROCm can mean SELinux blocked `/dev/kfd`; see
+- On Fedora and other SELinux hosts, SELinux can keep a container from mapping
+  `/dev/kfd`. `gufo diagnose` then fails, and loading a model stops with a
+  misleading "Memory critical" error from ROCm; see
   [troubleshooting](../troubleshooting.md#the-gpu-isnt-found).

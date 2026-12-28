@@ -10,8 +10,10 @@
 #include <vector>
 
 #include "src/platform/npu/npu.hpp"
+#include "src/platform/os/kfd_map.hpp"
 #include "src/platform/os/rdma.hpp"
 #include "src/runtime/diagnostics/host_pin.hpp"
+#include "src/runtime/diagnostics/kfd_refusal.hpp"
 #include "src/runtime/diagnostics/machine_inventory.hpp"
 
 namespace gufo::cli {
@@ -135,14 +137,18 @@ void CollectMachine(std::string_view section, void* context,
     rdma_view = rdma.emplace().View();
   std::optional<HostPinState> pin;
   std::optional<GufoCliHostPin> pin_view;
-  if (everything || section == "gpu")
+  std::string gpu_refusal;
+  if (everything || section == "gpu") {
     pin_view = pin.emplace().View();
+    gpu_refusal = diagnostics::DescribeKfdMapRefusal(platform::KfdMapRefusal());
+  }
 
   const GufoCliMachine machine{
       .host = &host.View(),
       .npu = npu_view ? &*npu_view : nullptr,
       .rdma = rdma_view ? &*rdma_view : nullptr,
       .host_pin = pin_view ? &*pin_view : nullptr,
+      .gpu_refusal = Bytes(gpu_refusal),
   };
   result(context, &machine);
 }

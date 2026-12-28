@@ -17,6 +17,7 @@
 #include "src/platform/os/shutdown_signal.hpp"
 #include "src/runtime/diagnostics/gpu_queues.hpp"
 #include "src/runtime/diagnostics/host_pin.hpp"
+#include "src/runtime/diagnostics/kfd_refusal.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/serving/api/api_host.hpp"
 #include "src/serving/api/server_process.hpp"
@@ -200,6 +201,7 @@ bool ServeLaunchContext::PrepareServerOptions(
   if (plan.may_exceed_budget) {
     Logger::Warn("gpu", diagnostics::DescribeQueuePressure(plan));
   }
+  diagnostics::LogKfdMapRefusal();
   // One line at most: when the trial passes, the first buffer that cannot be
   // pinned still tells.
   const auto pin = platform::TryPinHostPages(diagnostics::kHostPinTrialBytes);

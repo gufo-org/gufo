@@ -28,8 +28,10 @@ Whether one of them answers requests, `/health` and `/ready` tell you.
 - In rootless Podman, `--group-add keep-groups` needs the `crun` runtime.
   Groups named `video` or `render` inside the container are not your host
   groups.
-- On Fedora and other SELinux hosts, ROCm can report "Memory critical" when
-  SELinux blocked mapping `/dev/kfd`. Look for denials on the **host**:
+- "The system refuses to map `/dev/kfd`", in `gufo diagnose` or in the log
+  before ROCm stops with "Memory critical", means a security policy keeps the
+  container from using the GPU. On Fedora and other SELinux hosts, look for
+  denials on the **host**:
 
   ```sh
   sudo ausearch -m avc -ts recent | grep -E '/dev/kfd|hsa_device_t'

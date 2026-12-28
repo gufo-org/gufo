@@ -13,6 +13,7 @@
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/platform/os/mapped_file.hpp"
 #include "src/platform/os/utf8_console.hpp"
+#include "src/runtime/diagnostics/kfd_refusal.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/sched/prefill_unit.hpp"
 #include "src/serving/program/model/cpp/cli_host.hpp"
@@ -314,6 +315,7 @@ std::int32_t Load(Model* model, GufoCliTextEngine* engine, void* context,
           // The engine's informational log lines are for servers.
           if (!command.verbose)
             server::Logger::SetLevel(server::LogLevel::kWarn);
+          diagnostics::LogKfdMapRefusal();
           return LoadTextEngine(
               command.model_path, command.max_context, vision_model,
               [&](const ext::TextProvider& provider,
