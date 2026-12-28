@@ -11,6 +11,7 @@ gufo_extension_target(
     nemochonk_probe.cpp
     nemochonk_extension.cpp
     text/nemochonk_chat_template.cpp
+    text/nemochonk_copy_views.cpp
     text/nemochonk_gguf_meta.cpp
     text/nemochonk_gufo_adapter.cpp
     text/nemochonk_json.cpp
@@ -23,6 +24,7 @@ gufo_extension_target(
   LINK_LIBRARIES
     gufo_ext_runtime
     gufo_ext_core
+    Threads::Threads
 )
 if(TARGET gufo_nemochonk_nano)
   target_include_directories(gufo_nemochonk_nano PUBLIC
@@ -71,6 +73,19 @@ if(TARGET nemochonk_nano_text_test)
     NEMOCHONK_TEXT_GOLDENS_DIR="${GUFO_EXTENSION_BUILD_ROOT}/tests/text/goldens")
   add_test(NAME nemochonk_nano.text COMMAND nemochonk_nano_text_test)
   set_tests_properties(nemochonk_nano.text PROPERTIES
+    LABELS "cpu;nemochonk-nano")
+endif()
+
+# Prompt views for context copies (line numbers, rewritten texts); with
+# --model MODEL.gguf also the copies a rewritten reply finds.
+gufo_extension_target(
+  NAME nemochonk_nano_copy_views_test
+  SOURCES tests/text/nemochonk_copy_views_test.cpp
+  LINK_LIBRARIES gufo_nemochonk_nano
+)
+if(TARGET nemochonk_nano_copy_views_test)
+  add_test(NAME nemochonk_nano.copy_views COMMAND nemochonk_nano_copy_views_test)
+  set_tests_properties(nemochonk_nano.copy_views PROPERTIES
     LABELS "cpu;nemochonk-nano")
 endif()
 

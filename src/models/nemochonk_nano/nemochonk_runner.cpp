@@ -1110,6 +1110,24 @@ private:
                             std::max<std::size_t>(max_input_tokens, 1), cover);
   }
 
+  /// Views of `prompt` for the session's context copies (MTP drafting), built
+  /// in the background; the slot keeps those of its latest prompt. Only an
+  /// optimization: without them the drafting is what it was.
+  void StartCopyViews(NemoChonkState& st,
+                      std::span<const g::TextRunnerToken> prompt) const {
+    if (!spec_ || prompt.empty())
+      return;
+    auto& slot = st.slot();
+    if (const auto views = slot.copy_views(); views && views->IsOf(prompt))
+      return;
+    std::shared_ptr<const nt::CopyViews> views;
+    try {
+      views = std::make_shared<nt::CopyViews>(prompt, tok_);
+    } catch (const std::exception&) {
+    }
+    slot.SetCopyViews(std::move(views));
+  }
+
   /// One engine pass from the session's position. Logits only for the
   /// prompt's last token. With `boundaries`, captures them in place
   /// (PrefillThrough). Cancellation takes effect between calls, so within
@@ -1121,6 +1139,7 @@ private:
       const InPassConsumer& consume) const {
     auto& st = Require(state);
     auto& session = st.session();
+    StartCopyViews(st, prompt);
     if (offset != session.position())
       throw std::logic_error(
           "NemoChonk prefill offset does not match the session position");
@@ -1448,7 +1467,8 @@ private:
   }
 
   std::shared_ptr<EngineAccess> access_;
-  std::unique_ptr<nt::Tokenizer> tok_;
+  /// Shared with the threads that build prompt views (CopyViews).
+  std::shared_ptr<const nt::Tokenizer> tok_;
   std::uint32_t max_context_;
   cache::Identity identity_;
   bool durable_;
