@@ -998,6 +998,11 @@ conversation's backlog cannot crowd out another's newest turn end. A larger
 turn end coalesces as many older ones as it needs to fit, so the newest turn
 end is not the one skipped. A writer that falls behind delays turn ends
 instead of dropping them.
+A newer prompt checkpoint at least one disk step deeper replaces a queued one
+of the same conversation, except the first. A demotion or a learned boundary
+never does: it bypassed the spacing check, and the next turn may not extend it.
+A prompt's end, for example, can render differently once it is history, so
+after a restart only the turn boundary just before it matches.
 A refused capture or full persistence queue can still leave an earlier fallback.
 Before their first restore, generated copies use free capacity or replace older
 unused frontiers. Where the backing provider can estimate capacity, optional
