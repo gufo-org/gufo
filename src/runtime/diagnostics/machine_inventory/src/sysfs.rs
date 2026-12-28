@@ -36,6 +36,17 @@ pub struct Gtt {
     pub vram_bytes: u64,
 }
 
+/// The room below a cgroup v2 memory limit. A ceiling: all the kernel can take
+/// back before it ends a process counts as free.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CgroupRoom {
+    /// `memory.max` of the level that leaves the least room.
+    pub limit_bytes: u64,
+    /// That limit less `memory.current`, with `active_file`, `inactive_file` and
+    /// `slab_reclaimable` of `memory.stat` counted as free.
+    pub room_bytes: u64,
+}
+
 /// A graphics card of `/sys/class/drm`.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Card {
@@ -165,9 +176,9 @@ impl Sysfs {
         (total != 0).then_some(total)
     }
 
-    /// The process's cgroup v2 memory limit: the smallest `memory.max` from
-    /// its cgroup up to the root.
-    pub(crate) fn cgroup_memory_limit(&self) -> Option<u64> {
+    /// The cgroup directories from the root to the process's own. `None`
+    /// without a `0::/` line and for a path that is absolute or has `..`.
+    fn cgroup_levels(&self) -> Option<Vec<PathBuf>> {
         let membership = read(self.proc.join("self/cgroup"))?;
         let group = lines(&membership).find_map(|line| line.strip_prefix(b"0::/"))?;
         let mut parts: Vec<&[u8]> = group.split(|&byte| byte == b'/').collect();
@@ -177,15 +188,50 @@ impl Sysfs {
         parts.retain(|part| !part.is_empty());
         // A child may say "max" beneath a limited ancestor: walk to the root.
         let root = self.sys.join("fs/cgroup");
-        (0..=parts.len())
-            .filter_map(|depth| {
-                // Off Unix a name that is not UTF-8 names no directory, but its
-                // ancestors still count.
-                let names = parts[..depth].iter().map(|&name| os_name(name));
-                let directory = root.join(names.collect::<Option<PathBuf>>()?);
-                whole_u64(&read(directory.join("memory.max"))?)
+        Some(
+            (0..=parts.len())
+                .filter_map(|depth| {
+                    // Off Unix a name that is not UTF-8 names no directory, but its
+                    // ancestors still count.
+                    let names = parts[..depth].iter().map(|&name| os_name(name));
+                    Some(root.join(names.collect::<Option<PathBuf>>()?))
+                })
+                .collect(),
+        )
+    }
+
+    /// The process's cgroup v2 memory limit: the smallest `memory.max` from
+    /// its cgroup up to the root.
+    pub(crate) fn cgroup_memory_limit(&self) -> Option<u64> {
+        let levels = self.cgroup_levels()?;
+        levels.iter().filter_map(|level| whole_u64(&read(level.join("memory.max"))?)).min()
+    }
+
+    /// The room at the level that leaves the least; of equals, the one nearest
+    /// the root. A level without a number for `memory.max`, `memory.current` or
+    /// one of the three lines of `memory.stat` tells nothing. `None` also where
+    /// the cgroup can swap: the kernel then moves pages out instead of ending a
+    /// process.
+    pub fn cgroup_memory_room(&self) -> Option<CgroupRoom> {
+        let levels = self.cgroup_levels()?;
+        if self.cgroup_can_swap(&levels) {
+            return None;
+        }
+        levels.iter().filter_map(|level| cgroup_room(level)).min_by_key(|room| room.room_bytes)
+    }
+
+    /// `SwapTotal` of `/proc/meminfo` is not 0, or is missing, and no level has a
+    /// `memory.swap.max` of 0.
+    fn cgroup_can_swap(&self, levels: &[PathBuf]) -> bool {
+        let swap_total = read(self.proc.join("meminfo")).and_then(|text| {
+            lines(&text).filter_map(key_value).find_map(|(key, value)| {
+                (key == b"SwapTotal").then(|| Fields(value).number()).flatten()
             })
-            .min()
+        });
+        let no_swap_here = |level: &PathBuf| {
+            read(level.join("memory.swap.max")).as_deref().and_then(whole_u64) == Some(0)
+        };
+        swap_total != Some(0) && !levels.iter().any(no_swap_here)
     }
 
     /// The device directories of the cards in the order of their names, without
@@ -263,6 +309,28 @@ impl Sysfs {
     pub fn gtts(&self) -> Vec<Gtt> {
         self.card_devices().iter().filter_map(|device| card_gtt(device)).collect()
     }
+}
+
+/// `None` unless all five numbers are there.
+fn cgroup_room(level: &Path) -> Option<CgroupRoom> {
+    let limit = whole_u64(&read(level.join("memory.max"))?)?;
+    let current = whole_u64(&read(level.join("memory.current"))?)?;
+    let stat = read(level.join("memory.stat"))?;
+    let (mut active, mut inactive, mut slab) = (None, None, None);
+    for (key, value) in lines(&stat).filter_map(|line| {
+        let mut fields = Fields(line);
+        fields.word().zip(fields.number())
+    }) {
+        match key {
+            b"active_file" => active = Some(value),
+            b"inactive_file" => inactive = Some(value),
+            b"slab_reclaimable" => slab = Some(value),
+            _ => {}
+        }
+    }
+    let back = active?.saturating_add(inactive?).saturating_add(slab?);
+    let held = current - current.min(back);
+    Some(CgroupRoom { limit_bytes: limit, room_bytes: limit.saturating_sub(held) })
 }
 
 fn card_gtt(device: &Path) -> Option<Gtt> {

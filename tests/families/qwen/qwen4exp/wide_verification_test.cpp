@@ -863,6 +863,13 @@ int BatchAttentionChecks(const Executor& exec) {
       {{2041, 2044, 2047}, {{8, 6, 2}, {1, 3, 8}, {1, 1, 1}, {4, 4, 4}}},
       {{2045, 2046}, {{8, 8}, {8, 8}, {2, 1}}},
       {{37, 300, 1023, 2040}, {{1, 1, 1, 1}, {2, 3, 8, 1}, {1, 1, 1, 7}}},
+      {std::vector<std::uint32_t>{2041, 2042, 2043, 2044, 2045, 2046, 2047,
+                                  2041, 2042, 2043, 2044, 2045, 2046, 2047,
+                                  2043, 2045},
+       {std::vector<std::uint32_t>(16, 8),
+        {1, 2, 3, 4, 5, 6, 7, 8, 8, 7, 6, 5, 4, 3, 2, 1},
+        std::vector<std::uint32_t>(16, 1),
+        std::vector<std::uint32_t>(16, 5)}},
       {{300, 2047}, {{4, 4}, {1, 1}}},
   };
   const auto run = [&](const Case& test, bool batched) {
@@ -927,6 +934,74 @@ int BatchAttentionChecks(const Executor& exec) {
               << (same ? "exact" : "DIFFER") << ", route "
               << (route ? "as expected" : "UNEXPECTED") << '\n';
     failures += !same + !route;
+  }
+  return failures == 0 ? 0 : 1;
+}
+
+/// Sixteen sessions in one batch against the same sessions in batches of eight,
+/// four and one: every row's logits must be equal, below, across and above the
+/// sparse budget.
+int WideBatchChecks(const Executor& exec) {
+  const auto vocab = exec.config().vocab_size;
+  std::string error;
+  const auto run = [&](std::size_t group, std::uint32_t base) {
+    std::vector<std::unique_ptr<Session>> sessions;
+    std::vector<float> logits(vocab), out;
+    for (std::uint32_t s = 0; s < 16; ++s) {
+      auto session = exec.CreateSession(
+          gufo::core::SessionMode::kAutoregressive, 2304, &error);
+      if (!session)
+        Throw("wide batch session", error);
+      std::vector<std::int32_t> prompt(base + s);
+      for (std::uint32_t t = 0; t < prompt.size(); ++t)
+        prompt[t] =
+            static_cast<std::int32_t>((t * 2654435761U + s) % (vocab - 2));
+      if (!exec.Forward(*session, prompt, 1, logits.data(),
+                        Executor::ForwardMode::kPrefill, &error))
+        Throw("wide batch prefill", error);
+      sessions.push_back(std::move(session));
+    }
+    for (const std::uint32_t pass : {8U, 0U, 1U, 5U}) {
+      std::vector<std::vector<std::int32_t>> tokens(16);
+      for (std::uint32_t s = 0; s < 16; ++s)
+        for (std::uint32_t t = 0; t < (pass ? pass : s % 8 + 1); ++t)
+          tokens[s].push_back(static_cast<std::int32_t>(
+              ((pass * 100 + s * 10 + t) * 40503U + 17U) % (vocab - 2)));
+      for (std::size_t first = 0; first < 16; first += group) {
+        std::vector<Executor::BatchItem> items;
+        for (std::size_t s = first; s < first + group; ++s)
+          items.push_back({sessions[s].get(), tokens[s], false});
+        if (!exec.ForwardBatch(items, &error))
+          Throw("wide batch pass", error);
+        std::uint32_t offset = 0;
+        for (std::size_t s = first; s < first + group; ++s) {
+          const auto n = static_cast<std::uint32_t>(tokens[s].size());
+          std::vector<float> rows(std::size_t{n} * vocab);
+          if (!exec.SelectBatchLogits(offset, n, rows.data(), &error))
+            Throw("wide batch logits", error);
+          out.insert(out.end(), rows.begin(), rows.end());
+          offset += n;
+        }
+      }
+    }
+    return out;
+  };
+  int failures = 0;
+  for (const std::uint32_t base : {40U, 1000U, 2033U}) {
+    const auto wide = run(16, base);
+    for (const std::size_t group : {8U, 4U, 1U}) {
+      const auto narrow = run(group, base);
+      std::size_t differ = 0;
+      for (std::size_t i = 0; i < wide.size(); ++i)
+        differ += std::memcmp(&wide[i], &narrow[i], 4) != 0;
+      std::cout << "prompts of " << base << "+: sixteen sessions vs batches of "
+                << group << ": "
+                << (differ ? "DIFFER " + std::to_string(differ) + "/" +
+                                 std::to_string(wide.size())
+                           : std::string("exact"))
+                << std::endl;
+      failures += differ != 0;
+    }
   }
   return failures == 0 ? 0 : 1;
 }
@@ -1314,13 +1389,15 @@ int main(int argc, char** argv) {
       argc == 2 && std::string_view(argv[1]) == "--decode-graph-only";
   const bool router_only =
       argc == 2 && std::string_view(argv[1]) == "--invalid-router-only";
+  const bool batch_only =
+      argc == 2 && std::string_view(argv[1]) == "--decode-batch-only";
   const bool cancel_only =
       argc == 2 && std::string_view(argv[1]) == "--cancelled-wide-only";
   const std::string_view rank_experts = "--expert-rows=";
   const bool experts_only =
       argc == 2 && std::string_view(argv[1]).starts_with(rank_experts);
   const bool focused = graph_only || router_only || cancel_only || experts_only;
-  if (argc != 1 && !focused)
+  if (argc != 1 && !focused && !batch_only)
     return 2;
   try {
     auto config = SyntheticConfig();
@@ -1329,6 +1406,8 @@ int main(int argc, char** argv) {
       config.ple_eos_token = 255;
       config.indexer_top_k = 64;
     }
+    if (batch_only)
+      config.num_experts_used = 8;  // Qwen4-35B-A3B's routing
     if (experts_only)
       config.expert_ff =
           static_cast<std::uint32_t>(std::stoul(argv[1] + rank_experts.size()));
@@ -1388,6 +1467,8 @@ int main(int argc, char** argv) {
       WideCancellationChecks(*exec);
       return 0;
     }
+    if (batch_only)
+      return WideBatchChecks(*exec);
     if (graph_only) {
       DecodeGraphChecks(*exec);
       return 0;

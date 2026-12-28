@@ -205,6 +205,8 @@ pub fn table(context: *mut c_void) -> GufoApiHost {
             free: None,
             model: None,
             decide: None,
+            max_batch: 0,
+            decide_batch: None,
         },
         media: std::ptr::null(),
         video: std::ptr::null(),

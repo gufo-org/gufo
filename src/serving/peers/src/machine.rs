@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::Path;
 
-use gufo_machine_inventory::{Gtt, Sysfs};
+use gufo_machine_inventory::{CgroupRoom, Gtt, Sysfs};
 
 use crate::Machine;
 
@@ -123,6 +123,13 @@ pub fn read_machine() -> Option<Machine> {
         // The cache of ZFS.
         !text("/proc/spl/kstat/zfs/arcstats").is_empty(),
     )
+}
+
+/// The room below the memory limits on the cgroup path of this process, as the
+/// `proc` and `sys` under `root` tell it.
+#[must_use]
+pub fn read_cgroup(root: &Path) -> Option<CgroupRoom> {
+    Sysfs::new(root.join("sys"), root.join("proc")).cgroup_memory_room()
 }
 
 #[cfg(test)]

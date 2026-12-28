@@ -23,9 +23,9 @@ pub(crate) struct Request {
     /// Image/audio projector sidecar of models that take one
     #[arg(long, value_name = "GGUF", value_parser = path(), help_heading = "Model")]
     pub mmproj: Option<Bytes>,
-    /// Longest complete decision prompt (default: 8192)
-    #[arg(short, long, value_name = "N", default_value_t = 8192, help_heading = "Model")]
-    pub context: u64,
+    /// Longest complete decision prompt (default: the model's, usually 8192)
+    #[arg(short, long, value_name = "N", help_heading = "Model")]
+    pub context: Option<u64>,
     /// Request file (default: standard input)
     #[arg(short = 'f', long, value_name = "JSON", value_parser = path(), help_heading = "Input")]
     pub request: Option<Bytes>,
@@ -46,7 +46,7 @@ pub(crate) struct DecisionError {
 pub(crate) type Run<'a> = dyn FnMut(&mut dyn FnMut(&[u8]) -> Decided) -> i32 + 'a;
 
 fn validate_request(request: &Request) -> Result<(), ()> {
-    if request.model.is_none() || request.context == 0 {
+    if request.model.is_none() || request.context == Some(0) {
         return Err(());
     }
     Ok(())
@@ -170,14 +170,16 @@ mod tests {
             model: None,
             mmproj: None,
             request: None,
-            context: 0,
+            context: Some(0),
             jsonl: false,
             provider_options: vec![],
         };
         assert!(validate_request(&request).is_err());
         request.model = Some(b"model".to_vec());
-        request.context = 8192;
-        assert_eq!(validate_request(&request), Ok(()));
+        for context in [Some(1), None] {
+            request.context = context;
+            assert_eq!(validate_request(&request), Ok(()));
+        }
     }
 
     #[test]
@@ -233,7 +235,7 @@ mod tests {
             model: Some(b"model".to_vec()),
             mmproj: None,
             request: Some(path.to_string_lossy().as_bytes().to_vec()),
-            context: 8192,
+            context: None,
             jsonl,
             provider_options: vec![],
         };
@@ -282,7 +284,7 @@ mod tests {
             model: Some(b"model".to_vec()),
             mmproj: None,
             request: Some(b"/nonexistent/gufo/request.json".to_vec()),
-            context: 8192,
+            context: None,
             jsonl: false,
             provider_options: vec![],
         };

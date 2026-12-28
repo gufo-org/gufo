@@ -1,0 +1,176 @@
+{
+  "schema": 1,
+  "name": "clef_2",
+  "version": "0.1.0",
+  "api_version": ">= 0.3.149",
+  "entry": "clef_2_register",
+  "registration_target": "gufo_clef_2",
+  "depends": [
+    "qwen4_35b_a3b"
+  ],
+  "platforms": [
+    "linux"
+  ],
+  "providers": [
+    {
+      "id": "clef-2",
+      "capability": "decision",
+      "keys": [
+        "gguf:clef2"
+      ],
+      "model_ids": [
+        "clef-2-q4",
+        "clef-2-q8"
+      ],
+      "target": "gufo_clef_2_hip",
+      "entry": "clef_2_provider_register"
+    }
+  ],
+  "models": [
+    {
+      "id": "clef-2-q4",
+      "provider": "clef-2",
+      "license": "apache-2.0",
+      "description": "Clef-2 decision model, Q4_K_M GGUF",
+      "components": [
+        {
+          "role": "weights",
+          "option": "--model",
+          "install": "required",
+          "source": {
+            "hf": "ggml-org/Clef-2-GGUF",
+            "revision": "0f829642292033e265c970c513f618e83ae95078"
+          },
+          "include": [
+            "Clef-2-Q4_K_M.gguf"
+          ]
+        },
+        {
+          "role": "mmproj",
+          "option": "--mmproj",
+          "install": "default",
+          "source": {
+            "hf": "ggml-org/Clef-2-GGUF",
+            "revision": "0f829642292033e265c970c513f618e83ae95078"
+          },
+          "include": [
+            "mmproj-Clef-2-BF16.gguf"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "clef-2-q8",
+      "provider": "clef-2",
+      "license": "apache-2.0",
+      "description": "Clef-2 decision model, Q8_0 GGUF",
+      "components": [
+        {
+          "role": "weights",
+          "option": "--model",
+          "install": "required",
+          "source": {
+            "hf": "ggml-org/Clef-2-GGUF",
+            "revision": "0f829642292033e265c970c513f618e83ae95078"
+          },
+          "include": [
+            "Clef-2-Q8_0.gguf"
+          ]
+        },
+        {
+          "role": "mmproj",
+          "option": "--mmproj",
+          "install": "default",
+          "source": {
+            "hf": "ggml-org/Clef-2-GGUF",
+            "revision": "0f829642292033e265c970c513f618e83ae95078"
+          },
+          "include": [
+            "mmproj-Clef-2-BF16.gguf"
+          ]
+        }
+      ]
+    }
+  ],
+  "options": [],
+  "targets": {
+    "gufo_clef_2": {
+      "requires": []
+    },
+    "gufo_clef_2_hip": {
+      "requires": [
+        "hip"
+      ]
+    },
+    "clef_2_request_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "clef_2_head_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
+    "clef_2_multiply_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
+    "clef_2_hidden_dump": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
+    "clef_2_pack_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
+    "clef_2_decide_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    }
+  },
+  "production_paths": {
+    "include": [
+      "**/*.cpp",
+      "**/*.h",
+      "**/*.hpp",
+      "**/*.hip",
+      "extension.*",
+      "models.lock.json"
+    ],
+    "exclude": [
+      "tests/",
+      "functional/",
+      "reference/"
+    ]
+  },
+  "docs": {
+    "title": "Clef-2",
+    "inputs": "Q4_K_M or Q8_0 GGUF; state, images and typed questions to calibrated answers",
+    "guide": "docs/models/clef-2.md"
+  },
+  "tests": [
+    {
+      "target": "clef_2_request_test",
+      "ctest": "clef_2\\.request"
+    }
+  ],
+  "test_labels": [
+    "clef-2"
+  ]
+}

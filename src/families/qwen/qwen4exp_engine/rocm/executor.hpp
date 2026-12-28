@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "src/families/qwen/kernels/ops/token.hpp"
+#include "src/families/qwen/qwen4exp_engine/hidden_rows.hpp"
 #include "src/families/qwen/qwen4exp_engine/mtp_sampling.hpp"
 #include "src/families/qwen/qwen4exp_engine/qwen4exp_continuation_hooks.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/blaslt.hpp"
@@ -600,13 +601,17 @@ public:
   /// `logits` as it is. ScreenedPass then names the pass, ReadScreenedRow
   /// returns its rows and FullHeadRow a row's full logits; nothing else
   /// reads them.
+  ///
+  /// `hidden` (a kPrefill pass without checkpoints, logits or MTP) receives
+  /// every row's output head input before the pass ends.
   [[nodiscard]] bool Forward(
       Session& session, std::span<const std::int32_t> tokens,
       std::uint32_t n_logits, float* logits, ForwardMode mode,
       std::string* error_msg,
       std::span<PrefillCheckpoint* const> checkpoints = {},
       std::span<const std::int32_t> next = {},
-      const ScreenPlan* screen = nullptr) const;
+      const ScreenPlan* screen = nullptr,
+      const HiddenSink* hidden = nullptr) const;
   /// The number of `session`'s last pass if its logit rows were screened, else
   /// 0. A prefill pass runs peers' passes between its layer groups
   /// (PrefillYield), so another session's pass may have ended last.
@@ -692,6 +697,33 @@ public:
     bool can_mix_{true};
   };
 
+  /// A whole prompt of a packed pass, in a session at position zero.
+  struct PackItem {
+    Session* session;
+    std::span<const std::int32_t> tokens;
+    const HiddenSink* hidden;  ///< receives the prompt's rows
+    /// Why this prompt alone failed (cancelled, its image or its sink); empty
+    /// when it is done. Its sink may have run.
+    std::string error{};
+  };
+  static constexpr std::size_t kMaxPackItems = 8;
+  /// Whether the bits of a row do not depend on the other rows of its experts.
+  /// True for Q8_0 experts; the Q4_K kernels sum in an order that follows a
+  /// row's place among them.
+  [[nodiscard]] static bool PacksExperts(const DeviceModel& model);
+  /// What `sessions` further ones of `context` tokens take, each with
+  /// `vision_bytes` for images; zero when prompts cannot share a pass.
+  [[nodiscard]] static std::uint64_t PackGrowthBytes(
+      const DeviceModel& planned, Options options, std::uint32_t sessions,
+      std::uint32_t context, std::uint64_t vision_bytes);
+  /// Whether prompts can share a pass.
+  [[nodiscard]] bool CanPack() const;
+  /// One prefill pass over up to kMaxPackItems prompts of narrow_batch() rows
+  /// together, for their hidden rows alone. Every prompt gets the bits of a
+  /// Forward of its own, also when another one fails. False when the whole
+  /// pass failed: then no session keeps a frontier.
+  [[nodiscard]] bool ForwardPack(std::span<PackItem> items,
+                                 std::string* error_msg) const;
   struct BatchItem {
     Session* session;
     std::span<const std::int32_t> tokens;
@@ -725,14 +757,16 @@ public:
   static constexpr std::uint32_t kWideRows = 64;
   /// Most logit rows a session pins for shared verification.
   static constexpr std::uint32_t kMaxFrontierRows = 8;
-  static_assert(kWideRows <= hip::kLoraScratchFloats / hip::kLowRankMaxRank);
-  /// Every decode route, wide copy verification and batched MTP chains
-  /// included, stays below this row of the shared scratch; a layer hook
-  /// parks these rows of the prefill pass it interrupts.
-  static constexpr std::uint32_t kHookParkedRows = kWideRows;
-  /// Sessions and rows of a decode batch's attention tables.
-  static constexpr std::uint32_t kAttentionBatchSessions = 8;
-  static constexpr std::uint32_t kAttentionBatchRows = 64;
+  /// Keep packed chains separate from a single wide copy verification.
+  static constexpr std::uint32_t kAttentionBatchSessions = kDecodeSessions;
+  static constexpr std::uint32_t kAttentionBatchRows = kDecodeBatchRows;
+  /// A layer hook parks the prefill rows that a decode can overwrite.
+  static constexpr std::uint32_t kHookParkedRows =
+      std::max(kWideRows, kDecodeBatchRows);
+  // SmallRows stages one rank vector per packed row, even for the head.
+  // Keep the larger allocation local to this executor, not the shared ABI.
+  static constexpr std::size_t kPackedLoraFloats =
+      std::size_t{kHookParkedRows} * hip::kLowRankMaxRank;
   [[nodiscard]] std::uint32_t max_copy_rows() const noexcept {
     return speculative()
                ? std::min({kWideRows, options_.max_batch, copy_rows_cap_})
@@ -1192,7 +1226,10 @@ private:
   void RoutedHints(const DeviceTensor& w, std::uint32_t n_tokens) const;
   /// Reads the routing of the current batch back and derives the tile
   /// hints for its expert GEMMs (tiled batches only).
-  bool RouteHints(std::uint32_t n_tokens, std::string* error_msg) const;
+  /// `layer`: the layer whose experts follow, when its kernels take tiles of
+  /// their own (Int8Experts).
+  bool RouteHints(std::uint32_t n_tokens, std::string* error_msg,
+                  const DeviceLayer* layer = nullptr) const;
   /// The host wait of RouteHints alone (expert counts of a wide pass).
   bool WaitCounts(std::uint32_t n_tokens, std::string* error_msg) const;
   /// Routed gate/up projections followed by SwiGLU.
@@ -1342,6 +1379,10 @@ private:
   /// Whether MoeExperts takes the routed F16 WMMA route, whose epilogue the
   /// following combine absorbs (see Moe).
   bool WmmaExperts(const DeviceLayer& l, std::uint32_t n_tokens) const;
+  /// Whether the pass runs the layer's all-Q4_K experts with RoutedInt8Q4K.
+  /// Only passes that return hidden rows do (Session::Encode): no text model
+  /// at hand has Q4_K down experts to qualify it on.
+  [[nodiscard]] bool Int8Experts(const DeviceLayer& l) const;
   /// Runs routed experts after the router and shared expert are ready.
   bool MoeExperts(const DeviceLayer& l, const float* x, float* out,
                   std::uint32_t n_tokens, std::string* error_msg) const;
@@ -1390,7 +1431,8 @@ private:
                    std::string* error_msg,
                    std::span<PrefillCheckpoint* const> checkpoints = {},
                    bool embeddings_ready = false,
-                   float* shared_logits = nullptr) const;
+                   float* shared_logits = nullptr,
+                   const HiddenSink* hidden = nullptr) const;
   /// Trunk layer `il`'s mixer input: the residual mixed into s_.mixed.
   /// `sparse`: the pass's attention layers select their key blocks.
   bool MixerInput(const DeviceLayer& l, std::uint32_t il, std::uint32_t rows,
@@ -1403,6 +1445,10 @@ private:
   /// The grouped norm layer `il + 1`'s mixer starts with, which layer `il`'s
   /// last combine computes; null for the last layer and before a PLE layer.
   [[nodiscard]] const float* NextNorm(std::uint32_t il) const;
+  /// Starts the n-gram read of a packed pass: every prompt's rows, hashed
+  /// from its own history.
+  [[nodiscard]] bool ReadPackNgrams(std::span<const PackItem> items,
+                                    std::string* error_msg) const;
   struct PairLane;
   /// Rows of the first batch of a TP=2 prompt pass of `tokens` rows from
   /// `position`, or zero when the pass runs as one batch: the batches are
@@ -1851,11 +1897,19 @@ private:
                        std::uint32_t rows, std::string* error) const;
   bool QuantizeBatch(const float* x, std::uint32_t rows, std::uint32_t cols,
                      std::string* error) const;
+  [[nodiscard]] std::size_t BatchLogitRows() const noexcept {
+    return std::max(max_copy_rows(),
+                    kDecodeSessions * std::min(kDecodeRows, max_speculative()));
+  }
   bool AllocateBatch(std::string* error_msg) const;
   /// Every session's sparse attention of a decode batch in one launch per
   /// kernel (AttentionBatchTable). BatchAttentionLayer: the layer's weights
   /// and geometry take the batched launches; BatchAttention enqueues them
   /// for layer `il` over the batch's rows of `base`.
+  struct AttentionBytes {
+    std::size_t table, partials, lists, counts;
+  };
+  [[nodiscard]] AttentionBytes BatchAttentionSize() const;
   bool AllocateBatchAttention(std::string* error_msg) const;
   [[nodiscard]] bool BatchAttentionLayer(const DeviceLayer& l) const;
   /// A decode batch's PLE projections, norms and gate over all `rows` at
@@ -2002,10 +2056,14 @@ private:
   std::uint32_t* counts_host_{nullptr};
   /// Token rows the last expert-count download covers.
   mutable std::uint32_t counts_tokens_{0};
+  /// The pass returns its hidden rows (Forward).
+  mutable bool hidden_pass_{false};
+
   std::int32_t* tiles_host_{nullptr};           ///< routed tile map staging
   std::size_t tiles_host_capacity_{0};          ///< entries of tiles_host_
   mutable std::uint32_t routed_max_rows_{0};    ///< 0 = no readback yet
   mutable std::uint32_t routed_n_tiles_{0};     ///< routed_tile_rows_ tiles
+  mutable std::uint32_t routed_int8_tiles_{0};  ///< prefill Q4_K tiles
   mutable std::uint32_t routed_wide_tiles_{0};  ///< prefill 128-row tiles
   /// A narrower pass's 128-row tiles, after its routed_n_tiles_: the Q6_K
   /// down projection takes only RoutedDownF16Kernel, so a row's value does
@@ -2038,6 +2096,8 @@ private:
   bool wide_mixer_{false};
   /// Set by Moe when its epilogue is left for the combine that follows.
   mutable bool moe_pending_{false};
+  /// The pending epilogue has the F32 rows of the routed Q4_K kernel.
+  mutable bool moe_pending_f32_{false};
   /// A wide prefill layer may keep its residual as BF16 (s_.res16): the
   /// combines read and write it there; any other reader first expands it
   /// (EnsureRes32). res16_live_: s_.res16, not s_.res, holds the residual.
@@ -2122,6 +2182,7 @@ private:
   mutable bool ple_cold_{false};
   /// The next chunk's n-gram prefetch waits for this pass's first yield.
   mutable bool prefetch_deferred_{false};
+  [[nodiscard]] std::size_t HookParkBytes() const;
   bool RunLayerHook(Session& session, std::string* error_msg) const;
   void* hc_fused_state_{nullptr};   ///< HcMixQ8Fused's counters (zeroed)
   void* gdn_fused_state_{nullptr};  ///< GatedDeltaNet's fused-pass counters
@@ -2132,7 +2193,8 @@ private:
   /// projection's slot order and runs (kRouteRows rows at most).
   std::int32_t* route_groups_{nullptr};
   std::int32_t* route_order_{nullptr};
-  static constexpr std::uint32_t kRouteRows = 64;  // MMVQ_MAX_ROUTED_BATCH
+  // Must match MMVQ_MAX_ROUTED_BATCH; slot capacity is checked separately.
+  static constexpr std::uint32_t kRouteRows = kDecodeBatchRows;
   /// The shared expert's down projection input in MoeBatch while the routed
   /// gate/up reads x's Q8_1 rows from the activation scratch.
   void* moe_side_q8_{nullptr};

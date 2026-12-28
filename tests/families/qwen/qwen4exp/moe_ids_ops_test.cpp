@@ -476,18 +476,17 @@ void HostSplit(const std::vector<std::int32_t>& ids, int tokens, int used,
   }
 }
 
-/// A 9-64-token batch's router in one launch (RouterBatchKernel) against
+/// A 9-128-token batch's router in one launch (RouterBatchKernel) against
 /// SmallGemm and RouterTopK (every logit, id and weight byte), its gate/up
 /// groups against the host grouping and its down order and runs against the
 /// host ranks, three times on the same counters.
-template<typename Weight>
+template<typename Weight, std::uint32_t kTop = 10>
 void CheckRouterBatch(gufo::models::qwen4exp::rocm::WeightType type,
                       std::uint32_t tokens) {
   namespace q = gufo::models::qwen4exp::rocm;
   constexpr std::uint32_t kRows = 513;
   constexpr std::uint32_t kCols = 2560;
   constexpr std::uint32_t kExperts = 512;
-  constexpr std::uint32_t kTop = 10;
   std::uint32_t seed = 0x5EB47C00U + tokens;
   const auto next = [&] {
     seed ^= seed << 13;
@@ -622,7 +621,7 @@ void CheckRouterBatch(gufo::models::qwen4exp::rocm::WeightType type,
     const std::int32_t* multi = groups.data() + 2;
     const std::int32_t* single = multi + std::size_t{slots} * 18;
     for (int i = 0; i < groups[0]; ++i) {
-      const std::int32_t* g = multi + std::size_t{i} * 18;
+      const std::int32_t* g = multi + static_cast<std::size_t>(i) * 18;
       if (g[0] == -2)
         got_multi.push_back({-2, g[1]});
       else
@@ -630,7 +629,7 @@ void CheckRouterBatch(gufo::models::qwen4exp::rocm::WeightType type,
       std::swap(got_multi.back()[0], got_multi.back()[1]);
     }
     for (int i = 0; i < groups[1]; ++i) {
-      const std::int32_t* g = single + std::size_t{i} * 18;
+      const std::int32_t* g = single + static_cast<std::size_t>(i) * 18;
       got_single.push_back({g[1], g[0], g[2], g[10]});
     }
     std::sort(got_multi.begin(), got_multi.end());
@@ -668,6 +667,12 @@ int main() {
       namespace q = gufo::models::qwen4exp::rocm;
       CheckRouterBatch<float>(q::WeightType::kF32, tokens);
       CheckRouterBatch<_Float16>(q::WeightType::kF16, tokens);
+    }
+    // Sixteen requests of eight rows: 1,024 top-8 slots fill the grouping.
+    for (std::uint32_t tokens : {64U, 65U, 72U, 97U, 127U, 128U}) {
+      namespace q = gufo::models::qwen4exp::rocm;
+      CheckRouterBatch<float, 8>(q::WeightType::kF32, tokens);
+      CheckRouterBatch<_Float16, 8>(q::WeightType::kF16, tokens);
     }
     std::cout << "Batched router and its routings against separate launches: "
                  "passed\n";

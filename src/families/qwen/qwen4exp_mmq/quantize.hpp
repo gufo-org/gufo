@@ -25,6 +25,10 @@ void quantize_row_q8_1_by_expert_hip(
         int32_t * slot_of_rank, int64_t ne00, int64_t s01, int64_t ne0,
         int slots, hipStream_t stream, int32_t * runs);
 
+// quantize_mmq_q8_1_hip for ne1 rows of ne0 values with d and sum per 32, the
+// blocks of a row one after another.
+void quantize_mmq_q8_1_rows_hip(const float * x, void * vy, int64_t ne0, int64_t ne1, hipStream_t stream);
+
 void quantize_mmq_q8_1_hip(
         const float * x, const int32_t * ids, void * vy,
         ggml_type type_src0, int64_t ne00, int64_t s01, int64_t s02, int64_t s03,

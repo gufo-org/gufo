@@ -141,15 +141,18 @@ std::unique_ptr<Base> Load(const Options& options, std::string* error) {
     return nullptr;
   }
   // What the model says it needs, in GiB, how much of it has no room on the
-  // GPU, and what its first request takes on top.
+  // GPU, what its first request takes on top, and how much more of it is host
+  // memory.
   if (std::ifstream need(std::filesystem::path(options.model_root) / "need");
       need) {
     std::uint64_t gib = 0;
     std::uint64_t managed = 0;
     std::uint64_t later = 0;
-    need >> gib >> managed >> later;
+    std::uint64_t host = 0;
+    need >> gib >> managed >> later >> host;
     ext::AnnounceNeed({.weight_bytes = gib << 30,
                        .managed_bytes = managed << 30,
+                       .host_bytes = host << 30,
                        .later_bytes = later << 30,
                        .error_bytes = 0});
   }
@@ -170,7 +173,7 @@ std::unique_ptr<Base> Load(const Options& options, std::string* error) {
 
 const bool kRegistered = [] {
   const auto known = [](std::string_view root) {
-    return !root.ends_with("unknown");
+    return !root.ends_with("unknown") && !root.ends_with("long");
   };
   const auto resolve = [](std::string_view root, std::string* error) {
     *error = "tokenizer.json is missing";
@@ -193,6 +196,12 @@ const bool kRegistered = [] {
        .resolve = resolve,
        .create =
            Load<Decider, ext::DecisionRunner, ext::DecisionRunnerOptions>});
+  // A model with its own default context; the one above keeps the host's.
+  ext::RegisterDecisionProvider(
+      {.id = "fake-long-decider",
+       .probe = [](std::string_view root) { return root.ends_with("long"); },
+       .create = Load<Decider, ext::DecisionRunner, ext::DecisionRunnerOptions>,
+       .default_context_tokens = 16384});
   fake::RegisterMediaModels();
   fake::RegisterVisionModels();
   return true;
@@ -281,6 +290,13 @@ std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
   if (const char* beat = std::getenv("GUFO_TEST_PEERS_BEAT_MS")) {
     peers.beat_ms = static_cast<std::uint32_t>(std::stoul(beat));
     host.model.peers = &peers;
+    constexpr const char* kNoCgroupFiles = "/dev/null";
+    static const std::string cgroups =
+        std::getenv("GUFO_TEST_PEERS_CGROUP_ROOT")
+            ? std::getenv("GUFO_TEST_PEERS_CGROUP_ROOT")
+            : kNoCgroupFiles;
+    peers.cgroup_root = {reinterpret_cast<const std::uint8_t*>(cgroups.data()),
+                         cgroups.size()};
     static const std::string data = platform::UserDataDirectory().string();
     config.user_data_directory = {
         reinterpret_cast<const std::uint8_t*>(data.data()), data.size()};

@@ -1,3 +1,5 @@
+#include <utility>
+
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
 
@@ -352,8 +354,8 @@ bool Executor::WaitCounts(std::uint32_t n_tokens,
          Check(hipEventSynchronize(counts_ready_), "expert counts", error_msg);
 }
 
-bool Executor::RouteHints(std::uint32_t n_tokens,
-                          std::string* error_msg) const {
+bool Executor::RouteHints(std::uint32_t n_tokens, std::string* error_msg,
+                          const DeviceLayer* layer) const {
   // Every column tile past an expert's bucket still costs a dispatch and a
   // full shared-memory reservation, so the grid is cut to the real largest
   // bucket. Counts are downloaded before the shared expert; wait only for
@@ -362,6 +364,7 @@ bool Executor::RouteHints(std::uint32_t n_tokens,
   const Config& c = config();
   routed_max_rows_ = 0;
   routed_n_tiles_ = 0;
+  routed_int8_tiles_ = 0;
   routed_wide_tiles_ = 0;
   routed_down_tiles_ = 0;
   if (!ExpertMatrixRows(n_tokens)) {
@@ -406,7 +409,12 @@ bool Executor::RouteHints(std::uint32_t n_tokens,
       }
     }
   };
-  if (prefill_phase) {
+  routed_tile_cols_ = qwen4exp_mmq_routed_tile_cols_for_counts(
+      counts_host_, static_cast<int>(c.num_experts));
+  if (layer != nullptr && Int8Experts(*layer)) {
+    append(RoutedInt8TileRows(static_cast<std::uint32_t>(routed_tile_cols_)));
+    routed_int8_tiles_ = n_tiles;
+  } else if (prefill_phase) {
     // Prefill batches: one map of 128-token tiles serves the paired gate/up
     // and the down projections.
     append(128);
@@ -417,8 +425,6 @@ bool Executor::RouteHints(std::uint32_t n_tokens,
     append(128);
     routed_down_tiles_ = n_tiles - routed_n_tiles_;
   }
-  routed_tile_cols_ = qwen4exp_mmq_routed_tile_cols_for_counts(
-      counts_host_, static_cast<int>(c.num_experts));
   return n_tiles == 0 || Check(hipMemcpyAsync(s_.routed_tiles, tiles_host_,
                                               n_tiles * sizeof(std::int32_t),
                                               hipMemcpyHostToDevice, stream_),
@@ -618,19 +624,27 @@ void Executor::Combine(float* res, const float* gamma, std::uint32_t n_tokens,
     // The MoE epilogue was deferred to this combine (see Moe), and with it
     // the previous combine's residual update when that was deferred too.
     moe_pending_ = false;
+    const bool f32 = std::exchange(moe_pending_f32_, false);
     const auto* down = reinterpret_cast<const __half*>(s_.down_e);
     const float* fused_w = deferred ? fused_inject : nullptr;
-    std::uint16_t* res16 = res16_ok_ && res == s_.res ? s_.res16 : nullptr;
+    // Beside F32 expert rows the residual keeps its precision, too.
+    std::uint16_t* res16 =
+        res16_ok_ && !f32 && res == s_.res ? s_.res16 : nullptr;
     if (res16 == nullptr)
       EnsureRes32(n_tokens);
+    const auto combine = [&](auto launch, const auto* rows,
+                             std::size_t stride) {
+      return launch(res, rows, s_.weights, s_.shexp_out,
+                    s_.router + c.num_experts, c.num_experts + 1,
+                    c.num_experts_used, s_.inject, inject_parts_, gamma,
+                    s_.xn_half, s_.xn_q8t, n_tokens, c.hidden_size, c.hc_count,
+                    c.rms_eps, stream_, deferred ? s_.block_out : nullptr,
+                    deferred ? s_.hc_defer_w : nullptr, s_.inject, fused_w,
+                    res16, res16_live_, steer, XnHalfPad(), stride);
+    };
     if (wide_mixer_ && MatrixRows(n_tokens) &&
-        HcCombineMoeF16(
-            res, down, s_.weights, s_.shexp_out, s_.router + c.num_experts,
-            c.num_experts + 1, c.num_experts_used, s_.inject, inject_parts_,
-            gamma, s_.xn_half, s_.xn_q8t, n_tokens, c.hidden_size, c.hc_count,
-            c.rms_eps, stream_, deferred ? s_.block_out : nullptr,
-            deferred ? s_.hc_defer_w : nullptr, s_.inject, fused_w, res16,
-            res16_live_, steer, XnHalfPad(), expert_stride_)) {
+        (f32 ? combine(&HcCombineMoeF32, s_.down_e, 0)
+             : combine(&HcCombineMoeF16, down, expert_stride_))) {
       inject_fused_ = fused_w;
       if (res16 != nullptr)
         res16_live_ = true;
@@ -641,10 +655,16 @@ void Executor::Combine(float* res, const float* gamma, std::uint32_t n_tokens,
       HcApplyDeferred(res, s_.block_out, s_.hc_defer_w, n_tokens, c.hidden_size,
                       stream_);
     }
-    MoeEpilogueVec4F16(down, s_.weights, s_.shexp_out,
-                       s_.router + c.num_experts, c.num_experts + 1,
-                       s_.block_out, n_tokens, c.num_experts_used,
-                       c.hidden_size, stream_, expert_stride_);
+    if (f32)
+      MoeEpilogueVec4(s_.down_e, s_.weights, s_.shexp_out,
+                      s_.router + c.num_experts, c.num_experts + 1,
+                      s_.block_out, n_tokens, c.num_experts_used, c.hidden_size,
+                      stream_);
+    else
+      MoeEpilogueVec4F16(down, s_.weights, s_.shexp_out,
+                         s_.router + c.num_experts, c.num_experts + 1,
+                         s_.block_out, n_tokens, c.num_experts_used,
+                         c.hidden_size, stream_, expert_stride_);
   }
   const bool defer_now = xn_half_ && defer && c.hc_count == 4;
   // A deferring F16 combine only reads the residual: it may stay BF16.
@@ -2090,34 +2110,37 @@ bool Executor::DefaultAttention(
   return !project_output || Dense(l.attn_out, s_.ctx, out, n_tokens, error_msg);
 }
 
+Executor::AttentionBytes Executor::BatchAttentionSize() const {
+  const Config& c = config();
+  constexpr std::size_t rows = kAttentionBatchRows;
+  return {rows * sizeof(AttentionBatchRow) + std::size_t{c.num_layers} *
+                                                 kAttentionBatchSessions *
+                                                 sizeof(AttentionBatchSession),
+          rows * c.num_heads * kAttnSplits * (c.head_dim + 2) * sizeof(float),
+          c.compress_ratio == 0 ? 0
+                                : rows * (c.indexer_top_k / c.compress_ratio) *
+                                      sizeof(std::uint32_t),
+          rows * sizeof(std::uint32_t)};
+}
+
 bool Executor::AllocateBatchAttention(std::string* error) const {
   if (attn_batch_table_ != nullptr)
     return true;
-  const Config& c = config();
-  const std::size_t table_bytes =
-      kAttentionBatchRows * sizeof(AttentionBatchRow) +
-      std::size_t{c.num_layers} * kAttentionBatchSessions *
-          sizeof(AttentionBatchSession);
-  const std::size_t partial_floats = std::size_t{kAttentionBatchRows} *
-                                     c.num_heads * kAttnSplits *
-                                     (c.head_dim + 2);
-  const std::size_t list_words =
-      std::size_t{kAttentionBatchRows} * (c.indexer_top_k / c.compress_ratio);
+  const auto size = BatchAttentionSize();
   void* host = nullptr;
   void* table = nullptr;
   void* partials = nullptr;
   void* lists = nullptr;
   void* counts = nullptr;
-  if (!Check(host_allocations_.Allocate(&host, table_bytes),
+  if (!Check(host_allocations_.Allocate(&host, size.table),
              "batched attention table staging", error) ||
-      !Check(hip::AllocateDevice(&table, table_bytes),
-             "batched attention table", error) ||
-      !Check(hip::AllocateDevice(&partials, partial_floats * sizeof(float)),
+      !Check(hip::AllocateDevice(&table, size.table), "batched attention table",
+             error) ||
+      !Check(hip::AllocateDevice(&partials, size.partials),
              "batched attention partials", error) ||
-      !Check(hip::AllocateDevice(&lists, list_words * sizeof(std::uint32_t)),
-             "batched attention lists", error) ||
-      !Check(hip::AllocateDevice(&counts,
-                                 kAttentionBatchRows * sizeof(std::uint32_t)),
+      !Check(hip::AllocateDevice(&lists, size.lists), "batched attention lists",
+             error) ||
+      !Check(hip::AllocateDevice(&counts, size.counts),
              "batched attention counts", error)) {
     (void)hipFree(table);
     (void)hipFree(partials);
@@ -2687,6 +2710,15 @@ bool Executor::WmmaExperts(const DeviceLayer& l, std::uint32_t n_tokens) const {
           l.ffn_gate_exps.rows % 256 == 0);
 }
 
+bool Executor::Int8Experts(const DeviceLayer& l) const {
+  const auto q4k = [](const DeviceTensor& w) {
+    return w.format_state == nullptr && w.type == GgmlType::kQ4_K &&
+           w.rows % 256 == 0 && w.cols % 256 == 0;
+  };
+  return hidden_pass_ && prefill_phase && !gated_ready_ && !down_ready_ &&
+         q4k(l.ffn_gate_exps) && q4k(l.ffn_up_exps) && q4k(l.ffn_down_exps);
+}
+
 bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
                           std::uint32_t n_tokens,
                           std::string* error_msg) const {
@@ -2695,7 +2727,7 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
   const std::uint32_t slots = n_tokens * used;
   // This rank's share of each expert under TP=2; the draft block's whole.
   const std::uint32_t expert_ff = l.ffn_gate_exps.rows;
-  if (!RouteHints(n_tokens, error_msg)) {
+  if (!RouteHints(n_tokens, error_msg, &l)) {
     const auto index = LayerHandle(l).index();
     if (error_msg)
       *error_msg += index == ext::qwen::qwen4exp::Layer::kMtp
@@ -2789,6 +2821,37 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
            LoraRegime(n_tokens),
            {s_.routed_bounds, c.num_experts, s_.rows_slot}},
           stream_);
+  } else if (routed_int8_tiles_ != 0) {
+    // The mmq arithmetic of the branch below in tiles of up to 128 rows.
+    // Every row is quantized once: a token's for all of its experts, then a
+    // slot's SwiGLU. up_e holds both tables (16 KiB per token; 2.25 and 4.5).
+    const auto quantized = [](std::size_t values) {
+      return values / 128 * 144;
+    };
+    auto* x_q8 = reinterpret_cast<std::uint8_t*>(s_.up_e);
+    auto* mid_q8 = x_q8 + n_tokens * quantized(c.hidden_size);
+    if (qwen4exp_mmq_routed_rows(s_.ids, s_.routed_bounds, s_.rows_token,
+                                 s_.rows_slot, static_cast<int>(n_tokens),
+                                 static_cast<int>(c.num_experts),
+                                 static_cast<int>(used), stream_) != 0 ||
+        qwen4exp_mmq_quantize_rows(x, x_q8, static_cast<int>(c.hidden_size),
+                                   static_cast<int>(n_tokens), stream_) != 0 ||
+        !RoutedInt8Q4K(l.ffn_gate_exps.data, l.ffn_up_exps.data, x_q8,
+                       s_.routed_tiles, routed_int8_tiles_, s_.routed_bounds,
+                       s_.rows_token, s_.rows_slot, s_.gate_e, expert_ff,
+                       c.hidden_size, routed_tile_cols_, stream_) ||
+        qwen4exp_mmq_quantize_rows(s_.gate_e, mid_q8,
+                                   static_cast<int>(expert_ff),
+                                   static_cast<int>(slots), stream_) != 0 ||
+        !RoutedInt8Q4K(l.ffn_down_exps.data, nullptr, mid_q8, s_.routed_tiles,
+                       routed_int8_tiles_, s_.routed_bounds, s_.rows_slot,
+                       s_.rows_slot, s_.down_e, c.hidden_size, expert_ff,
+                       routed_tile_cols_, stream_)) {
+      AssignError(error_msg, "routed Q4_K GEMM failed");
+      return false;
+    }
+    if (lora)
+      AddLoraSlots(*lora, s_.gate_e, s_.down_e, slots, s_.ids);
   } else if (const void* ready = ReadyQ8(x, n_tokens, c.hidden_size);
              n_tokens == 1 && !gated_ready_ && ready != nullptr &&
              FusedDownInput(l)) {
@@ -2853,6 +2916,11 @@ void Executor::MoeEpilogueRows(float* out, std::uint32_t n_tokens,
                          c.num_experts + 1, out, n_tokens, used, c.hidden_size,
                          stream_, expert_stride_);
     }
+  } else if (routed_int8_tiles_ != 0 && !KeepsOutputs() &&
+             MatrixRows(n_tokens) && out == s_.block_out) {
+    // As above, with F32 rows.
+    moe_pending_ = true;
+    moe_pending_f32_ = true;
   } else if (MatrixRows(n_tokens)) {
     MoeEpilogueVec4(s_.down_e, s_.weights, s_.shexp_out,
                     s_.router + c.num_experts, c.num_experts + 1, out, n_tokens,
@@ -2873,40 +2941,6 @@ void Executor::PendingMoeEpilogue(std::uint32_t n_tokens) const {
   MoeEpilogue(s_.down_e, s_.weights, s_.shexp_out, s_.router + c.num_experts,
               c.num_experts + 1, s_.block_out, n_tokens, c.num_experts_used,
               c.hidden_size, stream_);
-}
-
-bool Executor::KeepHiddenRow(Session& session, std::uint32_t row,
-                             std::string* error_msg) const {
-  if (!session.mtp_enabled_ || session.owner_ != this ||
-      row >= std::max(options_.max_speculative, max_copy_rows())) {
-    AssignError(error_msg, "invalid kept trunk hidden row");
-    return false;
-  }
-  if (row == 0)
-    return true;
-  const auto dim = std::size_t{config().HcDim()};
-  return Check(
-      hipMemcpyAsync(session.mtp_.target_hidden,
-                     session.mtp_.target_hidden + row * dim,
-                     dim * sizeof(float), hipMemcpyDeviceToDevice, stream_),
-      "kept hidden row", error_msg);
-}
-
-bool Executor::CopyTrunkHidden(const Session& session, std::span<float> hidden,
-                               std::string* error_msg) const {
-  if (!session.mtp_enabled_ || session.owner_ != this ||
-      session.position_ == 0 || hidden.empty() ||
-      hidden.size() % config().HcDim() != 0 ||
-      hidden.size() / config().HcDim() >
-          std::min(session.position_, options_.max_speculative)) {
-    AssignError(error_msg, "invalid trunk hidden diagnostic input");
-    return false;
-  }
-  return Check(hipMemcpyAsync(hidden.data(), session.mtp_.target_hidden,
-                              hidden.size_bytes(), hipMemcpyDeviceToHost,
-                              stream_),
-               "trunk hidden download", error_msg) &&
-         Drained("trunk hidden", error_msg);
 }
 
 bool Executor::MtpHead(const DeviceMixer& head, const float* res, bool token,

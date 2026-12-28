@@ -1171,10 +1171,15 @@ def save_examples(session: Session, answered: list[tuple[dict[str, Any], Path | 
         raise SystemExit("\n".join(problems))
 
 
+def decision_base(table: TableSpec) -> str:
+    """The table without the variant it is pinned to: `memory` for `memory-q8`."""
+    return table.base.removesuffix(f"-{table.spec.get('variant')}")
+
+
 def run_decision(session: Session, table: TableSpec) -> None:
     inputs = json.loads((session.root / DECISION_INPUTS / "inputs.json").read_text(encoding="utf-8"))
     variant = table.spec.get("variant")
-    if table.base == "memory":
+    if decision_base(table) == "memory":
         return run_decision_memory(session, table, inputs, variant)
     spec = table.spec
     warmups, repetitions = session.warmups(spec), session.reps(spec, 10)
@@ -1233,7 +1238,7 @@ def run_decision(session: Session, table: TableSpec) -> None:
 def run_decision_memory(session: Session, table: TableSpec, inputs: dict[str, Any], variant: str | None) -> None:
     shapes = {"text": [(4096, 1), (512, 16)], "image": [(32, 1)], "audio": [(32, 1)]}
     # A text request the model cannot take (a short context) is left out; the other one fills the row.
-    skipped = {(p["input_words"], p["questions"]) for t in session.config.tables() if t.base == "requests"
+    skipped = {(p["input_words"], p["questions"]) for t in session.config.tables() if decision_base(t) == "requests"
                for p, reason in decision_points(t) if reason and p["workload"] == "text"}
     shapes["text"] = [s for s in shapes["text"] if s not in skipped]
     if not shapes["text"]:

@@ -4,7 +4,8 @@
 //! no warning is better than a wrong one.
 
 use crate::message::{Peer, Status};
-use crate::{Machine, Memory};
+use crate::{Machine, Memory, Need};
+use gufo_machine_inventory::CgroupRoom;
 use std::fmt::Write as _;
 
 const GIB: u64 = 1 << 30;
@@ -14,6 +15,15 @@ const GIB: u64 = 1 << 30;
 const RESERVE_BYTES: u64 = 4 * GIB;
 /// Less than this is no reason to warn.
 const LEAST_BYTES: u64 = GIB;
+
+/// What is missing below the memory limit of a cgroup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CgroupShortage {
+    /// The host, managed and NPU memory of the model.
+    pub charged_bytes: u64,
+    pub limit_bytes: u64,
+    pub missing_bytes: u64,
+}
 
 /// What is missing for a model to fit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,11 +226,40 @@ pub(crate) fn shortage<'a>(
     })
 }
 
+/// The host memory, managed memory and NPU buffers of the need are charged to
+/// the cgroup; the three do not overlap. Host memory has no stated error: the
+/// error of a need is only the sign that its engine counted it.
+pub(crate) fn cgroup_shortage(need: &Need, room: CgroupRoom) -> Option<CgroupShortage> {
+    need.error_bytes?;
+    let charged = need.host_bytes.saturating_add(need.managed_bytes).saturating_add(need.npu_bytes);
+    let missing = charged.saturating_sub(room.room_bytes);
+    (missing >= LEAST_BYTES).then_some(CgroupShortage {
+        charged_bytes: charged,
+        limit_bytes: room.limit_bytes,
+        missing_bytes: missing,
+    })
+}
+
 /// As `gufo diagnose` writes it.
 fn gib(bytes: u64) -> String {
     #[allow(clippy::cast_precision_loss)]
     let value = bytes as f64 / GIB as f64;
     format!("{value:.1} GiB")
+}
+
+impl CgroupShortage {
+    /// The warning, as one line.
+    pub(crate) fn text(&self) -> String {
+        let missing = gib(self.missing_bytes);
+        format!(
+            "Not enough memory for this model below the memory limit of this process's cgroup: \
+             {} of what it needs counts against the limit of {}, about {missing} more than is \
+             free below it. The load goes on, but the kernel may end the server. To make room, \
+             raise that limit by at least {missing}.",
+            gib(self.charged_bytes),
+            gib(self.limit_bytes)
+        )
+    }
 }
 
 impl Shortage {
