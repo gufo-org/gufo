@@ -310,14 +310,13 @@ public:
   /// (qwen4exp_mmq_q6_Kp_convert). Untied, on one rank.
   /// False on a HIP failure too (error_msg set).
   [[nodiscard]] bool PlanarHeadEligible(std::string* error_msg) const;
-  /// Rewrites an eligible target_head() in place as a planar head, which
-  /// every head projection then reads (Executor::Dense), and adds the sketch
-  /// its screen scans. After every load-time copy of its rows.
-  [[nodiscard]] bool MakeHeadPlanar(std::string* error_msg);
+  /// Adds the sketch that the head's screen scans, for the load and for the
+  /// memory need alike. `planar` first rewrites an eligible target_head() in
+  /// place as a planar head, which every head projection then reads
+  /// (Executor::Dense). Otherwise only a BF16 head has a screen, and its rows
+  /// stay as they are. After every load-time copy of the head's rows.
+  [[nodiscard]] bool PrepareHead(bool planar, std::string* error_msg);
   [[nodiscard]] bool head_planar() const noexcept { return head_planar_; }
-  /// Adds the sketch of a BF16 head, whose rows stay as they are. Nothing to
-  /// do for another head.
-  [[nodiscard]] bool SketchBF16Head(std::string* error_msg);
   /// Decode rows can screen the head: a planar one, or a sketched BF16 one.
   [[nodiscard]] bool head_screens() const noexcept { return head_screens_; }
   /// The head's sketch, which its screen scans; null when it has none.

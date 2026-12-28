@@ -1886,7 +1886,18 @@ bool DeviceModel::PlanarHeadEligible(std::string* error_msg) const {
   return status == 0;
 }
 
-bool DeviceModel::MakeHeadPlanar(std::string* error_msg) {
+bool DeviceModel::PrepareHead(bool planar, std::string* error_msg) {
+  if (!planar) {
+    if (output_bf16_.empty() || tp_world_size_ != 1)
+      return true;
+    if (!AddHeadSketch(error_msg))
+      return false;
+    head_screens_ = planned_ ? qwen4exp_mmq_head_sketch_bytes(
+                                   static_cast<int>(output_bf16_.rows),
+                                   static_cast<int>(output_bf16_.cols)) != 0
+                             : head_sketch_ != nullptr;
+    return true;
+  }
   const DeviceTensor& head = target_head();
   if (!planned_ && (output_q6k_.empty() ? qwen4exp_mmq_q8_0p_convert
                                         : qwen4exp_mmq_q6_Kp_convert)(
@@ -1899,18 +1910,6 @@ bool DeviceModel::MakeHeadPlanar(std::string* error_msg) {
   head_planar_ = true;
   head_screens_ = true;
   return AddHeadSketch(error_msg);
-}
-
-bool DeviceModel::SketchBF16Head(std::string* error_msg) {
-  if (output_bf16_.empty() || tp_world_size_ != 1)
-    return true;
-  if (!AddHeadSketch(error_msg))
-    return false;
-  head_screens_ = planned_ ? qwen4exp_mmq_head_sketch_bytes(
-                                 static_cast<int>(output_bf16_.rows),
-                                 static_cast<int>(output_bf16_.cols)) != 0
-                           : head_sketch_ != nullptr;
-  return true;
 }
 
 bool DeviceModel::AddHeadSketch(std::string* error_msg) {
