@@ -14,6 +14,7 @@ import hashlib
 import http.client
 import json
 from pathlib import Path
+import re
 import socket
 import time
 from tool_agent import agent_tools
@@ -27,6 +28,8 @@ TRACE = Recorder(None)
 DISK_CHECKPOINT_STEP = 2048
 # Sampled tokens of a cancelled answer that its text no longer shows.
 UNSEEN_TOKENS = 2
+WRITE_WAIT_SECONDS = 10
+WRITE_ENDED = re.compile(r"event=(?:published|persistence_incomplete) ")
 
 CASES = tuple(f"{field}-preserve{preserve}-sampled{sampled}"
               for sampled in (0, 1)
@@ -135,6 +138,28 @@ def cold_answer(url, name, request, prompt):
     return digest(cold)
 
 
+def await_writes(name, result, log, limit=WRITE_WAIT_SECONDS):
+    """Waits until the disk writes accepted up to this result have ended.
+
+    A full write queue may drop the oldest waiting checkpoint for a later
+    conversation's, so the next case could displace the one a restart restores.
+    Each accepted write ends in one log line. One that never ends is an error.
+    """
+    queue = result["usage"]["gufo"].get("component_cache", {}).get("global_persistence")
+    if queue is None:
+        return 0.0
+    accepted, started = queue["accepted_jobs"], time.perf_counter()
+    while True:
+        ended = len(WRITE_ENDED.findall(log.read_text(errors="replace")))
+        waited = time.perf_counter() - started
+        if ended >= accepted:
+            return waited
+        if waited >= limit:
+            raise RuntimeError(f"{name}: {accepted - ended} of {accepted} disk writes did not "
+                               f"end within {limit} s")
+        time.sleep(.05)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="http://127.0.0.1:5815")
@@ -160,6 +185,8 @@ def main():
                         help="Length of the synthetic shared system prefix")
     parser.add_argument("--case", action="append", choices=CASES,
                         help="Run only this case (repeatable for focused checks)")
+    parser.add_argument("--server-log", type=Path,
+                        help="After each case, wait here for its disk writes to end")
     parser.add_argument("--thinking-off-reasons", action="store_true",
                         help="The model still thinks with thinking off (thinking.py)")
     args = parser.parse_args()
@@ -343,7 +370,8 @@ def main():
                 followup = call(args.url, followup_body)
                 if metrics(followup)["cached"] < measured["cached"]:
                     raise RuntimeError(f"{name}: third turn lost the conversation prefix")
-                if digest(followup) != digest(call(args.url, followup_body)):
+                last = call(args.url, followup_body)
+                if digest(followup) != digest(last):
                     raise RuntimeError(f"{name}: third-turn snapshot changed seeded output")
                 report = {"case": name, "request": body, "sha256": digest(resumed),
                           "discard_assistant": args.discard_assistant,
@@ -354,6 +382,8 @@ def main():
                           "append_image": args.append_image,
                           "interrupt_seconds": elapsed, **measured, "status": "passed",
                           "exact": True, "exact_required": True,
+                          "write_wait_seconds": await_writes(name, last, args.server_log)
+                                                if args.server_log else None,
                           "followup": {"request": followup_body,
                                        "sha256": digest(followup), **metrics(followup)}}
                 reports.append(report)

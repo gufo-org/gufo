@@ -642,7 +642,9 @@ def main():
                 for label, extra in cache_cases:
                     if run(label, "continuation.py", [
                             "--url", base_url, "--model", model, "--prefix-repetitions", "16",
-                            "--output", str(output / (label + ".json")), *extra]):
+                            "--output", str(output / (label + ".json")), *extra,
+                            *(["--server-log", str(output / "server.log")]
+                              if disk_enabled else [])]):
                         ready_to_restore.append(label)
                 persist = run("cache-persist", "cache_persist.py", [
                     "--url", base_url, "--model", model,
