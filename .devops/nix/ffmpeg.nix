@@ -1,4 +1,5 @@
 {
+  lib,
   cmake,
   ffmpeg-headless,
   libmpg123,
@@ -22,67 +23,84 @@
 #   which libdav1d decodes), openjpeg (jpeg2000), libtheora, libvorbis,
 #   libspeex.
 # - protocols, devices and acceleration Gufo never asks for: SRT, RIST, SSH,
-#   GnuTLS (Gufo passes local files and pipes, never URLs), Blu-ray, ALSA,
-#   V4L2, VA-API, Vulkan, OpenCL, DRM, AMF and the NVIDIA loaders.
+#   TLS and curl (Gufo passes local files and pipes, never URLs), Blu-ray, DVD,
+#   ALSA, V4L2, VA-API, Vulkan, OpenCL, DRM, AMF and the NVIDIA loaders.
 # - filters and subtitles outside Gufo's graphs (fps, scale, pad, setsar):
 #   libass, fontconfig, freetype, fribidi, harfbuzz, zimg, vid.stab, soxr,
-#   and zvbi, the teletext subtitle decoder (Gufo maps only video and audio
-#   streams).
+#   Rubber Band, and zvbi, the teletext subtitle decoder (Gufo maps only video
+#   and audio streams).
 #
 # libopenmpt (tracker modules, which no native demuxer reads) stays; it
 # decodes MP3 samples with libmpg123 and needs none of mpg123's PulseAudio
 # and ALSA output modules, which only its openmpt123 player could use.
 #
+# nixpkgs adds and removes these flags over time (GnuTLS and GMP gave way to
+# OpenSSL in December 2026), and a flake that overrides Gufo's nixpkgs input
+# may bring either set, so only the flags its FFmpeg accepts are passed.
+#
 # cmake/check_ffmpeg.cmake fails this build if a decoder, demuxer, muxer,
 # encoder or filter Gufo depends on goes missing, or if the H.264 + AAC MP4
 # encode stops working. The gufo CTest of the same name repeats it against
 # the configured executables.
-(ffmpeg-headless.override {
-  libopenmpt = libopenmpt.override {
-    mpg123 = libmpg123;
-    usePulseAudio = false;
+let
+  disabled = {
+    withAlsa = false;
+    withAmf = false;
+    withAom = false;
+    withAss = false;
+    withBluray = false;
+    withCudaLLVM = false;
+    withCurl = false;
+    withCuvid = false;
+    withDrm = false;
+    withDvdnav = false;
+    withDvdread = false;
+    withFontconfig = false;
+    withFreetype = false;
+    withFribidi = false;
+    withGmp = false;
+    withGnutls = false;
+    withHarfbuzz = false;
+    withMp3lame = false;
+    withNvcodec = false;
+    withNvdec = false;
+    withNvenc = false;
+    withOpenapv = false;
+    withOpencl = false;
+    withOpenjpeg = false;
+    withOpenssl = false;
+    withOpus = false;
+    withRist = false;
+    withRubberband = false;
+    withSoxr = false;
+    withSpeex = false;
+    withSrt = false;
+    withSsh = false;
+    withSvtav1 = false;
+    withTheora = false;
+    withV4l2 = false;
+    withVaapi = false;
+    withVidStab = false;
+    withVorbis = false;
+    withVpx = false;
+    withVulkan = false;
+    withWebp = false;
+    withX265 = false;
+    withXvid = false;
+    withZimg = false;
+    withZvbi = false;
   };
-  withAlsa = false;
-  withAmf = false;
-  withAom = false;
-  withAss = false;
-  withBluray = false;
-  withCudaLLVM = false;
-  withCuvid = false;
-  withDrm = false;
-  withFontconfig = false;
-  withFreetype = false;
-  withFribidi = false;
-  withGmp = false;
-  withGnutls = false;
-  withHarfbuzz = false;
-  withMp3lame = false;
-  withNvcodec = false;
-  withNvdec = false;
-  withNvenc = false;
-  withOpenapv = false;
-  withOpencl = false;
-  withOpenjpeg = false;
-  withOpus = false;
-  withRist = false;
-  withSoxr = false;
-  withSpeex = false;
-  withSrt = false;
-  withSsh = false;
-  withSvtav1 = false;
-  withTheora = false;
-  withV4l2 = false;
-  withVaapi = false;
-  withVidStab = false;
-  withVorbis = false;
-  withVpx = false;
-  withVulkan = false;
-  withWebp = false;
-  withX265 = false;
-  withXvid = false;
-  withZimg = false;
-  withZvbi = false;
-}).overrideAttrs
+  accepted = lib.functionArgs ffmpeg-headless.override;
+in
+(ffmpeg-headless.override (
+  {
+    libopenmpt = libopenmpt.override {
+      mpg123 = libmpg123;
+      usePulseAudio = false;
+    };
+  }
+  // lib.intersectAttrs accepted disabled
+)).overrideAttrs
   (old: {
     pname = "ffmpeg-gufo";
     doInstallCheck = true;
