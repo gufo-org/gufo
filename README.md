@@ -113,7 +113,7 @@ gufo() {
 ```
 
 Serve the model. The first start downloads it with its DFlash2 draft model and
-image projector, about 37 GB, and checks every file:
+image projector, about 38 GB, and checks every file:
 
 ```sh
 gufo serve llm --model qwen4-35b-a3b-q4 --served-model-name qwen

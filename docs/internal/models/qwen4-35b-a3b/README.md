@@ -8,10 +8,20 @@ Qwen4-35B-A3B ships as a `qwen4exp` GGUF, the architecture of
 `src/models/qwen4_35b_a3b` started as a copy of Flash-Next's, generalized to
 this model's shapes and formats; the two extensions share no code, and each
 probe claims only its own width. Supported target:
-`unsloth/Qwen4-35B-A3B-GGUF` **UD-Q4_K_XL** and **UD-Q8_K_XL** (two shards
-each), revision `400b9113d44d` (Qwen's December 7, 2026 MTP update in
-shard 1), with each file's built-in MTP block, the
-separate Q8_0 MTP file (registered for Q4) and the BF16 vision projector.
+`unsloth/Qwen4-35B-A3B-GGUF` **UD-Q4_K_XL**, revision `b068eeccbecf` (Unsloth
+Dynamic 3.5, December 28, 2026), and **UD-Q8_K_XL**, revision `400b9113d44d`
+(Qwen's December 7, 2026 MTP update), two shards each, with each file's
+built-in MTP block, the separate Q8_0 MTP file (registered for Q4) and the
+BF16 vision projector.
+
+Against `400b9113d44d`, the Dynamic 3.5 Q4 file stores `output` as Q8_0
+instead of Q6_K and `token_embd` as Q8_0 instead of IQ4_NL; the other 909
+tensors keep their types, and shard 2, the MTP file and the projector are
+byte-identical. Q4 results dated before December 28, 2026 used the older file.
+UD-Q8_K_XL stays on its revision because its Dynamic 3.5 file moves the head,
+the embedding, `ssm_beta_alpha` and the HC mixers to BF16, which has not been
+validated.
+
 The shapes against Flash-Next's (`Config::Profile()`):
 
 | | Flash-Next | Qwen4-35B-A3B |
@@ -35,7 +45,8 @@ Attention, indexer, DeltaNet head and PLE n-gram shapes are the same.
   their rows, so the uploader and kernels see the separate tensors.
 - The Unsloth mix uses formats the HIP kernels do not decode. The upload
   re-encodes them on the host, in parallel:
-  - IQ4_NL `token_embd` → Q8_0 (exact; same blocks and scale, int8 code book);
+  - IQ4_NL `token_embd` (Q4 before Dynamic 3.5) → Q8_0 (exact; same blocks and
+    scale, int8 code book);
   - F16 `ple_conv1d` → F32.
 - The Q6_K `ffn_down_exps` of layers 16–39 are kept as stored: the routed
   vector and MMQ kernels decode Q6_K, and every WMMA pass sends those rows to
@@ -76,7 +87,7 @@ Attention, indexer, DeltaNet head and PLE n-gram shapes are the same.
   them have to fit on the GPU at once.
 - The model file's MTP block of UD-Q8_K_XL is BF16, routed experts and HC
   mixers too; those are re-encoded as Q8_0 at upload.
-- The Q6_K output head keeps its codes, stored with the upper four bits apart.
+- A Q6_K output head (UD-Q4_K_XL before Dynamic 3.5) keeps its codes, stored with the upper four bits apart.
   Whole rows run `qwen4exp_mmq_q6_K_dense_vec_preq` in launches of up to eight
   rows, so a row's logits do not depend on the batch width; screened rows get
   the same logits for the tokens the sketch (`head_sketch.hpp`) lets
