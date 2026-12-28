@@ -1966,12 +1966,29 @@ void LaunchBatchedQuantGEMMFp32(core::GgmlType type, const void* w,
       const dim3 vec_block(
           static_cast<unsigned int>(kWarp * kVecWarpsPerBlock));
 #if HIP_VERSION_MAJOR == 7 && HIP_VERSION_MINOR == 17
-      // HIP 7.17 (ROCm 10.2) benefits from narrow indexing on these
-      // projections. Keep other SDKs on their existing qualified path.
-      static_assert(FitsSmallBatch32BitIndices(8, 12288, 5120, 5440));
-      if (batch == 8 && k == 5120 &&
-          (m == 1024 || m == 5120 || m == 6144 || m == 10240 || m == 12288)) {
-        SmallBatchQ8_0ExactFp32VecGEMMKernel<16, 8, 2, true>
+      // The narrow-index kernel keeps device index arithmetic in 32 bits
+      // instead of size_t and reduced time in the tested HIP 7.17 / ROCm 10.2
+      // Qwen 27B workload. The same path was not shown neutral on HIP 7.16 /
+      // ROCm 10.1, so keep that SDK and other unmeasured HIP versions on
+      // their existing route. These bounded projection shapes are the test
+      // allowlist; re-measure before extending the shapes or HIP versions.
+      constexpr std::size_t kQualifiedBatch = 8;
+      constexpr std::size_t kProjectionInputWidth = 5120;
+      constexpr std::size_t kLargestQualifiedOutputWidth = 12288;
+      static_assert(kProjectionInputWidth % kQ8_0BlockSize == 0);
+      constexpr std::size_t kWeightRowBytes =
+          (kProjectionInputWidth / kQ8_0BlockSize) * sizeof(Q8_0Block);
+      // One Q8_0 block holds 32 weights and its scale; prove that the weight,
+      // activation and output offsets fit in 32 bits even for the largest m.
+      static_assert(FitsSmallBatch32BitIndices(
+          kQualifiedBatch, kLargestQualifiedOutputWidth, kProjectionInputWidth,
+          kWeightRowBytes));
+      if (batch == kQualifiedBatch && k == kProjectionInputWidth &&
+          m <= kLargestQualifiedOutputWidth &&
+          (m == 1024 || m == kProjectionInputWidth || m == 6144 || m == 10240 ||
+           m == kLargestQualifiedOutputWidth)) {
+        SmallBatchQ8_0ExactFp32VecGEMMKernel<kVecWarpsPerBlock, kQualifiedBatch,
+                                             kVecRowsPerWave, true>
             <<<vec_blocks, vec_block, 0, stream>>>(w, fp32_x, y, m, k);
         return;
       }
