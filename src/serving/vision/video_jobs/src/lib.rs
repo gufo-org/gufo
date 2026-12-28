@@ -27,7 +27,7 @@ pub use ffi::{
 };
 pub use host::{Generation, Host, HostFailed, LogLevel, Signals, Telemetry};
 pub use launch::LaunchConfig;
-pub use model::{MODELS, Output, Parameters, is_h3_model};
+pub use model::{MODELS, Output, Parameters, TURBO_MODELS, is_h3_model, is_turbo_preset};
 pub use provider::{Provider, Raised};
 pub use service::{Content, Options, Refusal, Refused, Request, Service};
 pub use snapshot::{Snapshot, Status};

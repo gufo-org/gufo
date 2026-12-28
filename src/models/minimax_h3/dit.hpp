@@ -60,6 +60,7 @@ private:
   friend class DitBlockSession;
 };
 
+class LoraFold;
 class WeightLoader;
 
 // Device weights of selected transformer blocks, shared by their sessions. The
@@ -74,10 +75,12 @@ public:
   DitWeights(DitWeights&&) = delete;
   DitWeights& operator=(DitWeights&&) = delete;
 
+  // `fold` adds its LoRA updates to every block.
   [[nodiscard]] static std::shared_ptr<const DitWeights> Load(
       const ModelInventory& inventory, WeightLoader& loader,
       std::span<const std::size_t> blocks, bool row_parallel_attention,
-      const CancellationToken* cancellation, std::string* error = nullptr);
+      const CancellationToken* cancellation, std::string* error = nullptr,
+      LoraFold* fold = nullptr);
 
   // Whether sessions of these blocks can run from the weights.
   [[nodiscard]] bool Holds(std::span<const std::size_t> blocks,

@@ -143,6 +143,10 @@ unsafe extern "C" fn preset(
             pause_refusal(false);
         }
         b"exact" => {}
+        b"turbo" => {
+            parameters.preset = b"turbo-512".to_vec();
+            parameters.evaluations = 6;
+        }
         name => {
             say(message, out, name);
             return 0;
@@ -182,7 +186,12 @@ unsafe extern "C" fn validate(
     out: *mut c_void,
 ) -> c_int {
     // SAFETY: the route passes valid parameters.
-    match unsafe { (*parameters).frames } {
+    let (frames, evaluations) = unsafe { ((*parameters).frames, (*parameters).evaluations) };
+    match frames {
+        _ if evaluations < 5 => {
+            say(message, out, format!("{evaluations} steps").as_bytes());
+            0
+        }
         1 => {
             say(message, out, b"the check threw");
             -1
@@ -263,10 +272,10 @@ struct Store {
 
 impl Store {
     fn new(name: &str) -> Self {
-        Self::with(name, PROVIDER)
+        Self::with(name, PROVIDER, false)
     }
 
-    fn with(name: &str, provider: GufoVideoProvider) -> Self {
+    fn with(name: &str, provider: GufoVideoProvider, loras: bool) -> Self {
         let root = std::env::temp_dir().join(format!("gufo-video-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let counts = Box::<Counts>::default();
@@ -287,6 +296,7 @@ impl Store {
             artifact_ttl_seconds: 3600,
             aliases: std::ptr::null(),
             aliases_len: 0,
+            loras,
         };
         // SAFETY: both structs are valid, the callbacks are static, and
         // `counts` outlives the store.
@@ -392,6 +402,34 @@ fn what_the_model_answers() {
 }
 
 #[test]
+fn turbo_needs_a_lora() {
+    let turbo = |server: &Host, members: &str| {
+        let body = format!(r#"{{"model":"minimax-h3-turbo","prompt":"p","seconds":5{members}}}"#);
+        let (status, body) = ask(server, "POST", "/v1/videos", "", &body);
+        (status, String::from_utf8(body).unwrap())
+    };
+    let listed = |server: &Host| {
+        let (_, body) = ask(server, "GET", "/v1/models", "", "");
+        String::from_utf8(body).unwrap().matches("minimax-h3-turbo").count()
+    };
+    let plain = Store::new("plain");
+    let server = host(plain.jobs);
+    let (status, text) = turbo(&server, "");
+    assert!(status == 400 && text.contains("the turbo presets need a LoRA"), "{text}");
+    let named = post(&server, r#""seconds":5,"gufo":{"preset":"turbo"}"#);
+    assert!(named.0 == 400 && named.1.contains("the turbo presets need a LoRA"), "{}", named.1);
+    assert_eq!(listed(&server), 0);
+
+    let loras = Store::with("loras", PROVIDER, true);
+    let server = host(loras.jobs);
+    assert_eq!(turbo(&server, "").0, 202);
+    let (status, text) = turbo(&server, r#","gufo":{"steps":4}"#);
+    assert!(status == 400 && text.contains("4 steps"), "{text}");
+    assert_ne!(listed(&server), 0);
+    loras.settle();
+}
+
+#[test]
 fn a_model_without_a_callback_raises() {
     for provider in [
         GufoVideoProvider { preset: None, ..PROVIDER },
@@ -400,7 +438,7 @@ fn a_model_without_a_callback_raises() {
         GufoVideoProvider { read_image_url: None, ..PROVIDER },
         GufoVideoProvider { payload: None, ..PROVIDER },
     ] {
-        let store = Store::with("absent", provider);
+        let store = Store::with("absent", provider, false);
         let reply = post(&host(store.jobs), r#""seconds":5,"first_frame":"data:x""#);
         assert_eq!(reply, (0, "the video model gave no answer".to_owned()));
     }

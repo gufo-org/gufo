@@ -6,7 +6,9 @@ use crate::host::{Host, Raised};
 use crate::json;
 use crate::memory;
 use crate::reply::Answer;
-use gufo_video_jobs::{Content, GufoVideoJobs, Job, Refusal, Refused, Snapshot, is_h3_model};
+use gufo_video_jobs::{
+    Content, GufoVideoJobs, Job, Refusal, Refused, Snapshot, is_h3_model, is_turbo_preset,
+};
 use gufo_video_request::{Accepted, Failure, Keyframe, Outcome, decode};
 use std::borrow::Cow;
 use std::fs::File;
@@ -239,7 +241,12 @@ impl Queue<'_> {
             Ok(parameters) => parameters,
             Err(reason) => return refuse("invalid_preset", reason),
         };
+        if is_turbo_preset(&parameters.preset) && !self.video.has_loras() {
+            let message = b"the turbo presets need a LoRA; start the server with --lora";
+            return refuse("invalid_preset", &message[..]);
+        }
         parameters.frames = request.frames.unwrap_or(request.duration_frames);
+        parameters.evaluations = request.steps.unwrap_or(parameters.evaluations);
         let format = |message: &'static str| refuse("invalid_output_format", message.as_bytes());
         match request.output_format {
             b"ppm" => {

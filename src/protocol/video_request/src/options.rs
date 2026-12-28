@@ -31,7 +31,10 @@ fn text(value: &Value) -> Option<&[u8]> {
 }
 
 fn known((key, _): &(String, Value)) -> bool {
-    matches!(key.as_str(), "preset" | "seed" | "frames" | "output_format" | "selected_frame")
+    matches!(
+        key.as_str(),
+        "preset" | "seed" | "frames" | "output_format" | "selected_frame" | "steps"
+    )
 }
 
 /// Reads `gufo` into `out`, which holds the defaults, then checks that an
@@ -67,6 +70,11 @@ pub fn read<'a>(
     if let Some(selected) = gufo.get("selected_frame") {
         let message = "'gufo.selected_frame' must be a non-negative integer";
         out.selected_frame = Some(or(json_frame(selected), "invalid_selected_frame", message)?);
+    }
+    if let Some(steps) = gufo.get("steps") {
+        let message = "'gufo.steps' must be an integer between 2 and 100";
+        let steps = json_frame(steps).filter(|steps| (2..=100).contains(steps));
+        out.steps = Some(or(steps, "invalid_steps", message)?);
     }
     let chosen = preset.and_then(Value::as_str).map(str::as_bytes);
     if model.is_some_and(|model| chosen.is_some_and(|chosen| chosen != model)) {

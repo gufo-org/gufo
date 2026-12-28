@@ -1,6 +1,7 @@
 use super::*;
 use crate::options::provider::Declared;
 use gufo_image_service::Schedule;
+use gufo_program_model::GufoCliLoraFile;
 
 fn declared() -> Vec<Declared> {
     vec![Declared {
@@ -303,6 +304,29 @@ fn modality_defaults_set_by_the_command_line() {
     assert!(parsed("video", &["--help"]).unwrap_err().starts_with("Start the MiniMax H3"));
     assert_eq!(provider_command(b"video"), b"");
     assert_eq!(provider_command(b"llm"), b"serve");
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn video_loras_keep_the_order_of_the_command_line() {
+    let loras = |line: &[&str]| match parsed("video", line).unwrap().modality {
+        Modality::Video(config) => {
+            let read = |lora: &GufoCliLoraFile| {
+                assert_eq!(lora.kind, 0);
+                // SAFETY: `config`, which owns the path, outlives this call.
+                let path = unsafe { lora.path.get() }.unwrap();
+                (String::from_utf8(path.to_vec()).unwrap(), lora.scale)
+            };
+            config.loras.ffi().iter().map(read).collect::<Vec<_>>()
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(loras(&[]), []);
+    let line = ["--lora-scaled", "c:/a:0.5,b:-1", "--lora", "c,d", "--lora-scaled=e:2"];
+    let expected = [("c:/a", 0.5), ("b", -1.0), ("c", 1.0), ("d", 1.0), ("e", 2.0)];
+    assert_eq!(loras(&line), expected.map(|(path, scale)| (path.to_string(), scale)));
+    let error = parsed("video", &["--lora-scaled", "a"]).unwrap_err();
+    assert!(error.contains("expected PATH:SCALE"), "{error}");
 }
 
 /// The IDs `asr` and the modalities without sessions leave out exist.

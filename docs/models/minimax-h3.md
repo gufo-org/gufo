@@ -31,9 +31,9 @@ python3 tools/h3/gufo-h3-manifest.py \
   --verify src/models/minimax_h3/MINIMAX_H3_FL2VA_BF16.source-manifest.json
 ```
 
-The check runs from a Gufo source checkout and executes no code from the
-download. Gufo also checks the files when it loads them and refuses missing,
-partial or modified files.
+The check needs a Gufo source checkout and executes no code from the download.
+Gufo also checks the files when it loads them and refuses missing, partial or
+modified files.
 
 ## Presets
 
@@ -43,19 +43,18 @@ partial or modified files.
 | `exact-1344x768` | 1344 × 768 | The released schedule at full resolution. |
 | `fast` | 512 × 512 | 20 steps at a smaller internal size, skipping some work; approximate. |
 | `aggressive` | 512 × 512 | Like `fast`, skipping more; approximate. |
+| `turbo`, `turbo-960x544`, `turbo-1344x768` | 512 × 512, 960 × 544 or 1344 × 768 | Six steps; needs a [Turbo LoRA](#turbo-loras). |
 | `dev` | 256 × 256 frames | Five steps and three frames, no audio, for checking a setup. |
 
 ## Run
 
-Check a setup with the `dev` preset, which writes three frames:
+Check a setup with the `dev` preset. For a full video, use
+`--preset exact --output /tmp/h3.mp4`.
 
 ```sh
 gufo video --model /var/llms/huggingface/MiniMax-H3 \
-  --preset dev --seed 42 --frames-dir /tmp/h3-preview --profile \
-  "A red fox walking through snow"
+  --preset dev --frames-dir /tmp/h3-preview "A red fox walking through snow"
 ```
-
-For a full video, use `--preset exact --output /tmp/h3.mp4`.
 
 Start a video server:
 
@@ -68,14 +67,17 @@ gufo serve --host 127.0.0.1 --port 8080 video \
 `POST /v1/videos` takes JSON or multipart form data:
 
 ```json
-{
-  "model": "minimax-h3",
-  "prompt": "A red fox walking through snow",
-  "size": "512x512",
-  "seconds": 5,
-  "gufo": {"seed": 42}
-}
+{"model": "minimax-h3", "prompt": "A red fox walking through snow",
+ "size": "512x512", "seconds": 5, "gufo": {"seed": 42}}
 ```
+
+## Turbo LoRAs
+
+A Turbo LoRA is trained to make a video in about four to eight steps. Pass it to
+`gufo serve video` or `gufo video` with `--lora FILE`, then pick a `turbo` preset
+and the publisher's number of steps: `"gufo": {"preset": "turbo", "steps": 4}`
+in a request, or `--preset turbo --steps 4`. [LoRA and
+steering](../lora.md#video-adapters) lists the files Gufo reads.
 
 ## First and last frames
 
@@ -85,22 +87,20 @@ base64 `data:` URLs, in PNG, JPEG or WebP. The server never fetches remote URLs.
 
 The first frame (or a lone last frame) sets the video's aspect ratio, between
 1:4 and 4:1; the preset sets its size. A 1664 × 928 frame gives a 1376 × 768
-video with `exact-1344x768` and 672 × 384 with `exact`. A last frame next to a
-first one is cropped to fit. With `dev`, keyframes far from square are refused
-because the video would be too small. `fast` and `aggressive` follow the frames
-less closely than `exact`.
+video with `exact-1344x768`. A last frame next to a first one is cropped to fit.
+`dev` refuses keyframes far from square. `fast` and `aggressive` follow the
+frames less closely than `exact`.
 
 ## Limits
 
-- `size` is `512x512` or `1344x768`, at 24 frames per second. `seconds` is 1,
-  or 5 to 14.375; Gufo rounds up to the frame counts the model supports (5
-  seconds gives 124 frames).
+- `size` is `512x512`, `1344x768` or, with a Turbo LoRA, `960x544`, at 24 frames
+  per second. `seconds` is 1, or 5 to 14.375, rounded up to the frame counts the
+  model supports (5 seconds gives 124 frames).
 - Finished videos are deleted after `--ttl` seconds, 3600 by default.
 - The prompt can be up to 4,096 tokens.
 - Over HTTP, `dev` needs `size: "256x256"` and `gufo.output_format: "ppm"`,
   and returns one frame.
-- The server runs one video at a time and queues one more; further requests
-  get HTTP 429.
+- The server runs one video at a time and queues one; others get HTTP 429.
 - The server keeps up to about 48 GiB of weights between videos.
 
 Video jobs run in the background. The [server guide](../server/media.md#video-jobs)

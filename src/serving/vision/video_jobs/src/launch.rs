@@ -15,6 +15,8 @@ pub struct LaunchConfig<'a> {
     /// Video's canonical names select presets, so every name of the command
     /// line is another one of the root model (#957).
     pub aliases: Vec<Vec<u8>>,
+    /// How many LoRAs the model runs with.
+    pub loras: usize,
 }
 
 /// Starts the job service with `open`, or returns the exit status after the
@@ -50,7 +52,11 @@ pub(crate) fn launch<S>(
         host.print_error(&[b"Error enabling MiniMax H3 video service: ", &reason[..]].concat());
         Exit::FAILED
     })?;
-    host.load_completed(b"model=minimax-h3 sessions=1 queue_capacity=1 weights=lazy", false);
+    let mut details = String::from("model=minimax-h3 sessions=1 queue_capacity=1 weights=lazy");
+    if config.loras > 0 {
+        details.push_str(&format!(" loras={}", config.loras));
+    }
+    host.load_completed(details.as_bytes(), false);
     Ok(service)
 }
 
@@ -100,12 +106,18 @@ mod tests {
         }
     }
 
-    fn start(server: &Server, model: &str, ttl_seconds: u64) -> (Result<(), Exit>, Vec<String>) {
+    fn start(
+        server: &Server,
+        model: &str,
+        ttl_seconds: u64,
+        loras: usize,
+    ) -> (Result<(), Exit>, Vec<String>) {
         let config = LaunchConfig {
             model: model.as_bytes(),
             root: None,
             ttl_seconds: Some(ttl_seconds),
             aliases: vec![b"alias".to_vec()],
+            loras,
         };
         let result = launch(server, config, |options, aliases| {
             assert_eq!(options.storage_root, std::path::Path::new("video-jobs"));
@@ -139,8 +151,10 @@ mod tests {
                 "completed model=minimax-h3 sessions=1 queue_capacity=1 weights=lazy",
             ),
         ] {
-            let (answer, log) = start(&server, path, seconds);
+            let (answer, log) = start(&server, path, seconds, 0);
             assert_eq!((answer, log.last().map(String::as_str)), (result, Some(last)));
         }
+        let (_, log) = start(&Server::default(), "/m", 1, 2);
+        assert!(log.last().is_some_and(|line| line.ends_with(" weights=lazy loras=2")));
     }
 }

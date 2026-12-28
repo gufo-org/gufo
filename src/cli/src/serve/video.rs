@@ -2,8 +2,10 @@
 
 use super::Modality;
 use crate::options::command::{Bytes, path, text};
+use crate::options::lora::VideoLoras;
+use clap::ArgMatches;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+#[derive(Debug, Clone, Default, PartialEq, clap::Args)]
 pub(crate) struct Config {
     /// Operator-supplied MiniMax H3 directory
     #[arg(short, long, value_name = "DIR", value_parser = path(), help_heading = "Model")]
@@ -21,11 +23,17 @@ pub(crate) struct Config {
     #[arg(long = "served-model-name", value_name = "NAME", value_parser = text())]
     #[arg(help_heading = "Model")]
     pub served_model_names: Vec<Bytes>,
+    #[command(flatten)]
+    pub loras: VideoLoras,
 }
 
 impl super::Config for Config {
     fn names(&mut self) -> &mut Vec<Bytes> {
         &mut self.served_model_names
+    }
+    fn finish(&mut self, _modality: &[u8], matches: &ArgMatches) -> Result<(), String> {
+        self.loras.order(matches);
+        Ok(())
     }
     fn modality(self) -> Modality {
         Modality::Video(self)

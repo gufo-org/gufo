@@ -13,6 +13,7 @@
 #include "src/models/minimax_h3/audio_vae.hpp"
 #include "src/models/minimax_h3/conditioning.hpp"
 #include "src/models/minimax_h3/denoiser.hpp"
+#include "src/models/minimax_h3/h3_lora.hpp"
 #include "src/models/minimax_h3/media.hpp"
 #include "src/models/minimax_h3/prompt_encoder.hpp"
 #include "src/models/minimax_h3/runtime.hpp"
@@ -89,6 +90,9 @@ struct GenerationRequest {
   // rounding, and a follower is cover-cropped (the released index rule).
   std::filesystem::path first_frame_path;
   std::filesystem::path last_frame_path;
+  // Added to the transformer in this order. The turbo presets need one that
+  // was trained for few steps.
+  std::vector<LoraFile> loras;
 };
 
 struct GenerationTelemetry {
@@ -117,8 +121,8 @@ struct GenerationTelemetry {
 };
 
 /// What one generation leaves for the next one of the same model: the weights
-/// that fit in memory together and the last prompt's conditioning. Results do
-/// not depend on it.
+/// that fit in memory together, the parsed LoRA files and the last prompt's
+/// conditioning. Results do not depend on it.
 struct GenerationCache {
   std::filesystem::path model_root;
   std::filesystem::path source_manifest;
@@ -128,6 +132,9 @@ struct GenerationCache {
   std::string prompt;
   std::vector<PreparedKeyframe> keyframes;
   PromptEmbedding embedding;
+  // `denoiser` holds weights with these updates.
+  std::vector<LoraFile> loras;
+  std::optional<LoraSet> lora_set;
   DenoiserReuse denoiser;
   std::shared_ptr<const VideoVaeWeights> video_vae;
 };

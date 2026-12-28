@@ -330,6 +330,26 @@ fn ids_names_contracts_and_progress() {
     let mut exact = video();
     exact.model = "minimax-h3-exact".into();
     assert!(!model::matches_output_contract(&exact, Some(22)));
+    for (model, preset, size, width, height) in [
+        ("minimax-h3-turbo", "turbo-512", "512x512", 512, 512),
+        ("minimax-h3-turbo-544", "turbo-960x544", "960x544", 960, 544),
+        ("minimax-h3-turbo-fullres", "turbo-1344x768", "1344x768", 1344, 768),
+    ] {
+        let mut turbo = video();
+        (turbo.model, turbo.size) = (model.into(), size.into());
+        let parameters = &mut turbo.parameters;
+        parameters.preset = preset.into();
+        (parameters.internal_width, parameters.internal_height) = (width, height);
+        (parameters.output_width, parameters.output_height) = (width, height);
+        assert!(model::is_h3_model(model) && model::is_turbo_preset(preset.as_bytes()));
+        assert!(model::matches_output_contract(&turbo, Some(22)), "{model}");
+        turbo.parameters.internal_width -= 64;
+        assert!(!model::matches_output_contract(&turbo, Some(22)), "{model}");
+        turbo.parameters.internal_width = width;
+        turbo.model = "minimax-h3-fast".into();
+        assert!(!model::matches_output_contract(&turbo, Some(22)), "{model}");
+    }
+    assert!(!model::is_turbo_preset(b"exact-512"));
     // The combinations no request can name.
     type Change = (fn() -> Output, fn(&mut Output));
     let changes: [Change; 13] = [
