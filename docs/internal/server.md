@@ -2698,8 +2698,8 @@ no bus. It reads the room below the limit at the level on the path of its cgroup
 that leaves the least. The room is the limit less what the cgroup holds, with
 file pages and reclaimable slab counted as free. It warns when the host memory
 of the need (`host_mib`), its managed memory (`managed_mib`) and its NPU buffers
-(`npu_mib`) exceed that room by 1 GiB or more, and says how far to raise the
-limit. The kernel charges host and managed memory as anonymous memory, and NPU
+(`npu_mib`, with what a request takes there later, `later_mib`) exceed that room
+by 1 GiB or more, and says how far to raise the limit. The kernel charges host and managed memory as anonymous memory, and NPU
 buffers as shared memory. GPU memory is left out because the kernel does not
 always charge it to the cgroup. The check assumes one server per memory cgroup,
 and counts another server in it as any other program. It stays silent for a need
