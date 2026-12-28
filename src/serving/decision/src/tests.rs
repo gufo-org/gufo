@@ -230,6 +230,40 @@ fn a_request_returns_before_its_batch_ends() {
     });
 }
 
+#[test]
+fn a_request_answered_beyond_the_taken_ones_does_not_wait_again() {
+    let batches = Batches::default();
+    let (started, returned) = (AtomicBool::new(false), AtomicBool::new(false));
+    let decide = |values: &[usize], answer: &mut dyn FnMut(usize, usize)| {
+        assert!(!values.contains(&2) || !returned.load(Ordering::SeqCst), "it ran again");
+        if values == [0] {
+            started.store(true, Ordering::SeqCst);
+            until(|| batches.waiting() == 3);
+        }
+        if values.len() == 3 {
+            answer(1, values[1]);
+            until(|| returned.load(Ordering::SeqCst));
+        }
+        answer(0, values[0]);
+        1
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| batches.run(3, 0, || false, decide));
+        until(|| started.load(Ordering::SeqCst));
+        let first = scope.spawn(|| batches.run(3, 1, || false, decide));
+        until(|| batches.waiting() == 1);
+        let second = scope.spawn(|| {
+            let outcome = batches.run(3, 2, || false, decide);
+            returned.store(true, Ordering::SeqCst);
+            outcome
+        });
+        until(|| batches.waiting() == 2);
+        assert_eq!(batches.run(3, 3, || false, decide), Outcome::Answered(3));
+        assert_eq!(first.join().unwrap(), Outcome::Answered(1));
+        assert_eq!(second.join().unwrap(), Outcome::Answered(2));
+    });
+}
+
 /// Records what a launch does.
 #[derive(Default)]
 struct Server {

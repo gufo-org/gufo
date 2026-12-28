@@ -38,17 +38,22 @@ public:
   [[nodiscard]] virtual json::Value Decide(const json::Value& request) = 0;
   /// The most requests DecideBatch answers faster together. The host then
   /// passes it the requests that wait when the runner is free; no request
-  /// waits for company. With 1 every request goes through Decide.
+  /// waits for company. With 1 every request goes through Decide. Read once,
+  /// when the server starts.
   [[nodiscard]] virtual std::size_t MaxBatch() const { return 1; }
   /// Receives the answer of request `index`, or why it has none, as Decide
-  /// would throw it. Called once per request.
+  /// would throw it. Called once per request, on the thread of DecideBatch and
+  /// before it returns.
   using BatchAnswer = std::function<void(std::size_t index, json::Value answer,
                                          std::exception_ptr failure)>;
   /// Answers the oldest of at most MaxBatch() requests, each as soon as it is
-  /// done, and returns how many it took: at least one. The host offers the
-  /// others again, so a runner leaves what does not fit. The host may free a
-  /// request once it has its answer. Every request gets the answer that Decide
-  /// gives it, whatever happens to the others. Serialized with Decide.
+  /// done and oldest first, and returns how many it took: at least one. It
+  /// answers those and no others. The host offers the others again, so a runner
+  /// leaves what does not fit. The host may free a request once it has its
+  /// answer. Every request gets the answer that Decide gives it, whatever
+  /// happens to the others: a request's own failure goes to its BatchAnswer,
+  /// and an exception from DecideBatch fails every request without an answer.
+  /// Serialized with Decide.
   virtual std::size_t DecideBatch(std::span<const json::Value* const> requests,
                                   const BatchAnswer& answer) {
     json::Value value;

@@ -22,6 +22,8 @@ enum Place<T, R> {
     Leads(Vec<Arc<Request<T, R>>>),
     Running,
     Left(Outcome<R>),
+    /// Its thread has taken the outcome.
+    Gone,
 }
 
 /// A request in the queue. `place` changes under the queue's lock only.
@@ -107,7 +109,11 @@ impl<T: Copy, R> Batches<T, R> {
         loop {
             let front = queue.waiting.front().is_some_and(|front| Arc::ptr_eq(front, &own));
             match own.put(Place::Running) {
-                Place::Left(outcome) => return outcome,
+                Place::Left(outcome) => {
+                    // Its batch may still run and must not queue it again.
+                    own.put(Place::Gone);
+                    return outcome;
+                }
                 Place::Leads(members) => {
                     drop(queue);
                     self.lead(members, &decide);
@@ -161,8 +167,8 @@ impl<T: Copy, R> Batches<T, R> {
     }
 
     /// Takes the request in front and those behind it that still want an
-    /// answer. The youngest leads: it is answered last, so no other request
-    /// waits for the end of the batch.
+    /// answer. The youngest leads: a runner answers oldest first, so no
+    /// other request waits for the end of the batch.
     fn gather<'a>(
         &'a self,
         mut queue: MutexGuard<'a, Queue<T, R>>,

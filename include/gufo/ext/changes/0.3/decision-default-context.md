@@ -7,4 +7,5 @@ line has no `--context`. A model whose reference accepts longer prompts sets
 its own value.
 
 The change is additive. Providers that leave the field alone get 8192 as
-before, and an explicit `--context` still overrides both.
+before, and an explicit `--context` still overrides both. Rebuild providers
+against the new header.

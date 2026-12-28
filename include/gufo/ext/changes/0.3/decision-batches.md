@@ -2,11 +2,17 @@
 
 `DecisionRunner::MaxBatch()` and `DecisionRunner::DecideBatch()`
 (`src/ext/decision.hpp`) let a model answer several requests in one call. The
-host passes `DecideBatch` the requests that wait when the runner is free, at
+server passes `DecideBatch` the requests that wait when the runner is free, at
 most `MaxBatch()` of them and oldest first. The runner reports each answer, or
 the exception `Decide` would throw, through `BatchAnswer` as soon as it is
-done, and returns how many requests it took; the host offers the others
-again. No request waits for company.
+done, and returns how many requests it took, at least one. It answers exactly
+those, oldest first, on the calling thread and before it returns; the server
+offers the others again. An exception from `DecideBatch` itself fails every
+request without an answer. No request waits for company.
 
-The change is additive. `MaxBatch()` is 1 by default: the host then calls
-`Decide` for one request at a time, as before.
+The server reads `MaxBatch()` once, when it starts. Above 1 it calls
+`DecideBatch` for a lone request too; `gufo decide` always calls `Decide`.
+
+The change is additive. `MaxBatch()` is 1 by default: the server then calls
+`Decide` for one request at a time, as before. Rebuild runners against the new
+header.

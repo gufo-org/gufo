@@ -2,7 +2,7 @@
   "schema": 1,
   "name": "clef_2",
   "version": "0.1.0",
-  "api_version": ">= 0.3.147",
+  "api_version": ">= 0.3.149",
   "entry": "clef_2_register",
   "registration_target": "gufo_clef_2",
   "depends": [

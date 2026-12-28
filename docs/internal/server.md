@@ -821,9 +821,9 @@ documented by the model's provider (for example the LFM3-Audio extension).
 `POST /v1/systemone` (`gufo serve decision`) answers one JSON decision
 request with the loaded model; a `model` field, when present, must name it.
 Malformed JSON and requests the model rejects return 400. Requests are
-serialized over the one loaded model, in the order of their arrival; a runner
-may take several that wait together (`DecisionRunner::MaxBatch`), which changes
-no answer. A request whose client disconnects while
+serialized over the one loaded model. A runner may take several that wait
+together (`DecisionRunner::MaxBatch`), in the order of their arrival; this
+changes no answer. A request whose client disconnects while
 it waits for its turn never reaches the model and is recorded as 499
 `cancelled`; one that already runs finishes.
 

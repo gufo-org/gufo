@@ -305,6 +305,20 @@ TEST_CASE("TestDecisionBatches") {
   ExpectStatus(text, 500);
   assert(text.find("seven failed") != std::string::npos);
   assert(runner.largest <= 3);
+  // Requests that wait together reach the runner together. How long they take
+  // to arrive depends on the machine, so a round that came too late repeats.
+  for (std::chrono::milliseconds wait{50}; runner.largest < 2; wait *= 2) {
+    assert(wait < std::chrono::seconds(10));
+    runner.first = true;
+    auto front = post(R"({"id":1})");
+    runner.entered.acquire();
+    auto left = post(R"({"id":2})");
+    auto right = post(R"({"id":3})");
+    std::this_thread::sleep_for(wait);
+    runner.go.release();
+    for (auto* reply : {&front, &left, &right})
+      ExpectStatus(reply->get(), 200);
+  }
   server.stop();
 }
 
