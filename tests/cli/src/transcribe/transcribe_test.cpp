@@ -62,7 +62,7 @@ public:
                                 .execution_verified = true,
                                 .cpu_fallback = false},
               .text_decoder = {},
-      };
+          };
       if (mode == Mode::kInvalidTime)
         result->segments[0].end = 4.0;
     }

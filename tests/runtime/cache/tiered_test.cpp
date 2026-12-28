@@ -1923,8 +1923,8 @@ std::vector<DiskCatalogRankForTesting> OracleRank(
       const auto& peer_manifest = *checkpoints[j];
       const auto size = manifest.tokens.size(),
                  peer_size = peer_manifest.tokens.size();
-      if (size == peer_size  ? peer_manifest.digest == manifest.digest &&
-                                   peer_manifest.tokens == manifest.tokens
+      if (size == peer_size ? peer_manifest.digest == manifest.digest &&
+                                  peer_manifest.tokens == manifest.tokens
           : size < peer_size ? OracleBelow(manifest, peer_manifest)
                              : OracleBelow(peer_manifest, manifest)) {
         ++ranks[i].branch;

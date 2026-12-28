@@ -1030,7 +1030,7 @@ TEST_CASE("TestLlamaSlotsAndMetrics") {
           .budget_bytes = 4096,
           .used_bytes = 1024,
           .available_bytes = 3072,
-  };
+      };
   const auto budget_metrics = get("/metrics");
   assert(budget_metrics.find("gufo_prompt_state_budget_bytes 4096\n") !=
          std::string::npos);
