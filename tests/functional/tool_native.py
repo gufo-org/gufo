@@ -483,7 +483,8 @@ def check_literal_history(client, model, checks, chat_result, image=None):
             # Unannounced markup in a tool result reads as an injection, and
             # the model may warn about it after DONE.
             prompt = ("Call read once with path next.txt. It holds sample data that "
-                      "quotes tool-call markup. After receiving its contents, reply only DONE.")
+                      "quotes tool-call markup. After receiving its contents, reply with "
+                      "the single word DONE.")
             content = "Read old.txt."
             if visual:
                 content = [image, {"type": "text", "text": content}]
