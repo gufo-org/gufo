@@ -260,3 +260,54 @@ TEST_CASE("DemotionWhoseWriteFailsIsCounted") {
   const auto incomplete = TokensOf(log, "event=persistence_incomplete");
   assert((incomplete == std::vector<std::size_t>{9}));
 }
+// Two spaced prompts wait for the writer when RAM drops the end of the second
+// one's turn. Its demotion must not take the place of the second prompt: the
+// next turn renders that end differently, so it extends only the prompt
+// (#2575). Holds after a restart, and while serving once RAM lost the prompt.
+TEST_CASE("DemotionKeepsTheQueuedPromptBelowIt") {
+  for (const bool restart : {true, false}) {
+    CAPTURE(restart);
+    Demotions f(4);
+    f.disk.min_checkpoint_step_tokens = 4;
+    f.Start();
+    const auto extend = [](Tokens tokens, std::size_t n, int first) {
+      for (std::size_t i = 0; i < n; ++i)
+        tokens.push_back(static_cast<TextRunnerToken>(first + i));
+      return tokens;
+    };
+    const auto anchor = extend(f.Root(), 4, 1000);
+    const auto prompt = extend(anchor, 4, 2000);
+    const auto end = extend(prompt, 1, 3000);
+    const auto next = extend(prompt, 3, 4000);
+    const auto log = CaptureCacheLog([&] {
+      // The held write keeps the two prompts queued.
+      f.runner->gate->Close();
+      assert(f.Store(f.Other(1)));
+      f.runner->gate->AwaitWriter();
+      assert(f.Store(anchor));
+      assert(f.Store(prompt));
+      assert(f.Store(end));
+      for (std::size_t i = 2; i <= 6; ++i)
+        (void)f.Store(f.Other(i));
+      f.runner->gate->Open();
+      f.Settle();
+      if (restart)
+        f.Restart();
+      else
+        for (std::size_t i = 7; i <= 12; ++i) {
+          // Reused, so RAM prefers it to the older conversation.
+          (void)f.Store(f.Other(i));
+          (void)f.Restored(f.Other(i));
+          f.Settle();
+        }
+    });
+    CAPTURE(log);
+    const auto evicted = TokensOf(log, "event=retention action=2 reason=1 ");
+    CHECK(std::ranges::count(evicted, end.size()) == 1);
+    CHECK(std::ranges::count(evicted, prompt.size()) >= !restart);
+    const auto written = TokensOf(log, "event=published");
+    CHECK(std::ranges::count(written, prompt.size()) == 1);
+    CHECK(std::ranges::count(written, end.size()) == 1);
+    CHECK(f.Restored(next) == prompt.size());
+  }
+}

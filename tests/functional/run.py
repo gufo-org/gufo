@@ -649,7 +649,11 @@ def main():
                 for label, extra in cache_cases:
                     if run(label, "continuation.py", [
                             "--url", base_url, "--model", model, "--prefix-repetitions", "16",
-                            "--output", str(output / (label + ".json")), *extra]):
+                            "--output", str(output / (label + ".json")), *extra,
+                            # Only here: a wait in every group would leave
+                            # disk-spacing no write queue to build on.
+                            *(["--server-log", str(output / "server.log")]
+                              if disk_enabled and label == "text-cancel" else [])]):
                         ready_to_restore.append(label)
                 persist = run("cache-persist", "cache_persist.py", [
                     "--url", base_url, "--model", model,

@@ -998,6 +998,13 @@ conversation's backlog cannot crowd out another's newest turn end. A larger
 turn end coalesces as many older ones as it needs to fit, so the newest turn
 end is not the one skipped. A writer that falls behind delays turn ends
 instead of dropping them.
+A newer prompt checkpoint at least one disk step deeper replaces a queued one
+of the same conversation, except the first. A demotion or a learned boundary
+does not: it bypassed the spacing check, and the next turn may not extend it.
+In a full queue such a demotion is skipped, while a learned boundary takes the
+place of the oldest waiting write, which can be a prompt checkpoint.
+A prompt's end, for example, can render differently once it is history, so
+after a restart only the turn boundary just before it matches.
 A refused capture or full persistence queue can still leave an earlier fallback.
 Before their first restore, generated copies use free capacity or replace older
 unused frontiers. Where the backing provider can estimate capacity, optional
@@ -1336,7 +1343,11 @@ no source exists, and each cache pays one null pointer in `Events`.
 - `tests/functional/continuation.py` covers cancellation, reasoning replay,
   images and restart persistence against a live server. After a restart,
   greedy and exact restores must reproduce their output; sampled restores may
-  re-prefill less than one disk step.
+  re-prefill less than one disk step. After each `text-cancel` case it waits up
+  to 10 s for the accepted disk writes to end and fails if they do not: a full
+  write queue may drop the oldest waiting checkpoint for another
+  conversation's. The other groups do not wait, so that `disk-spacing` still
+  meets a busy queue.
 - `tests/functional/cache_disk_spacing.py`, part of the `cache` suite, checks
   disk checkpoint spacing for a growing conversation, the restore after
   restart, and that a learned branch boundary is still written.

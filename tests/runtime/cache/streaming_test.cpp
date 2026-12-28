@@ -1152,6 +1152,58 @@ void FirstPromptAnchorSurvivesBehindUnspacedCheckpoint() {
            disk.Open({4}));
   }
 }
+// A demotion or a learned boundary skipped the disk spacing check, so the next
+// turn may not extend it. It must not replace the queued prompt checkpoint for
+// which its neighbours were refused, near or far (#2575). With no room a
+// demotion is skipped, and a learned boundary displaces the oldest write.
+void UnspacedJobKeepsQueuedPrompts() {
+  enum class Job { kSpaced, kDemoted, kLearned };
+  for (const auto kind : {Job::kSpaced, Job::kDemoted, Job::kLearned})
+    for (const unsigned depth : {49, 56})
+      for (const bool full : {false, true}) {
+        Directory dir;
+        ResourceLedger ledger{{1 << 22, 1 << 21, 16, 8192}};
+        DiskStore disk(ledger, dir.path, 1 << 20);
+        StreamedStore streams(ledger, disk, 16, Allocate, Lease);
+        Fixture active(ledger, 1, 120), anchor(ledger, 2, 30),
+            prompt(ledger, 3, 60, 48), latest(ledger, 4, 90, depth);
+        active.manifest.compatibility[1] = 1;
+        if (kind == Job::kLearned)
+          latest.manifest.purpose = CheckpointPurpose::kLearned;
+        std::atomic<bool> idle{}, started{};
+        PersistenceQueue queue(
+            ledger, streams, full ? 3 : 4, 4096,
+            [&] {
+              started = true;
+              return idle.load();
+            },
+            {}, {}, std::chrono::hours(1));
+        assert(queue.TrySubmit(PersistenceJob(ledger, Id(1000), active.manifest,
+                                              active.Sources())));
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!started && std::chrono::steady_clock::now() < deadline)
+          std::this_thread::yield();
+        assert(started);
+        assert(queue.TrySubmit(PersistenceJob(ledger, Id(1001), anchor.manifest,
+                                              anchor.Sources())));
+        assert(queue.TrySubmit(PersistenceJob(ledger, Id(1002), prompt.manifest,
+                                              prompt.Sources())));
+        const bool spaced = kind == Job::kSpaced;
+        const bool accepted = !full || kind != Job::kDemoted;
+        const bool displaces = full && kind == Job::kLearned;
+        assert(queue.TrySubmit(PersistenceJob(
+                   ledger, Id(1003), latest.manifest, latest.Sources(), {},
+                   kind == Job::kDemoted)) == accepted);
+        assert(queue.Stats().superseded == (spaced || displaces));
+        idle = true;
+        queue.Drain();
+        assert(disk.Open({1}));
+        assert(bool(disk.Open({2})) == !displaces);
+        assert(bool(disk.Open({3})) == !spaced);
+        assert(bool(disk.Open({4})) == accepted);
+      }
+}
 // A capture of `child` that inherits `parent`'s chunk files while the
 // parent's write is still queued, as ComponentTextCache's captures do: its own
 // sources cover the rest, and it depends on the parent's shared sources.
@@ -1869,6 +1921,7 @@ int main() {
   NewestPendingFrontierSurvives();
   FirstPendingAnchorSurvivesCoalescing();
   FirstPromptAnchorSurvivesBehindUnspacedCheckpoint();
+  UnspacedJobKeepsQueuedPrompts();
   DependentWriteWaitsForItsAncestor();
   FailedAncestorFailsItsDependents();
   DiscardedAncestorHandsSourcesToItsDependent();

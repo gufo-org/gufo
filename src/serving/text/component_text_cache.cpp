@@ -1537,7 +1537,7 @@ struct ComponentTextCache::Impl {
         bytes += c.private_state->bytes;
     }
     auto job = cache::PersistenceJob(ledger, File(1, private_id), manifest,
-                                     std::move(sources));
+                                     std::move(sources), {}, demoting);
     // Log outside the serving mutex.
     const auto skipped = [&](const char* reason) {
       LogPersistenceSkipped(reason, checkpoint->Boundary(),
