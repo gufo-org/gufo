@@ -754,6 +754,12 @@ int ds41_v41_router_bf16_route(
  * weight may be NULL. */
 int ds41_v41_swiglu(const float* gate, const float* up, const float* weight,
                     float* out, uint32_t rows, uint32_t n, float limit);
+/* ds41_v41_swiglu without weights, its values rounded to FP16 (bits) as the
+ * FP16 matrix kernels round FP32 activations; rows of out lie `stride` values
+ * apart. */
+int ds41_v41_swiglu_half(const float* gate, const float* up, uint16_t* out,
+                         uint32_t rows, uint32_t n, uint32_t stride,
+                         float limit);
 
 /* Engram: kv[t] holds hc keys then one value of `dim` each. Per copy c,
  * h[t, c] += sigmoid(signed_sqrt(dot)) * value. weight is F32 [hc, dim], the

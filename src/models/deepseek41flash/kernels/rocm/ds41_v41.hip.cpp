@@ -4932,19 +4932,36 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
   }
 }
 
+__device__ __forceinline__ float swiglu(float g, float u, float limit) {
+  if (limit > 0.0f) {
+    u = fminf(fmaxf(u, -limit), limit);
+    g = fminf(g, limit);
+  }
+  return g / (1.0f + expf(-g)) * u;
+}
+
+__global__ void swiglu_half_kernel(const float* gate, const float* up,
+                                   _Float16* out, uint32_t count, uint32_t n,
+                                   uint32_t stride, float limit) {
+  const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= count)
+    return;
+  float value = swiglu(gate[i], up[i], limit);
+  /* Rounded to FP32 first, as in swiglu_kernel's output: the compiler would
+   * fuse the last product with the conversion, which rounds once and differs
+   * for some ties. */
+  __asm__ volatile("" : "+v"(value));
+  const uint32_t row = i / n;
+  out[(uint64_t)row * stride + (i - row * n)] = (_Float16)value;
+}
+
 __global__ void swiglu_kernel(const float* gate, const float* up,
                               const float* weight, float* out, uint32_t rows,
                               uint32_t n, float limit) {
   const uint64_t i = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= (uint64_t)rows * n)
     return;
-  float g = gate[i];
-  float u = up[i];
-  if (limit > 0.0f) {
-    u = fminf(fmaxf(u, -limit), limit);
-    g = fminf(g, limit);
-  }
-  const float h = g / (1.0f + expf(-g)) * u;
+  const float h = swiglu(gate[i], up[i], limit);
   out[i] = weight ? weight[i / n] * h : h;
 }
 
@@ -6243,6 +6260,18 @@ extern "C" int ds41_v41_swiglu(const float* gate, const float* up,
   swiglu_kernel<<<blocks_for((uint64_t)rows * n), kThreads>>>(
       gate, up, weight, out, rows, n, limit);
   return launch_ok("swiglu");
+}
+
+extern "C" int ds41_v41_swiglu_half(const float* gate, const float* up,
+                                    uint16_t* out, uint32_t rows, uint32_t n,
+                                    uint32_t stride, float limit) {
+  const uint64_t count = (uint64_t)rows * n;
+  if (count == 0 || count > INT32_MAX || stride < n)
+    return 1;
+  swiglu_half_kernel<<<blocks_for(count), kThreads>>>(
+      gate, up, reinterpret_cast<_Float16*>(out), (uint32_t)count, n, stride,
+      limit);
+  return launch_ok("swiglu half");
 }
 
 extern "C" int ds41_v41_engram_gate(float* h, const float* kv,
