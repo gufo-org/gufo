@@ -1630,9 +1630,21 @@ int ds41_sessions_dspark_step_batch(const ds41_session_dspark_batch_item* items,
   for (Cycle& c : cycles)
     if (!c.done && c.draft)
       drafting.push_back(&c);
-  for (size_t i = 0; i < drafting.size(); i += DS41_DSPARK_MAX_BATCH) {
-    const uint32_t n =
-        (uint32_t)std::min<size_t>(DS41_DSPARK_MAX_BATCH, drafting.size() - i);
+  /* More than 16 drafter rows run in FP16, which rounds the proposals' masses
+   * differently than a session's own pass. A sampled block is accepted against
+   * those masses, so with one in the batch a pass keeps to the exact kernels:
+   * seeded outputs must not depend on the batch. */
+  constexpr uint32_t kExactJobs =
+      std::min(DS41_V41_EXPERT_PLAN_COLS, DS41_V41_GEMV_MAX_TOKENS) /
+      DS41_DSPARK_BLOCK;
+  static_assert(kExactJobs >= 1 && kExactJobs <= DS41_DSPARK_MAX_BATCH);
+  const uint32_t most =
+      std::any_of(drafting.begin(), drafting.end(),
+                  [](const Cycle* c) { return c->stochastic; })
+          ? kExactJobs
+          : DS41_DSPARK_MAX_BATCH;
+  for (size_t i = 0; i < drafting.size(); i += most) {
+    const uint32_t n = (uint32_t)std::min<size_t>(most, drafting.size() - i);
     ds41_dspark_draft_request requests[DS41_DSPARK_MAX_BATCH];
     for (uint32_t j = 0; j < n; j++)
       requests[j] = draft_request(*drafting[i + j], n == 1);
