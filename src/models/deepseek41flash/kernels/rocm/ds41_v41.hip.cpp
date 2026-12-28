@@ -2097,6 +2097,33 @@ __global__ void indexer_score_kernel(const float* q, ds41_fp4_rows keys,
 constexpr uint32_t kScoreHeads = 32;
 constexpr uint32_t kScoreSmallTokens = 4;
 constexpr uint32_t kScoreKeys = 64;
+
+/* The arithmetic both kernels of a few tokens share, in one written order:
+ * -ffast-math would otherwise choose one for each of them. score_dot4 adds four
+ * products to a head's dot, score_group weights eight heads, score_total adds
+ * the four groups. */
+__device__ __forceinline__ float score_dot4(float dot, float4 q, float4 k) {
+#pragma clang fp reassociate(off) contract(off)
+  return __builtin_fmaf(
+      q.w, k.w,
+      __builtin_fmaf(q.z, k.z,
+                     __builtin_fmaf(q.y, k.y, __builtin_fmaf(q.x, k.x, dot))));
+}
+__device__ __forceinline__ float score_group(const float* dot,
+                                             const float* weight) {
+#pragma clang fp reassociate(off) contract(off)
+  float acc = fmaxf(dot[0], 0.0f) * weight[0];
+#pragma unroll
+  for (uint32_t h = 1; h < 8; h++)
+    acc = __builtin_fmaf(fmaxf(dot[h], 0.0f), weight[h], acc);
+  return acc;
+}
+__device__ __forceinline__ float score_total(float a, float b, float c,
+                                             float d) {
+#pragma clang fp reassociate(off) contract(off)
+  return ((a + d) + c) + b;
+}
+
 template<bool Compact>
 __device__ __forceinline__ void indexer_score_small(
     const float* q, ds41_fp4_rows keys, const float* w, float w_scale,
@@ -2145,23 +2172,18 @@ __device__ __forceinline__ void indexer_score_small(
 #pragma unroll
     for (uint32_t h = 0; h < HG; h++) {
       const float4 qv = sq[(group * HG + h) * D4 + d4];
-      dot[h] += qv.x * kv.x + qv.y * kv.y + qv.z * kv.z + qv.w * kv.w;
+      dot[h] = score_dot4(dot[h], qv, kv);
     }
   }
-  float acc = 0.0f;
-#pragma unroll
-  for (uint32_t h = 0; h < HG; h++)
-    acc += fmaxf(dot[h], 0.0f) * sw[group * HG + h];
-  part[group][key] = acc;
+  static_assert(HG == 8 && GROUPS == 4);
+  part[group][key] = score_group(dot, &sw[group * HG]);
   __syncthreads();
   if (group != 0 || key >= rows)
     return;
-#pragma unroll
-  for (uint32_t g = 1; g < GROUPS; g++)
-    acc += part[g][key];
   const uint32_t dest = source_key(key0 + key);
   if (dest < len)
-    score[token * score_stride + dest] = acc;
+    score[token * score_stride + dest] =
+        score_total(part[0][key], part[1][key], part[2][key], part[3][key]);
 }
 template<bool Compact>
 __global__ __launch_bounds__(256) void indexer_score_small_kernel(
@@ -2172,6 +2194,224 @@ __global__ __launch_bounds__(256) void indexer_score_small_kernel(
   ds41_steps_wait(steps);
   indexer_score_small<Compact>(q, keys, w, w_scale, score, score_stride, pos0,
                                ratio, candidates, candidate_stride);
+  ds41_steps_post(steps);
+}
+
+/* The scores of indexer_score_small_kernel for 1 to 4 tokens on the matrix
+ * cores, for 32 heads of 128 dims: a tile is 16 heads of one token by 16 keys,
+ * so one token fills two tiles.
+ *
+ * Keys and queries are E2M1 codes times a power of two per 32 dims. A block's
+ * codes are integers of at most 12 half steps, so the INT8 matrix cores return
+ * each block's dot D[b], |D[b]| <= 32 * 144, exactly, and the head's dot is the
+ * sum of D[b] * 2^e[b] over its four blocks. While the exponents of the blocks
+ * that are not zero lie within 2^10 of each other, every partial sum of the
+ * products is a multiple of the smallest 2^e[b] below 2^24 of them
+ * (4608 * (1 + 3 * 2^10) < 2^24), hence exact in fp32 in any order: both
+ * kernels get the same dot. A key for which the spreads of the key and of the
+ * token's widest head do not add up to that (or whose scales are near fp32's
+ * ends), and a token whose queries are not rounded to FP4, take score_dot4 over
+ * their values instead, as the small kernel does.
+ *
+ * A wave unpacks 16 keys once for every head and token; the workgroup keeps the
+ * queries in shared memory for its kScoreTileBatches batches of keys. Compact:
+ * a workgroup is one token's candidate blocks (blockIdx.y = token), written
+ * back to their own rows. Otherwise it is N tokens over the same keys. */
+constexpr uint32_t kScoreTileWaves = 16, kScoreTileBatches = 4,
+                   kScoreTileKeys = 16 * kScoreTileWaves * kScoreTileBatches;
+/* Below this many keys the small kernel is as fast. */
+constexpr uint32_t kScoreTileMinKeys = 4096;
+constexpr uint32_t kScoreExactSpread = 10;
+/* Biased exponents of a block's half step for which no product leaves fp32. */
+constexpr uint32_t kScoreMinExponent = 77, kScoreMaxExponent = 177;
+
+/* Four E2M1 codes, one per byte, as signed bytes in half steps. */
+__device__ __forceinline__ uint32_t score_half_steps(uint32_t codes) {
+  const uint32_t magnitude = codes & 0x07070707u;
+  const uint32_t plus =
+      __builtin_amdgcn_perm(0x0c080604u, 0x03020100u, magnitude);
+  const uint32_t minus =
+      __builtin_amdgcn_perm(0xf4f8fafcu, 0xfdfeff00u, magnitude);
+  return __builtin_amdgcn_perm(minus, plus,
+                               0x03020100u + ((codes & 0x08080808u) >> 1));
+}
+
+template<bool Compact, uint32_t N>
+__global__
+__launch_bounds__(32 * kScoreTileWaves) void indexer_score_tiles_kernel(
+    const float* q, ds41_fp4_rows keys, const float* w, float w_scale,
+    float* score, uint64_t score_stride, uint32_t pos0, uint32_t ratio,
+    const uint32_t* candidates, uint32_t candidate_stride,
+    ds41_launch_steps steps) {
+  using v4i = __attribute__((__vector_size__(4 * sizeof(int)))) int;
+  using v8i = __attribute__((__vector_size__(8 * sizeof(int)))) int;
+  union Frag {
+    v4i i;
+    uint4 u;
+  };
+  static_assert(!Compact || N == 1);
+  constexpr uint32_t DIM = 128, HEADS = kScoreHeads, BLOCKS = DIM / 32,
+                     PITCH = DIM + 16, THREADS = 32 * kScoreTileWaves;
+  ds41_steps_wait(steps);
+  const uint32_t tid = threadIdx.x, warp = tid / 32, lane = tid % 32;
+  const uint32_t l16 = lane % 16, half = lane / 16;
+  const uint32_t token0 = Compact ? blockIdx.y : 0u;
+  const uint32_t len = comp_len(pos0 + token0 + N - 1, ratio);
+  const uint32_t slots =
+      Compact ? min((len + 7) / 8, candidate_stride) * 8 : len;
+  const uint32_t group0 = blockIdx.x * kScoreTileKeys;
+  if (group0 < slots) {
+    /* Row 2 e + u of a tile holds head 8 u + e, so accumulator element e of
+     * half-wave u is that head: one group of eight per thread. Of a block's 32
+     * values the even ones come first, as the codes' nibbles unpack. */
+    __shared__ __align__(16) uint8_t sq[N][HEADS][PITCH];
+    __shared__ float step[N][HEADS][BLOCKS];
+    __shared__ float sw[N][HEADS];
+    __shared__ uint32_t spread[N][HEADS];
+    /* Each round a wave holds one head, a thread four of its values. */
+    for (uint32_t i = tid; i < N * HEADS * DIM / 4; i += THREADS) {
+      const uint32_t t = i / (HEADS * DIM / 4), h = i / (DIM / 4) % HEADS,
+                     d = i % (DIM / 4) * 4, b = d / 32;
+      const uint32_t row = h / 16 * 16 + h % 8 * 2 + h / 8 % 2;
+      const float4 v = *reinterpret_cast<const float4*>(
+          q + ((uint64_t)(token0 + t) * HEADS + h) * DIM + d);
+      /* The largest value of a block is 3, 4 or 6 times its scale, so an eighth
+       * of that value's power of two divides all of them, at most 12 times. */
+      float most =
+          fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w)));
+      for (int o = 4; o > 0; o >>= 1)
+        most = fmaxf(most, __shfl_xor(most, o));
+      const uint32_t e = most > 0.0f ? (__float_as_uint(most) >> 23) - 3u : 0u;
+      const float inverse =
+          e ? __uint_as_float((254u - min(e, 253u)) << 23) : 0.0f;
+      const auto code = [&](float x) {
+        return (uint32_t)(int)(x * inverse) & 0xffu;
+      };
+      uint16_t* const to =
+          reinterpret_cast<uint16_t*>(&sq[t][row][b * 32 + d % 32 / 2]);
+      to[0] = (uint16_t)(code(v.x) | code(v.z) << 8);
+      to[8] = (uint16_t)(code(v.y) | code(v.w) << 8);
+      if (lane % 8 == 0)
+        step[t][h][b] = __uint_as_float(e << 23);
+      const auto whole = [&](float x) {
+        return x * inverse == (float)(int)(x * inverse);
+      };
+      const bool rounded = whole(v.x) && whole(v.y) && whole(v.z) && whole(v.w);
+      uint32_t least = e ? e : 255u, last = rounded ? e : 255u;
+      for (int o = 16; o >= 8; o >>= 1) {
+        least = min(least, (uint32_t)__shfl_xor((int)least, o));
+        last = max(last, (uint32_t)__shfl_xor((int)last, o));
+      }
+      if (lane == 0)
+        spread[t][h] = last == 0u ? 0u
+                       : least < kScoreMinExponent || last > kScoreMaxExponent
+                           ? 255u
+                           : last - least;
+    }
+    if (tid < N * HEADS)
+      sw[tid / HEADS][tid % HEADS] =
+          w[(uint64_t)token0 * HEADS + tid] * w_scale;
+    __syncthreads();
+    uint32_t widest[N];
+#pragma unroll
+    for (uint32_t t = 0; t < N; t++) {
+      uint32_t most = spread[t][lane];
+      for (int o = 16; o > 0; o >>= 1)
+        most = max(most, (uint32_t)__shfl_xor((int)most, o));
+      widest[t] = most;
+    }
+    for (uint32_t batch = 0; batch < kScoreTileBatches; batch++) {
+      const uint32_t base = group0 + (batch * kScoreTileWaves + warp) * 16;
+      if (base >= slots)
+        break;
+      const uint32_t slot = base + l16;
+      const uint32_t key =
+          !Compact ? slot
+          : slot < slots
+              ? candidates[(uint64_t)token0 * candidate_stride + slot / 8] * 8 +
+                    slot % 8
+              : len;
+      /* Both half-waves hold the same 16 keys. */
+      Frag k[2 * BLOCKS] = {};
+      float key_step[BLOCKS] = {};
+      uint32_t key_spread = 0u;
+      if (key < len) {
+        const uint4* const codes = reinterpret_cast<const uint4*>(
+            keys.codes + (uint64_t)key * (DIM / 2));
+        const uint32_t scales = *reinterpret_cast<const uint32_t*>(
+            keys.scales + (uint64_t)key * (DIM / 32));
+        uint32_t least = 255u, last = 0u;
+#pragma unroll
+        for (uint32_t b = 0; b < BLOCKS; b++) {
+          const uint4 c = codes[b];
+          const uint32_t scale = (scales >> (8 * b)) & 0xffu;
+          if (((c.x | c.y | c.z | c.w) & 0x77777777u) != 0u) {
+            const uint32_t e = max(scale, 1u) - 1u;
+            least = min(least, e);
+            last = max(last, e);
+            key_step[b] = __uint_as_float(e << 23);
+          }
+          const auto half_steps = [&](uint32_t shift) {
+            return make_uint4(score_half_steps((c.x >> shift) & 0x0f0f0f0fu),
+                              score_half_steps((c.y >> shift) & 0x0f0f0f0fu),
+                              score_half_steps((c.z >> shift) & 0x0f0f0f0fu),
+                              score_half_steps((c.w >> shift) & 0x0f0f0f0fu));
+          };
+          k[2 * b].u = half_steps(0);
+          k[2 * b + 1].u = half_steps(4);
+        }
+        key_spread = last == 0u && least == 255u ? 0u
+                     : least < kScoreMinExponent || last > kScoreMaxExponent
+                         ? 255u
+                         : last - least;
+      }
+#pragma unroll
+      for (uint32_t t = 0; t < N; t++) {
+        const bool exact =
+            key >= len || key_spread + widest[t] <= kScoreExactSpread;
+        float part[2];
+#pragma unroll
+        for (uint32_t tile = 0; tile < 2; tile++) {
+          const uint32_t head0 = tile * 16 + half * 8;
+          float dot[8] = {};
+#pragma unroll
+          for (uint32_t b = 0; b < BLOCKS; b++) {
+            v8i sum = {};
+#pragma unroll
+            for (uint32_t s = 0; s < 2; s++) {
+              Frag a;
+              a.u = *reinterpret_cast<const uint4*>(
+                  &sq[t][tile * 16 + l16][b * 32 + s * 16]);
+              sum = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
+                  true, a.i, true, k[2 * b + s].i, sum, false);
+            }
+#pragma unroll
+            for (uint32_t e = 0; e < 8; e++)
+              dot[e] = __builtin_fmaf((float)sum[e] * key_step[b],
+                                      step[t][head0 + e][b], dot[e]);
+          }
+          if (__builtin_expect(!exact, 0)) {
+            const float* const row =
+                q + ((uint64_t)(token0 + t) * HEADS + head0) * DIM;
+            for (uint32_t e = 0; e < 8; e++) {
+              float sum = 0.0f;
+              for (uint32_t d = 0; d < DIM; d += 4)
+                sum = score_dot4(
+                    sum, *reinterpret_cast<const float4*>(row + e * DIM + d),
+                    ik_load4(keys, key, d, DIM));
+              dot[e] = sum;
+            }
+          }
+          part[tile] = score_group(dot, &sw[t][head0]);
+        }
+        const float up0 = __shfl_xor(part[0], 16);
+        const float up1 = __shfl_xor(part[1], 16);
+        if (half == 0 && key < comp_len(pos0 + token0 + t, ratio))
+          score[(token0 + t) * score_stride + key] =
+              score_total(part[0], up0, part[1], up1);
+      }
+    }
+  }
   ds41_steps_post(steps);
 }
 
@@ -5396,6 +5636,18 @@ extern "C" int ds41_v41_indexer_score(const float* q, ds41_fp4_rows keys,
   const uint32_t len = max_comp_len(pos0, n, ratio);
   if (len == 0)
     return 0;
+  if (head_dim == 128 && heads == kScoreHeads && n <= kScoreSmallTokens &&
+      len >= kScoreTileMinKeys) {
+    const auto kernel = n == 1   ? indexer_score_tiles_kernel<false, 1>
+                        : n == 2 ? indexer_score_tiles_kernel<false, 2>
+                        : n == 3 ? indexer_score_tiles_kernel<false, 3>
+                                 : indexer_score_tiles_kernel<false, 4>;
+    ds41_launch_steps_on(ticket, kernel,
+                         dim3((len + kScoreTileKeys - 1) / kScoreTileKeys),
+                         dim3(32 * kScoreTileWaves), q, keys, w, w_scale, score,
+                         score_stride, pos0, ratio, nullptr, 0u);
+    return launch_ok("indexer score");
+  }
   if (head_dim == 128 && heads == kScoreHeads && n <= kScoreSmallTokens) {
     ds41_launch_steps_on(ticket, indexer_score_small_kernel<false>,
                          dim3((len + kScoreKeys - 1) / kScoreKeys, n),
@@ -5459,13 +5711,18 @@ extern "C" int ds41_v41_indexer_score_candidates(
   ds41_launch_steps_between(after, ticket, clear_index_scores_kernel,
                             dim3(blocks_for(len), n), dim3(kThreads), score,
                             score_stride, pos0, ratio);
-  ds41_launch_steps_on(
-      ticket, indexer_score_small_kernel<true>,
-      dim3((min((len + 7) / 8, candidate_stride) * 8 + kScoreKeys - 1) /
-               kScoreKeys,
-           n),
-      dim3(256), q, keys, w, w_scale, score, score_stride, pos0, ratio,
-      candidates, candidate_stride);
+  const uint32_t slots = min((len + 7) / 8, candidate_stride) * 8;
+  if (slots >= kScoreTileMinKeys)
+    ds41_launch_steps_on(ticket, indexer_score_tiles_kernel<true, 1>,
+                         dim3((slots + kScoreTileKeys - 1) / kScoreTileKeys, n),
+                         dim3(32 * kScoreTileWaves), q, keys, w, w_scale, score,
+                         score_stride, pos0, ratio, candidates,
+                         candidate_stride);
+  else
+    ds41_launch_steps_on(ticket, indexer_score_small_kernel<true>,
+                         dim3((slots + kScoreKeys - 1) / kScoreKeys, n),
+                         dim3(256), q, keys, w, w_scale, score, score_stride,
+                         pos0, ratio, candidates, candidate_stride);
   return launch_ok("candidate indexer score");
 }
 

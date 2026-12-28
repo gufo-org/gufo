@@ -177,7 +177,7 @@ std::size_t CandidateScores(uint32_t pos0, uint32_t n, uint32_t kept,
   for (auto& c : codes)
     c = (uint8_t)rng();
   for (auto& scale : scales)
-    scale = (uint8_t)(120 + rng() % 12);
+    scale = (uint8_t)(120 + rng() % (bench ? 5 : 12));
   std::vector<uint32_t> mask((size_t)n * words, 0);
   for (uint32_t t = 0; t < n; ++t) {
     const uint32_t blocks = (pos0 + t + block) / block;
@@ -191,6 +191,11 @@ std::size_t CandidateScores(uint32_t pos0, uint32_t n, uint32_t kept,
   float *dq = Device(q), *dw = Device(w);
   uint8_t *dc = Device(codes), *ds = Device(scales);
   uint32_t* dm = Device(mask);
+  if (bench) {  // the model's queries are rounded; others take the slow path
+    (void)ds41_v41_fp4_fake_quant(dq, n * heads * dim, 32, 0);
+    (void)hipMemcpy(q.data(), dq, q.size() * sizeof(float),
+                    hipMemcpyDeviceToHost);
+  }
   float *dense = nullptr, *compact = nullptr;
   uint32_t *scratch = nullptr, *ids = nullptr;
   (void)hipMalloc(&dense, (size_t)n * len * sizeof(float));
@@ -288,6 +293,120 @@ std::size_t CandidateScores(uint32_t pos0, uint32_t n, uint32_t kept,
         static_cast<void*>(scratch), static_cast<void*>(ids)})
     (void)hipFree(p);
   return bad;
+}
+
+/* The scores of a few tokens against the kernels' written order on the host:
+ * a head's dot takes four products at a time, eight heads are weighted into a
+ * group, and the groups are added 0, 3, 2, 1. `span` spreads the block scales
+ * over 2^span, up to widths where fp32 sums depend on that order; `split`
+ * scores the keys in pieces short enough for the small kernel. */
+std::size_t FewScores(uint32_t keys, uint32_t n, uint32_t span, bool split,
+                      bool compact, std::mt19937& rng) {
+  constexpr uint32_t heads = 32, dim = 128, block = 8;
+  constexpr float table[8] = {0, 0.5f, 1, 1.5f, 2, 3, 4, 6};
+  constexpr float scale = 0.0625f;
+  const uint32_t pos = keys - n;  // the last token sees every key
+  const auto value = [&](uint32_t code, uint32_t exponent) {
+    const float v = std::ldexp(table[code & 7], (int)exponent - 127);
+    return (code & 8) ? -v : v;
+  };
+  const auto exponent = [&] { return 127 - span / 2 + rng() % (span + 1); };
+  std::vector<float> q((size_t)n * heads * dim), w((size_t)n * heads);
+  for (size_t i = 0; i < q.size(); i += 32) {
+    const uint32_t e = exponent();
+    const bool zero = rng() % 64 == 0;
+    for (size_t d = 0; d < 32; ++d)
+      q[i + d] = zero ? 0.0f : value(rng() % 16, e);
+    if (!zero)  // a rounded block holds 3, 4 or 6 times its scale
+      q[i + rng() % 32] = value(5 + rng() % 3, e);
+  }
+  std::normal_distribution<float> normal;
+  for (auto& v : w)
+    v = normal(rng);
+  std::vector<uint8_t> codes((size_t)keys * dim / 2), scales(keys * dim / 32);
+  for (auto& c : codes)
+    c = (uint8_t)rng();
+  for (size_t b = 0; b < scales.size(); ++b) {
+    scales[b] = (uint8_t)exponent();
+    if (rng() % 64 == 0) {
+      std::fill_n(codes.begin() + b * 16, 16, (uint8_t)0x80);
+      scales[b] = 1;
+    }
+  }
+  for (uint32_t j = 1; j < keys; j += 5)  // equal keys tie
+    std::copy_n(codes.begin(), dim / 2, codes.begin() + (size_t)j * dim / 2);
+  const uint32_t words = ((keys + block - 1) / block + 31) / 32;
+  const std::vector<uint32_t> mask((size_t)n * words, ~0u);
+  float *dq = Device(q), *dw = Device(w);
+  const ds41_fp4_rows rows{Device(codes), Device(scales)};
+  uint32_t* const dm = Device(mask);
+  uint32_t* const select =
+      Device(std::vector<uint32_t>((size_t)n * (keys / block + 1)));
+  float* const score = Device(std::vector<float>((size_t)n * keys, 7.0f));
+  bool ok = dq && dw && rows.codes && rows.scales && dm && select && score;
+  if (ok && compact) {
+    ok = ds41_v41_indexer_score_candidates(dq, rows, dw, scale, score, keys, dm,
+                                           words, select, keys / block + 1, pos,
+                                           n, 1) == 0;
+  } else if (ok && split) {
+    for (uint32_t t = 0; ok && t < n; ++t)
+      for (uint32_t at = 0; ok && at < pos + t + 1; at += 4000)
+        ok = ds41_v41_indexer_score(dq + (size_t)t * heads * dim,
+                                    {rows.codes + (size_t)at * dim / 2,
+                                     rows.scales + (size_t)at * dim / 32},
+                                    dw + (size_t)t * heads, scale,
+                                    score + (size_t)t * keys + at, keys,
+                                    std::min(4000u, pos + t + 1 - at) - 1, 1, 1,
+                                    heads, dim) == 0;
+  } else if (ok) {
+    ok = ds41_v41_indexer_score(dq, rows, dw, scale, score, keys, pos, n, 1,
+                                heads, dim) == 0;
+  }
+  std::vector<float> got((size_t)n * keys);
+  ok = ok && hipDeviceSynchronize() == hipSuccess &&
+       hipMemcpy(got.data(), score, got.size() * sizeof(float),
+                 hipMemcpyDeviceToHost) == hipSuccess;
+  size_t bad = 0, checked = 0;
+  std::vector<float> k(dim);
+  // Every 7th key, and the last partial tile.
+  for (uint32_t j = 0; ok && j < keys; j += j + 40 < keys ? 7 : 1) {
+    for (uint32_t d = 0; d < dim; ++d)
+      k[d] = value(codes[((size_t)j * dim + d) / 2] >> (4 * (d % 2)) & 15,
+                   scales[((size_t)j * dim + d) / 32]);
+    for (uint32_t t = 0; t < n; ++t) {
+      float want = 7.0f;
+      if (j <= pos + t) {
+        float part[4];
+        for (uint32_t g = 0; g < 4; ++g)
+          for (uint32_t e = 0; e < 8; ++e) {
+            const size_t h = (size_t)t * heads + g * 8 + e;
+            const float* v = &q[h * dim];
+            volatile float dot = 0.0f;
+            for (uint32_t d = 0; d < dim; d += 4)
+              for (uint32_t i = d; i < d + 4; ++i)
+                dot = std::fma(v[i], k[i], dot);
+            const volatile float weight = w[h] * scale;
+            part[g] =
+                e == 0 ? std::fmax((float)dot, 0.0f) * weight
+                       : std::fma(std::fmax((float)dot, 0.0f), weight, part[g]);
+          }
+        volatile float sum = part[0] + part[3];
+        sum = sum + part[2];
+        want = sum + part[1];
+      }
+      ++checked;
+      bad += std::memcmp(&want, &got[(size_t)t * keys + j], sizeof(want)) != 0;
+    }
+  }
+  for (const void* p :
+       {(const void*)dq, (const void*)dw, (const void*)rows.codes,
+        (const void*)rows.scales, (const void*)dm, (const void*)select,
+        (const void*)score})
+    (void)hipFree(const_cast<void*>(p));
+  std::printf("few scores keys %6u n %u span %2u%s%s: %zu of %zu differ\n",
+              keys, n, span, split ? " small" : "", compact ? " compact" : "",
+              bad, checked);
+  return ok ? bad : SIZE_MAX;
 }
 
 /* The query rounding, scores, mask and top-k of `n` decoded tokens, and the
@@ -421,6 +540,13 @@ int main(int argc, char** argv) {
   bad += Topk(0, 600, 512, 7, rng);
   bad += Topk(2047, 2, 512, 5, rng);
   bad += Topk(70000, 2, 512, 1000000, rng);
+  /* Scale spreads where the dots are exact, where some are, and none. */
+  for (const uint32_t span : {0u, 3u, 6u, 12u, 60u})
+    for (const uint32_t n : {1u, 2u, 3u, 4u}) {
+      bad += FewScores(4096 + 1000 * n + n, n, span, false, false, rng);
+      bad += FewScores(4096 + 1000 * n + n, n, span, true, false, rng);
+      bad += FewScores(4096 + 1000 * n + n, n, span, false, true, rng);
+    }
   for (const uint32_t n : {1u, 2u, 3u, 4u}) {
     bad += Chain(40, n, 1, false, 4, rng);
     bad += Chain(3000, n, 1, true, 2048, rng);
