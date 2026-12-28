@@ -2740,6 +2740,26 @@ bool shared_moe(ds41_decoder* d, const ds41_layer_weights* l, uint32_t n,
                   DS41_LORA_FFN_DOWN_SHEXP, d->sm, false, d->sd, n);
 }
 
+/* The shared expert's SwiGLU of rows [first, first + count) of a TP2 prefill
+ * pass, from their FP16 input rows into this rank's scratch, as shared_moe
+ * computes them: a row's values do not depend on the rows beside it. */
+bool shared_act_rows(ds41_decoder* d, const ds41_layer_weights* l,
+                     const uint16_t* x16, uint32_t first, uint32_t count) {
+  const ds41_tensor* sg = l->ffn_gate_shexp;
+  const ds41_tensor* su = l->ffn_up_shexp;
+  const uint32_t k = (uint32_t)sg->dim[0];
+  const uint32_t m = (uint32_t)(sg->elements / k);
+  if (m == 0 || count == 0)
+    return true;
+  const uint64_t at = (uint64_t)first * m;
+  return run_dense_f16_pair(d, sg, d->sg + at, su, d->su + at,
+                            x16 + (uint64_t)first * k, count,
+                            DS41_V41_DENSE_X_HALF) &&
+         ds41_v41_swiglu(d->sg + at, d->su + at, nullptr,
+                         static_cast<float*>(tp_own(d)) + at, count, m,
+                         kSwigluLimit) == 0;
+}
+
 /* Enqueues the next layer's router on this layer's FFN input (one layer
  * stale) and records the prediction; the store's thread turns the landed
  * ids into a background read the next layer's prepare adopts, skipping the
@@ -3165,9 +3185,17 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
     landing = &d->landing;
   }
   const uint32_t ranks = ranked ? kRankedWidth : 0;
+  const bool f16_gate =
+      !small && gate_type == up_type && routed_f16_type(gate_type);
   /* A divided pass routes its own rows, while the FP16 rows that the state
    * pass left of them cross the link; the routes follow. */
   const RowShare mine = state_share(d, n);
+  /* The shared expert's gate and up take this rank's rows while the peer's
+   * cross, and then the peer's while the routes do. A streaming rank keeps
+   * them behind its routes, which its host waits for. */
+  const bool shared_beside =
+      !mine.all && f16_gate && !d->engine->expert_store &&
+      dense_f16_pair(l->ffn_gate_shexp, l->ffn_up_shexp, n, true);
   gufo::distributed::StartedRows inputs;
   if (!mine.all) {
     auto* x16 = d->xn_half ? const_cast<uint16_t*>(d->xn_half)
@@ -3242,7 +3270,15 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
                                       mine.split / 2, nullptr, &routed,
                                       &tp->error))
       return false;
+    const auto* x16 =
+        d->xn_half ? d->xn_half : reinterpret_cast<const uint16_t*>(d->g6);
+    if (shared_beside && !shared_act_rows(d, l, x16, mine.first, mine.count))
+      return false;
     gufo::distributed::FinishRows(inputs, nullptr);
+    if (shared_beside &&
+        !shared_act_rows(d, l, x16, mine.first ? 0 : mine.split,
+                         n - mine.count))
+      return false;
     gufo::distributed::FinishRows(routed, nullptr);
   }
   /* Rows whose last-layer output nothing reads skip their routed experts:
@@ -3260,8 +3296,6 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
       !trace_predict(d, il, d->trace_tail,
                      d->xn + (uint64_t)(n - d->trace_tail) * kDim))
     return false;
-  const bool f16_gate =
-      !small && gate_type == up_type && routed_f16_type(gate_type);
   const bool f16_down = !small && routed_f16_down_type(down_type);
   /* FP16 copies of the input (unless the state pass left one) and of the
    * SwiGLU rows, in the buffers the unfused path uses for the gate and up
@@ -3484,7 +3518,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
     /* A TP2 rank's shared SwiGLU rows join the routed rows' gather, or
      * leave first in a prefill pass. */
     if (tp) {
-      if (!shared_moe(d, l, n, shared_x16, true, nullptr, input))
+      if (!shared_beside &&
+          !shared_moe(d, l, n, shared_x16, true, nullptr, input))
         return false;
       work.shared_done = true;
       if (overlap && !start_shared_gather())
