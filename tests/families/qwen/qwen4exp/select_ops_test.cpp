@@ -455,6 +455,131 @@ void CheckPooling(unsigned start, unsigned capacity, float factor = 1.0F) {
             << ", boundaries and replay exact\n";
 }
 
+// The decode pass's one-launch indexer must store the raw keys, queries and
+// pooled block keys of the separate launches bit for bit: a session mixes both
+// routes, so a reduction the compiler orders differently in one of them makes
+// the same context score differently.
+void CheckFusedIndexer(q::WeightType type, unsigned tokens, unsigned start,
+                       float factor = 1.0F) {
+  constexpr unsigned k = 2560, capacity = 64, rotary = 64, rounds = 8;
+  // Rounding to F16 hides most one-ulp differences of a block key, so pool
+  // every whole block the ring still holds, not only the one or two a pass
+  // completes.
+  constexpr unsigned backlog = 12, grid = backlog + 3;
+  constexpr float theta = 1e7F, eps = 1e-6F;
+  const auto yarn =
+      factor == 1.0F
+          ? gufo::models::qwen4exp::YarnRope{}
+          : gufo::models::qwen4exp::MakeYarnRope(
+                {.factor = factor, .original_context = 262144}, rotary, theta);
+  const auto weights = [&](std::size_t count, std::uint32_t seed) -> void* {
+    const auto values = MakeValues(count, seed, 0.05F);
+    if (type == q::WeightType::kF32)
+      return Upload(values);
+    std::vector<std::uint16_t> narrow(count);
+    for (std::size_t i = 0; i < count; ++i) {
+      if (type == q::WeightType::kF16) {
+        const __half half = __float2half_rn(values[i]);
+        std::memcpy(&narrow[i], &half, sizeof(half));
+      } else {
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, &values[i], sizeof(bits));
+        narrow[i] = static_cast<std::uint16_t>(bits >> 16);
+      }
+    }
+    return Upload(narrow);
+  };
+  const std::size_t q_count = std::size_t{tokens} * kHeads * kDim;
+  const unsigned blocks = (start + tokens) / kRatio + 1;
+  void* wk = weights(std::size_t{kDim} * k, 0x1357U);
+  void* wq = weights(std::size_t{kHeads} * kDim * k, 0x2468U);
+  auto* q_gamma = Upload(MakeValues(kDim, 0x27182818U, 1.0F));
+  auto* k_gamma = Upload(MakeValues(kDim, 0x31415926U, 1.0F));
+  auto* first = Upload(std::vector<unsigned>{start / kRatio - backlog});
+  auto* pos = Upload(std::vector<unsigned>{start});
+  auto* state = Upload(std::vector<std::uint8_t>(q::IndexerFusedStateBytes()));
+  auto* ik = Upload(std::vector<float>(std::size_t{tokens} * kDim));
+  auto* iq = Upload(std::vector<float>(q_count));
+  for (unsigned round = 0; round < rounds; ++round) {
+    const std::uint32_t seed = (round + 1) * 0x9E3779B9U + tokens;
+    auto* x = Upload(MakeValues(std::size_t{tokens} * k, seed, 1.0F));
+    const auto stored =
+        MakeValues(std::size_t{capacity} * kDim, seed ^ 0x5555U, 1.0F);
+    const std::vector<__half> empty(std::size_t{blocks} * kDim,
+                                    __float2half(3.0F));
+    auto* ring = Upload(stored);
+    auto* pooled = Upload(empty);
+    q::SmallGemm(wk, type, x, ik, tokens, kDim, k, nullptr);
+    q::SmallGemm(wq, type, x, iq, tokens, kHeads * kDim, k, nullptr);
+    q::StoreRows(ik, ring, tokens, kDim, pos, capacity, nullptr);
+    q::RmsNormRows(iq, q_gamma, iq, tokens * kHeads, kDim, 1, eps, nullptr);
+    q::Rope(iq, tokens, kHeads, kDim, rotary, pos, theta, nullptr, nullptr,
+            yarn);
+    q::PoolIndexerBlocks(ring, k_gamma, pooled, first, pos, tokens, grid,
+                         kRatio, kDim, rotary, theta, eps, capacity, nullptr,
+                         nullptr, yarn);
+    const auto want_ring = Download(ring, stored.size());
+    const auto want_query = Download(iq, q_count);
+    const auto want_blocks = Download(pooled, empty.size());
+    auto* fused_ring = Upload(stored);
+    auto* fused_pooled = Upload(empty);
+    CheckHip(hipMemset(iq, 0, q_count * sizeof(float)), "clear queries");
+    if (!q::IndexerDecodeFused({.wk = wk,
+                                .wq = wq,
+                                .type = type,
+                                .x = x,
+                                .k = k,
+                                .ik = ik,
+                                .iq = iq,
+                                .ring = fused_ring,
+                                .q_gamma = q_gamma,
+                                .k_gamma = k_gamma,
+                                .blocks = fused_pooled,
+                                .first_block = first,
+                                .start_pos = pos,
+                                .n_tokens = tokens,
+                                .heads = kHeads,
+                                .dim = kDim,
+                                .ratio = kRatio,
+                                .rotary_dim = rotary,
+                                .theta = theta,
+                                .eps = eps,
+                                .capacity = capacity,
+                                .pool_blocks = grid,
+                                .rope = nullptr,
+                                .yarn = yarn,
+                                .state = state},
+                               nullptr))
+      throw std::runtime_error("fused indexer refused its production shape");
+    const auto differing = [](const auto& want, const auto& got) {
+      std::size_t count = 0;
+      for (std::size_t i = 0; i < want.size(); ++i)
+        count += std::memcmp(&want[i], &got[i], sizeof(want[i])) != 0 ? 1 : 0;
+      return count;
+    };
+    const auto keys = differing(want_ring, Download(fused_ring, stored.size()));
+    const auto queries = differing(want_query, Download(iq, q_count));
+    const auto pools =
+        differing(want_blocks, Download(fused_pooled, empty.size()));
+    if (keys + queries + pools != 0)
+      throw std::runtime_error(
+          "fused indexer differs from the separate launches: tokens=" +
+          std::to_string(tokens) + " start=" + std::to_string(start) +
+          " raw keys=" + std::to_string(keys) + " queries=" +
+          std::to_string(queries) + " block keys=" + std::to_string(pools));
+    for (void* pointer :
+         {static_cast<void*>(x), static_cast<void*>(ring),
+          static_cast<void*>(pooled), static_cast<void*>(fused_ring),
+          static_cast<void*>(fused_pooled)})
+      CheckHip(hipFree(pointer), "free fused indexer round");
+  }
+  for (void* pointer : {wk, wq, static_cast<void*>(q_gamma),
+                        static_cast<void*>(k_gamma), static_cast<void*>(first),
+                        static_cast<void*>(pos), static_cast<void*>(state),
+                        static_cast<void*>(ik), static_cast<void*>(iq)})
+    CheckHip(hipFree(pointer), "free fused indexer input");
+}
+
 }  // namespace
 
 // SelectBlocksDeep, with SelectBlocks finishing the rows it hands back, must
@@ -571,6 +696,13 @@ int main() {
     CheckPooling(29, 16);     // batch wraps the raw-key ring
     CheckPooling(65533, 16);  // many wraps; absolute rotary position retained
     CheckPooling(65533, 16, 2.5F);
+    for (unsigned tokens = 1; tokens <= 8; ++tokens) {
+      CheckFusedIndexer(q::WeightType::kBF16, tokens, 65535);
+      CheckFusedIndexer(q::WeightType::kBF16, tokens, 300003, 2.5F);
+    }
+    CheckFusedIndexer(q::WeightType::kF16, 3, 4094);
+    CheckFusedIndexer(q::WeightType::kF32, 3, 4094);
+    std::cout << "fused indexer matches the separate launches\n";
     bool ok = true;
     ok = Run(100, 20000, 0x1234ABCDU) && ok;  // deep, ragged group
     ok = Run(7, 131069, 0x2468ACE0U) && ok;

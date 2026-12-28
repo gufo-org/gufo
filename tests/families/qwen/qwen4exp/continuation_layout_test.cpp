@@ -5,6 +5,8 @@
 #include <map>
 #include <stdexcept>
 
+#include "src/families/qwen/qwen4exp_engine/mtp_policy.hpp"
+
 namespace qfn = gufo::models::qwen4exp;
 namespace cache = gufo::cache;
 
@@ -191,7 +193,7 @@ void CheckBacking(bool mtp, std::uint32_t context, std::uint32_t concurrency,
   Require(layout.BackingPlan(1 << 20, concurrency).empty(),
           "tiny budgets should leave cache metadata headroom");
   Reject([&] { (void)layout.BackingPlan(ram, 0); });
-  Reject([&] { (void)layout.BackingPlan(ram, 9); });
+  Reject([&] { (void)layout.BackingPlan(ram, qfn::kMaxDecodeSessions + 1); });
 }
 }  // namespace
 
@@ -204,6 +206,7 @@ int main() {
       CheckBacking(mtp, 32768, 2, 8ULL << 30, 32, 2 * 32768);
       CheckBacking(mtp, 32768, 2, 2ULL << 30, 8, 2 * 4096);
       CheckBacking(mtp, 4096, 8, 8ULL << 30, 8, 8 * 4096);
+      CheckBacking(mtp, 4096, 16, 8ULL << 30, 16, 16 * 4096);
       CheckBacking(mtp, 133760, 1, 8ULL << 30, 8, 2 * 100000);
     }
     const auto c = ProductionGeometry();

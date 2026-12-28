@@ -15,9 +15,10 @@ static_assert(qfn::DecodeConcurrencyForSessions(1) == 1);
 static_assert(qfn::DecodeConcurrencyForSessions(2) == 2);
 static_assert(qfn::DecodeConcurrencyForSessions(4) == 4);
 static_assert(qfn::DecodeConcurrencyForSessions(8) == 8);
-static_assert(qfn::DecodeConcurrencyForSessions(9) == 8);
+static_assert(qfn::DecodeConcurrencyForSessions(9) == 9);
+static_assert(qfn::DecodeConcurrencyForSessions(17) == 16);
 static_assert(qfn::DecodeConcurrencyForSessions(
-                  std::numeric_limits<std::size_t>::max()) == 8);
+                  std::numeric_limits<std::size_t>::max()) == 16);
 
 namespace {
 

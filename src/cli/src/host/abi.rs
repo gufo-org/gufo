@@ -10,6 +10,7 @@ use gufo_program_model::{GufoCliHost, GufoCliTextHost};
 use std::ffi::c_void;
 use std::io::{self, Write};
 use std::mem::MaybeUninit;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -50,6 +51,25 @@ fn machine_of(
         gpu_pending_bytes: 0,
         gpu_free_bytes: found.gpu_free_bytes,
         hidden_cache: found.hidden_cache,
+    })
+}
+
+/// The directory of the cgroup files: the root, unless a test names one.
+fn cgroup_root_of(bytes: &[u8]) -> PathBuf {
+    if bytes.is_empty() { PathBuf::from("/") } else { crate::args::os_string(bytes).into() }
+}
+
+/// What the model announced, if it did.
+fn need_of(found: &GufoCliPeersMemory) -> Option<gufo_peers::Need> {
+    found.has_need().then_some(gufo_peers::Need {
+        bytes: found.need_bytes,
+        managed_bytes: found.need_managed_bytes,
+        npu_bytes: found.need_npu_bytes,
+        host_bytes: found.need_host_bytes,
+        error_bytes: (found.need_error_bytes != u64::MAX).then_some(found.need_error_bytes),
+        weight_bytes: found.need_weight_bytes,
+        state_bytes: found.need_state_bytes,
+        later_bytes: found.need_later_bytes,
     })
 }
 
@@ -125,6 +145,8 @@ impl CheckedHost<'_> {
         let host = unsafe { self.host.model.peers.as_ref() }?;
         let (log, memory, machine) = (host.log?, host.memory?, host.machine);
         let observe_need = host.observe_need?;
+        // SAFETY: run_command_line's caller keeps the table and its texts valid.
+        let cgroup_root = cgroup_root_of(unsafe { host.cgroup_root.get() }.unwrap_or_default());
         let (kind, model) = request.modality.identity();
         let running = gufo_peers::prepare(gufo_peers::Config {
             data: self.user_data_directory(),
@@ -145,23 +167,16 @@ impl CheckedHost<'_> {
                     npu_bytes: found.npu_bytes,
                     managed_bytes: found.managed_bytes,
                     promised_bytes: found.promised_bytes(),
-                    need: found.has_need().then_some(gufo_peers::Need {
-                        bytes: found.need_bytes,
-                        managed_bytes: found.need_managed_bytes,
-                        npu_bytes: found.need_npu_bytes,
-                        error_bytes: (found.need_error_bytes != u64::MAX)
-                            .then_some(found.need_error_bytes),
-                        weight_bytes: found.need_weight_bytes,
-                        state_bytes: found.need_state_bytes,
-                        later_bytes: found.need_later_bytes,
-                    }),
+                    need: need_of(&found),
                     releasable_bytes: found.releasable_bytes(),
                 }
             }),
             machine: Arc::new(move || machine_of(machine)),
+            cgroup: Arc::new(move || gufo_peers::read_cgroup(&cgroup_root)),
         });
-        extern "C" fn announced() {
-            gufo_peers::need_announced();
+        extern "C" fn announced(found: *const GufoCliPeersMemory) {
+            // SAFETY: the host's callback lends it for the call.
+            gufo_peers::need_announced(unsafe { found.as_ref() }.and_then(need_of));
         }
         // SAFETY: the host's callback; `announced` may be called at any time.
         unsafe { observe_need(announced) };
@@ -1191,6 +1206,28 @@ mod tests {
         assert_eq!(machine_of(Some(own)).unwrap().total_bytes, 7);
         let total = |machine: Option<gufo_peers::Machine>| machine.map(|found| found.total_bytes);
         assert_eq!(total(machine_of(None)), total(gufo_peers::read_machine()));
+    }
+
+    #[test]
+    fn the_need_has_its_host_memory() {
+        let found = GufoCliPeersMemory {
+            need_bytes: 90,
+            need_managed_bytes: 30,
+            need_npu_bytes: 5,
+            need_host_bytes: 40,
+            need_error_bytes: 6,
+            ..Default::default()
+        };
+        let need = need_of(&found).unwrap();
+        assert_eq!((need.bytes, need.managed_bytes, need.npu_bytes), (90, 30, 5));
+        assert_eq!((need.host_bytes, need.error_bytes), (40, Some(6)));
+        assert!(need_of(&GufoCliPeersMemory::default()).is_none());
+    }
+
+    #[test]
+    fn the_cgroups_are_read_at_the_root_unless_a_test_names_one() {
+        assert_eq!(cgroup_root_of(b""), PathBuf::from("/"));
+        assert_eq!(cgroup_root_of(b"/tmp/tree"), PathBuf::from("/tmp/tree"));
     }
 
     #[test]
