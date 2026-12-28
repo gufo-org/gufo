@@ -100,7 +100,13 @@ std::size_t LineNumberLength(std::string_view line) {
   return 0;
 }
 
-ViewTexts ViewsOf(std::string_view text) {
+ViewTexts ViewsOf(std::string_view source) {
+  // Replies end their lines with "\n", also when they copy a "\r\n" file.
+  std::string text;
+  text.reserve(source.size());
+  for (std::size_t i = 0; i < source.size(); ++i)
+    if (!source.substr(i).starts_with("\r\n"))
+      text += source[i];
   ViewTexts out;
   for (std::size_t at = 0; at < text.size();) {
     // A run of lines that all carry a number, or that all carry none.
@@ -120,7 +126,7 @@ ViewTexts ViewsOf(std::string_view text) {
         spaced = false;
       end += l.size();
     }
-    const std::string_view run = text.substr(at, end - at);
+    const auto run = std::string_view(text).substr(at, end - at);
     at = end;
     if (lines < 2)
       continue;
@@ -253,7 +259,7 @@ CopyViews::~CopyViews() {
   state_->stop.store(true, std::memory_order_relaxed);
 }
 
-void CopyViews::Wait() {
+void CopyViews::Wait() const {
   std::unique_lock lock(state_->mutex);
   state_->ended_cv.wait(lock, [&] { return state_->ended; });
 }

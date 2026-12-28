@@ -34,12 +34,13 @@ class Tokenizer;
 /// "12\t"); 0 for none.
 [[nodiscard]] std::size_t LineNumberLength(std::string_view line);
 
-/// The views of `text`, a stretch of the prompt between two control tokens.
+/// The views of `source`, a stretch of the prompt between two control tokens.
+/// Their lines end with "\n", also where the source's end with "\r\n".
 struct ViewTexts {
   std::vector<std::string> plain;
   std::vector<std::string> json;
 };
-[[nodiscard]] ViewTexts ViewsOf(std::string_view text);
+[[nodiscard]] ViewTexts ViewsOf(std::string_view source);
 
 /// A match of a context's suffix in a view and what followed it there, up to
 /// the view's end.
@@ -73,8 +74,8 @@ public:
   [[nodiscard]] bool ready() const {
     return state_->ready.load(std::memory_order_acquire);
   }
-  /// Blocks until the build has ended (tests).
-  void Wait();
+  /// Blocks until the build has ended.
+  void Wait() const;
 
   /// The longest suffix of at least `least` tokens of `history` and then
   /// `current` found in a view (the latest of equal ones), and up to `depth`

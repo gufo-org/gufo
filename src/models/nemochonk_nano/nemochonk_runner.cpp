@@ -747,6 +747,7 @@ public:
     st.decode_screen.reset();
     if (st.verifier)
       st.verifier->BeginRequest();
+    StartCopyViews(st, prefix);
   }
 
   /// Reclaim wide scratch left by a prompt that stopped between passes.

@@ -58,6 +58,10 @@ void Views() {
   v = nt::ViewsOf("text\n1| a\n2| b\nmore\nend\n");
   Expect(v.plain.size() == 1 && v.plain[0] == "a\nb\n" && v.json.size() == 2,
          "views: runs split where numbering starts and stops");
+  v = nt::ViewsOf("1: a\r\n2: \r\n3: b\r\n");
+  Expect(v.plain.size() == 1 && v.plain[0] == "a\n\nb\n" &&
+             v.json.size() == 1 && v.json[0] == "a\\n\\nb\\n",
+         "views: \"\\r\\n\" lines as a reply writes them");
 }
 
 // The share of a reply's tokens that a copy from the views drafts right (each

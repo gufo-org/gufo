@@ -535,14 +535,17 @@ constexpr std::size_t kLookupLeast = 8;
 /// on with a number the reply leaves out; a JSON view's only when the reply
 /// writes JSON (`json`), since inside a line it is the context's own text. A
 /// copy at FindCopy's longest match copies the same text, and the context's
-/// is the later one.
+/// is the later one. `wait`: for views still being built, since a request
+/// whose draws depend on its drafts must not depend on their timing.
 ContextCopy WithViewCopy(ContextCopy copy, const NemoChonkSlot& slot,
                          std::span<const std::int32_t> history,
                          std::int32_t current, std::size_t least,
-                         std::size_t depth, bool json) {
+                         std::size_t depth, bool json, bool wait = false) {
   if (copy.match >= kCopyLongest)
     return copy;
   const auto views = slot.copy_views();
+  if (views && wait)
+    views->Wait();
   if (!views || !views->ready())
     return copy;
   auto view = views->Find(history, current, least, depth, json);
@@ -675,7 +678,7 @@ int NemoChonkMtpDraftBackend::Begin(
     const auto depth = at_most(Engine::kLookupDepth);
     const auto copy =
         WithViewCopy(FindCopy(hist, current, kLookupLeast, depth), *slot_, hist,
-                     current, kLookupLeast, depth, guide_.has_value());
+                     current, kLookupLeast, depth, guide_.has_value(), sampled);
     hit.assign(copy.tokens.begin(), copy.tokens.end());
     if (copy.match < kCopySure)
       hit.resize(std::min(hit.size(), at_most(Engine::kDraftDepth)));
