@@ -3603,7 +3603,7 @@ bool block(ds41_decoder* d, uint32_t il, int prev, int next, uint32_t n,
      * writes and reads the state once instead of twice. h2, where that state
      * would go, holds the attention's output instead, and each state pass's
      * xn as FP16 rows for the projections. */
-    const bool deferred = then && !d->engine->tp;
+    const bool deferred = then != nullptr;
     const uint64_t rows_floats = (uint64_t)n * kDim;
     auto* const ffn_half = reinterpret_cast<uint16_t*>(d->h2 + rows_floats);
     auto* const attn_half =
@@ -3616,10 +3616,7 @@ bool block(ds41_decoder* d, uint32_t il, int prev, int next, uint32_t n,
         d->xn_half = nullptr;
       }
     } outputs{d};
-    if (d->engine->tp)
-      d->xn_half = nullptr;
-    else if (n > d->decode_rows)
-      d->xn_half = attn_half;
+    d->xn_half = attn_half;
     if (deferred)
       d->attn_out = d->h2;
     if (!(entered ||
@@ -3642,6 +3639,23 @@ bool block(ds41_decoder* d, uint32_t il, int prev, int next, uint32_t n,
                   d->ffn_comb) ||
         !moe(d, il, n))
       return false;
+    /* The FFN's close of rows f to f + m when the next layer's attention
+     * follows, which uses this FFN's pre-mix. A TP2 rank's sd holds the
+     * gathered sums, so no routed rows are added. */
+    const auto close = [&](uint64_t f, uint32_t m) {
+      const float* xn = attention_reads_f32(then, il + 1, n) ? d->xn : nullptr;
+      const uint64_t summed = ffn_rows(d);
+      return ds41_v41_hc_state_pass_deferred(
+                 d->attn_out + f * kDim, d->post + f * kHc,
+                 d->comb + f * kHc * kHc, d->sd + f * kDim,
+                 summed ? d->down6 + f * summed * kDim : nullptr,
+                 (uint32_t)summed, d->ffn_post + f * kHc,
+                 d->ffn_comb + f * kHc * kHc, d->h + f * kHc * kDim,
+                 d->pre[prev] + f * kHc, f32(d, then->attn_norm),
+                 xn ? d->xn + f * kDim : nullptr, attn_half + f * kDim,
+                 f32(d, then->hc_attn_fn), d->mixes + f * kMixes, kHc, kDim,
+                 eps, m) == 0;
+    };
     /* A TP2 prefill pass's sd arrives in two halves (moe): each half's rows
      * close as soon as their half is in. */
     if (const uint32_t split = d->sd_split) {
@@ -3652,13 +3666,7 @@ bool block(ds41_decoder* d, uint32_t il, int prev, int next, uint32_t n,
         gufo::distributed::FinishGather(d->sd_started[i], nullptr);
         const uint64_t f = first[i];
         const bool ok =
-            then ? ds41_v41_hc_state_pass_summed(
-                       d->sd + f * kDim, d->ffn_post + f * kHc,
-                       d->ffn_comb + f * kHc * kHc, d->h2 + f * hd,
-                       d->h + f * hd, d->pre[prev] + f * kHc,
-                       f32(d, then->attn_norm), d->xn + f * kDim,
-                       f32(d, then->hc_attn_fn), d->mixes + f * kMixes, kHc,
-                       kDim, eps, count[i]) == 0
+            then ? close(f, count[i])
                  : ds41_v41_hc_expand_sum(
                        d->down6, d->sd + f * kDim, 0, d->h2 + f * hd,
                        d->ffn_post + f * kHc, d->ffn_comb + f * kHc * kHc,
@@ -3674,21 +3682,7 @@ bool block(ds41_decoder* d, uint32_t il, int prev, int next, uint32_t n,
       return ds41_v41_hc_expand_sum(d->down6, d->sd, ffn_rows(d), d->h2,
                                     d->ffn_post, d->ffn_comb, d->h, kHc, kDim,
                                     n) == 0;
-    /* The next layer's attention collapse uses this FFN's pre-mix. */
-    if (d->engine->tp
-            ? ds41_v41_hc_state_pass_summed(
-                  d->sd, d->ffn_post, d->ffn_comb, d->h2, d->h, d->pre[prev],
-                  f32(d, then->attn_norm), d->xn, f32(d, then->hc_attn_fn),
-                  d->mixes, kHc, kDim, eps, n)
-            : ds41_v41_hc_state_pass_deferred(
-                  d->attn_out, d->post, d->comb, d->sd, d->down6,
-                  DS41_N_EXPERT_USED, d->ffn_post, d->ffn_comb, d->h,
-                  d->pre[prev], f32(d, then->attn_norm),
-                  attention_reads_f32(then, il + 1, n) || n <= d->decode_rows
-                      ? d->xn
-                      : nullptr,
-                  attn_half, f32(d, then->hc_attn_fn), d->mixes, kHc, kDim, eps,
-                  n))
+    if (!close(0, n))
       return false;
     *mixed = true;
     return true;

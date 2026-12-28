@@ -545,22 +545,14 @@ int ds41_v41_hc_state_pass(const float* y, const float* x, uint32_t rows,
  * state: h holds the state both start from and is left as
  * ds41_v41_hc_state_pass(y, x, rows, ...) would leave it after that close had
  * stored its own, bit for bit, without writing and reading that state (4 dim
- * floats a token each way). dim up to 5120. */
+ * floats a token each way). dim up to 5120. A TP2 rank, whose y holds the
+ * gathered sums of its routed rows, passes rows = 0 and a NULL x. */
 int ds41_v41_hc_state_pass_deferred(
     const float* y0, const float* post0, const float* comb0, const float* y,
     const float* x, uint32_t rows, const float* post, const float* comb,
     float* h, const float* pre, const float* norm_w, float* xn,
     uint16_t* xn_half, const float* fn, float* mixes, uint32_t hc, uint32_t dim,
     float eps, uint32_t n);
-/* ds41_v41_hc_state_pass's FFN close with y the sum of its routed rows
- * already taken (ds41_v41_slot_sum; a TP2 rank's gathered sums): the kernel
- * the routed-row form runs, so the state and mixes match it bit for bit. */
-int ds41_v41_hc_state_pass_summed(const float* y, const float* post,
-                                  const float* comb, const float* h,
-                                  float* h_out, const float* pre,
-                                  const float* norm_w, float* xn,
-                                  const float* fn, float* mixes, uint32_t hc,
-                                  uint32_t dim, float eps, uint32_t n);
 /* out[t, b, i] = post[t, b] * y[t, i] + sum_a comb[t, a, b] * residual[t, a,
  * i]. */
 int ds41_v41_hc_expand(const float* y, const float* residual, const float* post,

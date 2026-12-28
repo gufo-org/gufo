@@ -5469,30 +5469,6 @@ extern "C" int ds41_v41_hc_state_pass_deferred(
   return launch_ok("hc deferred state pass");
 }
 
-extern "C" int ds41_v41_hc_state_pass_summed(const float* y, const float* post,
-                                             const float* comb, const float* h,
-                                             float* h_out, const float* pre,
-                                             const float* norm_w, float* xn,
-                                             const float* fn, float* mixes,
-                                             uint32_t hc, uint32_t dim,
-                                             float eps, uint32_t n) {
-  if (hc != 4 || dim % 256 != 0 || dim / 8 > 1024 || !y)
-    return 1;
-  if (n == 0)
-    return 0;
-  /* The kernel ds41_v41_hc_state_pass takes for routed rows, with none. */
-  if (dim / 8 <= 640)
-    hc_state_pass_moe_kernel<false><<<n, dim / 8>>>(
-        y, nullptr, 0, post, comb, nullptr, nullptr, nullptr, h, h_out, pre,
-        norm_w, xn, nullptr, fn, mixes, dim, n, eps);
-  else
-    hc_state_pass_kernel<true>
-        <<<dim3((n + kMixTokens - 1) / kMixTokens), dim / 8>>>(
-            y, nullptr, 0, post, comb, h, h_out, pre, norm_w, xn, nullptr, fn,
-            mixes, dim, n, eps);
-  return launch_ok("hc state pass");
-}
-
 extern "C" int ds41_v41_hc_collapse_norm(const float* h, const float* pre,
                                          const float* weight, float* out,
                                          uint32_t hc, uint32_t dim, float eps,
