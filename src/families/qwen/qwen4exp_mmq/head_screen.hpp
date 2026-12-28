@@ -21,14 +21,34 @@ constexpr int kKeptStride = QWEN4EXP_MMQ_SCREEN_KEPT;
 using Selection = qwen4exp_mmq_screen_selection;
 using Entry = qwen4exp_mmq_screen_entry;
 
+/// An input as a head's sketch takes it (head_sketch.hpp): its rotated values
+/// k in kPlanes bits (two's complement, a value is k times `step`) and what
+/// the bounds need of it.
+constexpr int kPlanes = 5;
+struct Query {
+  static constexpr int kSteps = 20;  // of 128 values
+  /// Bit b of the values 32 w to 32 w + 31, w = 4 j + c, at [j][b][c]; and
+  /// their upper four bits, those of values g, g + 4, ..., g + 28, at
+  /// [j][g][c].
+  std::uint32_t planes[kSteps][kPlanes][4];
+  std::uint32_t high[kSteps][4][4];
+  float step;
+  int sum;       // of k
+  float shared;  // the dot product with the head's shared direction
+  float norm;
+  float code, input;  // squares of the bound's two terms, per unit of a row
+};
+
 /// Device words of the screen scratch: each shard's best row per token
 /// (zero between launches: the nominee kernel takes and clears them), its
-/// exact logit, each token's threshold and its count of kept rows.
+/// exact logit, each token's threshold and its count of kept rows, and the
+/// inputs as the sketch takes them.
 struct Scratch {
   unsigned long long best[kMaxTokens][kShards];
   float exact[kMaxTokens][kShards];
   float threshold[kMaxTokens];
   unsigned count[kMaxTokens];
+  Query query[kMaxTokens];
 };
 
 /// Order-preserving unsigned image of a float: a larger float, a larger

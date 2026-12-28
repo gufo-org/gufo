@@ -474,7 +474,8 @@ constexpr int kRescoreRows = 32;
 /// its logit reaches it too.
 template <int tokens>
 __global__ __launch_bounds__(32) void RescoreKernel(
-    const uint8_t* __restrict__ w, const block_q8_1* __restrict__ input,
+    const uint8_t* __restrict__ w, const void* __restrict__ sketch,
+    const block_q8_1* __restrict__ input,
     const float* __restrict__ bounds, ScreenScratch* __restrict__ scratch,
     const Selection* __restrict__ selections,
     const unsigned* __restrict__ mask_words, Entry* __restrict__ kept,
@@ -494,6 +495,13 @@ __global__ __launch_bounds__(32) void RescoreKernel(
   while (wave.pending != 0) {
     uint32_t inputs;
     const int r = wave.Next(&inputs);
+    if (sketch != nullptr) {
+      inputs = qwen4exp_sketch::SecondScreen(
+          qwen4exp_sketch::View(sketch, rows, q6p::kCols), bounds, scratch,
+          rows, q6p::kCols / 32, r, inputs, lane);
+      if (inputs == 0)
+        continue;
+    }
     const float v = ExactLogit<tokens>(w, x, r, lane, dots, prods);
     if (lane < tokens && (inputs >> lane & 1u) != 0)
       qwen4exp_screen::Keep(scratch, kept, lane, r, v);
@@ -534,7 +542,8 @@ void LaunchScreen(const uint8_t* w, const void* sketch, const block_q8_1* x,
       scratch, selections, kept);
   RescoreKernel<tokens>
       <<<(rows + kRescoreRows - 1) / kRescoreRows, 32, 0, stream>>>(
-          w, x, out, scratch, selections, masks, kept, rows, kInputBlocks);
+          w, sketch, x, out, scratch, selections, masks, kept, rows,
+          kInputBlocks);
 }
 
 bool Supported(int M, int K) {
