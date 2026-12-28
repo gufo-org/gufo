@@ -2352,9 +2352,14 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
             return false;
           }
         }
-        if (ds41_v41_topk(e->scores, e->score_stride,
-                          e->topk + (uint64_t)t0 * DS41_N_INDEXER_TOP_K,
-                          DS41_N_INDEXER_TOP_K, p0, m, ratio, 1, chain))
+        /* The block scores are dead once the candidate mask is made. The pick
+         * uses them for at most four tokens. */
+        if (ds41_v41_topk_few(e->scores, e->score_stride,
+                              compact ? e->block_select : nullptr,
+                              DS41_CANDIDATE_TOPK_BLOCKS, e->block_scores,
+                              e->score_rows / 4 * e->block_stride,
+                              e->topk + (uint64_t)t0 * DS41_N_INDEXER_TOP_K,
+                              DS41_N_INDEXER_TOP_K, p0, m, ratio, chain))
           return false;
       }
       return true;

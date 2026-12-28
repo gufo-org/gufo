@@ -2843,6 +2843,331 @@ __global__ __launch_bounds__(kTopkThreads) void topk_kernel(
   ds41_steps_post(steps);
 }
 
+/* The k best scores for 1 to 4 tokens over many keys: the picks of topk() and
+ * their order (the scores above the k-th in index order, then the lowest
+ * indices of those equal to it).
+ *
+ * A workgroup reads its scores once, into registers (kTopkItems neighbors a
+ * thread and round), narrows the k-th key down in three histogram passes over
+ * them and writes the picks in one ordered pass. Dense rows: a workgroup per
+ * kPickChunk keys leaves its own k best in index order, and one more per token
+ * picks from those lists; a key among the row's k best is among its chunk's,
+ * and the lists keep the index order that ties are resolved in. Compact rows:
+ * one workgroup per token picks from its candidate blocks' rows only. */
+constexpr uint32_t kPickRound = kTopkThreads * kTopkItems, kPickRounds = 8,
+                   kPickChunk = kPickRounds * kPickRound, kPickSlotRounds = 4,
+                   kPickSlots = kPickSlotRounds * kPickRound, kPickMaxK = 512;
+/* Below this many keys topk() is about as fast. */
+constexpr uint32_t kPickMinKeys = 65536;
+/* ordered_key(-INFINITY), the score of every row outside the candidates. */
+constexpr uint32_t kPickFloor = 0x007fffffu;
+
+struct pick_shared {
+  uint32_t hist[kTopkBins];
+  uint32_t tot[2][2 * kTopkWaves];
+  uint32_t bin, rank;
+};
+struct pick_cut {
+  uint32_t key, ties;  // the k-th key, and how many of its equals are picked
+};
+
+/* select_bin with three barriers: the bin of s.hist[0, bins) that holds the
+ * s.rank-th largest key, into s.bin; s.rank becomes the rank within it. */
+__device__ __forceinline__ void pick_bin(pick_shared& s, uint32_t bins) {
+  constexpr uint32_t PER = kTopkBins / kTopkThreads;
+  const uint32_t lane = threadIdx.x % 32u, wave = threadIdx.x / 32u;
+  const uint32_t per = (bins + kTopkThreads - 1) / kTopkThreads;
+  const uint32_t want = s.rank;
+  uint32_t c[PER], sum = 0u;
+#pragma unroll
+  for (uint32_t j = 0; j < PER; j++) {
+    const uint32_t i = per * threadIdx.x + j;
+    c[j] = j < per && i < bins ? s.hist[bins - 1u - i] : 0u;
+    sum += c[j];
+  }
+  uint32_t in_wave = sum;
+#pragma unroll
+  for (uint32_t o = 1; o < 32u; o <<= 1) {
+    const uint32_t up = __shfl_up(in_wave, o, 32);
+    if (lane >= o)
+      in_wave += up;
+  }
+  if (lane == 31u)
+    s.tot[0][wave] = in_wave;
+  __syncthreads();
+  const uint32_t own = s.tot[0][lane];  // there are as many waves as lanes
+  uint32_t waves = own;
+#pragma unroll
+  for (uint32_t o = 1; o < 32u; o <<= 1) {
+    const uint32_t up = __shfl_up(waves, o, 32);
+    if (lane >= o)
+      waves += up;
+  }
+  uint32_t acc = __shfl(waves - own, (int)wave, 32) + in_wave - sum;
+  __syncthreads();
+  if (acc < want && want <= acc + sum) {
+#pragma unroll
+    for (uint32_t j = 0; j < PER; j++) {
+      if (acc + c[j] >= want) {
+        s.bin = bins - 1u - (per * threadIdx.x + j);
+        s.rank = want - acc;
+        break;
+      }
+      acc += c[j];
+    }
+  }
+  __syncthreads();
+}
+
+/* The k-th largest of the n keys held by the workgroup (1 <= k <= n). */
+template<uint32_t R>
+__device__ __forceinline__ pick_cut
+pick_threshold(const uint32_t (&keys)[R][kTopkItems], uint32_t n, uint32_t k,
+               pick_shared& s) {
+  const uint32_t tid = threadIdx.x;
+  uint32_t prefix = 0u, mask = 0u, shift = 32u;
+  if (tid == 0)
+    s.rank = k;
+  /* Bins over bits [20, 32), then [8, 20), then [0, 8). */
+  while (shift) {
+    const uint32_t width = shift > 8u ? 12u : 8u, bins = 1u << width;
+    shift -= width;
+    for (uint32_t i = tid; i < bins; i += kTopkThreads)
+      s.hist[i] = 0u;
+    __syncthreads();
+#pragma unroll
+    for (uint32_t r = 0; r < R; r++) {
+      const uint32_t at = r * kPickRound + tid * kTopkItems;
+#pragma unroll
+      for (uint32_t e = 0; e < kTopkItems; e++)
+        if (at + e < n && (keys[r][e] & mask) == prefix)
+          atomicAdd(&s.hist[(keys[r][e] >> shift) & (bins - 1u)], 1u);
+    }
+    __syncthreads();
+    pick_bin(s, bins);
+    prefix |= s.bin << shift;
+    mask |= (bins - 1u) << shift;
+  }
+  return {prefix, s.rank};
+}
+
+/* Calls put(above, a, c, slot, key) for every key of at least t: above, or
+ * equal to it, with a keys above t and c keys equal to it before this one in
+ * slot order. Returns the number of keys above t. */
+template<uint32_t R, typename Put>
+__device__ __forceinline__ uint32_t
+pick_walk(const uint32_t (&keys)[R][kTopkItems], uint32_t n, uint32_t t,
+          pick_shared& s, Put&& put) {
+  uint32_t a_count = 0u, c_count = 0u;
+#pragma unroll
+  for (uint32_t r = 0; r < R; r++) {
+    if (r * kPickRound < n) {
+      const uint32_t at = r * kPickRound + threadIdx.x * kTopkItems;
+      uint32_t na = 0u, nc = 0u;
+#pragma unroll
+      for (uint32_t e = 0; e < kTopkItems; e++) {
+        na += at + e < n && keys[r][e] > t;
+        nc += at + e < n && keys[r][e] == t;
+      }
+      uint32_t a_at, c_at, a_total, c_total;
+      block_offsets(na, nc, s.tot[r & 1u], &a_at, &c_at, &a_total, &c_total);
+      a_at += a_count;
+      c_at += c_count;
+#pragma unroll
+      for (uint32_t e = 0; e < kTopkItems; e++) {
+        if (at + e < n && keys[r][e] > t)
+          put(true, a_at++, c_at, at + e, keys[r][e]);
+        else if (at + e < n && keys[r][e] == t)
+          put(false, a_at, c_at++, at + e, keys[r][e]);
+      }
+      a_count += a_total;
+      c_count += c_total;
+    }
+  }
+  return a_count;
+}
+
+/* Block (chunk, token): the chunk's k best keys and their rows, in row order,
+ * to words [chunk * k, + k) of the two halves of the token's scratch. */
+__global__ __launch_bounds__(kTopkThreads) void topk_chunk_kernel(
+    const float* score, uint64_t score_stride, uint32_t* scratch,
+    uint64_t scratch_stride, uint32_t k, uint32_t pos0, uint32_t ratio,
+    ds41_launch_steps steps) {
+  ds41_steps_wait(steps);
+  __shared__ pick_shared s;
+  const uint32_t token = blockIdx.y, tid = threadIdx.x;
+  const uint32_t len = comp_len(pos0 + token, ratio);
+  const uint32_t base = blockIdx.x * kPickChunk;
+  if (base < len) {
+    const uint32_t n = min(len - base, kPickChunk), kk = min(k, n);
+    const float* row = score + (uint64_t)token * score_stride + base;
+    uint32_t* to_key =
+        scratch + (uint64_t)token * scratch_stride + (uint64_t)blockIdx.x * k;
+    uint32_t* to_row = to_key + scratch_stride / 2;
+    uint32_t keys[kPickRounds][kTopkItems];
+#pragma unroll
+    for (uint32_t r = 0; r < kPickRounds; r++) {
+      const uint32_t at = r * kPickRound + tid * kTopkItems;
+      if (at + kTopkItems <= n) {
+#pragma unroll
+        for (uint32_t e = 0; e < kTopkItems; e++)
+          keys[r][e] = ordered_key(row[at + e]);
+      } else {
+#pragma unroll
+        for (uint32_t e = 0; e < kTopkItems; e++)
+          keys[r][e] = at + e < n ? ordered_key(row[at + e]) : 0u;
+      }
+    }
+    const pick_cut cut = pick_threshold(keys, n, kk, s);
+    pick_walk(
+        keys, n, cut.key, s,
+        [&](bool above, uint32_t a, uint32_t c, uint32_t slot, uint32_t key) {
+          if (above || c < cut.ties) {
+            const uint32_t j = a + min(c, cut.ties);
+            to_key[j] = key;
+            to_row[j] = base + slot;
+          }
+        });
+    /* A short last chunk: the lowest key, behind every real one. */
+    if (tid >= kk && tid < k) {
+      to_key[tid] = 0u;
+      to_row[tid] = 0u;
+    }
+  }
+  ds41_steps_post(steps);
+}
+
+/* Block (token): the k best of its chunks' lists. */
+__global__ __launch_bounds__(kTopkThreads) void topk_merge_kernel(
+    const uint32_t* scratch, uint64_t scratch_stride, uint32_t* all_out,
+    uint32_t k, uint32_t pos0, uint32_t ratio, ds41_launch_steps steps) {
+  ds41_steps_wait(steps);
+  __shared__ pick_shared s;
+  const uint32_t token = blockIdx.x, tid = threadIdx.x;
+  const uint32_t len = comp_len(pos0 + token, ratio);
+  const uint32_t slots = (len + kPickChunk - 1) / kPickChunk * k;
+  const uint32_t* from_key = scratch + (uint64_t)token * scratch_stride;
+  const uint32_t* from_row = from_key + scratch_stride / 2;
+  uint32_t* out = all_out + (uint64_t)token * k;
+  uint32_t keys[kPickSlotRounds][kTopkItems];
+#pragma unroll
+  for (uint32_t r = 0; r < kPickSlotRounds; r++) {
+    const uint32_t at = r * kPickRound + tid * kTopkItems;
+#pragma unroll
+    for (uint32_t e = 0; e < kTopkItems; e++)
+      keys[r][e] = at + e < slots ? from_key[at + e] : 0u;
+  }
+  const pick_cut cut = pick_threshold(keys, slots, k, s);
+  pick_walk(keys, slots, cut.key, s,
+            [&](bool above, uint32_t a, uint32_t c, uint32_t slot, uint32_t) {
+              if (above)
+                out[a] = from_row[slot];
+              else if (c < cut.ties)
+                out[k - cut.ties + c] = from_row[slot];
+            });
+  ds41_steps_post(steps);
+}
+
+/* Block (token): the k best of a row that is -INFINITY outside the token's
+ * candidate_stride blocks of eight rows (ascending). At least k rows must lie
+ * outside them. */
+__global__ __launch_bounds__(kTopkThreads) void topk_candidates_kernel(
+    const float* score, uint64_t score_stride, const uint32_t* candidates,
+    uint32_t candidate_stride, uint32_t* all_out, uint32_t k, uint32_t pos0,
+    uint32_t ratio, ds41_launch_steps steps) {
+  ds41_steps_wait(steps);
+  __shared__ pick_shared s;
+  const uint32_t token = blockIdx.x, tid = threadIdx.x;
+  const uint32_t len = comp_len(pos0 + token, ratio);
+  const uint32_t slots = candidate_stride * 8;
+  const float* row = score + (uint64_t)token * score_stride;
+  const uint32_t* blocks = candidates + (uint64_t)token * candidate_stride;
+  uint32_t* out = all_out + (uint64_t)token * k;
+  uint32_t keys[kPickSlotRounds][kTopkItems];
+#pragma unroll
+  for (uint32_t r = 0; r < kPickSlotRounds; r++) {
+    const uint32_t at = r * kPickRound + tid * kTopkItems;
+    const uint32_t first = at < slots ? blocks[at / 8] * 8 + at % 8 : len;
+#pragma unroll
+    for (uint32_t e = 0; e < kTopkItems; e++)
+      keys[r][e] = first + e < len ? ordered_key(row[first + e]) : 0u;
+  }
+  pick_cut cut = pick_threshold(keys, slots, k, s);
+  /* Fewer than k candidates above -INFINITY: the rest are the row's first
+   * -INFINITY scores, inside the candidate blocks or not. */
+  const bool few = cut.key <= kPickFloor;
+  if (few)
+    cut = {kPickFloor, 0u};
+  const uint32_t above_count = pick_walk(
+      keys, slots, cut.key, s,
+      [&](bool above, uint32_t a, uint32_t c, uint32_t slot, uint32_t) {
+        if (above)
+          out[a] = blocks[slot / 8] * 8 + slot % 8;
+        else if (c < cut.ties)
+          out[k - cut.ties + c] = blocks[slot / 8] * 8 + slot % 8;
+      });
+  if (few) {
+    __syncthreads();
+    uint32_t at = above_count;
+    for (uint32_t t0 = 0, it = 0; t0 < len && at < k; t0 += kPickRound, it++) {
+      const uint32_t i0 = t0 + tid * kTopkItems;
+      bool hit[kTopkItems];
+      uint32_t count = 0u;
+#pragma unroll
+      for (uint32_t e = 0; e < kTopkItems; e++) {
+        hit[e] = i0 + e < len && ordered_key(row[i0 + e]) == kPickFloor;
+        count += hit[e];
+      }
+      uint32_t none, j, none_total, total;
+      block_offsets(0u, count, s.tot[it & 1u], &none, &j, &none_total, &total);
+      j += at;
+#pragma unroll
+      for (uint32_t e = 0; e < kTopkItems; e++) {
+        if (hit[e]) {
+          if (j < k)
+            out[j] = i0 + e;
+          j++;
+        }
+      }
+      at += total;
+    }
+  }
+  ds41_steps_post(steps);
+}
+
+/* Launches the pick for a few tokens over long rows, or returns false and
+ * launches nothing: then topk_kernel takes them. With `candidates`, scores
+ * outside these blocks are -INFINITY. Otherwise scratch holds scratch_stride
+ * words per token and is overwritten. */
+bool launch_topk_few(const float* score, uint64_t score_stride,
+                     const uint32_t* candidates, uint32_t candidate_stride,
+                     uint32_t* scratch, uint64_t scratch_stride, uint32_t* out,
+                     uint32_t k, uint32_t pos0, uint32_t n, uint32_t ratio,
+                     ds41_v41_ticket* ticket) {
+  if (k == 0 || k > kPickMaxK || n == 0 || n > kScoreSmallTokens || ratio == 0)
+    return false;
+  const uint32_t least = (pos0 + 1) / ratio, most = (pos0 + n) / ratio;
+  if (candidates) {
+    if (candidate_stride > kPickSlots / 8 || candidate_stride * 8 < k ||
+        least < candidate_stride * 8 + k)
+      return false;
+    ds41_launch_steps_on(ticket, topk_candidates_kernel, dim3(n),
+                         dim3(kTopkThreads), score, score_stride, candidates,
+                         candidate_stride, out, k, pos0, ratio);
+    return true;
+  }
+  const uint32_t chunks = (most + kPickChunk - 1) / kPickChunk;
+  if (!scratch || least < kPickMinKeys || (uint64_t)chunks * k > kPickSlots ||
+      scratch_stride < 2ull * chunks * k)
+    return false;
+  ds41_launch_steps_on(ticket, topk_chunk_kernel, dim3(chunks, n),
+                       dim3(kTopkThreads), score, score_stride, scratch,
+                       scratch_stride, k, pos0, ratio);
+  ds41_launch_steps_on(ticket, topk_merge_kernel, dim3(n), dim3(kTopkThreads),
+                       scratch, scratch_stride, out, k, pos0, ratio);
+  return true;
+}
+
 /* The candidate mask holds one bit per block (bit b % 32 of word b / 32). */
 __global__ void clear_mask_kernel(uint32_t* mask, uint64_t stride,
                                   uint32_t pos0, uint32_t ratio, uint32_t block,
@@ -5710,6 +6035,20 @@ extern "C" int ds41_v41_topk(const float* score, uint64_t score_stride,
     return 1;
   ds41_launch_steps_on(ticket, topk_kernel, dim3(n), dim3(kTopkThreads), score,
                        score_stride, out, k, pos0, ratio, div);
+  return launch_ok("topk");
+}
+
+extern "C" int ds41_v41_topk_few(const float* score, uint64_t score_stride,
+                                 const uint32_t* candidates,
+                                 uint32_t candidate_stride, float* scratch,
+                                 uint64_t scratch_stride, uint32_t* out,
+                                 uint32_t k, uint32_t pos0, uint32_t n,
+                                 uint32_t ratio, ds41_v41_ticket* ticket) {
+  if (!launch_topk_few(score, score_stride, candidates, candidate_stride,
+                       reinterpret_cast<uint32_t*>(scratch), scratch_stride,
+                       out, k, pos0, n, ratio, ticket))
+    return ds41_v41_topk(score, score_stride, out, k, pos0, n, ratio, 1,
+                         ticket);
   return launch_ok("topk");
 }
 

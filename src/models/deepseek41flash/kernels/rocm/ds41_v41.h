@@ -666,6 +666,16 @@ int ds41_v41_apply_mask(float* score, uint64_t score_stride,
 int ds41_v41_topk(const float* score, uint64_t score_stride, uint32_t* out,
                   uint32_t k, uint32_t pos0, uint32_t n, uint32_t ratio,
                   uint32_t div, ds41_v41_ticket* ticket = nullptr);
+/* ds41_v41_topk with div 1: the same picks in the same order, faster for a few
+ * tokens over long rows. With `candidates` (the scratch of
+ * ds41_v41_indexer_score_candidates, still as that call left it) the scores
+ * outside these blocks are -INFINITY. `scratch`, scratch_stride floats per
+ * token, is overwritten; ds41_v41_candidate_mask's block_scratch serves. */
+int ds41_v41_topk_few(const float* score, uint64_t score_stride,
+                      const uint32_t* candidates, uint32_t candidate_stride,
+                      float* scratch, uint64_t scratch_stride, uint32_t* out,
+                      uint32_t k, uint32_t pos0, uint32_t n, uint32_t ratio,
+                      ds41_v41_ticket* ticket = nullptr);
 
 /* Sparse attention for n queries. Token t at p = pos0 + t attends the window
  * positions max(0, p - window + 1, min(floor, p)) .. p, read from `ring`

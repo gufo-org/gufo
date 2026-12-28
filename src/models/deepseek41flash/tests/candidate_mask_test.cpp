@@ -157,6 +157,77 @@ std::size_t Topk(uint32_t pos0, uint32_t n, uint32_t k, uint32_t levels,
   return bad;
 }
 
+/* ds41_v41_topk_few against ds41_v41_topk, order included. `levels` distinct
+ * scores (0: normal ones) tie the k-th; `floor` of 8 scores are -INFINITY.
+ * With `kept` candidate blocks, every other row is -INFINITY and the newest,
+ * maybe partial, block is among them. Guards show a write past the output. */
+std::size_t TopkFew(uint32_t len, uint32_t n, uint32_t ratio, uint32_t k,
+                    uint32_t levels, uint32_t floor, uint32_t kept,
+                    std::mt19937& rng) {
+  constexpr uint32_t block = 8, unset = 0xabababab;
+  const uint32_t pos0 = len * ratio - 1;  // the first token sees len rows
+  const uint32_t most = (pos0 + n) / ratio;
+  const uint64_t stride = most + 16, room = 2ull * 16 * k;
+  std::normal_distribution<float> normal;
+  std::vector<float> score(n * stride, INFINITY);  // unseen rows must not win
+  std::vector<uint32_t> blocks((size_t)n * kept);
+  for (uint32_t t = 0; t < n; ++t) {
+    float* row = &score[t * stride];
+    const uint32_t rows = (pos0 + t + 1) / ratio;
+    for (uint32_t j = 0; j < rows; ++j)
+      row[j] = rng() % 8 < floor ? -INFINITY
+               : levels          ? (float)(rng() % levels) * 0.25f - 1.0f
+                                 : normal(rng);
+    if (!kept)
+      continue;
+    const uint32_t count = (rows + block - 1) / block;
+    std::vector<uint32_t> order(count - 1);
+    std::iota(order.begin(), order.end(), 0u);
+    std::shuffle(order.begin(), order.end(), rng);
+    order.resize(kept - 1);
+    order.push_back(count - 1);
+    std::sort(order.begin(), order.end());
+    std::copy(order.begin(), order.end(), &blocks[(size_t)t * kept]);
+    std::vector<uint8_t> keep(count, 0);
+    for (const uint32_t b : order)
+      keep[b] = 1;
+    for (uint32_t j = 0; j < rows; ++j)
+      if (!keep[j / block])
+        row[j] = -INFINITY;
+  }
+  float* const d_score = Device(score);
+  uint32_t* const d_blocks = Device(blocks);
+  // Leftovers that would win, should the pick read what it did not write.
+  float* const scratch = Device(std::vector<float>(n * room, INFINITY));
+  std::vector<uint32_t> got[2];
+  bool ok = d_score && d_blocks && scratch;
+  for (int few = 0; ok && few < 2; ++few) {
+    got[few].assign((size_t)n * k + k, unset);
+    uint32_t* const out = Device(got[few]);
+    ok = out &&
+         (few ? ds41_v41_topk_few(d_score, stride, kept ? d_blocks : nullptr,
+                                  kept, scratch, room, out, k, pos0, n, ratio)
+              : ds41_v41_topk(d_score, stride, out, k, pos0, n, ratio, 1)) ==
+             0 &&
+         hipDeviceSynchronize() == hipSuccess &&
+         hipMemcpy(got[few].data(), out, got[few].size() * sizeof(uint32_t),
+                   hipMemcpyDeviceToHost) == hipSuccess;
+    (void)hipFree(out);
+  }
+  (void)hipFree(d_score);
+  (void)hipFree(d_blocks);
+  (void)hipFree(scratch);
+  size_t bad = 0;
+  for (size_t i = 0; ok && i < got[0].size(); ++i)
+    bad += got[0][i] != got[1][i];
+  if (!ok || bad)
+    std::printf(
+        "few picks len %u n %u ratio %u k %u levels %u floor %u kept "
+        "%u: %zu differ\n",
+        len, n, ratio, k, levels, floor, kept, bad);
+  return ok ? bad : 1;
+}
+
 /* Compact scoring against both the original dense/masked kernel and an
  * independent FP64 dot over the packed E2M1 bytes. Allocations end at the
  * actual row boundary; different query rows have different candidate masks. */
@@ -540,6 +611,24 @@ int main(int argc, char** argv) {
   bad += Topk(0, 600, 512, 7, rng);
   bad += Topk(2047, 2, 512, 5, rng);
   bad += Topk(70000, 2, 512, 1000000, rng);
+  /* The pick for a few tokens: around its first length and whole chunks of
+   * 32,768 keys, with a last chunk shorter than k, untied, tied and nearly all
+   * -INFINITY rows, then with candidate blocks, down to too few of them. */
+  std::size_t picks = 0;
+  for (const uint32_t len : {65535u, 65536u, 65537u, 98304u, 98600u, 200003u})
+    for (const uint32_t levels : {0u, 1u, 3u, 1000u})
+      for (const uint32_t n : {1u, 4u})
+        picks += TopkFew(len, n, 1, 512, levels, levels == 3 ? 7 : 0, 0, rng);
+  for (const uint32_t len : {16896u, 16901u, 70003u, 200006u})
+    for (const uint32_t levels : {0u, 1u, 3u, 1000u})
+      for (const uint32_t floor : {0u, 7u, 8u})
+        picks += TopkFew(len, 1 + rng() % 4, 1, 512, levels, floor, 2048, rng);
+  picks += TopkFew(70001, 4, 2, 512, 5, 0, 0, rng);
+  picks += TopkFew(70001, 4, 2, 512, 5, 0, 64, rng);
+  picks += TopkFew(70001, 3, 1, 1, 0, 0, 0, rng);
+  picks += TopkFew(70001, 3, 1, 77, 9, 0, 100, rng);
+  std::printf("few picks: %zu differ\n", picks);
+  bad += picks;
   /* Scale spreads where the dots are exact, where some are, and none. */
   for (const uint32_t span : {0u, 3u, 6u, 12u, 60u})
     for (const uint32_t n : {1u, 2u, 3u, 4u}) {
