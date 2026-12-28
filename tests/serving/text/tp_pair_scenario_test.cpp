@@ -669,11 +669,11 @@ void Rank0Pairing() {
   constexpr auto kControl = GUFO_TP_CHANNEL_CONTROL;
   Rank0Against("another protocol",
                hello(1, kControl, [](auto* at) { at[0] ^= 1; }), true);
-  Rank0Against("version 31", hello(1, kControl, [](auto* at) { at[4] = 31; }),
+  Rank0Against("version 32", hello(1, kControl, [](auto* at) { at[4] = 32; }),
                true);
-  Rank0Against("version 33", hello(1, kControl, [](auto* at) { at[4] = 33; }),
+  Rank0Against("version 34", hello(1, kControl, [](auto* at) { at[4] = 34; }),
                false);
-  Rank0Against("version 288 (high byte)",
+  Rank0Against("version 289 (high byte)",
                hello(1, kControl, [](auto* at) { at[5] = 1; }), true);
   Rank0Against("the bulk channel", hello(1, GUFO_TP_CHANNEL_BULK, {}), true);
   Rank0Against("an unknown channel",
@@ -819,8 +819,8 @@ void Rank1Pairing() {
   };
   Rank1Against("a hello cut short", answers({}, 12));
   Rank1Against("another protocol", answers([](auto* at) { at[3] ^= 1; }));
-  Rank1Against("version 31", answers([](auto* at) { at[4] = 31; }));
-  Rank1Against("version 33", answers([](auto* at) { at[4] = 33; }));
+  Rank1Against("version 32", answers([](auto* at) { at[4] = 32; }));
+  Rank1Against("version 34", answers([](auto* at) { at[4] = 34; }));
   Rank1Against("the bulk channel", answers([](auto* at) { at[6] = 2; }));
   Rank1Against("another rank 1", answers([](auto* at) { at[7] = 1; }));
   Rank1Against("refused after its proof", answers({}));

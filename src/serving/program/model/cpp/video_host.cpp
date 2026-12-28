@@ -14,6 +14,7 @@
 #include "src/platform/os/os_info.hpp"
 #include "src/platform/os/program_path.hpp"
 #include "src/platform/os/shutdown_signal.hpp"
+#include "src/runtime/diagnostics/kfd_refusal.hpp"
 #include "src/serving/program/model/cpp/cli_host.hpp"
 
 #ifndef GUFO_H3_SOURCE_MANIFEST
@@ -131,6 +132,7 @@ void VideoGenerate(const GufoCliVideoRequest* cli_request,
   if (!provider || !provider->create)
     return FlushOutput();
   std::string error;
+  diagnostics::LogKfdMapRefusal();
   const auto runner = provider->create(request.model_root.string(), &error);
   if (!runner) {
     Fail(out, 1, error);

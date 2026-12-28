@@ -117,10 +117,15 @@ with or without a drafter:
    then verifies as many drafts as their confidence and margin support.
    Requests sampled by temperature alone do the same; other sampled requests
    draft at full width.
-2. **Draft** (`runtime/v41_dspark.cpp`). Three drafter stages, a draft-only
-   `Q2_S64` LM head, five sequential `Q4_M256` Markov selections reranked
-   against the target head's top 128, and a confidence head. The tokens are
-   its only host round trip.
+2. **Draft** (`runtime/v41_dspark.cpp`). Three drafter stages over a block of
+   three to five rows, a one-bit sketch of the LM head
+   (`kernels/rocm/ds41_draft_head.hip.cpp`), a sequential Markov selection per
+   row, and a confidence head. A selection screens the vocabulary with the
+   sketch's scores and a 4-bit copy of the Markov table, then scores 256
+   candidates with the exact rows of both. The tokens are its only host round
+   trip. On a pair, one session's block has five rows only while its last
+   blocks were accepted that far; one host's, and several sessions in one pass,
+   always take five.
 3. **Evaluate** (`runtime/v41_decode.cpp`). One row, several speculative rows
    with single-token arithmetic per row, or several sessions jointly. Per
    layer: HC mix and collapse, attention (split into 10 partials and
@@ -134,6 +139,30 @@ with or without a drafter:
 
 Drafts never change the output: the target draws every row with the
 request's sampler, and the first rejected draw becomes the next token.
+
+**Read-ahead.** While a step for one session runs, a kernel on a low-priority
+stream reads the weights of the coming matvecs into the last level cache
+(`ds41_v41_read_on`), up to 24 MiB ahead, so the memory stays busy while small
+kernels run. A pair does so for up to eight rows, one host for up to two: with
+more, its matvecs leave the memory no time for it. Every matvec adds the bytes it starts to read to a counter, and
+the kernel paces itself by it. `ReadOn` in `v41_decode.cpp` lists those
+matvecs in launch order: a counted matvec that is missing from the list, or out
+of place, puts the kernel off its position for the rest of the layer. The list
+goes on with the experts that the layer's input suggests, before the router
+has chosen (`ds41_v41_guess_routes`). The drafter keeps a list of its own, and
+the end of each pass reads ahead for the next one: a verification for the
+drafter's first stage, the drafter for the verification's first layer.
+
+**Packed `Q8_0`.** The loader packs a `Q8_0` matrix whose values came from FP8
+weights into 28 bytes per 32 values (`DS41_V41_Q8_LEVELS`,
+`kernels/rocm/ds41_q8_levels.hpp`), after it has checked that every value stays
+the same. The kernels take it wherever they take `Q8_0`.
+
+**Packed `MXFP4`.** A resident `MXFP4` expert is packed while it loads
+(`DS41_V41_MXFP4_ROWS`, `kernels/rocm/ds41_mxfp4_rows.hpp`): a row keeps its
+codes and stores its blocks' exponents in three bits each instead of a byte,
+3.5% less memory. The loader checks every row; a matrix with one that does not
+fit stays `MXFP4`. An expert store keeps the file's format.
 
 A decoded token reads about 10 GB (6.3 GB dense projections, 2.5 GB routed
 experts, 1.2 GB head and the rest), about 42 ms at the 240 GB/s read ceiling.
@@ -176,8 +205,9 @@ batched logits don't depend on the batch size.
 
 ## TP2 pair
 
-Two hosts can hold `UD-Q2_K_XL` whole: each rank keeps its rows of every
-split tensor, routed experts included, resident. The serving options and the
+Two 128 GiB hosts can hold `UD-Q2_K_XL` whole: each rank keeps its rows of
+every split tensor, routed experts included, resident. A rank whose half does
+not fit streams it from its SSD. The serving options and the
 pair's lifecycle are in the [server reference](../../server.md#tp2-across-two-hosts);
 this section covers the DeepSeek side and the link it was measured on.
 
@@ -209,20 +239,30 @@ take every token in every call, so their exchanges pair one for one.
 
 **Split.** Each rank computes 32 of the 64 query heads; half of `o_a`'s rows
 (4,096); `o_b`, the shared and routed down projections 2,560 of 5,120; routed
-gate and up 1,152 of 2,304 per expert; shared gate and up 1,280 and 1,024; the
-head 64,768 and 64,512 of the vocabulary. The rest (embeddings, `q_a`, KV,
-router, HC mix, Engram) is replicated. After each split product the ranks
+and shared gate and up 1,152 of 2,304 rows; the head 64,768 and 64,512 of the
+vocabulary. The rest (embeddings, `q_a`, KV, router, HC mix, Engram) is
+replicated. After each split product the ranks
 exchange their column blocks (`GatherColumns`), so both hold the full result
 with the same arithmetic as one host. A decode layer has four exchanges (oa,
-attention output, shared and routed mid in one region, sd): 161 per token, about
-5 ms of a 38 ms token (an exchange-free build decodes 30-31 tok/s). Prefill runs 8,192-row passes (the RAM cache's grid
+attention output, shared and routed mid in one region, sd): 161 per token. The
+hyper-connection mix and the [read-ahead](#decode) run while they cross the
+link, and the launch behind one waits for its rows on the device. Each rank
+picks its best token from its half of the head, and the ranks exchange those
+picks instead of the logits. Prefill runs 8,192-row passes (the RAM cache's grid
 checkpoints keep to their ends and halves) and overlaps each gather with the
 other half of its rows; the routed mid gather goes in parts of the
 expert-sorted rows, each part's gate/up and down running beside the other
 parts' transfers.
 
-**Memory per rank.** Each rank uploads about 93 GiB at load (43 s from a warm
-page cache) and has about 106-108 GiB of device memory in use after loading.
+**Loading.** A rank reads only its own rows. Ranks that both hold all their
+experts read them together (`runtime/tp_load.h`): each has the whole file, so
+the rank that would need longer asks its peer for batches of its rows and gets
+them over the link, each with a checksum. The ranks compare what is left
+at the rate their SSDs read just then, so both finish at about the same time
+even when a hot SSD slows down. A drafter loads meanwhile.
+
+**Memory per rank.** With `UD-Q2_K_XL` each rank holds about 93 GiB of weights
+and has about 106-108 GiB of device memory in use after loading.
 With the 8,192-row passes, rank 1 keeps about 10 GiB of host memory free and
 rank 0 about 19 GiB; the Engram table stays on disk on both. Rank 1 holds
 half of each of rank 0's checkpoints, so it sends rank 0 its cache ceiling
@@ -230,16 +270,47 @@ once its sessions exist, and rank 0's automatic prompt cache stays within it:
 on December 19, 2026 rank 0's own automatic size of 10.85 GB became rank 1's
 4.98 GB.
 
-**Drafter.** With `--speculative dspark` the ranks exchange their free memory
-at load, and the drafter (4.72 GiB resident, plus a copy of the full head for
-its rerank) loads on the rank with more, logging `tp_drafter_placement`. That
+**Uneven split.** The ranks trade their free memory and their drives' random
+read rate once while loading (`plan_tp_ranks`), so both compute the same plan
+(`tp_plan.h`) and log it as `tp_rank_weights`:
+
+- *Experts.* While a rank lacks room for its half, routed gate and up rows move
+  to the other in blocks of 128 (10 GiB of `UD-Q4_K_XL` each), at most 384.
+  Rows of both down projections, 2.2 GiB a block, then cover what is left, also
+  at most 384 (half a pass's outputs must fit one exchange). Shared gate and up
+  rows move back so that both ranks read about the same bytes per decoded token.
+  For a 128 and a 192 GiB host with `UD-Q4_K_XL` that gives 768 + 1,536 routed,
+  2,304 + 0 shared and 2,560 + 2,560 down rows.
+- *Room.* A rank that holds all its experts keeps its counted pass buffers and
+  sessions (`ds41_decoder_count`), a 1 GiB prompt cache, 1 GiB for the process
+  and the host's reserve (`--cache-ram-reserve-bytes`, 4 GiB): below that reserve
+  the server gives the prompt cache back. A streaming rank gives experts back
+  instead and needs only its floor of 1 GiB.
+- *Engram.* Both hosts hold the table, and each reads only some of a token's 24
+  columns, in proportion to its drive's rate; the pair gathers them like any
+  other split. The rows come from the SSD as on one host.
+
+**Streamed experts.** Each rank decides from its own memory
+(`DecideResidency`), so one can stream while the other is resident. A
+streaming rank's store reads its own rows only: each expert's gate, up and
+down rows are one contiguous range each, a whole expert apart in the file
+(`Source::stride`), so an expert costs only the rank's part of its bytes to read and to keep, and
+such a cache has no tails file. The exchanges don't depend on residency: both ranks
+issue the same gathers in the same order, and the shared-row gather leaves
+before the rank waits for its missing experts.
+
+**Drafter.** With `--speculative dspark` the ranks exchange the memory their
+half leaves free at load (negative on a rank that streams), and the drafter
+(4.72 GiB resident, plus a copy of the full head for
+its rerank) loads on the rank with more, logging `tp_drafter_placement`; a
+streaming rank would pay for it in cached experts. That
 rank drafts each block and sends it over the link; both verify the same rows.
 A sampled block is accepted on the drafting rank alone, which sends the other
 rank the outcome (32 bytes, one more transfer per sampled cycle that drafts),
 so the pair gives one host's tokens ([exactness](QUALITY.md#tp2-exactness)).
-The drafter pass, 4.9-5.8 ms per cycle, is the only work the other rank waits
-for. Verification takes the rest: 51.9 ms with one draft and 79.2 ms with
-five, against 39.5 ms for a plain step. With the drafter on rank 0 (the
+The drafter pass, 3.4-4.1 ms per cycle on an unequal pair, is the only work the
+other rank waits for. Verification takes the rest: 37 ms with one draft and
+71 ms with five, against 28 ms for a plain step. With the drafter on rank 0 (the
 rank with more free memory on this pair), rank 0's automatic 8.05 GB became
 rank 1's 5.46-5.71 GB. When rank 1 holds the drafter it keeps about 4 GiB of
 host memory free and backs at most 3 GB of prompt cache, which rank 0 then

@@ -9,16 +9,67 @@
 
 #include <cstdint>
 
+#include "ds41_v41.h"
+
 namespace ds41_gemv_tasks {
 
 __device__ __forceinline__ float Half(const std::uint8_t* p) {
   return __half2float(*reinterpret_cast<const __half*>(p));
 }
 
+/* Value `at` of an F32, BF16 or F16 table (DS41_V41_ROW_*). */
+__device__ __forceinline__ float TableValue(const void* table, int format,
+                                            std::uint64_t at) {
+  if (format == DS41_V41_ROW_F32)
+    return ((const float*)table)[at];
+  const std::uint32_t bits = ((const std::uint16_t*)table)[at];
+  return format == DS41_V41_ROW_BF16 ? __uint_as_float(bits << 16)
+                                     : (float)((const _Float16*)table)[at];
+}
+
 __device__ __forceinline__ float HalfBits(std::uint32_t bits) {
   const auto h = static_cast<unsigned short>(bits & 0xFFFFU);
   return __half2float(*reinterpret_cast<const __half*>(&h));
 }
+
+/// Weights a token reads once, at 4-byte aligned offsets below 4 GiB from
+/// `base`, which is the same for a whole wave. Buffer loads with DLC take what
+/// ds41_v41_read_on left in the memory-side cache but allocate nothing there,
+/// so a matvec does not evict the weights read ahead for the next ones.
+class OnceRead {
+public:
+  __device__ __forceinline__ explicit OnceRead(const std::uint8_t* base) {
+    const auto address = reinterpret_cast<std::uint64_t>(base);
+    const std::uint64_t low = static_cast<std::uint32_t>(
+        __builtin_amdgcn_readfirstlane(static_cast<std::uint32_t>(address)));
+    const std::uint64_t high =
+        static_cast<std::uint32_t>(__builtin_amdgcn_readfirstlane(
+            static_cast<std::uint32_t>(address >> 32U)));
+    resource_ = __builtin_amdgcn_make_buffer_rsrc(
+        reinterpret_cast<void*>(low | (high << 32U)), static_cast<short>(0),
+        kAll, kRaw);
+  }
+  __device__ __forceinline__ uint4 Words4(std::uint32_t at) const {
+    return __builtin_bit_cast(
+        uint4, __builtin_amdgcn_raw_buffer_load_b128(
+                   resource_, static_cast<int>(at), 0, kNoAllocate));
+  }
+  __device__ __forceinline__ uint3 Words3(std::uint32_t at) const {
+    const auto v = __builtin_amdgcn_raw_buffer_load_b96(
+        resource_, static_cast<int>(at), 0, kNoAllocate);
+    return {v[0], v[1], v[2]};
+  }
+  __device__ __forceinline__ std::uint32_t Word(std::uint32_t at) const {
+    return __builtin_amdgcn_raw_buffer_load_b32(resource_, static_cast<int>(at),
+                                                0, kNoAllocate);
+  }
+
+private:
+  static constexpr int kAll = -1;          // records: every 32-bit offset
+  static constexpr int kRaw = 0x31004000;  // a raw buffer of 32-bit words
+  static constexpr int kNoAllocate = 4;    // DLC
+  __amdgpu_buffer_rsrc_t resource_;
+};
 
 /// ggml get_scale_min_k4 over the 12 scale bytes held as three words
 /// (s[0..3], s[4..7], s[8..11]): 6-bit scale and min of 32-value sub-block

@@ -9,6 +9,8 @@
 #include <cstdint>
 
 #include "ds41_gemv_tasks.hpp"
+#include "ds41_q8_levels.hpp"
+#include "ds41_v41.h"
 
 namespace {
 
@@ -183,9 +185,18 @@ struct Format<8> {  // Q8_0, eight 34-byte blocks per 256 values
                                                        int t) {
     const auto* words =
         reinterpret_cast<const uint32_t*>(b + 34 * t - (t & 1 ? 2 : 0));
+    return Words(*reinterpret_cast<const uint4*>(words),
+                 *reinterpret_cast<const uint4*>(words + 4), words[8]);
+  }
+  /* The same words of the block at byte `at` of `w`. */
+  static __device__ __forceinline__ SplitRaw LoadSplit(const OnceRead& w,
+                                                       uint32_t at, int t) {
+    at += 34 * t - (t & 1 ? 2 : 0);
+    return Words(w.Words4(at), w.Words4(at + 16), w.Word(at + 32));
+  }
+  static __device__ __forceinline__ SplitRaw Words(uint4 v0, uint4 v1,
+                                                   uint32_t last) {
     SplitRaw r;
-    const uint4 v0 = *reinterpret_cast<const uint4*>(words);
-    const uint4 v1 = *reinterpret_cast<const uint4*>(words + 4);
     r.r[0] = v0.x;
     r.r[1] = v0.y;
     r.r[2] = v0.z;
@@ -194,7 +205,7 @@ struct Format<8> {  // Q8_0, eight 34-byte blocks per 256 values
     r.r[5] = v1.y;
     r.r[6] = v1.z;
     r.r[7] = v1.w;
-    r.r[8] = words[8];
+    r.r[8] = last;
     return r;
   }
   static __device__ __forceinline__ void DecodeSplit(const SplitRaw& raw, int t,
@@ -229,6 +240,70 @@ struct Format<8> {  // Q8_0, eight 34-byte blocks per 256 values
     Accumulate4<32>(acc, w, p0, p1, p2, p3);
   }
 };
+
+template<>
+struct Format<DS41_V41_Q8_LEVELS> {  // eight blocks of ds41_q8_levels.hpp
+  static constexpr int kBlockBytes = 8 * ds41_q8_levels::kBlockBytes;
+  static constexpr int kTasks = 8;
+  struct SplitRaw {
+    uint32_t r[7];
+  };
+  static __device__ __forceinline__ SplitRaw LoadSplit(const uint8_t* b,
+                                                       int t) {
+    const auto* words = reinterpret_cast<const uint32_t*>(b + 28 * t);
+    return Words(*reinterpret_cast<const uint4*>(words),
+                 *reinterpret_cast<const uint3*>(words + 4));
+  }
+  static __device__ __forceinline__ SplitRaw LoadSplit(const OnceRead& w,
+                                                       uint32_t at, int t) {
+    at += 28 * t;
+    return Words(w.Words4(at), w.Words3(at + 16));
+  }
+  static __device__ __forceinline__ SplitRaw Words(uint4 a, uint3 b) {
+    return {{a.x, a.y, a.z, a.w, b.x, b.y, b.z}};
+  }
+  /* The floats of the Q8_0 block: scale * q, here 2 scale * (768 + q / 2) -
+   * 2 scale * 768 with the one rounding of a fused product. */
+  static __device__ __forceinline__ void DecodeSplit(const SplitRaw& raw, int,
+                                                     float (&w)[32]) {
+#pragma clang fp reassociate(off)
+    ds41_q8_levels::half2 half[16];
+    const ds41_q8_levels::Scale s = ds41_q8_levels::Decode(raw.r, half);
+    const float scale = 2.0f * static_cast<float>(s.half);
+    const float zero = -768.0f * scale;
+#pragma unroll
+    for (int p = 0; p < 16; ++p) {
+      w[p] = __builtin_fmaf(static_cast<float>(half[p].x), scale, zero);
+      w[p + 16] = __builtin_fmaf(static_cast<float>(half[p].y), scale, zero);
+    }
+  }
+  static __device__ __forceinline__ void Decode(const uint8_t* b, int t,
+                                                float (&w)[32]) {
+    DecodeSplit(LoadSplit(b, t), t, w);
+  }
+  static __device__ __forceinline__ float Dot(float acc, const float (&w)[32],
+                                              int t, const float* x) {
+    return Format<8>::Dot(acc, w, t, x);
+  }
+  static __device__ __forceinline__ void Dot4(float* acc, const float (&w)[32],
+                                              int t, const float* x0,
+                                              uint64_t x_stride) {
+    Format<8>::Dot4(acc, w, t, x0, x_stride);
+  }
+};
+
+/* Q8_0 rows, as the GGUF holds them or as FP8 levels. */
+template<int kType>
+inline constexpr bool kIsQ8 = kType == 8 || kType == DS41_V41_Q8_LEVELS;
+
+/* Bytes from one row of k weights to the next. */
+template<int kType>
+__host__ __device__ constexpr uint64_t RowBytes(uint32_t k) {
+  if constexpr (kType == DS41_V41_Q8_LEVELS)
+    return ds41_q8_levels::RowBytes(k);
+  else
+    return (uint64_t)(k / 256) * Format<kType>::kBlockBytes;
+}
 
 }  // namespace
 

@@ -20,6 +20,7 @@
 #include "src/runtime/mem/account.hpp"
 #include "src/runtime/mem/ledger.hpp"
 #include "src/serving/text/component_text_cache.hpp"
+#include "src/serving/text/expert_cache_grant.hpp"
 
 namespace gufo::server {
 
@@ -471,81 +472,8 @@ struct TextRunnerPool::Impl {
   mutable std::mutex host_sampler_mutex;
   std::function<ext::HostMemorySample()> host_sampler;
 
-  // A streamed model's expert cache fills the host down to its own floor on
-  // purpose, so below the host reserve is its steady state, not pressure.
-  // Below that floor (or the free CMA pages), another process took the
-  // memory. Missing without streaming, and for a cache in the GPU's dedicated
-  // memory, which leaves the host alone and frees none of it: the host
-  // reserve applies.
-  std::optional<std::uint64_t> ExpertReserve(
-      const ext::HostMemorySample& sample) const {
-    if (const auto* store = validated.resources.expert_cache.store;
-        store && !store->InDeviceMemory())
-      return std::max<std::uint64_t>(sample.cma_free, store->FloorBytes());
-    return std::nullopt;
-  }
-
-  // The store also stops at its floor of room under the cgroup
-  // (ext::HostAvailableBytes), which MemAvailable does not see. Folds that
-  // room into `sample.available`, so that measured against `reserve` a
-  // cgroup below the floor is pressure, and one with room is required to
-  // restore. The cgroup has no CMA pages: it is held to the floor itself.
-  ext::HostMemorySample ExpertSample(ext::HostMemorySample sample,
-                                     std::uint64_t reserve) const {
-    const auto floor = validated.resources.expert_cache.store->FloorBytes();
-    const auto extra = reserve - std::min(reserve, floor);
-    if (sample.cgroup_available <
-        sample.available - std::min(sample.available, extra))
-      sample.available = sample.cgroup_available + extra;
-    return sample;
-  }
-
-  // Under pressure the expert cache gives memory back first: its coldest
-  // experts cost less than the prompt cache's checkpoints, and it is the
-  // largest holder. It is restored to its grant once what it gave back is
-  // free again: more than the floor, the released bytes and a margin are
-  // available. Updates `sample` after a release.
-  void RelieveExperts(ext::HostMemorySample& sample, std::uint64_t reserve) {
-    auto* store = validated.resources.expert_cache.store;
-    const std::uint64_t relief = ComponentTextCache::kHostPressureReliefBytes;
-    if (sample.available < reserve) {
-      const auto shortfall = reserve - sample.available;
-      const auto start = std::chrono::steady_clock::now();
-      const auto released = store->Release(shortfall + relief);
-      if (released || !expert_pressure_reported)
-        Logger::Warn(
-            "cache",
-            "schema=component-cache-v1 event=expert_cache_release "
-            "shortfall_bytes=" +
-                std::to_string(shortfall) +
-                " released_bytes=" + std::to_string(released) +
-                " cache_bytes=" + std::to_string(store->CacheBytes()) + " ms=" +
-                std::to_string(std::chrono::duration<double, std::milli>(
-                                   std::chrono::steady_clock::now() - start)
-                                   .count()) +
-                " floor_bytes=" + std::to_string(reserve) + " " +
-                ext::DescribeHostMemory(sample));
-      expert_pressure_reported = true;
-      if (released)
-        sample = ExpertSample(HostSample(), reserve);
-      return;
-    }
-    expert_pressure_reported = false;
-    // Restore also when Release held the cache without freeing anything (it
-    // was empty): Restore returns 0 when nothing is held back.
-    const auto released = store->ReleasedBytes();
-    if (sample.available > reserve + released + kExpertRestoreMarginBytes)
-      if (const auto raised = store->Restore())
-        Logger::Info("cache",
-                     "schema=component-cache-v1 event=expert_cache_restore "
-                     "raised_bytes=" +
-                         std::to_string(raised) + " " +
-                         ext::DescribeHostMemory(sample));
-  }
-  bool expert_pressure_reported{};
-  static constexpr std::uint64_t kExpertRestoreMarginBytes = std::uint64_t{256}
-                                                             << 20;
   ValidatedRunner validated;
+  ExpertCacheRelief expert_relief{validated.resources.expert_cache.store};
   // Declared before the cache: the cap outlives the sessions' regions.
   SharedStateCap shared_state_cap;
   std::unique_ptr<ComponentTextCache> component_cache;
@@ -1860,10 +1788,11 @@ const TextModelRunner& TextRunnerPool::runner() const noexcept {
 void TextRunnerPool::Idle() const {
   impl_->validated.runner->Idle();
   auto sample = impl_->HostSample();
-  const auto reserve = impl_->ExpertReserve(sample);
+  const auto reserve = impl_->expert_relief.Reserve(sample);
   if (reserve) {
-    sample = impl_->ExpertSample(sample, *reserve);
-    impl_->RelieveExperts(sample, *reserve);
+    sample = impl_->expert_relief.Sample(sample, *reserve);
+    impl_->expert_relief.Relieve(sample, *reserve,
+                                 [this] { return impl_->HostSample(); });
   }
   if (impl_->component_cache) {
     (void)impl_->component_cache->RelieveHostPressure(sample, reserve);
@@ -1873,8 +1802,9 @@ void TextRunnerPool::Idle() const {
 
 std::optional<std::uint64_t> TextRunnerPool::AdmissionShortfall() const {
   const auto sample = impl_->HostSample();
-  if (const auto reserve = impl_->ExpertReserve(sample)) {
-    const auto available = impl_->ExpertSample(sample, *reserve).available;
+  if (const auto reserve = impl_->expert_relief.Reserve(sample)) {
+    const auto available =
+        impl_->expert_relief.Sample(sample, *reserve).available;
     const auto shortfall = available < *reserve ? *reserve - available : 0;
     if (shortfall <= *reserve / 2)
       return std::nullopt;

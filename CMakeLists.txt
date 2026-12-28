@@ -513,6 +513,7 @@ target_link_libraries(gufo_safetensors PRIVATE gufo_rust)
 add_library(gufo_diagnostics STATIC
   src/runtime/diagnostics/gpu_queues.cpp
   src/runtime/diagnostics/host_pin.cpp
+  src/runtime/diagnostics/kfd_refusal.cpp
   src/runtime/diagnostics/machine_inventory.cpp
   src/runtime/diagnostics/bandwidth.cpp
   src/runtime/hip/bandwidth.cpp
@@ -520,6 +521,7 @@ add_library(gufo_diagnostics STATIC
 )
 target_include_directories(gufo_diagnostics PUBLIC ${CMAKE_SOURCE_DIR})
 target_link_libraries(gufo_diagnostics PUBLIC gufo_platform gufo_npu gufo_json
+  gufo_logging
   gufo_rust)
 # The compiler that built this binary, as diagnostics report it ("GCC 16.2.0").
 if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
@@ -700,6 +702,7 @@ add_library(gufo_cli_host STATIC src/serving/program/model/cpp/cli_host.cpp
   src/serving/program/model/cpp/loaded_text.cpp)
 target_link_libraries(gufo_cli_host PUBLIC gufo_llm_cli gufo_ext_runtime
   gufo_rust)
+target_link_libraries(gufo_cli_host PRIVATE gufo_diagnostics)
 
 add_subdirectory(src/ext)
 # The extension surface includes json::parse and safetensors::Parse; programs
@@ -741,6 +744,7 @@ add_library(gufo_serving STATIC
   src/serving/text/selection_partitions.cpp
   src/serving/text/text_lora.cpp
   src/serving/text/component_text_cache.cpp
+  src/serving/text/expert_cache_grant.cpp
   src/serving/text/device_identity.cpp
   src/serving/text/frontier_text.cpp
   src/serving/text/text_model_runner.cpp

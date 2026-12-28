@@ -266,6 +266,34 @@ reach 1,000,000 tokens; at that depth the pair prefills 669 tok/s and decodes
 
 ![Multiple users, DSpark, one host and RDMA](artifacts/charts/multi-drafter-tp2.svg)
 
+### Unequal pair
+
+Measured December 26-27, 2026 on a 128 GiB Strix Halo and a 192 GiB Gorgon Halo
+joined by two USB4 cables, against the 192 GiB host alone. Unsloth
+`UD-Q4_K_XL`, Lucebox's DSpark drafter, HTTP, greedy, `--context 65536
+--sessions 1`, everything else at its default. Both of the pair's hosts hold
+their share of the experts in memory, and the drafter loads on the 192 GiB one.
+The one-host replies also carried log probabilities. Each prompt ran once, in
+this order after a short warm-up request; one host with AR ran three times,
+because its drive's speed varied. Values are prefill / decode in tok/s, over 384
+(code, story, rename), 192 and 128 (longest) generated tokens.
+
+| Prompt | One host, AR | One host, DSpark | Pair, AR | Pair, DSpark |
+| --- | ---: | ---: | ---: | ---: |
+| Code, 51 tokens | 4-9 / 5.3-9.7 | 3 / 5.3 | 160 / 36.3 | 158 / 51.3 |
+| Story, 43 tokens | 3-8 / 5.3-9.8 | 3 / 4.5 | 148 / 36.6 | 146 / 41.0 |
+| 3,331 tokens | 61-151 / 5.0-9.7 | 60 / 5.1 | 1,577 / 36.2 | 1,413 / 49.2 |
+| 12,152 tokens | 118-302 / 6.0-11.3 | 122 / 6.0 | 1,851 / 36.0 | 1,825 / 42.5 |
+| 38,896 tokens (8,192 cached) | 202-222 / 5.9-6.2 | 218 / 5.7 | 1,971 / 35.3 | 1,926 / 46.8 |
+| Rename in a given file, 408 tokens | - | - | 646 / 93.4 | 586 / 99.1 |
+
+Every reply of the first five prompts has one host's text and log
+probabilities, compared by hash. The 192 GiB host ran as rank 0. The pair is
+ready 41-44 s after a start with the files' digests cached. At the default
+context of 1,048,576 tokens with DSpark, the 128 GiB host holds 15,110 of its
+15,360 experts and streams the rest. The pair is then ready after 108 s and
+decodes as fast (code 51-53, story 40-41 tok/s over 400 tokens).
+
 ## Text LoRA overhead
 
 As of December 16, 2026, on Strix Halo: the 1214 `UD-IQ2_XXS`, streamed, one

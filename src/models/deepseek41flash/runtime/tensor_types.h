@@ -26,5 +26,9 @@ inline constexpr uint32_t DS41_TENSOR_MXFP4 = 39;
  * Upstream ggml gives type 43 to unscaled F8_E4M3; the table's byte size
  * tells the two apart. */
 inline constexpr uint32_t DS41_TENSOR_MXFP8 = 43;
+/* In device memory only: a Q8_0 matrix packed as DS41_V41_Q8_LEVELS. */
+inline constexpr uint32_t DS41_TENSOR_Q8_LEVELS = 108;
+/* The same for MXFP4 routed experts: DS41_V41_MXFP4_ROWS. */
+inline constexpr uint32_t DS41_TENSOR_MXFP4_ROWS = 139;
 
 #endif  // GUFO_MODELS_DEEPSEEK_V41_FLASH_RUNTIME_TENSOR_TYPES_H_

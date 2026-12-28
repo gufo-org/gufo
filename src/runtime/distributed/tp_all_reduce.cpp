@@ -61,27 +61,83 @@ TpAllReduce MakeTpAllReduce(std::shared_ptr<TpCommunicator> communicator) {
   return result;
 }
 
-std::size_t GatherBlockBytes(std::size_t rows, std::size_t cols0,
-                             std::size_t cols1,
-                             std::size_t element_bytes) noexcept {
-  return (rows * std::max(cols0, cols1) * element_bytes + 15) / 16 * 16;
+std::size_t GatherRegionBytes(std::span<const GatherBlock> blocks) noexcept {
+  std::size_t bytes0 = 0, bytes1 = 0;
+  for (const GatherBlock& block : blocks) {
+    bytes0 += GatherBlockBytes(block.rows, block.cols0, block.element_bytes);
+    bytes1 += GatherBlockBytes(block.rows, block.cols1, block.element_bytes);
+  }
+  return std::max(bytes0, bytes1);
 }
+
+namespace {
+
+// The single launch of a gather, for one of decode's small exchanges of whole
+// 16-byte vectors.
+bool PlanExchangeColumns(const void* own, std::span<const GatherBlock> blocks,
+                         std::size_t bytes, std::uint32_t rank,
+                         const TpCommunicator::QueuedPartial& queued,
+                         ExchangeColumnsJob* job) {
+  constexpr std::size_t kMaxBytes = std::size_t{512} << 10;
+  constexpr std::size_t kVector = sizeof(float4);
+  const auto aligned = [](const void* p) {
+    return reinterpret_cast<std::uintptr_t>(p) % kVector == 0;
+  };
+  if (bytes > kMaxBytes || blocks.size() > kExchangeColumnsBlocks ||
+      !aligned(own) || !aligned(queued.send) || !aligned(queued.peer)) {
+    return false;
+  }
+  *job = {
+      .own = static_cast<const float4*>(own),
+      .send = reinterpret_cast<float4*>(queued.send),
+      .peer = reinterpret_cast<const float4*>(queued.peer),
+      .arrivals = queued.arrivals,
+      .ready = queued.ready,
+      .arrived = queued.arrived,
+      .value = queued.value,
+      .wait_ticks = queued.wait_ticks,
+      .timed_out = queued.timed_out,
+      .vectors = static_cast<std::uint32_t>(bytes / kVector),
+      .count = static_cast<std::uint32_t>(blocks.size()),
+      .rank = rank,
+  };
+  std::size_t offset0 = 0, offset1 = 0;
+  for (std::size_t b = 0; b < blocks.size(); ++b) {
+    const GatherBlock& block = blocks[b];
+    const std::size_t bytes0 = block.cols0 * block.element_bytes;
+    const std::size_t bytes1 = block.cols1 * block.element_bytes;
+    if (bytes0 % kVector != 0 || bytes1 % kVector != 0 || !aligned(block.out) ||
+        block.out_stride != 0) {
+      return false;
+    }
+    job->blocks[b] = {
+        .out = static_cast<float4*>(block.out),
+        .offset0 = static_cast<std::uint32_t>(offset0 / kVector),
+        .offset1 = static_cast<std::uint32_t>(offset1 / kVector),
+        .rows = static_cast<std::uint32_t>(block.rows),
+        .cols0 = static_cast<std::uint32_t>(bytes0 / kVector),
+        .cols1 = static_cast<std::uint32_t>(bytes1 / kVector),
+    };
+    offset0 += block.rows * bytes0;
+    offset1 += block.rows * bytes1;
+  }
+  return true;
+}
+
+}  // namespace
 
 bool QueueGather(TpCommunicator& communicator, const void* own,
                  std::span<const GatherBlock> blocks, hipStream_t stream,
-                 std::string* error) {
+                 std::string* error, GatherStep* step) {
   const std::uint32_t rank = communicator.rank();
-  std::size_t bytes = 0;
+  const std::size_t bytes = GatherRegionBytes(blocks);
   bool valid = !blocks.empty();
   for (const GatherBlock& block : blocks) {
     const std::size_t own_bytes = block.rows *
                                   (rank == 0 ? block.cols0 : block.cols1) *
                                   block.element_bytes;
     valid = valid && (block.element_bytes == 2 || block.element_bytes == 4) &&
-            own_bytes % sizeof(float) == 0 && block.offset % 16 == 0 &&
-            block.offset >= bytes;
-    bytes = block.offset + GatherBlockBytes(block.rows, block.cols0,
-                                            block.cols1, block.element_bytes);
+            own_bytes % sizeof(float) == 0;
   }
   if (!valid || bytes > communicator.MaxPartialBytes()) {
     if (error != nullptr) {
@@ -94,6 +150,15 @@ bool QueueGather(TpCommunicator& communicator, const void* own,
   if (!communicator.QueuePartial(bytes, &queued, error)) {
     return false;
   }
+  if (ExchangeColumnsJob job;
+      PlanExchangeColumns(own, blocks, bytes, rank, queued, &job)) {
+    if (step != nullptr) {
+      job.done = step->done;
+      step->counted = step->done != nullptr;
+    }
+    ExchangeColumns(job, stream);
+    return true;
+  }
   StagePartial(static_cast<const float*>(own), queued.send,
                bytes / sizeof(float), queued.arrivals, queued.ready,
                queued.arrived, queued.value, stream);
@@ -102,9 +167,14 @@ bool QueueGather(TpCommunicator& communicator, const void* own,
   const auto* mine = static_cast<const char*>(own);
   const auto* theirs = reinterpret_cast<const char*>(queued.peer);
   for (const GatherBlock& block : blocks) {
-    GatherColumns(mine + block.offset, theirs + block.offset, block.out,
-                  block.rows, block.cols0, block.cols1, block.element_bytes,
-                  rank, stream);
+    GatherColumns(mine, theirs, block.out, block.rows, block.cols0, block.cols1,
+                  block.element_bytes, rank, stream, block.out_stride);
+    const std::size_t bytes0 =
+        GatherBlockBytes(block.rows, block.cols0, block.element_bytes);
+    const std::size_t bytes1 =
+        GatherBlockBytes(block.rows, block.cols1, block.element_bytes);
+    mine += rank == 0 ? bytes0 : bytes1;
+    theirs += rank == 0 ? bytes1 : bytes0;
   }
   return true;
 }
@@ -116,10 +186,9 @@ bool StartGather(TpCommunicator& communicator, const void* own,
   const std::size_t own_bytes = block.rows *
                                 (rank == 0 ? block.cols0 : block.cols1) *
                                 block.element_bytes;
-  const std::size_t bytes = GatherBlockBytes(block.rows, block.cols0,
-                                             block.cols1, block.element_bytes);
+  const std::size_t bytes = GatherRegionBytes({&block, 1});
   if ((block.element_bytes != 2 && block.element_bytes != 4) ||
-      own_bytes % sizeof(float) != 0 || block.offset != 0 ||
+      own_bytes % sizeof(float) != 0 ||
       bytes > communicator.MaxPartialBytes()) {
     if (error != nullptr) {
       *error = "TP gather of " + std::to_string(bytes) +
@@ -146,7 +215,7 @@ void FinishGather(const StartedGather& started, hipStream_t stream) {
   GatherColumns(static_cast<const char*>(started.own),
                 reinterpret_cast<const char*>(q.peer), block.out, block.rows,
                 block.cols0, block.cols1, block.element_bytes, started.rank,
-                stream);
+                stream, block.out_stride);
 }
 
 }  // namespace gufo::distributed

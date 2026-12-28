@@ -11,8 +11,8 @@ MIT). `UD-Q2_K_XL` is more accurate than `UD-IQ2_XXS` and decodes slower;
 
 - **Strix Halo (128 GiB):** run `UD-IQ2_XXS` (`deepseek41`), streamed, with
   DSpark ([command](#run)).
-- **Gorgon Halo (192 GiB) or [two Strix Halo machines](../two-machines/README.md):**
-  run `UD-Q2_K_XL` (`deepseek41-q2`, [command](#run)).
+- **Gorgon Halo (192 GiB) or [two machines](../two-machines/README.md):**
+  run `UD-Q2_K_XL` (`deepseek41-q2`, [command](#run)); one of each also runs `UD-Q4_K_XL`.
 
 ## Files
 

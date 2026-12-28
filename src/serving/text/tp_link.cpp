@@ -232,6 +232,12 @@ public:
   static constexpr std::uint32_t kCreditSlots = 16;
   static constexpr std::uint64_t kSendTag = 1ULL << 62;
   static constexpr std::uint64_t kCreditTag = 1ULL << 61;
+  /// A receive polls this long before it sleeps. While a reply decodes, rank
+  /// 1 waits for the next step from the moment it finished one, and rank 0
+  /// sends it some 100 us later: a wake-up would add 200 us to every step.
+  static constexpr auto kSpinWindow = std::chrono::milliseconds(2);
+  /// Meanwhile the link's controller stays awake (rdma::Device::Touch).
+  static constexpr auto kTouchInterval = std::chrono::microseconds(25);
 
   RdmaLink(net::Socket watch, std::chrono::milliseconds send_timeout)
       : watch_(watch), send_timeout_(send_timeout) {}
@@ -467,9 +473,12 @@ private:
   }
 
   bool NextBuffer(std::string* error) {
+    const auto started = Clock::now();
     const auto deadline = receive_timeout_.count() == 0
                               ? Clock::time_point::max()
-                              : Clock::now() + receive_timeout_;
+                              : started + receive_timeout_;
+    const auto sleep = started + kSpinWindow;
+    auto touch = started + kTouchInterval;
     std::array<platform::rdma::Completion, 16> done{};
     bool peer_closed = false;
     while (arrived_.empty()) {
@@ -495,6 +504,13 @@ private:
         // Nothing was cut: the link stays intact, as on TCP.
         SetError(error, "TP receive timed out");
         return false;
+      }
+      if (now < sleep) {
+        if (now >= touch) {
+          device_->Touch();
+          touch = now + kTouchInterval;
+        }
+        continue;
       }
       const int wait =
           deadline == Clock::time_point::max()

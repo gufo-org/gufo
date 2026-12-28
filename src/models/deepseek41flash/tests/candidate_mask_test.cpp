@@ -290,6 +290,104 @@ std::size_t CandidateScores(uint32_t pos0, uint32_t n, uint32_t kept,
   return bad;
 }
 
+/* The query rounding, scores, mask and top-k of `n` decoded tokens, and the
+ * scores of the `kept` best blocks, as ordinary launches and as the chain on a
+ * ticket: every output bit for bit. */
+std::size_t Chain(uint32_t pos, uint32_t n, uint32_t ratio, bool masked,
+                  uint32_t kept, std::mt19937& rng) {
+  constexpr uint32_t heads = 32, dim = 128, rope = 64, k = 512, block = 8;
+  const uint32_t len = (pos + n) / ratio;
+  const uint32_t blocks = (len + block - 1) / block, words = (blocks + 31) / 32;
+  std::normal_distribution<float> normal;
+  std::vector<float> q(n * heads * dim), w(n * heads), freq(rope / 2);
+  for (auto* values : {&q, &w})
+    for (auto& v : *values)
+      v = normal(rng);
+  for (uint32_t i = 0; i < rope / 2; ++i)
+    freq[i] = std::pow(10000.0f, -2.0f * static_cast<float>(i) / rope);
+  std::vector<uint8_t> codes((size_t)len * dim / 2), scales(len * dim / 32);
+  for (auto& c : codes)
+    c = (uint8_t)rng();
+  for (auto& scale : scales)
+    scale = (uint8_t)(120 + rng() % 12);
+  std::vector<uint32_t> mask(n * words);
+  for (auto& bits : mask)
+    bits = rng() | rng();
+  float *dw = Device(w), *df = Device(freq);
+  const ds41_fp4_rows keys{Device(codes), Device(scales)};
+  uint32_t* const dm = Device(mask);
+  ds41_v41_ticket ticket{Device(std::vector<uint32_t>{0}), 0};
+  struct Outputs {
+    std::vector<float> q, score, best;
+    std::vector<uint32_t> ids, mask;
+  } got[2];
+  bool ok = dw && df && keys.codes && keys.scales && dm && ticket.done;
+  for (int chained = 0; ok && chained < 2; ++chained) {
+    ds41_v41_ticket* const on = chained ? &ticket : nullptr;
+    const std::vector<float> unset(n * len, 7.0f);
+    float *dq = Device(q), *score = Device(unset), *best = Device(unset);
+    float* const block_score = Device(std::vector<float>(n * blocks));
+    uint32_t* const ids = Device(std::vector<uint32_t>(n * k));
+    uint32_t* const keep = Device(std::vector<uint32_t>(n * words));
+    uint32_t* const select = Device(std::vector<uint32_t>(n * kept));
+    ok = dq && score && best && block_score && ids && keep && select &&
+         (chained
+              ? ds41_v41_rope_fp4(dq, n * heads, dim, rope, df, pos, heads,
+                                  nullptr, on) == 0
+              : ds41_v41_rope_tail(dq, n * heads, dim, rope, df, pos, heads, 1,
+                                   0) == 0 &&
+                    ds41_v41_fp4_fake_quant(dq, n * heads * dim, 32, 0) == 0) &&
+         ds41_v41_indexer_score(dq, keys, dw, 0.125f, score, len, pos, n, ratio,
+                                heads, dim, on) == 0 &&
+         ds41_v41_candidate_mask(score, len, keep, words, block_score, blocks,
+                                 select, pos, n, ratio, block, kept, on) == 0 &&
+         ds41_v41_indexer_score_candidates(dq, keys, dw, 0.125f, best, len,
+                                           keep, words, select, kept, pos, n,
+                                           ratio, on) == 0 &&
+         (!masked || ds41_v41_apply_mask(score, len, dm, words, pos, n, ratio,
+                                         block, on) == 0) &&
+         ds41_v41_topk(score, len, ids, k, pos, n, ratio, 1, on) == 0 &&
+         hipDeviceSynchronize() == hipSuccess;
+    const auto read = [&](auto& to, const auto* from, std::size_t count) {
+      to.resize(count);
+      ok = ok && hipMemcpy(to.data(), from, count * sizeof(to[0]),
+                           hipMemcpyDeviceToHost) == hipSuccess;
+    };
+    if (ok) {
+      read(got[chained].q, dq, q.size());
+      read(got[chained].score, score, unset.size());
+      read(got[chained].best, best, unset.size());
+      read(got[chained].ids, ids, n * k);
+      read(got[chained].mask, keep, n * words);
+    }
+    for (void* p : {static_cast<void*>(dq), static_cast<void*>(score),
+                    static_cast<void*>(best), static_cast<void*>(block_score),
+                    static_cast<void*>(ids), static_cast<void*>(keep),
+                    static_cast<void*>(select)})
+      (void)hipFree(p);
+  }
+  uint32_t counted = 0;
+  if (ok)
+    (void)hipMemcpy(&counted, ticket.done, sizeof(counted),
+                    hipMemcpyDeviceToHost);
+  for (const void* p :
+       {static_cast<const void*>(dw), (const void*)df, (const void*)keys.codes,
+        (const void*)keys.scales, (const void*)dm, (const void*)ticket.done})
+    (void)hipFree(const_cast<void*>(p));
+  const auto same = [](const auto& a, const auto& b) {
+    return a.size() == b.size() &&
+           std::memcmp(a.data(), b.data(), a.size() * sizeof(a[0])) == 0;
+  };
+  ok = ok && same(got[0].q, got[1].q) && !same(got[0].q, q) &&
+       same(got[0].score, got[1].score) && same(got[0].best, got[1].best) &&
+       same(got[0].ids, got[1].ids) && same(got[0].mask, got[1].mask) &&
+       counted == ticket.count;
+  std::printf("chain pos %6u n %u ratio %u, %u of %u blocks%s: %s\n", pos, n,
+              ratio, std::min(kept, blocks), blocks, masked ? ", masked" : "",
+              ok ? "same bits" : "MISMATCH");
+  return ok ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -323,6 +421,12 @@ int main(int argc, char** argv) {
   bad += Topk(0, 600, 512, 7, rng);
   bad += Topk(2047, 2, 512, 5, rng);
   bad += Topk(70000, 2, 512, 1000000, rng);
+  for (const uint32_t n : {1u, 2u, 3u, 4u}) {
+    bad += Chain(40, n, 1, false, 4, rng);
+    bad += Chain(3000, n, 1, true, 2048, rng);
+    bad += Chain(20000, n, 1, true, 2048, rng);
+    bad += Chain(12001, n, 2, false, 300, rng);
+  }
   std::printf("%s\n", bad ? "FAIL" : "PASS");
   return bad ? 1 : 0;
 }

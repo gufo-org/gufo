@@ -15,6 +15,7 @@
 #include "gufo/ext/options.hpp"
 #include "gufo/ext/registry.hpp"
 #include "src/formats/json/cpp/json.hpp"
+#include "src/runtime/diagnostics/kfd_refusal.hpp"
 #include "src/serving/api/audio_asr_result.hpp"
 #include "src/serving/audio/cpp/audio_buffer.hpp"
 #include "src/serving/program/model/cpp/cli_host.hpp"
@@ -102,6 +103,7 @@ bool Load(GufoCliTranscriber* transcriber, GufoCliBytes model,
   const auto& provider = *transcriber->provider;
   const std::string root = Native(model);
   std::string error;
+  diagnostics::LogKfdMapRefusal();
   transcriber->runner =
       provider.create_with_options
           ? provider.create_with_options(

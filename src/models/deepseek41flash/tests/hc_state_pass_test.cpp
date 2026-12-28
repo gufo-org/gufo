@@ -343,6 +343,67 @@ bool ExpandCollapseCase(uint32_t n, int rows, std::mt19937& rng) {
   return ok && same;
 }
 
+// The guessed experts are the router's own choice for inputs that are the
+// guess's, but for the norms' weights, when three experts stand out for each
+// token: the likeliest of every token first, and none twice.
+bool RouteGuessCase(std::mt19937& rng) {
+  constexpr uint32_t kExperts = 384, kTokens = 2;
+  const uint64_t bytes = ds41_v41_route_sketch_bytes(kExperts, kDim);
+  if (bytes == 0 || ds41_v41_route_sketch_bytes(kExperts, kDim - 256) != 0)
+    return false;
+  const auto x = Random(kTokens * kDim, -1.0f, 1.0f, rng);
+  const auto from = Random(kDim, 0.5f, 1.5f, rng);
+  const auto to = Random(kDim, 0.5f, 1.5f, rng);
+  const auto bias = Random(kExperts, -0.2f, 0.2f, rng);
+  auto w = Random((std::size_t)kExperts * kDim, -0.1f, 0.1f, rng);
+  // The likeliest first; none a multiple of 128 rows from another.
+  const int32_t planted[kTokens][3] = {{383, 5, 200}, {17, 5, 301}};
+  for (uint32_t t = 0; t < kTokens; ++t)
+    for (std::size_t g = 0; g < 3; ++g)
+      for (uint32_t i = 0; i < kDim; ++i)
+        w[(std::size_t)planted[t][g] * kDim + i] +=
+            std::copysign(0.06f - 0.015f * (float)g, x[t * kDim + i]);
+  std::vector<uint16_t> narrow(w.size());
+  for (std::size_t i = 0; i < w.size(); ++i) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &w[i], 4);
+    narrow[i] = static_cast<uint16_t>(bits >> 16);
+  }
+  uint16_t* d_w = nullptr;
+  void* sketch = nullptr;
+  int32_t* ids = nullptr;
+  bool ok =
+      hipMalloc(&d_w, narrow.size() * sizeof(uint16_t)) == hipSuccess &&
+      hipMemcpy(d_w, narrow.data(), narrow.size() * sizeof(uint16_t),
+                hipMemcpyHostToDevice) == hipSuccess &&
+      hipMalloc(&sketch, bytes) == hipSuccess &&
+      hipMalloc(&ids, DS41_V41_ROUTE_GUESSES * sizeof(int32_t)) == hipSuccess;
+  float *d_x = Device(x), *d_from = Device(from), *d_to = Device(to),
+        *d_bias = Device(bias);
+  ok = ok &&
+       ds41_v41_route_sketch(d_w, d_from, d_to, kExperts, kDim, sketch) == 0;
+  const std::vector<int32_t> wants[] = {
+      {383, 5, 200}, {383, 17, 5, 200, 301}, {383, 5, 200}};
+  // In turn: the kernel leaves its words ready for the next launch.
+  for (const std::vector<int32_t>& want : wants) {
+    std::vector<int32_t> got(want.size(), -1);
+    ok = ok &&
+         hipMemset(ids, 0xff, want.size() * sizeof(int32_t)) == hipSuccess &&
+         hipDeviceSynchronize() == hipSuccess &&
+         ds41_v41_guess_routes(sketch, d_x, want.size() > 3 ? kTokens : 1,
+                               d_bias, ids, want.size(), kExperts, kDim) == 0 &&
+         hipDeviceSynchronize() == hipSuccess &&
+         hipMemcpy(got.data(), ids, got.size() * sizeof(int32_t),
+                   hipMemcpyDeviceToHost) == hipSuccess &&
+         got == want;
+  }
+  std::printf("route guess: %s\n", ok ? "as expected" : "FAIL");
+  for (void* p : {(void*)d_w, sketch, (void*)ids, (void*)d_x, (void*)d_from,
+                  (void*)d_to, (void*)d_bias})
+    (void)hipFree(p);
+  return ok;
+}
+
 bool RouterFusedCase(uint32_t n, std::mt19937& rng) {
   constexpr uint32_t kExperts = 384, kTop = 6;
   const float scale = 2.5f;
@@ -584,6 +645,7 @@ int main(int argc, char** argv) {
   for (uint32_t n : {1u, 4u, 8u, 16u, 17u})
     for (int rows : {0, 6})
       ok = ExpandCollapseCase(n, rows, rng) && ok;
+  ok = RouteGuessCase(rng) && ok;
   for (uint32_t n : {1u, 2u, 3u, 4u, 5u, 8u, 13u, 16u, 32u})
     ok = RouterFusedCase(n, rng) && ok;
   return ok ? 0 : 1;

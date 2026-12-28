@@ -647,6 +647,9 @@ typedef struct GufoCliMachine {
   const GufoCliRdma* rdma;
   /* Also null where nothing can be tried, as on Windows. */
   const GufoCliHostPin* host_pin;
+  /* Why no model can run on the GPU although it is found; empty when nothing
+     is known to prevent it, or the section leaves the GPU out. */
+  GufoCliBytes gpu_refusal;
 } GufoCliMachine;
 
 typedef void (*GufoCliMachineResultFn)(void* context,

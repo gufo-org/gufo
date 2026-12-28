@@ -5,6 +5,7 @@
 #include "gufo/cli.h"
 #include "gufo/ext/registry.hpp"
 #include "gufo/ext/tts.hpp"
+#include "src/runtime/diagnostics/kfd_refusal.hpp"
 #include "src/serving/program/model/cpp/cli_host.hpp"
 #include "src/serving/program/model/cpp/interrupt.hpp"
 
@@ -72,6 +73,7 @@ std::int32_t SpeakDriver(GufoCliBytes provider_id,
 
   // Rust catches Ctrl-C around this call.
   options.cancelled = gufo::cli::Interrupted;
+  gufo::diagnostics::LogKfdMapRefusal();
   const int status = provider->speak_driver(options);
   gufo::cli::FlushOutput();
   return status;

@@ -105,6 +105,13 @@ public:
   /// on both hosts brings it back. Any thread may call it.
   [[nodiscard]] bool LinkStopped() const noexcept;
 
+  /// Reads the vendor id of the device's PCI function, which keeps the
+  /// function's path to the CPU awake: a USB4 host controller left alone for
+  /// about 60 us takes some 10 us longer to accept the next send. Costs about
+  /// 2.5 us; does nothing when the OS offers no such read. For one thread at a
+  /// time.
+  void Touch() const noexcept;
+
   struct Impl;
   [[nodiscard]] Impl& impl() const noexcept { return *impl_; }
 

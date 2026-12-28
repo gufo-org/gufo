@@ -1,8 +1,8 @@
 # Two machines
 
-Two Strix Halo machines joined by USB4 cables can serve one model together.
-Each holds half of it, so a model too big for one machine runs from memory
-instead of streaming from disk.
+Two machines joined by USB4 cables can serve one model together. Each works on
+half of it, so a model too big for one machine's memory runs from both, or
+streams only the part that still doesn't fit.
 
 ## What you get
 
@@ -27,7 +27,23 @@ greedy, one user, both machines at the same power limits:
 | Prefill, 28,501 tokens | 566 tokens/s | 2,130 tokens/s |
 
 One machine streams most of this model's experts from its SSD. The pair keeps
-all of them in memory. Qwen3.8-Flash-Next fits one machine; on a pair, as of the same date, one user
+all of them in memory.
+
+The machines may differ in memory. As of December 27, 2026, a 128 GiB Strix
+Halo and a 192 GiB Gorgon Halo serve DeepSeek V4.1 Flash `UD-Q4_K_XL`, whose
+weights take 277 GiB without the Engram table. The larger machine takes more of
+the experts, so all of them stay in memory. Greedy, one user, five prompts of 43
+to 38,896 tokens with `--context 65536`, against the 192 GiB machine alone,
+whose drive varied in speed between runs:
+
+| Workload | One machine | Pair |
+| --- | ---: | ---: |
+| Decode, AR | 5.0-11.3 tokens/s | 35.3-36.6 tokens/s |
+| Decode, DSpark | 4.5-6.0 tokens/s | 41.0-51.3 tokens/s |
+| Prefill, 3,331 tokens, AR | 61-151 tokens/s | 1,577 tokens/s |
+| Prefill, 12,152 tokens, AR | 118-302 tokens/s | 1,851 tokens/s |
+
+Qwen3.8-Flash-Next fits one machine; on a pair, as of the same date, one user
 decodes 36 tokens/s against 31 with AR and 61 against 45 with MTP, and prompts
 prefill at 1,823 against 1,514 tokens/s after 32,768 tokens of context.
 The benchmarks of [DeepSeek V4.1 Flash](https://gufo.blog/benchmarks/deepseek-v4-1-flash)
@@ -43,7 +59,8 @@ Other models refuse `--tp-world-size 2` when they load.
 
 ## Hardware
 
-- Two Strix Halo machines with 128 GiB each.
+- Two Strix Halo or Gorgon Halo machines with 128 GiB or more each. They
+  don't need the same amount of memory.
 - Two USB4 cables directly between them. Two cables give more bandwidth than
   one, and the link uses both through a single RDMA device.
 - A kernel driver that exposes the USB4 link as an RDMA (RoCE v2) device, and
@@ -130,15 +147,37 @@ the tensor exchanges need the link.
 
 ## Memory
 
-With DeepSeek V4.1 Flash, each machine loads about 93 GiB of weights, about 43 s
-from a warm page cache. About 106-108 GiB of device memory is in use after
-loading. The Engram table stays on disk on both. Qwen3.8-Flash-Next uses about
-49 GiB of device memory per machine.
+With DeepSeek V4.1 Flash `UD-Q2_K_XL`, each machine loads about 93 GiB of
+weights and has about 106-108 GiB of device memory in use after loading. The
+Engram table stays on disk on both. Qwen3.8-Flash-Next uses about 49 GiB of
+device memory per machine.
+
+**Loading.** When both machines hold their whole share, the one that would load
+longer gets part of its share from the other's SSD over the link. A 192 GiB and
+a 128 GiB machine load `UD-Q4_K_XL` (270 GiB of experts) in about 40 s from SSDs
+that read 6.6 GB/s and 1.4-3.3 GB/s. This needs a context that leaves room for
+the experts: with DSpark, `--context 524288` does on this pair. At the default
+1,048,576 tokens the smaller machine streams a few experts, each machine reads
+its own share, and the pair is ready after 108 s.
+
+**Uneven memory.** When a machine can't hold its half of DeepSeek V4.1 Flash,
+the other takes over part of its experts, up to two thirds of their largest
+weights, as far as its own memory allows. What still doesn't fit streams from
+the smaller machine's SSD into a cache that fills its free memory, as [one
+machine does](../models/deepseek-v4.1-flash.md#files). The machines choose the
+split when they load, and replies stay identical to one machine's. Rank 0
+reports ready once both are loaded. A machine that streams keeps only about
+1 GiB of memory free; when another program needs more, it gives expert memory
+back between requests.
+
+**Engram reads.** Both machines keep the whole Engram table on their SSD. They
+test their drives while loading, and each reads the share of the rows its drive
+is fast enough for.
 
 **Drafter.** With `--speculative dspark`, the ranks compare their free memory
 when they load, and the drafter (about 5.4 GiB) loads on the machine with
-more. The log names the choice (`tp_drafter_placement`). That machine drafts
-and verifies sampled drafts, and the other one receives the drafts and the
+more room, which can then take over fewer experts. The log names the choice
+(`tp_drafter_placement`). That machine drafts and verifies sampled drafts, and the other one receives the drafts and the
 verified tokens over the link. A seeded request that samples by temperature
 alone, without settings such as top-p or top-k, gives different tokens than on
 one machine, drawn from the same distribution. The pair fails to start when the

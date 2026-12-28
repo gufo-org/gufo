@@ -14,13 +14,16 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <stop_token>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 #include "src/ext/text_tp.hpp"
 #include "src/runtime/cache/tp_peer_store.hpp"
+#include "src/serving/text/expert_cache_grant.hpp"
 #include "src/serving/text/text_model_runner.hpp"
 #include "src/serving/text/tp_bulk.hpp"
 #include "src/serving/text/tp_control.hpp"
@@ -225,6 +228,10 @@ public:
   /// what it commits.
   [[nodiscard]] std::size_t PeerCacheCeiling(
       std::chrono::milliseconds timeout) const;
+  /// After SendCacheBudget: waits until rank 1 can run calls, so the pair
+  /// does not serve while rank 1 still reads the experts it streams. Throws
+  /// when that takes longer than `timeout`, or the connection is lost first.
+  void AwaitPeer(std::chrono::milliseconds timeout) const;
 
   [[nodiscard]] TextRunnerDescriptor Descriptor() const override;
   [[nodiscard]] TextRunnerResourceClaim ResourceClaim() const override;
@@ -438,6 +445,12 @@ private:
   std::unique_ptr<Bulk> bulk_;
 };
 
+/// The prompt-cache backing rank 1 offers an automatic rank 0 (`peer_budget`):
+/// all its host can hold, but the automatic size of `sessions` sessions while
+/// it streams experts, which take the memory that size leaves.
+[[nodiscard]] std::size_t PeerCacheOffer(
+    const ext::TextRunnerResourceClaim& claim, std::size_t sessions);
+
 /// Rank 1's side of a TP2 pair: executes rank 0's instructions on its own
 /// states, which it creates up front in the same number and order as rank 0's
 /// pool, so a state id names corresponding states on both ranks. It keeps its
@@ -563,6 +576,8 @@ private:
   /// Per state: rank 1's greedy choice from the logits its last call left.
   std::vector<std::optional<OwnChoice>> choices_;
   std::unordered_map<std::uint64_t, std::unique_ptr<Request>> requests_;
+  /// Held while a command runs; `relief_thread_` works between requests.
+  std::mutex execute_mutex_;
   std::uint64_t next_index_{0};
   /// Holds payloads from `resources_`' pool.
   std::unique_ptr<cache::TpPeerStore> store_;
@@ -590,8 +605,12 @@ private:
   /// they read, so it joins them first.
   class LoadReaders;
   std::unique_ptr<LoadReaders> readers_;
-  /// Last: its thread uses the store above.
+  /// Its thread uses the store above.
   std::unique_ptr<Bulk> bulk_;
+  /// While no request is open, gives streamed experts' memory back to the
+  /// host when other programs need it, as rank 0's scheduler does for its own.
+  void RelieveExperts(std::stop_token stop, ExpertCacheRelief relief);
+  std::jthread relief_thread_;
 };
 
 }  // namespace gufo::server

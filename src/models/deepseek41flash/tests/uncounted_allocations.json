@@ -2,10 +2,14 @@
   "root": "src/models/deepseek41flash",
   "counted_by": "ds41_decoder_count, ds41_dspark_count and announce_need",
   "allowed": {
+    "kernels/rocm/ds41_draft_head.hip.cpp": {
+      "inputs_scratch": [1, "kernel scratch, made by the first use"]
+    },
     "kernels/rocm/ds41_gemv.hip.cpp": {
       "split_scratch": [2, "kernel scratch, made by the first use"],
       "chain_states": [1, "kernel scratch, made by the first use"],
-      "q2s64_xh_scratch": [1, "kernel scratch, made by the first use"]
+      "ds41_meter_started": [1, "a counter of eight bytes, made by the first use"],
+      "ds41_v41_pack_q8_0": [1, "about 28 MiB while a matrix is packed at load, freed before the function returns"]
     },
     "kernels/rocm/mmq/ds41_ggml_stubs.hip.cpp": {
       "ds41_pool_set_stream": [1, "the kernels' temporaries, from the pool during a pass"]
@@ -13,22 +17,26 @@
     "kernels/rocm/mmq/ds41_mmq.hip.cpp": {
       "ds41_mmq_check_sign_helpers": [1, "eight bytes, freed before the function returns"]
     },
+    "runtime/expert_load.cpp": {
+      "Device": [1, "at most 576 MiB of staging while the experts load, freed before the sessions' buffers are made"]
+    },
     "runtime/model_data.cpp": {
       "upload_routers": [1, "announce_need gets their bytes with the resident weights"],
       "ds41_engine_enable_image_routing": [1, "one float for each expert of each layer"]
     },
     "runtime/v41_decode.cpp": {
-      "score_rows": [1, "AliasPool::Map, whose bytes the count takes from the pool's plan; more only while a long prompt runs"],
+      "engram_columns": [1, "AliasPool::Map, whose bytes the count takes from the pool's plan; more only while a long prompt runs"],
       "alloc": [1, "the counted path itself: it adds up instead when asked to count"],
       "alloc_pinned": [1, "the counted path itself: it adds up instead when asked to count"],
-      "ds41_decoder_create": [1, "the routes of a trace, made only when one is requested"],
+      "ds41_decoder_create": [2, "the routes of a trace, made only when one is requested; a streaming decoder's routes as the host reads them, a few KiB"],
       "ds41_decoder_map_wide": [2, "held only while a long prompt runs"],
-      "ds41_engine_prepare_head_sketch": [2, "the sketch, in the resident weights; and 128 KiB for its screen"]
+      "ds41_engine_prepare_head_sketch": [2, "the sketch, in the resident weights; and 128 KiB for its screen"],
+      "ds41_engine_prepare_route_guesses": [1, "announce_need gets its bytes with the resident weights"]
     },
     "runtime/v41_dspark.cpp": {
       "half_to_float": [1, "the counted path itself: it adds up instead when asked to count"],
       "alloc_scratch": [1, "the counted path itself: it adds up instead when asked to count"],
-      "ds41_dspark_upload": [3, "the drafter, counted by dspark_resident_bytes; and staging, freed before the function returns"],
+      "ds41_dspark_upload": [2, "the drafter, counted by dspark_resident_bytes; and staging, freed before the function returns"],
       "ds41_dspark_prepare_head": [2, "the draft head, counted by dspark_resident_bytes and ds41_dspark_head_bytes"],
       "ds41_dspark_state_create": [2, "counted by ds41_dspark_count with the same sizes"]
     },
