@@ -234,6 +234,23 @@ __global__ void GatherColumnsKernel(const std::uint16_t* __restrict__ block0,
   }
 }
 
+// The same join in 16-byte vectors, for blocks and rows that are whole ones.
+__global__ void GatherColumnVectorsKernel(
+    const float4* __restrict__ block0, const float4* __restrict__ block1,
+    float4* __restrict__ out, std::uint32_t count, std::uint32_t cols0,
+    std::uint32_t cols1, std::uint32_t out_line) {
+  const std::uint32_t line = cols0 + cols1;
+  const std::uint32_t stride = gridDim.x * blockDim.x;
+  for (std::uint32_t i = blockIdx.x * blockDim.x + threadIdx.x; i < count;
+       i += stride) {
+    const std::uint32_t row = i / line;
+    const std::uint32_t column = i - row * line;
+    out[static_cast<std::size_t>(row) * out_line + column] =
+        column < cols0 ? block0[row * cols0 + column]
+                       : block1[row * cols1 + (column - cols0)];
+  }
+}
+
 }  // namespace
 
 void ExchangeColumns(const ExchangeColumnsJob& job, hipStream_t stream) {
@@ -256,6 +273,31 @@ void GatherColumns(const void* own, const void* peer, void* out,
   }
   const auto* mine = static_cast<const std::uint16_t*>(own);
   const auto* theirs = static_cast<const std::uint16_t*>(peer);
+  // 2-byte units of a vector.
+  constexpr std::size_t kUnits = sizeof(float4) / 2;
+  const std::size_t line = out_stride != 0 ? out_stride : cols0 + cols1;
+  const auto whole = [](const void* p) {
+    return reinterpret_cast<std::uintptr_t>(p) % sizeof(float4) == 0;
+  };
+  // The launch's last blocks step past `count` by up to a stride.
+  if (cols0 * units % kUnits == 0 && cols1 * units % kUnits == 0 &&
+      line * units % kUnits == 0 && line * units / kUnits <= UINT32_MAX &&
+      count / kUnits <= UINT32_MAX - 1024 * kThreads && whole(own) &&
+      whole(peer) && whole(out)) {
+    const auto vectors = static_cast<std::uint32_t>(count / kUnits);
+    const auto* own4 = static_cast<const float4*>(own);
+    const auto* peer4 = static_cast<const float4*>(peer);
+    hipLaunchKernelGGL(GatherColumnVectorsKernel,
+                       dim3(std::min<std::uint32_t>(
+                           1024, (vectors + kThreads - 1) / kThreads)),
+                       dim3(kThreads), 0, stream, rank == 0 ? own4 : peer4,
+                       rank == 0 ? peer4 : own4, static_cast<float4*>(out),
+                       vectors,
+                       static_cast<std::uint32_t>(cols0 * units / kUnits),
+                       static_cast<std::uint32_t>(cols1 * units / kUnits),
+                       static_cast<std::uint32_t>(line * units / kUnits));
+    return;
+  }
   const auto blocks = static_cast<unsigned>(
       std::min<std::size_t>(1024, (count + kThreads - 1) / kThreads));
   hipLaunchKernelGGL(

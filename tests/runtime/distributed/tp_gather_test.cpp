@@ -84,14 +84,16 @@ int main() {
   // {rows, cols0, cols1, element bytes}: one decode row, the SwiGLU rows,
   // the shared expert's and the vocabulary's 256-aligned uneven splits, FP16
   // prefill rows, odd widths, and a block large enough for the grid-stride
-  // loop.
+  // loop. Rows follow each other or leave a gap, of whole vectors (8 elements)
+  // or not (5).
   const std::size_t cases[][4] = {{1, 2560, 2560, 4},  {7, 1152, 1152, 4},
                                   {1, 1280, 1024, 4},  {2, 64768, 64512, 4},
                                   {64, 4096, 4096, 2}, {3, 1, 2, 2},
                                   {5, 333, 7, 4},      {1024, 1152, 1152, 4}};
   for (const auto& c : cases) {
     if (RunCase(c[0], c[1], c[2], c[3], 0) != 0 ||
-        RunCase(c[0], c[1], c[2], c[3], c[1] + c[2] + 5) != 0) {
+        RunCase(c[0], c[1], c[2], c[3], c[1] + c[2] + 5) != 0 ||
+        RunCase(c[0], c[1], c[2], c[3], c[1] + c[2] + 8) != 0) {
       return 1;
     }
   }
