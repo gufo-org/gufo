@@ -418,9 +418,13 @@ fn host_memory_must_fit_below_the_limit_of_the_cgroup() {
 }
 
 #[test]
-fn host_and_npu_memory_count_against_the_cgroup() {
+fn host_managed_and_npu_memory_count_against_the_cgroup() {
+    assert_eq!(cgroup_shortage(&hosted(0), room(1.0)), None);
     let managed = Need { managed_bytes: 40 * GIB, ..hosted(0) };
-    assert_eq!(cgroup_shortage(&managed, room(1.0)), None);
+    let found = cgroup_shortage(&managed, room(30.0)).unwrap();
+    assert_eq!((found.charged_bytes, found.missing_bytes), (40 * GIB, 10 * GIB));
+    let all = Need { managed_bytes: 20 * GIB, npu_bytes: 5 * GIB, ..hosted(15) };
+    assert_eq!(cgroup_shortage(&all, room(30.0)), Some(found));
     let both = Need { npu_bytes: 10 * GIB, ..hosted(30) };
     let found = cgroup_shortage(&both, room(36.5)).unwrap();
     assert_eq!(found.charged_bytes, 40 * GIB);

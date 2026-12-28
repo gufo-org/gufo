@@ -74,7 +74,7 @@ impl Drop for Started {
     }
 }
 
-/// Warns when the host memory of the first need does not fit below the memory
+/// Warns when the charged memory of the first need does not fit below the memory
 /// limit of the cgroup. Later needs come after the load took memory.
 pub(crate) struct CgroupCheck {
     log: Arc<Log>,

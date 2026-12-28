@@ -19,7 +19,7 @@ const LEAST_BYTES: u64 = GIB;
 /// What is missing below the memory limit of a cgroup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CgroupShortage {
-    /// The host and NPU memory of the model.
+    /// The host, managed and NPU memory of the model.
     pub charged_bytes: u64,
     pub limit_bytes: u64,
     pub missing_bytes: u64,
@@ -226,12 +226,12 @@ pub(crate) fn shortage<'a>(
     })
 }
 
-/// The host memory and NPU buffers of the need are charged to the cgroup. Host
-/// memory has no stated error: the error of a need is only the sign that its
-/// engine counted it.
+/// The host memory, managed memory and NPU buffers of the need are charged to
+/// the cgroup; the three do not overlap. Host memory has no stated error: the
+/// error of a need is only the sign that its engine counted it.
 pub(crate) fn cgroup_shortage(need: &Need, room: CgroupRoom) -> Option<CgroupShortage> {
     need.error_bytes?;
-    let charged = need.host_bytes.saturating_add(need.npu_bytes);
+    let charged = need.host_bytes.saturating_add(need.managed_bytes).saturating_add(need.npu_bytes);
     let missing = charged.saturating_sub(room.room_bytes);
     (missing >= LEAST_BYTES).then_some(CgroupShortage {
         charged_bytes: charged,

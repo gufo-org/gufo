@@ -310,6 +310,10 @@ def cgroup_limit(bus):
     short.wait(limited)
     assert not any(NODE in line for line in short.lines), short.lines
     kill(short)
+    _, managed = alone("managed", "45 40", 32)
+    managed.wait(limited)
+    assert not any(NODE in line for line in managed.lines), managed.lines
+    kill(managed)
     _, both = alone("both", "130 0 0 40", 32)
     both.wait("it needs 170.0 GiB, about 50.0 GiB more than can be made free.")
     lines = list(both.lines)

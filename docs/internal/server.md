@@ -2696,16 +2696,16 @@ checks when the model announces its need, before the model allocates, and needs
 no bus. It reads the room below the limit at the level on the path of its cgroup
 that leaves the least. The room is the limit less what the cgroup holds, with
 file pages and reclaimable slab counted as free. It warns when the host memory
-of the need (`host_mib`) and its NPU buffers (`npu_mib`) exceed that room by 1
-GiB or more, and says how far to raise the limit. NPU buffers count because the
-kernel charges them as shared memory. GPU memory is left out because the kernel
-does not always charge it to the cgroup, and managed memory because it is not
-known to be charged. The check assumes one server per memory cgroup, and counts
-another server in it as any other program. It stays silent for a need without an
-error, where the cgroup can swap, where a number of the cgroup is missing, and
-on cgroup v1 (no `memory.max`). The host part is what the model planned for the
-GPU memory free at the announcement. If that changes during the load, more or
-less of the model goes to host memory.
+of the need (`host_mib`), its managed memory (`managed_mib`) and its NPU buffers
+(`npu_mib`) exceed that room by 1 GiB or more, and says how far to raise the
+limit. The kernel charges host and managed memory as anonymous memory, and NPU
+buffers as shared memory. GPU memory is left out because the kernel does not
+always charge it to the cgroup. The check assumes one server per memory cgroup,
+and counts another server in it as any other program. It stays silent for a need
+without an error, where the cgroup can swap, where a number of the cgroup is
+missing, and on cgroup v1 (no `memory.max`). The host and managed parts are what
+the model planned for the GPU memory free at the announcement. If that changes
+during the load, more or less of the model goes there.
 
 A model whose weights find no room below the driver's limit for the GPU puts them
 into managed memory. That counts against the memory of the machine and not
