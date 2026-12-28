@@ -7,6 +7,19 @@
 #include <span>
 
 namespace gufo::models::nemochonk {
+namespace hipk {
+struct Mxfp4Experts;
+}
+
+// Run the base projections and their optional updates in token/slot order.
+// Each chunk reuses h. The caller applies router weights to the final slots.
+void ProjectExpertSlots(
+    hipStream_t stream, const hipk::Mxfp4Experts& up,
+    const hipk::Mxfp4Experts& down, const float* latent,
+    const std::int32_t* routes, float* h, float* yslot, int rows,
+    std::span<const hip::DeviceLoraPlan::Update> up_updates,
+    std::span<const hip::DeviceLoraPlan::Update> down_updates);
+
 // Apply a site's factors in plan order. Pitches are in elements; zero
 // selects packed rows. Scratch belongs to this stream until completion.
 void ApplyProjectionLora(std::span<const hip::DeviceLoraPlan::Update> updates,

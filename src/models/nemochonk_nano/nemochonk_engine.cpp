@@ -2131,33 +2131,46 @@ bool Engine::QueueExperts(const DeviceBlock& b, Scratch& sc, int rows,
 void Engine::ExpertSlots(hipStream_t st, const hipk::Mxfp4Experts& up,
                          const hipk::Mxfp4Experts& down, Scratch& sc, int rows,
                          int il, const hip::DeviceLoraPlan* lora) {
+  const auto updates =
+      [&](LoraSlot slot) -> std::span<const hip::DeviceLoraPlan::Update> {
+    const auto site = BlockSite(il, slot);
+    if (!SiteUpdated(lora, site))
+      return {};
+    return lora->sites[site];
+  };
+  ProjectExpertSlots(st, up, down, sc.lat, sc.ids, sc.h, sc.yslot, rows,
+                     updates(LoraSlot::kFfnUpExps),
+                     updates(LoraSlot::kFfnDownExps));
+}
+
+void ProjectExpertSlots(
+    hipStream_t st, const hipk::Mxfp4Experts& up,
+    const hipk::Mxfp4Experts& down, const float* latent,
+    const std::int32_t* routes, float* h, float* yslot, int rows,
+    std::span<const hip::DeviceLoraPlan::Update> up_updates,
+    std::span<const hip::DeviceLoraPlan::Update> down_updates) {
   using C = Config;
-  const auto up_site = BlockSite(il, LoraSlot::kFfnUpExps);
-  const auto down_site = BlockSite(il, LoraSlot::kFfnDownExps);
-  const bool update_up = SiteUpdated(lora, up_site);
-  const bool update_down = SiteUpdated(lora, down_site);
   // The prompt GEMMs keep h in packed, bucket-ordered halves. An expert
   // adapter needs F32 rows in token/slot order instead. Reuse a small slice
   // of h, keeping the grouping scan bounded and the scratch size unchanged.
-  static_assert(kMaxBatchRows <= kExpertChunkRows);
+  static_assert(Engine::kMaxBatchRows <= kExpertChunkRows);
   static_assert(kExpertChunkRows * C::kExpertsUsed <= hipk::kMoeEntries);
-  static_assert(2 * kExpertChunkRows <= kNarrowPassRows);
+  static_assert(2 * kExpertChunkRows <= Engine::kNarrowPassRows);
   ForEachExpertChunk(rows, [&](int first, int n) {
     const int pairs = n * C::kExpertsUsed;
     const std::size_t offset = first * C::kExpertsUsed;
-    const auto* ids = sc.ids + offset;
-    const float* lat = sc.lat + first * C::kLatent;
-    float* slots = sc.yslot + offset * C::kLatent;
-    hipk::MoeUp(st, up, lat, ids, sc.h, n, !update_up);
-    if (update_up) {
-      ApplyExpertUpLora(lora->sites[up_site], lat, sc.h, ids, n,
-                        C::kExpertsUsed, st);
-      ApplyRelu2(sc.h, C::kExpertFf, C::kExpertFf, pairs, st);
+    const auto* ids = routes + offset;
+    const float* lat = latent + first * C::kLatent;
+    float* slots = yslot + offset * C::kLatent;
+    hipk::MoeUp(st, up, lat, ids, h, n, up_updates.empty());
+    if (!up_updates.empty()) {
+      ApplyExpertUpLora(up_updates, lat, h, ids, n, C::kExpertsUsed, st);
+      ApplyRelu2(h, C::kExpertFf, C::kExpertFf, pairs, st);
     }
-    hipk::MoeDownSlots(st, down, sc.h, ids, slots, n);
+    hipk::MoeDownSlots(st, down, h, ids, slots, n);
     // The combine applies the router weight once to the complete slot.
-    if (update_down)
-      ApplyExpertDownLora(lora->sites[down_site], sc.h, slots, pairs, ids, st);
+    if (!down_updates.empty())
+      ApplyExpertDownLora(down_updates, h, slots, pairs, ids, st);
   });
 }
 
