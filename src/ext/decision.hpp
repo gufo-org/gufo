@@ -47,13 +47,13 @@ public:
   using BatchAnswer = std::function<void(std::size_t index, json::Value answer,
                                          std::exception_ptr failure)>;
   /// Answers the oldest of at most MaxBatch() requests, each as soon as it is
-  /// done and oldest first, and returns how many it took: at least one. It
-  /// answers those and no others. The host offers the others again, so a runner
-  /// leaves what does not fit. The host may free a request once it has its
-  /// answer. Every request gets the answer that Decide gives it, whatever
-  /// happens to the others: a request's own failure goes to its BatchAnswer,
-  /// and an exception from DecideBatch fails every request without an answer.
-  /// Serialized with Decide.
+  /// done and oldest first where it can, and returns how many it took: at
+  /// least one. It answers those and no others. The host offers the others
+  /// again, so a runner leaves what does not fit. The host may free a request
+  /// once it has its answer. Every request gets the answer that Decide gives
+  /// it, whatever happens to the others: a request's own failure goes to its
+  /// BatchAnswer, and an exception from DecideBatch fails every request without
+  /// an answer. Serialized with Decide.
   virtual std::size_t DecideBatch(std::span<const json::Value* const> requests,
                                   const BatchAnswer& answer) {
     json::Value value;

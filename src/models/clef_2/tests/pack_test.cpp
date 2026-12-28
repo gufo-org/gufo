@@ -9,6 +9,7 @@
 #include <compare>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <gufo/ext/families/qwen/models/flash_next/model.hpp>
 #include <gufo/ext/families/qwen/models/flash_next/stages.hpp>
 #include <gufo/ext/families/qwen/models/flash_next/weight_source.hpp>

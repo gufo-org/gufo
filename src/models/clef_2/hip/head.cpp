@@ -654,8 +654,13 @@ void JointHead::Begin(const EncodedRequest& request) {
   if (request.tokens.empty() || request.tokens.size() > head.max_tokens)
     throw std::invalid_argument("prompt does not fit the decision head");
   head.request = &request;
+  if (!head.queued_ranges.empty()) {
+    // Of a request that failed: its uploads may still read them.
+    if (head.stream != nullptr)
+      (void)hipStreamSynchronize(head.stream);
+    head.queued_ranges.clear();
+  }
   head.stream = nullptr;
-  head.queued_ranges.clear();  // of a request that failed
   head.spans.clear();
   for (const auto& question : request.questions) {
     head.spans.push_back(question.instructions);

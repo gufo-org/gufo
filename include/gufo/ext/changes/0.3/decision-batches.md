@@ -6,8 +6,8 @@ server passes `DecideBatch` the requests that wait when the runner is free, at
 most `MaxBatch()` of them and oldest first. The runner reports each answer, or
 the exception `Decide` would throw, through `BatchAnswer` as soon as it is
 done, and returns how many requests it took, at least one. It answers exactly
-those, oldest first, on the calling thread and before it returns; the server
-offers the others again. An exception from `DecideBatch` itself fails every
+those, oldest first where it can, on the calling thread and before it returns;
+the server offers the others again. An exception from `DecideBatch` itself fails every
 request without an answer. No request waits for company.
 
 The server reads `MaxBatch()` once, when it starts. Above 1 it calls

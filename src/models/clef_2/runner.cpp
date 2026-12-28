@@ -272,10 +272,16 @@ private:
       auto& session = i == 0 ? *session_ : *more_[i - 1];
       sinks.push_back([&, i](const qwen4exp::HiddenRows& rows, std::string*) {
         const auto& own = pack[i];
-        head_->Begin(own.encoded);
-        head_->Consume(rows.position, rows.rows, rows.data, rows.stream);
-        auto value = Answer(*own.request, own.encoded, head_->Finish());
-        answer(i, std::move(value), nullptr);
+        json::Value value;
+        std::exception_ptr failure;
+        try {
+          head_->Begin(own.encoded);
+          head_->Consume(rows.position, rows.rows, rows.data, rows.stream);
+          value = Answer(*own.request, own.encoded, head_->Finish());
+        } catch (...) {
+          failure = std::current_exception();
+        }
+        answer(i, std::move(value), failure);
         answered[i] = 1;
         return true;
       });
