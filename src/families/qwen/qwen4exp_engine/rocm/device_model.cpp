@@ -1606,15 +1606,18 @@ struct Uploader {
   }
 };
 
-/// Whether `w` can be split as `partition` asks: the Flash-Next geometry,
-/// head counts that divide evenly, and plain Q8_0 trunk projections whose
-/// heads are whole rows and whole 32-value blocks.
+/// Whether `w` can be split as `partition` asks: a supported qwen4exp
+/// geometry (Flash-Next or Qwen4-35B-A3B), head counts that divide evenly,
+/// and plain Q8_0 trunk projections whose heads are whole rows and whole
+/// 32-value blocks.
 bool SplitFits(const ModelWeights& w, const distributed::TpPartition& partition,
                std::string* why) {
   const Config& c = w.config;
   const std::uint32_t world = partition.world_size;
-  if (c.MatchGeometry() != kFlashNextGeometry || world != 2) {
-    *why = "TP=2 supports the Qwen3.8-Flash-Next geometry only";
+  const auto geom = c.MatchGeometry();
+  if ((geom != kFlashNextGeometry && geom != kQwen4_35B_A3BGeometry) ||
+      world != 2) {
+    *why = "TP=2 supports Qwen3.8-Flash-Next and Qwen4-35B-A3B geometries only";
     return false;
   }
   if (!partition.Valid() || partition.expert_ff != c.expert_ff) {
