@@ -83,12 +83,15 @@ def check_messages_tools(client, model, checks, chat_result):
         assert reused + prefilled == total, usage
         return total, reused, prefilled
 
-    system = ("messages_tools\nUse get_weather for every weather question. "
-              "After a tool result, answer in one short sentence.")
+    system = "messages_tools\nUse get_weather for every weather question."
     request = dict(model=model, system=system, temperature=0, seed=31, max_tokens=256,
                    thinking={"type": "disabled"}, tools=deepcopy(TOOLS),
                    tool_choice={"type": "auto"})
-    user = {"role": "user", "content": "What is the weather in Lisbon right now?"}
+    # The prompt names the tool: whether it is called at once is otherwise close
+    # to a coin flip for some weights (Qwen4 Q4, llama.cpp included). It leaves
+    # one right answer, as cached and uncached replies are compared exactly.
+    user = {"role": "user", "content": "What is the temperature in Lisbon right now? Use the "
+            "get_weather tool, then reply with only the number."}
 
     first = record("call", messages_tool_result(
         client, {**deepcopy(request), "messages": [user]}))

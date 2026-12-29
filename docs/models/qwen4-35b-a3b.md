@@ -12,7 +12,7 @@ gufo serve llm --model qwen4-35b-a3b-q4    # or qwen4-35b-a3b-q8
 
 The first start [downloads](README.md#model-files) the model, its image
 projector and the DFlash2 drafter, and every start loads all three. Q4 needs
-about 37 GB of disk; Q8 needs about 63 GB and generates text at about half
+about 38 GB of disk; Q8 needs about 65 GB and generates text at about half
 Q4's speed.
 
 **DFlash2** is the default and the fastest way to serve several users. The

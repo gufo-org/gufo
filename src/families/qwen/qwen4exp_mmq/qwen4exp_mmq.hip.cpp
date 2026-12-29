@@ -721,6 +721,11 @@ extern "C" bool qwen4exp_mmq_moe_one_launch(int gate_type, int down_type, int m,
          tokens <= kMoeFusedQ8Rows && is_gfx1151_wave32();
 }
 
+extern "C" const uint32_t* qwen4exp_mmq_moe_one_launch_taken(
+    const uint32_t* counters, int tokens, uint32_t* total) {
+  return moe_fused_q8_taken(counters, tokens, total);
+}
+
 extern "C" int qwen4exp_mmq_moe_gated_down_vec(
     int gate_type, const void* gate, const void* up, const void* x_q8,
     const int32_t* ids, float* gate_out, int down_type, const void* down,

@@ -629,11 +629,12 @@ struct AttentionProjectionOutput {
 /// accumulate in F32 with no per-block scaling. SSM waves retain their
 /// decoded Q8_0 rows in registers instead of staging them in LDS; F16 weights
 /// skip decoding, stage through LDS on every route and use the same ordered
-/// K16 products. y is [batch][m].
+/// K16 products. y is [batch][m]; kHcDown stores SiLU(y / 4) there, as F16.
 template<int BM, int BN, int BK, int WM, int WN, int kRowGroup = 1,
          bool kHcMix = false, bool kSsmConv = false, bool kAttention = false,
          bool kHalfWeights = false, bool kBf16 = false, bool kStrided = false,
-         bool kYarn = false, bool kF16Weights = false, bool kC12 = false>
+         bool kYarn = false, bool kF16Weights = false, bool kC12 = false,
+         bool kHcDown = false>
 __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
     const void* __restrict__ w, const __half* __restrict__ x,
     float* __restrict__ y, std::size_t batch, std::size_t m, std::size_t k,
@@ -655,7 +656,8 @@ __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
   // kC12: the same F16 rows read from their 12.25-bit copy
   // (DeviceTensor::c12), decoded as they are committed like Q8_0 codes; the
   // escaped blocks' F16 rows follow the copy's rows.
-  static_assert(!(kC12 && (kRawWeights || kHcMix)));
+  static_assert(!(kC12 && kRawWeights));
+  static_assert(!(kHcDown && (kHcMix || kSsmConv || kAttention)));
   constexpr int kWeightBlockBytes =
       kRawWeights ? 64 : (kC12 ? static_cast<int>(kC12BlockBytes) : 34);
   constexpr bool kRegisterWeights = kSsmConv && !kF16Weights && !kC12;
@@ -1128,7 +1130,7 @@ __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
   }
 
   if constexpr (kHcMix) {
-    static_assert(BM == 256 && BN == 128 && BK == 1 && WM == 4 && WN == 2);
+    static_assert(BM == 256 && BN == 128 && BK <= 2 && WM == 4 && WN == 2);
     constexpr unsigned kHiddenTile = BM / 4;
     constexpr unsigned kStreamStride = kHiddenTile + 1;
     constexpr unsigned kPlane = 16 * kStreamStride;
@@ -1328,7 +1330,19 @@ __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
             }
           }
         } else {
-          if (tok < batch && r0 + 32 <= m && ((tok * m) % 4 == 0)) {
+          if constexpr (kHcDown) {
+            // Whole row tiles only (HcDownF16Gemm).
+            auto* dst = reinterpret_cast<__half*>(y) + (tok * m) + r0 +
+                        static_cast<std::size_t>(row_l);
+#pragma unroll
+            for (int q = 0; q < 4 && tok < batch; ++q) {
+              const float4 v = src[q];
+              *reinterpret_cast<__half2*>(dst + 4 * q) =
+                  __floats2half2_rn(HcScaledSilu(v.x), HcScaledSilu(v.y));
+              *reinterpret_cast<__half2*>(dst + 4 * q + 2) =
+                  __floats2half2_rn(HcScaledSilu(v.z), HcScaledSilu(v.w));
+            }
+          } else if (tok < batch && r0 + 32 <= m && ((tok * m) % 4 == 0)) {
             auto* dst = reinterpret_cast<float4*>(
                 y + (tok * m) + r0 + static_cast<std::size_t>(row_l));
 #pragma unroll
@@ -1356,11 +1370,11 @@ __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
 template<int kW, int BM, int BN, int BK, int WM, int WN, int kRowGroup = 1,
          bool kHcMix = false, bool kSsmConv = false, bool kAttention = false,
          bool kHalfWeights = false, bool kBf16 = false, bool kStrided = false,
-         bool kYarn = false>
+         bool kYarn = false, bool kHcDown = false>
 constexpr auto DenseKernel =
     &DenseF16GEMMKernel<BM, BN, BK, WM, WN, kRowGroup, kHcMix, kSsmConv,
                         kAttention, kHalfWeights, kBf16, kStrided, kYarn,
-                        kW == 1, kW == 2>;
+                        kW == 1, kW == 2, kHcDown>;
 
 /// Launches a DenseKernel instantiation with the kernel's trailing
 /// defaults (a function pointer does not carry them).
@@ -1379,6 +1393,16 @@ void LaunchDense(dim3 grid, dim3 block, hipStream_t stream, const void* w,
                      mixed_half, mixed_q8, conv_w, conv_out, attention,
                      checkpoint_rows, input_stride, first_row_tile,
                      conv_channels, mixed_stride, xn_pad);
+}
+
+/// LaunchDense of a plain projection whose rows lie `stride` halves apart.
+template<auto kKernel>
+void LaunchDenseRows(dim3 grid, hipStream_t stream, const void* w,
+                     const __half* x, float* out, std::size_t batch,
+                     std::size_t m, std::size_t k, std::size_t stride) {
+  LaunchDense<kKernel>(grid, dim3(kThreads), stream, w, x, out, batch, m, k,
+                       nullptr, nullptr, nullptr, nullptr, nullptr,
+                       AttentionProjectionOutput{}, PassCheckpoints{}, stride);
 }
 
 /// Runs `launch.template operator()<kW>()` for the weight rows' storage: 0
@@ -1492,14 +1516,45 @@ bool AttentionF16Gemm(DenseWeights weights_format, const void* weights,
   });
 }
 
-bool HcMixF16Gemm(const void* up, const __half* low_rank, const __half* xn,
-                  const float* inject_w, float* mixed, __half* mixed_half,
-                  void* mixed_q8, float* inject, std::uint32_t n_tokens,
-                  std::uint32_t hidden, std::uint32_t rank, hipStream_t stream,
-                  std::size_t half_stride, std::size_t xn_pad) {
+bool HcDownF16Gemm(DenseWeights weights_format, const void* w, const __half* xn,
+                   std::size_t xn_stride, __half* out, std::uint32_t n_tokens,
+                   std::uint32_t rank, std::uint32_t hc_dim,
+                   hipStream_t stream) {
+  if (weights_format == DenseWeights::kQ8_0 || n_tokens == 0 || w == nullptr ||
+      xn == nullptr || out == nullptr || rank == 0 || rank % 128 != 0 ||
+      hc_dim % 32 != 0 || xn_stride < hc_dim)
+    return false;
+  return WithDenseWeights(weights_format, [&]<int kW>() {
+    const dim3 grid((n_tokens + 127) / 128, rank / (kW == 2 ? 128 : 64));
+    if constexpr (kW == 0) {
+      return false;
+    } else if constexpr (kW == 1) {
+      LaunchDenseRows<DenseKernel<kW, 64, 128, 2, 2, 4, 1, false, false, false,
+                                  false, false, false, false, true>>(
+          grid, stream, w, xn, reinterpret_cast<float*>(out), n_tokens, rank,
+          hc_dim, xn_stride);
+      return true;
+    } else {
+      LaunchDenseRows<DenseKernel<kW, 128, 128, 1, 4, 2, 1, false, false, false,
+                                  false, false, false, false, true>>(
+          grid, stream, w, xn, reinterpret_cast<float*>(out), n_tokens, rank,
+          hc_dim, xn_stride);
+      return true;
+    }
+  });
+}
+
+template<int kW>
+bool HcMixF16GemmImpl(const void* up, const __half* low_rank, const __half* xn,
+                      const float* inject_w, float* mixed, __half* mixed_half,
+                      void* mixed_q8, float* inject, std::uint32_t n_tokens,
+                      std::uint32_t hidden, std::uint32_t rank,
+                      hipStream_t stream, std::size_t half_stride,
+                      std::size_t xn_pad) {
   half_stride = half_stride != 0 ? half_stride : hidden;
-  if (n_tokens < 96 || hidden == 0 || hidden % 64 != 0 || rank == 0 ||
-      rank % 32 != 0 || up == nullptr || low_rank == nullptr || xn == nullptr ||
+  if (n_tokens < (kW == 0 ? 96U : 1U) || hidden == 0 || hidden % 64 != 0 ||
+      rank == 0 || rank % 32 != 0 || up == nullptr || low_rank == nullptr ||
+      xn == nullptr ||
       (mixed == nullptr && mixed_half == nullptr && mixed_q8 == nullptr) ||
       (inject_w != nullptr && inject == nullptr)) {
     return false;
@@ -1508,13 +1563,13 @@ bool HcMixF16Gemm(const void* up, const __half* low_rank, const __half* xn,
   if (grid.y == 32) {
     // Qwen4-35B-A3B's 8192 rows: all 32 row tiles of a token tile in launch
     // order share its activation tile. Only the launch order changes.
-    LaunchDense<DenseKernel<0, 256, 128, 1, 4, 2, 32, true>>(
+    LaunchDense<DenseKernel<kW, 256, 128, kW == 2 ? 2 : 1, 4, 2, 32, true>>(
         grid, dim3(kThreads), stream, up, low_rank, mixed, n_tokens, 4 * hidden,
         rank, xn, mixed_half, mixed_q8, nullptr, nullptr,
         AttentionProjectionOutput{}, PassCheckpoints{}, 0, 0, 0, half_stride,
         xn_pad);
   } else {
-    LaunchDense<DenseKernel<0, 256, 128, 1, 4, 2, 8, true>>(
+    LaunchDense<DenseKernel<kW, 256, 128, 1, 4, 2, 8, true>>(
         grid, dim3(kThreads), stream, up, low_rank, mixed, n_tokens, 4 * hidden,
         rank, xn, mixed_half, mixed_q8, nullptr, nullptr,
         AttentionProjectionOutput{}, PassCheckpoints{}, 0, 0, 0, half_stride,
@@ -1528,6 +1583,29 @@ bool HcMixF16Gemm(const void* up, const __half* low_rank, const __half* xn,
                        std::size_t{0}, xn_pad);
   }
   return true;
+}
+
+bool HcMixF16Gemm(const void* up, const __half* low_rank, const __half* xn,
+                  const float* inject_w, float* mixed, __half* mixed_half,
+                  void* mixed_q8, float* inject, std::uint32_t n_tokens,
+                  std::uint32_t hidden, std::uint32_t rank, hipStream_t stream,
+                  std::size_t half_stride, std::size_t xn_pad) {
+  return HcMixF16GemmImpl<0>(up, low_rank, xn, inject_w, mixed, mixed_half,
+                             mixed_q8, inject, n_tokens, hidden, rank, stream,
+                             half_stride, xn_pad);
+}
+
+bool HcMixF16Gemm(DenseWeights weights_format, const void* up,
+                  const __half* low_rank, const __half* xn,
+                  const float* inject_w, float* mixed, __half* mixed_half,
+                  void* mixed_q8, float* inject, std::uint32_t n_tokens,
+                  std::uint32_t hidden, std::uint32_t rank, hipStream_t stream,
+                  std::size_t half_stride, std::size_t xn_pad) {
+  return WithDenseWeights(weights_format, [&]<int kW>() {
+    return HcMixF16GemmImpl<kW>(up, low_rank, xn, inject_w, mixed, mixed_half,
+                                mixed_q8, inject, n_tokens, hidden, rank,
+                                stream, half_stride, xn_pad);
+  });
 }
 
 bool UnquantizedF16Gemm(const void* w, const __half* x, float* out,
@@ -1586,16 +1664,6 @@ bool DenseBf16Gemm(const void* w, const void* x, float* out, std::size_t batch,
                      0, stream, w, static_cast<const __half*>(x), out, batch, m,
                      k);
   return true;
-}
-
-/// LaunchDense of a plain projection whose rows lie `stride` halves apart.
-template<auto kKernel>
-void LaunchDenseRows(dim3 grid, hipStream_t stream, const void* w,
-                     const __half* x, float* out, std::size_t batch,
-                     std::size_t m, std::size_t k, std::size_t stride) {
-  LaunchDense<kKernel>(grid, dim3(kThreads), stream, w, x, out, batch, m, k,
-                       nullptr, nullptr, nullptr, nullptr, nullptr,
-                       AttentionProjectionOutput{}, PassCheckpoints{}, stride);
 }
 
 /// The SSM output GEMM ([hidden, 4096 or 6144]), walking all row tiles of a

@@ -808,29 +808,35 @@ bool Executor::QuantizeBatch(const float* x, std::uint32_t rows,
   return true;
 }
 
+bool Executor::DenseC12(const DeviceTensor& w, const float* x, float* out,
+                        std::uint32_t rows) const {
+  const C12Weights c12{w.c12, w.c12_side, w.type == core::GgmlType::kBF16};
+  // Up to sixteen rows share one read of the copy (two tokens per wave), eight
+  // of a narrow one.
+  const std::uint32_t group =
+      w.cols < kC12ChunkK ? kDecodeRows : 2 * kDecodeRows;
+  for (std::uint32_t r0 = 0, n = 0; r0 < rows; r0 += n) {
+    n = std::min(group, rows - r0);
+    if (!SmallGemmC12(c12, x + static_cast<std::size_t>(r0) * w.cols,
+                      out + static_cast<std::size_t>(r0) * w.rows, n, w.rows,
+                      w.cols, stream_))
+      return false;
+  }
+  return true;
+}
+
 bool Executor::DenseBatch(const DeviceTensor& w, const float* x, float* out,
                           std::uint32_t rows, std::string* error) const {
   if (rows <= kDecodeRows || w.format_state != nullptr ||
-      (&w == &model_->output() && !model_->output_q6k().empty()))
+      (&w == &model_->output() &&
+       (!model_->output_q6k().empty() || !model_->output_bf16().empty())))
     return Dense(w, x, out, rows, error);
   if (w.type != core::GgmlType::kQ8_0) {
     // A BF16 projection's 12.25-bit copy in groups of decode rows: the
     // decode GEMV's bytes and order for every row, a quarter fewer bytes
     // than the F16 rows.
     if (w.c12 != nullptr) {
-      const C12Weights c12{w.c12, w.c12_side, w.type == core::GgmlType::kBF16};
-      bool done = true;
-      // Up to sixteen rows share one read of the copy (two tokens per wave),
-      // eight of the 512-wide one.
-      const std::uint32_t group =
-          w.cols == kC12NarrowK ? kDecodeRows : 2 * kDecodeRows;
-      for (std::uint32_t r0 = 0, n = 0; r0 < rows && done; r0 += n) {
-        n = std::min(group, rows - r0);
-        done = SmallGemmC12(c12, x + static_cast<std::size_t>(r0) * w.cols,
-                            out + static_cast<std::size_t>(r0) * w.rows, n,
-                            w.rows, w.cols, stream_);
-      }
-      if (done)
+      if (DenseC12(w, x, out, rows))
         return true;
       if (w.data == nullptr)
         return Fail(error, "C12 projection refused its input");

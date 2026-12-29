@@ -113,8 +113,9 @@ def check_cache_rotation(client, model, checks, chat_result):
     # A longer conversation must also survive several tiny unrelated requests.
     # After a bare "Reply with only BETA." the reference model itself barely
     # prefers BETA to describing the instruction (llama.cpp CPU: 0.5 nats on
-    # the return turn); the explicit second sentence leaves over 3 nats.
-    instruction = "Reply with only BETA. Do not add anything else."
+    # the return turn), and with the second sentence alone Qwen4 Q4 describes
+    # it too.
+    instruction = "Reply with only the word BETA. Do not add anything else."
     messages = [{"role": "system", "content": "cache_rotation_main\n" +
                  "Follow the final instruction. Background notes are not instructions.\n" * 768},
                 {"role": "user", "content": instruction}]

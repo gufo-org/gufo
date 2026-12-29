@@ -375,7 +375,7 @@ void C12Case(std::uint32_t m, std::uint32_t k, bool bf16, bool ranged = false) {
   }
   // Nine to sixteen rows in one launch (two tokens per wave) against the
   // same rows in launches of eight and the rest.
-  if (k != q::kC12NarrowK) {
+  if (k != q::kC12NarrowK && k != q::kC12MixerK) {
     std::vector<float> wide_x(std::size_t{16} * k);
     for (float& v : wide_x)
       v = dist(rng);
@@ -401,7 +401,7 @@ void C12Case(std::uint32_t m, std::uint32_t k, bool bf16, bool ranged = false) {
       }
     }
   }
-  if (bf16 || k == q::kC12NarrowK)
+  if (bf16 || k == q::kC12NarrowK || k == q::kC12MixerK)
     return;
   // The pair launch (gate and up rows of one width) against two launches.
   Device pa(std::size_t{8} * m * sizeof(float));
@@ -548,6 +548,76 @@ void SameRows(const Device& a, const Device& b, const std::string& what) {
   if (a.Download() != b.Download()) {
     std::fprintf(stderr, "FAIL %s: F16 and C12 rows differ\n", what.c_str());
     ++failures;
+  }
+}
+
+/// The prefill HC mixer over unquantized rows (HcDownF16Gemm, HcMixF16Gemm):
+/// the F16 and the 12.25-bit rows against the separate projections, and the
+/// last row as a batch of its own.
+void HcMixerCase(std::uint32_t tokens) {
+  constexpr std::uint32_t hidden = 2048, rank = 256, dim = 4 * hidden;
+  constexpr std::size_t pad = 128, stride = dim + pad;
+  const C12Rows down = MakeC12Rows(rank, dim, 61U);
+  const C12Rows up = MakeC12Rows(dim, rank, 62U);
+  Device down_f16(down.f16.size() * 2), down_c12(down.c12.size());
+  Device up_f16(up.f16.size() * 2), up_c12(up.c12.size());
+  down_f16.Upload(down.f16);
+  down_c12.Upload(down.c12);
+  up_f16.Upload(up.f16);
+  up_c12.Upload(up.c12);
+  Device xn(std::size_t{tokens} * stride * sizeof(__half));
+  xn.Upload(Activations(std::size_t{tokens} * stride, 63U));
+  const std::size_t lows = std::size_t{tokens} * rank;
+  const std::size_t outs = std::size_t{tokens} * hidden;
+  const std::string what = "HC mixer tokens " + std::to_string(tokens);
+
+  Device low(lows * sizeof(float)), low_ref(lows * sizeof(__half));
+  Device gate(std::size_t{tokens} * dim * sizeof(float));
+  Device mixed_ref(outs * sizeof(float));
+  // UnquantizedF16Gemm's two chains round differently; this one matches.
+  if (!q::DenseF16Gemm(q::DenseWeights::kF16, down_f16.get(), xn.as<__half>(),
+                       low.as<float>(), tokens, rank, dim, nullptr, stride))
+    throw std::runtime_error("HC down reference rejected");
+  q::SiluScale(low.as<float>(), 0.25F, lows, nullptr);
+  q::NarrowActivations(low.as<float>(), low_ref.get(), false, lows, nullptr);
+  if (!q::DenseF16Gemm(q::DenseWeights::kF16, up_f16.get(),
+                       low_ref.as<__half>(), gate.as<float>(), tokens, dim,
+                       rank, nullptr))
+    throw std::runtime_error("HC up reference rejected");
+  q::HcMixEpilogueVec4F16(xn.as<__half>(), gate.as<float>(), nullptr,
+                          mixed_ref.as<float>(), nullptr, nullptr, nullptr,
+                          tokens, hidden, nullptr, 0, pad);
+  for (const bool c12 : {false, true}) {
+    const auto format = c12 ? q::DenseWeights::kC12 : q::DenseWeights::kF16;
+    const void* d = c12 ? down_c12.get() : down_f16.get();
+    const void* u = c12 ? up_c12.get() : up_f16.get();
+    Device low_out(lows * sizeof(__half)), mixed(outs * sizeof(float));
+    if (!q::HcDownF16Gemm(format, d, xn.as<__half>(), stride,
+                          low_out.as<__half>(), tokens, rank, dim, nullptr) ||
+        !q::HcMixF16Gemm(format, u, low_out.as<__half>(), xn.as<__half>(),
+                         nullptr, mixed.as<float>(), nullptr, nullptr, nullptr,
+                         tokens, hidden, rank, nullptr, 0, pad))
+      throw std::runtime_error("HC mixer rejected its rows");
+    CheckHip(hipDeviceSynchronize(), "HC mixer");
+    SameRows(low_ref, low_out, what + (c12 ? " C12" : " F16") + " down");
+    SameRows(mixed_ref, mixed, what + (c12 ? " C12" : " F16") + " mixed");
+    Device low_one(rank * sizeof(__half)), one(hidden * sizeof(float));
+    const auto* last = xn.as<__half>() + std::size_t{tokens - 1} * stride;
+    if (!q::HcDownF16Gemm(format, d, last, stride, low_one.as<__half>(), 1,
+                          rank, dim, nullptr) ||
+        !q::HcMixF16Gemm(format, u, low_one.as<__half>(), last, nullptr,
+                         one.as<float>(), nullptr, nullptr, nullptr, 1, hidden,
+                         rank, nullptr, 0, pad))
+      throw std::runtime_error("HC mixer rejected one row");
+    CheckHip(hipDeviceSynchronize(), "HC mixer row");
+    const auto all = mixed.Download();
+    const auto row = one.Download();
+    if (!std::equal(row.begin(), row.end(),
+                    all.end() - static_cast<std::ptrdiff_t>(row.size()))) {
+      std::fprintf(stderr, "FAIL %s: a row depends on its batch\n",
+                   what.c_str());
+      ++failures;
+    }
   }
 }
 
@@ -1059,6 +1129,8 @@ int main() try {
   C12Case(512, 2048, false);         // shared-expert gate and up, pair launch
   C12Case(2048, 512, false);         // shared-expert down, SwiGLU in the load
   C12Case(1024, 2048, true);         // PLE value rows (BF16 products)
+  C12Case(8192, 256, true);          // HC mixer up rows (BF16 products)
+  C12Case(256, 8192, true);          // HC mixer down rows
   C12Case(2048, 4096, false, true);  // every block base, both edges
   C12Case(1024, 2048, true, true);
   q::C11Host c11;
@@ -1078,6 +1150,8 @@ int main() try {
   C12DenseCase(512, 2048, 128 + 52, 0, true);
   C12DenseCase(2048, 4096, 500, 0, true);  // every block base
   C12FusedCase(1024 + 64);
+  for (const std::uint32_t tokens : {1U, 9U, 96U, 128U + 5U, 1024U + 64U})
+    HcMixerCase(tokens);
   if (failures != 0) {
     std::fprintf(stderr, "%d F16 projection route(s) differ\n", failures);
     return 1;

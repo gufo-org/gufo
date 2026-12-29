@@ -919,6 +919,57 @@ int main(int argc, char** argv) try {
                       static_cast<void*>(convolved)})
         CheckHip(hipFree(p), "hipFree");
     }
+    // HC mixer down [256, 8192] and up [8192, 256], as prefill runs them.
+    for (int f16 = 0; f16 < 3; ++f16) {
+      const auto fmt = fmt_of(f16);
+      constexpr std::uint32_t hidden = 2048, rank = 256, dim = 4 * hidden;
+      constexpr std::size_t pad = 128, stride = dim + pad;
+      const auto weights = [&](std::size_t m, std::size_t k) {
+        return f16 ? HalfOrC12Weights(m, k, 71U, f16 == 2)
+                   : static_cast<void*>(Upload(Q8Weights(m, k, 71U)));
+      };
+      void* down = weights(rank, dim);
+      void* up = weights(dim, rank);
+      auto* xn = Upload(Activations(std::size_t{tokens} * stride, 72U));
+      auto* xf = Upload(FloatActivations(std::size_t{tokens} * dim, 72U));
+      void* tiled = Zeros(q::Q8TiledBytes(tokens, dim));
+      q::QuantizeQ8Tiled(xf, tiled, tokens, dim, nullptr);
+      auto* low = static_cast<__half*>(Zeros(std::size_t{tokens} * rank * 2));
+      auto* half =
+          static_cast<__half*>(Zeros(std::size_t{tokens} * hidden * 2));
+      void* q8 = Zeros(q::Q8TiledBytes(tokens, hidden));
+      const double down_ms = MedianMs(
+          [&] {
+            if (!(f16 ? q::HcDownF16Gemm(fmt, down, xn, stride, low, tokens,
+                                         rank, dim, nullptr)
+                      : q::HcDownF16Gemm(down, tiled, low, tokens, rank, dim,
+                                         nullptr)))
+              throw std::runtime_error("HcDownF16Gemm");
+          },
+          reps);
+      report(f16 == 2 ? "hcdC12"
+             : f16    ? "hcdF16"
+                      : "hcdQ8",
+             down_ms, 2.0 * tokens * rank * dim,
+             Hash(low, std::size_t{tokens} * rank * 2));
+      const double up_ms = MedianMs(
+          [&] {
+            if (!q::HcMixF16Gemm(fmt, up, low, xn, nullptr, nullptr, half, q8,
+                                 nullptr, tokens, hidden, rank, nullptr, 0,
+                                 pad))
+              throw std::runtime_error("HcMixF16Gemm");
+          },
+          reps);
+      report(f16 == 2 ? "hcuC12"
+             : f16    ? "hcuF16"
+                      : "hcuQ8",
+             up_ms, 2.0 * tokens * rank * dim,
+             Hash(half, std::size_t{tokens} * hidden * 2));
+      for (void* p :
+           {down, up, static_cast<void*>(xn), static_cast<void*>(xf), tiled,
+            static_cast<void*>(low), static_cast<void*>(half), q8})
+        CheckHip(hipFree(p), "hipFree");
+    }
     // BF16 PLE key [8192, 2048] and value [2048, 2048] rows.
     for (const std::uint32_t m : {8192U, 2048U}) {
       constexpr std::uint32_t k = 2048;

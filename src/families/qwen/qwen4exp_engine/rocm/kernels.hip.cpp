@@ -1033,6 +1033,8 @@ __global__ void HcCombineMoeF16Kernel(
                            __high2float(hi)};
         }
       }
+      if (xn_q8 == nullptr)
+        continue;
       // Eight lanes hold one 32-wide block: absmax over them, then each
       // lane stores its four codes as one word.
       float max_abs =
@@ -1764,7 +1766,6 @@ bool HcCombineMoeImpl(float* res, const Expert* expert_out,
                       std::size_t xn_pad, std::size_t expert_stride) {
   expert_stride = expert_stride != 0 ? expert_stride : hidden;
   if (streams != 4 || hidden % 128 != 0 || hidden > 3 * 4 * kThreads ||
-      (gamma != nullptr && xn_q8 == nullptr) ||
       (inject_w != nullptr && (gamma == nullptr || prior_out == nullptr))) {
     return false;
   }

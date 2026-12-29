@@ -42,6 +42,7 @@ set(QWEN4EXP_ENGINE_HIP_SOURCES
   rocm/kernels_routed_gemm.hip.cpp
   rocm/kernels_routed_int8.hip.cpp
   rocm/kernels_small_gemm.hip.cpp
+  rocm/kernels_step_reader.hip.cpp
   rocm/kernels_moe.hip.cpp
   rocm/w8a8_wave64.hip)
 add_library(gufo_qwen_qwen4exp_engine STATIC EXCLUDE_FROM_ALL
@@ -70,6 +71,7 @@ add_library(gufo_qwen_qwen4exp_engine STATIC EXCLUDE_FROM_ALL
   rocm/executor_prefetch.cpp
   rocm/executor_screen.cpp
   rocm/stages.cpp
+  rocm/step_reader.cpp
   runner.cpp
   ${QWEN4EXP_ENGINE_HIP_SOURCES})
 set_source_files_properties(${QWEN4EXP_ENGINE_HIP_SOURCES}

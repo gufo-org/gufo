@@ -52,6 +52,7 @@ struct Uploaded {
   DeviceTensor token_embd;
   DeviceTensor output;
   DeviceTensor output_q6k;
+  DeviceTensor output_bf16;
   DeviceMixer hc_head;
   std::vector<DeviceLayer> layers;
   DeviceLayer mtp;
@@ -264,21 +265,24 @@ struct Uploader {
     return d;
   }
 
-  /// DeviceTensor::c12 of the BF16 tensor `t` (uploaded as `d`); without
-  /// it (more than 1% of escaped blocks) `d` keeps only its BF16 rows.
-  void AddBf16C12(const TensorRef& t, DeviceTensor& d) {
+  /// DeviceTensor::c12 of the BF16 tensor `t`, uploaded as `d` unless `packed`
+  /// (DeviceTensor::packed). False without it: more than 1% of its blocks
+  /// escape, or a failure.
+  bool AddBf16C12(const TensorRef& t, DeviceTensor& d, bool packed = false) {
     const std::size_t blocks = t.rows * t.cols / 32;
     const std::size_t c12_bytes = blocks * kC12BlockBytes;
     const std::size_t side_blocks = blocks / 100 + 16;
-    const std::size_t total = c12_bytes + side_blocks * 32 * 2;
+    const std::size_t side_bytes = side_blocks * 32 * 2;
+    const std::size_t total = c12_bytes + side_bytes * (packed ? 2 : 1);
     void* ptr = nullptr;
     if (!ok || Allocate(&ptr, total) != hipSuccess) {
       FailAllocation(t.name, total);
-      return;
+      return false;
     }
-    if (Measuring() || d.data == nullptr) {
-      return;
-    }
+    if (Measuring())
+      return true;
+    if (!packed && d.data == nullptr)
+      return false;
     allocations.push_back(ptr);
     bytes += total;
     const auto* src = static_cast<const std::uint16_t*>(t.data);
@@ -288,18 +292,33 @@ struct Uploader {
         EncodeC12(src, src, t.rows, t.cols, rows.data(), &side, side_blocks);
     ReleaseTensorPages(t);
     if (!encoded) {
-      return;
+      return false;
     }
     auto* side_ptr = static_cast<std::uint8_t*>(ptr) + c12_bytes;
-    if (hipMemcpy(ptr, rows.data(), c12_bytes, hipMemcpyHostToDevice) !=
-            hipSuccess ||
-        (!side.empty() && hipMemcpy(side_ptr, side.data(), side.size() * 2,
-                                    hipMemcpyHostToDevice) != hipSuccess)) {
+    const auto upload = [&](void* to, const void* from, std::size_t size) {
+      return size == 0 ||
+             hipMemcpy(to, from, size, hipMemcpyHostToDevice) == hipSuccess;
+    };
+    bool uploaded = upload(ptr, rows.data(), c12_bytes);
+    if (packed) {
+      std::vector<_Float16> half(side.size());
+      for (std::size_t i = 0; i < side.size(); ++i) {
+        const float value =
+            std::bit_cast<float>(static_cast<std::uint32_t>(side[i]) << 16);
+        half[i] = static_cast<_Float16>(value);
+        if (std::isfinite(value) && !std::isfinite(float(half[i])))
+          return false;  // the F16 routes could not multiply it
+      }
+      uploaded = uploaded && upload(side_ptr, half.data(), side.size() * 2);
+      side_ptr += side_bytes;
+    }
+    if (!uploaded || !upload(side_ptr, side.data(), side.size() * 2)) {
       Fail("upload failed for " + std::string(t.name));
-      return;
+      return false;
     }
     d.c12 = ptr;
     d.c12_side = side_ptr;
+    return true;
   }
 
   DeviceTensor Copy(const TensorRef& t) {
@@ -805,6 +824,24 @@ struct Uploader {
         Fail("MTP split projection copy failed");
         return;
       }
+    }
+    // Each half's 12.25-bit copy for decode rows, as Projection's.
+    const std::size_t cols = t.cols / 2;
+    if (t.type == core::GgmlType::kBF16 && cols % kC12ChunkK == 0 &&
+        t.rows >= 1024) {
+      std::vector<std::uint16_t> half(Measuring() ? 0 : t.rows * cols);
+      const auto* src = static_cast<const std::uint16_t*>(t.data);
+      for (std::size_t part = 0; part < 2; ++part) {
+        for (std::size_t r = 0; r * cols < half.size(); ++r)
+          std::copy_n(src + (2 * r + part) * cols, cols,
+                      half.begin() + static_cast<std::ptrdiff_t>(r * cols));
+        TensorRef ref = t;
+        ref.cols = cols;
+        ref.data = half.data();
+        ref.shard = kHostShard;
+        AddBf16C12(ref, part == 0 ? embedding : hidden);
+      }
+      ReleaseTensorPages(t);
     }
     Released(combined_bytes + kTailMargin);
     if (Measuring()) {
@@ -1350,12 +1387,44 @@ struct Uploader {
     return true;
   }
 
-  DeviceMixer Mixer(const HcMixer& m) {
+  /// Whether the target multiplies `m`'s projections as the GGUF stores them:
+  /// BF16 in a layer whose own projections are BF16 (UD-Q8_K_XL). llama.cpp's
+  /// Q8_0 conversion also keeps the mixers at BF16, among Q8_0 projections;
+  /// those run re-encoded like the rest of its layers.
+  [[nodiscard]] bool KeepsMixer(const HcMixer& m, const LayerWeights& l) const {
+    const auto geometry = config->MatchGeometry();
+    const auto bf16 = [](const TensorRef& t) {
+      return !t.empty() && t.format_state == nullptr &&
+             t.type == core::GgmlType::kBF16;
+    };
+    return geometry && HcMixTakesC12(*geometry) && bf16(m.down) && bf16(m.up) &&
+           bf16(l.linear ? l.ssm_out : l.attn_out);
+  }
+
+  /// `as_stored` (KeepsMixer) uploads BF16 projections losslessly packed.
+  DeviceMixer Mixer(const HcMixer& m, bool as_stored = false) {
+    DeviceMixer d{Copy(m.norm), {}, {}, {}};
+    if (as_stored) {
+      const auto packed = [&](const TensorRef& t, DeviceTensor& p) {
+        if (!AddBf16C12(t, p, /*packed=*/true))
+          return false;
+        p.type = core::GgmlType::kBF16;
+        p.cols = static_cast<std::uint32_t>(t.cols);
+        p.rows = static_cast<std::uint32_t>(t.rows);
+        return true;
+      };
+      if (!packed(m.down, d.down) || !packed(m.up, d.up)) {
+        // No release's weights: neither rounded nor on a slow path unnoticed.
+        Fail(std::string(m.down.name) + ": BF16 mixer weights do not pack");
+        return d;
+      }
+      d.inject = CopyF32(m.inject);
+      return d;
+    }
     // The fast mixer paths read Q8_0: the single-launch decode mixer
     // (FusedMixer) and the wide prefill route (W8A8 down, fused HC
-    // projection). Q5_K / Q6_K (the model file's MTP block) and BF16
-    // (llama.cpp's Q8_0 conversion keeps the mixers at BF16) are re-encoded to
-    // it; otherwise they would run as separate kernels.
+    // projection). Q5_K / Q6_K (the model file's MTP block) and BF16 are
+    // re-encoded to it; otherwise they would run as separate kernels.
     const auto dense = [&](const TensorRef& t) {
       return t.type == core::GgmlType::kQ5_K ||
                      t.type == core::GgmlType::kQ6_K ||
@@ -1363,7 +1432,10 @@ struct Uploader {
                  ? CopyAsQ8_0(t, /*bf16=*/true)
                  : Copy(t);
     };
-    return {Copy(m.norm), dense(m.down), dense(m.up), CopyF32(m.inject)};
+    d.down = dense(m.down);
+    d.up = dense(m.up);
+    d.inject = CopyF32(m.inject);
+    return d;
   }
 
   /// BF16 projections HalfProjection uploads: plain tensors of one width.
@@ -1387,15 +1459,16 @@ struct Uploader {
   }
 
   /// `split` loads this rank's heads of the GDN or attention block (`heads`
-  /// are then this rank's) and its share of the experts.
+  /// are then this rank's) and its share of the experts. The target verifies
+  /// what a `draft` block proposes, so its mixers need not run as stored.
   DeviceLayer Layer(const LayerWeights& l, const MixerHeads& heads,
-                    bool split = false) {
+                    bool split = false, bool draft = false) {
     DeviceLayer d;
     d.linear = l.linear;
     d.heads = heads;
     d.mixer_split = split;
-    d.hc_attn = Mixer(l.hc_attn);
-    d.hc_ffn = Mixer(l.hc_ffn);
+    d.hc_attn = Mixer(l.hc_attn, !draft && KeepsMixer(l.hc_attn, l));
+    d.hc_ffn = Mixer(l.hc_ffn, !draft && KeepsMixer(l.hc_ffn, l));
     // Projections of one input are stacked into one Q8_0 GEMV where the
     // quantization allows; otherwise they stay separate. Q5_K / Q6_K parts
     // (the draft block) are re-encoded as one Q8_0 stack.
@@ -1497,15 +1570,24 @@ struct Uploader {
     if (q6k_head) {
       u.output_q6k = Copy(w.output);
     }
+    // A BF16 head scores every target row as stored; only drafters read the
+    // Q8_0 copy in output(), and the target verifies what they propose.
+    const bool bf16_head = !tied && w.output.format_state == nullptr &&
+                           w.output.type == core::GgmlType::kBF16;
+    if (bf16_head) {
+      u.output_bf16 = Projection(w.output);
+    }
     // A Q6_K head is projected in its own bytes (Executor::HeadQ6K), and
     // DFlash2 reads those; only the MTP draft step reads Q8_0 head rows (its
     // draft tables and prefix), so without MTP output() is the Q6_K head
     // itself.
-    u.output = tied                               ? u.token_embd
-               : q6k_head && mtp == nullptr       ? u.output_q6k
-               : w.output.format_state == nullptr ? CopyAsQ8_0(w.output)
-                                                  : Projection(w.output);
-    u.hc_head = Mixer(w.hc_head);
+    u.output = tied                         ? u.token_embd
+               : q6k_head && mtp == nullptr ? u.output_q6k
+               : w.output.format_state == nullptr
+                   ? CopyAsQ8_0(w.output, /*bf16=*/true)
+                   : Projection(w.output);
+    u.hc_head = Mixer(w.hc_head, !w.layers.empty() &&
+                                     KeepsMixer(w.hc_head, w.layers.front()));
     u.layers.reserve(w.layers.size());
     for (const auto& l : w.layers) {
       u.layers.push_back(Layer(l, heads, Splitting()));
@@ -1517,7 +1599,8 @@ struct Uploader {
       shard_base = trunk_shards;
       // The draft block's K/V catch-up reads a slice of the F16 rows.
       drop_half_rows = false;
-      u.mtp = Layer(mtp->block, MixerHeads::All(w.config));
+      u.mtp = Layer(mtp->block, MixerHeads::All(w.config), /*split=*/false,
+                    /*draft=*/true);
     }
     return u;
   }
@@ -1821,7 +1904,18 @@ bool DeviceModel::PlanarHeadEligible(std::string* error_msg) const {
   return status == 0;
 }
 
-bool DeviceModel::MakeHeadPlanar(std::string* error_msg) {
+bool DeviceModel::PrepareHead(bool planar, std::string* error_msg) {
+  if (!planar) {
+    if (output_bf16_.empty() || tp_world_size_ != 1)
+      return true;
+    if (!AddHeadSketch(error_msg))
+      return false;
+    head_screens_ = planned_ ? qwen4exp_mmq_head_sketch_bytes(
+                                   static_cast<int>(output_bf16_.rows),
+                                   static_cast<int>(output_bf16_.cols)) != 0
+                             : head_sketch_ != nullptr;
+    return true;
+  }
   const DeviceTensor& head = target_head();
   if (!planned_ && (output_q6k_.empty() ? qwen4exp_mmq_q8_0p_convert
                                         : qwen4exp_mmq_q6_Kp_convert)(
@@ -1832,6 +1926,12 @@ bool DeviceModel::MakeHeadPlanar(std::string* error_msg) {
     return false;
   }
   head_planar_ = true;
+  head_screens_ = true;
+  return AddHeadSketch(error_msg);
+}
+
+bool DeviceModel::AddHeadSketch(std::string* error_msg) {
+  const DeviceTensor& head = target_head();
   const int rows = static_cast<int>(head.rows);
   const int cols = static_cast<int>(head.cols);
   const std::size_t bytes = qwen4exp_mmq_head_sketch_bytes(rows, cols);
@@ -1845,9 +1945,10 @@ bool DeviceModel::MakeHeadPlanar(std::string* error_msg) {
   }
   if (planned_)
     return true;
-  const int status = (output_q6k_.empty() ? qwen4exp_mmq_q8_0p_head_sketch
-                                          : qwen4exp_mmq_q6_Kp_head_sketch)(
-      head.data, rows, cols, sketch, nullptr);
+  const auto build = !output_q6k_.empty()    ? qwen4exp_mmq_q6_Kp_head_sketch
+                     : !output_bf16_.empty() ? qwen4exp_mmq_bf16_head_sketch
+                                             : qwen4exp_mmq_q8_0p_head_sketch;
+  const int status = build(head.data, rows, cols, sketch, nullptr);
   if (status < 0) {
     if (error_msg != nullptr)
       *error_msg = "output head sketch failed";
@@ -1898,6 +1999,11 @@ void DeviceModel::PlanHead(const ModelWeights& w, bool mtp) {
   if (q6k) {
     output_q6k_ = output_;
     output_q6k_.type = core::GgmlType::kQ6_K;
+  }
+  if (!planned_tied_head_ && w.output.format_state == nullptr &&
+      w.output.type == core::GgmlType::kBF16) {
+    output_bf16_ = output_;
+    output_bf16_.type = core::GgmlType::kBF16;
   }
   output_.type = q6k && !mtp ? core::GgmlType::kQ6_K : core::GgmlType::kQ8_0;
   TensorRef stored;
@@ -2043,6 +2149,7 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
   m->token_embd_ = uploaded.token_embd;
   m->output_ = uploaded.output;
   m->output_q6k_ = uploaded.output_q6k;
+  m->output_bf16_ = uploaded.output_bf16;
   // The head may be re-encoded at upload (CopyAsQ8_0); count device bytes.
   m->output_bytes_ = uploaded.output.type == w.output.type
                          ? w.output.SizeBytes()

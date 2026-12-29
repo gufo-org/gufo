@@ -47,7 +47,7 @@
           "install": "required",
           "source": {
             "hf": "unsloth/Qwen4-35B-A3B-GGUF",
-            "revision": "400b9113d44de8dfb8541a690aebbeaf8f597d3b"
+            "revision": "b068eeccbecff93347583944ec4d42bca763b8ce"
           },
           "include": [
             "UD-Q4_K_XL/*"
@@ -72,7 +72,7 @@
           "install": "optional",
           "source": {
             "hf": "unsloth/Qwen4-35B-A3B-GGUF",
-            "revision": "400b9113d44de8dfb8541a690aebbeaf8f597d3b"
+            "revision": "b068eeccbecff93347583944ec4d42bca763b8ce"
           },
           "include": [
             "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf"
@@ -84,7 +84,7 @@
           "install": "default",
           "source": {
             "hf": "unsloth/Qwen4-35B-A3B-GGUF",
-            "revision": "400b9113d44de8dfb8541a690aebbeaf8f597d3b"
+            "revision": "b068eeccbecff93347583944ec4d42bca763b8ce"
           },
           "include": [
             "mmproj-BF16.gguf"
@@ -104,7 +104,7 @@
           "install": "required",
           "source": {
             "hf": "unsloth/Qwen4-35B-A3B-GGUF",
-            "revision": "400b9113d44de8dfb8541a690aebbeaf8f597d3b"
+            "revision": "b068eeccbecff93347583944ec4d42bca763b8ce"
           },
           "include": [
             "UD-Q8_K_XL/*"
@@ -129,7 +129,7 @@
           "install": "default",
           "source": {
             "hf": "unsloth/Qwen4-35B-A3B-GGUF",
-            "revision": "400b9113d44de8dfb8541a690aebbeaf8f597d3b"
+            "revision": "b068eeccbecff93347583944ec4d42bca763b8ce"
           },
           "include": [
             "mmproj-BF16.gguf"

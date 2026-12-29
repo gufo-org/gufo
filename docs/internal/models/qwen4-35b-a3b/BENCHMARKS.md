@@ -44,6 +44,43 @@ Q6_K experts change the text). Served greedy MTP over the 11 prompts of
 `docs/internal/models/qwen3.8-27b/artifacts/speculative-corpus.json`
 (256 tokens, one session): geometric mean 93.7 → 94.5 tok/s.
 
+## Unsloth Dynamic 3.5 files, December 29, 2026
+
+Revision `b068eecc` on this build against `400b9113` for UD-Q8_K_XL, and the
+same `b068eecc` file for UD-Q4_K_XL, on `main` `d3456fe8d`. `gufo bench`, three
+repeats:
+
+| Checkpoint | pp2048, before | After | tg128, before | After |
+| --- | ---: | ---: | ---: | ---: |
+| UD-Q8_K_XL | 4,252 | 4,289 to 4,291 | 58.47 | 58.95 to 58.97 (+0.8 %) |
+| UD-Q4_K_XL | 4,428 | 4,447 | 74.73 | 74.84 |
+
+Served, one user, greedy, geometric mean of six prompts, tok/s:
+
+| Checkpoint | MTP, before | After | DFlash2, before | After |
+| --- | ---: | ---: | ---: | ---: |
+| UD-Q8_K_XL | 119.60 | 117.99 (-1.3 %) | 117.77 | 116.48 (-1.1 %) |
+| UD-Q4_K_XL | 150.71 | 152.99 | 145.27 | 145.98 |
+
+The new UD-Q8_K_XL stores its HC mixers in BF16, and Gufo no longer rounds them,
+so a mixer reads 2 MB more. One launch that reads each step's weights ahead makes
+up for it. The two Q8 files also write different texts, so their drafts are
+accepted at different rates.
+
+The [December 29 changes](EXPERIMENTS.md) alone, that launch and the experts'
+nontemporal loads, with the new UD-Q8_K_XL on both sides and the same texts,
+tok/s:
+
+| Decode | Without | With | Change |
+| --- | ---: | ---: | ---: |
+| tg128 | 55.81 | 58.96 | +5.6 % |
+| tg128 after 8,192 tokens | 54.76 | 57.00 | +4.1 % |
+| tg128 after 32,768 tokens | 54.57 | 56.72 | +3.9 % |
+| tg128 after 131,072 tokens | 53.73 | 55.14 | +2.6 % |
+| Twelve served prompts, no drafter | 55.73 | 58.93 | +5.7 % |
+| Twelve served prompts, MTP | 107.59 | 113.55 | +5.5 % |
+| Twelve served prompts, DFlash2 | 107.71 | 113.99 | +5.8 % |
+
 ## Decode with and without drafters, December 28, 2026
 
 `main` at `86d565c98` against the [decode changes of December

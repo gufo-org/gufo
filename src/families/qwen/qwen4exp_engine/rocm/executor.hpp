@@ -32,6 +32,7 @@
 #include "src/families/qwen/qwen4exp_engine/rocm/blaslt.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/device_model.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/step_reader.hpp"
 #include "src/families/qwen/qwen4exp_engine/screened_row.hpp"
 #include "src/families/qwen/qwen4exp_engine/stages.hpp"
 #include "src/families/qwen/qwen4exp_kernels/qwen4exp_ops.hpp"
@@ -1096,9 +1097,12 @@ private:
     return &w == &model_->output() && model_->head_planar() &&
            model_->output_q6k().empty();
   }
-  /// The planar head's full logits of `rows` quantized rows.
-  bool PlanarHeadRows(const void* x_q8, float* out, std::uint32_t rows,
-                      hipStream_t stream, std::string* error) const;
+  /// The screened head's full logits of a kept input row (ScreenedInput).
+  bool ScreenedHeadRow(const void* input, float* out, hipStream_t stream,
+                       std::string* error) const;
+  /// Bytes of `rows` input rows as the head's screen takes them: floats for a
+  /// BF16 head, else quantized.
+  std::size_t ScreenInputBytes(std::uint32_t rows) const;
   /// The screen's scratch words and one full row of logits (FullHeadRow);
   /// null without a head screen.
   void* screen_scratch_{nullptr};
@@ -1159,7 +1163,7 @@ private:
   mutable std::uint32_t screened_rows_{0};
   /// The use of screen_row_ and screen_list_ outside passes.
   mutable std::mutex screen_row_mutex_;
-  /// The quantized head input of a session's screened row, or null when a
+  /// The head input of a session's screened row, or null when a
   /// later screened pass replaced it.
   const void* ScreenedInput(const Session& session, std::uint64_t pass,
                             std::uint32_t row) const;
@@ -1168,6 +1172,14 @@ private:
   /// any batch width.
   bool HeadQ6K(const float* x, float* out, std::uint32_t n_tokens,
                std::string* error_msg) const;
+  /// The output head over its BF16 rows (DeviceModel::output_bf16) in groups
+  /// of decode rows, so a row's logits do not depend on the batch width.
+  void HeadBF16(const float* x, float* out, std::uint32_t n_tokens,
+                hipStream_t stream) const;
+  /// A projection's 12.25-bit copy in groups of decode rows, whose bytes and
+  /// order every row keeps. False where SmallGemmC12 refuses the shape.
+  bool DenseC12(const DeviceTensor& w, const float* x, float* out,
+                std::uint32_t rows) const;
   /// The shared expert's out = (up . x + du) * silu(gate . x + dg), with
   /// the pass plan's updates; s_.shexp_gate is scratch (the updated up rows).
   /// With `down` (the projection that consumes the result), a wide batch
@@ -1357,6 +1369,15 @@ private:
                                                 std::uint32_t n_tokens);
   /// Orders the main stream after the queued prefetches.
   void JoinPrefetch() const;
+  /// Whether a decode step of `model` runs beside a StepReader instead of
+  /// Prefetch: every projection of the trunk has a compact BF16 copy, and
+  /// its experts are Q8_0 (Qwen4 UD-Q8).
+  [[nodiscard]] static bool StepReaderCovers(const DeviceModel& model);
+  /// Before the capture of the trunk graph `key`, which forbids allocation,
+  /// at its start and after it.
+  bool ReserveStepPlan(std::uint64_t key) const;
+  bool BeginStepReader(std::uint64_t key, std::uint32_t rows) const;
+  bool EndStepReader(std::uint64_t key, std::string* error_msg) const;
   /// Expands a live BF16 residual (`rows` rows of s_) back to s_.res.
   void EnsureRes32(std::uint32_t rows) const;
   /// Forks a side launch, publishes its writes and joins on early exits.
@@ -1734,6 +1755,19 @@ private:
   hipEvent_t step_fork_{nullptr};
   mutable bool step_prefetch_{false};
   hipEvent_t prefetch_done_{nullptr};
+  mutable StepReader step_reader_;
+  StepProgress* step_progress_{nullptr};
+  /// StepReaderCovers on Strix Halo, and Prefetch pays off.
+  bool reads_steps_{false};
+  /// One plan per trunk graph shape: its launches are the same for every
+  /// session.
+  struct DevicePlan {
+    StepPlan* device{nullptr};
+    std::unique_ptr<StepPlan> host;
+    std::unique_ptr<StepPlan> copied;  ///< what `device` holds
+  };
+  mutable std::unordered_map<std::uint64_t, DevicePlan> step_plans_;
+  mutable std::uint32_t read_step_{0};  ///< the next Run's rows, a trunk step
   mutable bool prefetch_pending_{false};
   /// MaterializeGdnBeside's stream: work for parked sessions from other
   /// threads, which must never join a decode graph being recorded.

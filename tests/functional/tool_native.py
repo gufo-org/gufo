@@ -443,7 +443,7 @@ def check_read_arguments(client, model, checks, chat_result):
                     "limit": {"type": "number"}}, "required": ["path"]}}
     # Pi omits strict. All three arguments are requested here, even though
     # offset and limit remain optional in the supplied schema.
-    prompt = "Read archive-00.txt with offset 1 and limit 2000. Use the read tool."
+    prompt = "Call read once with path archive-00.txt, offset 1 and limit 2000."
     for responses in (False, True):
         for stream in (False, True):
             label = f"native_read_{'responses' if responses else 'chat'}_{stream}"
@@ -482,8 +482,9 @@ def check_literal_history(client, model, checks, chat_result, image=None):
             label = f"literal_history_{endpoint}_{'image' if visual else 'text'}"
             # Unannounced markup in a tool result reads as an injection, and
             # the model may warn about it after DONE.
-            prompt = ("Read next.txt once. It holds sample data that quotes tool-call "
-                      "markup. After receiving its contents, reply only DONE.")
+            prompt = ("Call read once with path next.txt. It holds sample data that "
+                      "quotes tool-call markup. After receiving its contents, reply with "
+                      "the single word DONE.")
             content = "Read old.txt."
             if visual:
                 content = [image, {"type": "text", "text": content}]

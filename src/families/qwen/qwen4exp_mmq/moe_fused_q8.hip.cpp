@@ -42,7 +42,9 @@ struct State {
   uint32_t done[kMoeFusedQ8Rows * kSlots];  ///< rows' groups quantized
   uint32_t claims;                          ///< down units; wraps to zero
   uint32_t exited;
+  uint32_t taken;  ///< gate/up row pairs and down units, of kPairs per slot
 };
+constexpr int kPairs = kExpertFf + kExpertUnits;
 static_assert(sizeof(State) <= kMoeFusedQ8State);
 
 /// A lane's share of a wave's weights: eight codes and the scale of every
@@ -53,16 +55,21 @@ struct Weights {
   int hi[2 * kRun];
   half d[2 * kRun];
 
+  /// Nothing reads these weights again in this step: nontemporal loads leave
+  /// the 32 MiB cache to the weights read ahead for the next launches.
   __device__ __forceinline__ void Load(const block_q8_0* a, const block_q8_0* b,
                                        int lane) {
+    using Codes = int __attribute__((ext_vector_type(2), aligned(2)));
 #pragma unroll
     for (int j = 0; j < 2 * kRun; ++j) {
       const block_q8_0* w = (j < kRun ? a : b) + lane / 4 + 8 * (j % kRun);
-      int v[2];
-      __builtin_memcpy(v, w->qs + lane % 4 * 8, sizeof(v));
+      const Codes v = __builtin_nontemporal_load(
+          reinterpret_cast<const Codes*>(w->qs + lane % 4 * 8));
       lo[j] = v[0];
       hi[j] = v[1];
-      d[j] = w->d;
+      const uint16_t scale =
+          __builtin_nontemporal_load(reinterpret_cast<const uint16_t*>(&w->d));
+      __builtin_memcpy(&d[j], &scale, sizeof(scale));
     }
   }
 
@@ -190,6 +197,11 @@ __launch_bounds__(kThreads) __global__
   const int groups = experts.count * kExpertGroups;
   const int units = experts.count * kExpertUnits;
 
+  // Slots that share an expert read nothing: their part is done.
+  if (block == 0 && tid == 0 && experts.count < kTokens * kSlots)
+    __hip_atomic_fetch_add(&st->taken,
+                           (kTokens * kSlots - experts.count) * kPairs,
+                           __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
   Weights w;
   const auto group_of = [&](int n) { return block + n / kWaveRows * kBlocks; };
   // The wave's n-th gate/up row.
@@ -212,8 +224,11 @@ __launch_bounds__(kThreads) __global__
   int after = unit + kLaunchWaves;
   uint32_t claimed = 0;
   const auto claim = [&] {
-    if (lane == 0)
+    if (lane == 0) {
       claimed = atomicInc(&st->claims, units - kLaunchWaves - 1);
+      __hip_atomic_fetch_add(&st->taken, 1u, __ATOMIC_RELAXED,
+                             __HIP_MEMORY_SCOPE_AGENT);
+    }
   };
   // The finished groups of a unit's expert, requested one unit ahead.
   uint32_t ready = 0;
@@ -302,6 +317,9 @@ __launch_bounds__(kThreads) __global__
     if (n % kWaveRows != kWaveRows - 1)
       continue;
     __syncthreads();
+    if (tid == 0)
+      __hip_atomic_fetch_add(&st->taken, uint32_t{kGroupRows},
+                             __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
     // Each token's rows go to a wave of their own.
     const int t = (wave + kWaves - group % kWaves) % kWaves;
     const int slot = t < kTokens ? SlotOf(slots, t) : -1;
@@ -370,6 +388,8 @@ __launch_bounds__(kThreads) __global__
     for (int e = 0; e < experts.count; ++e)
       __hip_atomic_store(&st->done[e], 0u, __ATOMIC_RELAXED,
                          __HIP_MEMORY_SCOPE_AGENT);
+    __hip_atomic_store(&st->taken, 0u, __ATOMIC_RELAXED,
+                       __HIP_MEMORY_SCOPE_AGENT);
     __hip_atomic_store(&st->exited, 0u, __ATOMIC_RELAXED,
                        __HIP_MEMORY_SCOPE_AGENT);
   }
@@ -389,6 +409,12 @@ void Launch(const void* gate, const void* up, const void* down,
 }
 
 }  // namespace
+
+const uint32_t* moe_fused_q8_taken(const uint32_t* counters, int tokens,
+                                  uint32_t* total) {
+  *total = tokens * kSlots * kPairs;
+  return &reinterpret_cast<const State*>(counters)->taken;
+}
 
 void mul_mat_vec_moe_fused_q8_dispatch(const void* gate, const void* up,
                                       const void* down,

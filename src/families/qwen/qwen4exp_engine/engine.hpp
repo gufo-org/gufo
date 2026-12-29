@@ -284,7 +284,8 @@ private:
   std::unique_ptr<Dflash2> dflash_;
   /// Opens the DFlash2 drafter at `path` over the trunk's embedding and head
   /// rows (dflash2_attach.cpp). Needs the device model and weight source;
-  /// `planar_head`: output() becomes planar (MakeHeadPlanar) after it.
+  /// `planar_head`: output() becomes planar (DeviceModel::PrepareHead) after
+  /// it.
   [[nodiscard]] bool OpenDflash2(const std::string& path, bool planar_head,
                                  std::string* error_msg);
   /// The small draft vocabulary, chosen from the tokenizer before the upload:
