@@ -366,8 +366,11 @@ struct ContextCopy {
 };
 /// The longest match FindCopy counts.
 inline constexpr std::size_t kCopyLongest = 32;
+/// The context's last tokens FindCopy searches: an agent copies files it read
+/// long ago. The search takes 30 us at 128K tokens, of a step's 20 ms.
+inline constexpr std::size_t kCopyWindow = std::size_t{256} * 1024;
 /// Suffixes of `least` to kCopyLongest tokens of `history` and then
-/// `current`, the latest of equal ones, within the last 16,384 tokens;
+/// `current`, the latest of equal ones, within the last kCopyWindow tokens;
 /// `depth` tokens.
 [[nodiscard]] ContextCopy FindCopy(std::span<const std::int32_t> history,
                                    std::int32_t current, std::size_t least,

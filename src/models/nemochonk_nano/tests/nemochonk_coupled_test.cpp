@@ -724,6 +724,21 @@ void Copies() {
   c = find(lng, 4, 15);
   Expect(c.match == 32 && c.tokens.size() == 15 && c.tokens[14] == 14,
          "copy: the longest match counted");
+  // A file read long ago: 40 tokens, others until `apart` tokens lie between
+  // them and their first 8 written again.
+  const auto far = [&](std::size_t apart) {
+    Tokens context;
+    for (int i = 0; i < 40; ++i)
+      context.push_back(i);
+    context.resize(apart, 99);
+    for (int i = 0; i < 8; ++i)
+      context.push_back(i);
+    return find(std::move(context), 8, 15);
+  };
+  c = far(100000);
+  Expect(c.match == 8 && c.tokens[0] == 8 && c.tokens[14] == 22,
+         "copy: from far back");
+  Expect(far(kCopyWindow).match == 0, "copy: before the window");
 }
 
 int main() {

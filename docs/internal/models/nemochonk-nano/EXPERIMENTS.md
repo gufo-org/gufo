@@ -298,6 +298,7 @@ on gfx1151; every retained change keeps the chunk-invariance dump identical.
 | A copy resumed where it left off after an edit | Rejected in replay: at most +0.4% on edits, 0% on chat |
 | One-session planner with re-measured costs, a refit, more shapes, or n-gram and running-average signals | Rejected in replay: ±0.4%, at most +0.6% on held-out text |
 | Sign sketches of the routed experts' up projections, 1 to 3 bits; a router sketch | Rejected offline: at most 35% of the rows ruled out while 10 to 28% are live; the router's saves at most 1.3% of a pass's reads and adds a dependent stage |
+| Context copies searched in the last 256K tokens (was 16,384) | **Retained.** Same texts. HTTP with MTP, one user, a file rewritten from more than 16K tokens back (22K to 24K of context, 4 prompts): greedy 103.9 → 115.6 tok/s (+11%), default sampling 105.2 → 122.9 (+17%), single replies up to +66%. Six agent sessions of 26K to 65K tokens whose replies do not copy from there: within 0.1%. A plain backward scan takes 4 µs at 16K tokens, 16 at 64K, 32 at 128K; skipping blocks without the token halves that, not worth its code |
 
 ## Verify-4 gap
 

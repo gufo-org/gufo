@@ -894,12 +894,12 @@ std::vector<int> BatchVerifyPlanner::Choose() const {
 ContextCopy FindCopy(std::span<const std::int32_t> history,
                      std::int32_t current, std::size_t least,
                      std::size_t depth) {
-  constexpr std::size_t kLongest = kCopyLongest, kWindow = 16384;
+  constexpr std::size_t kLongest = kCopyLongest;
   const std::size_t n = history.size() + 1;
   const auto at = [&](std::size_t i) {
     return i + 1 == n ? current : history[i];
   };
-  const std::size_t lo = n > kWindow ? n - kWindow : 0;
+  const std::size_t lo = n > kCopyWindow ? n - kCopyWindow : 0;
   // An occurrence ends before i, and token i follows it.
   ContextCopy out;
   std::size_t from = 0;
