@@ -529,6 +529,32 @@ namespace {
 /// Engine::kDraftDepth tokens, and Engine::kLookupDepth from kCopySure on.
 constexpr std::size_t kLookupLeast = 8;
 
+/// `copy`, or the prompt view's copy (CopyViews) of the same suffix: the
+/// longer match is the likelier source. At equal length a plain view's,
+/// since the prompt's own numbered text matches up to a line's end and goes
+/// on with a number the reply leaves out; a JSON view's only when the reply
+/// writes JSON (`json`), since inside a line it is the context's own text. A
+/// copy at FindCopy's longest match copies the same text, and the context's
+/// is the later one. `wait`: for views still being built, since a request
+/// whose draws depend on its drafts must not depend on their timing.
+ContextCopy WithViewCopy(ContextCopy copy, const NemoChonkSlot& slot,
+                         std::span<const std::int32_t> history,
+                         std::int32_t current, std::size_t least,
+                         std::size_t depth, bool json, bool wait = false) {
+  if (copy.match >= kCopyLongest)
+    return copy;
+  const auto views = slot.copy_views();
+  if (views && wait)
+    views->Wait();
+  if (!views || !views->ready())
+    return copy;
+  auto view = views->Find(history, current, least, depth, json);
+  if (view.match == 0 || view.match < copy.match ||
+      (view.match == copy.match && view.json && !json))
+    return copy;
+  return {.match = view.match, .tokens = std::move(view.tokens)};
+}
+
 }  // namespace
 
 std::optional<speculative::SpeculativeVerifier::StepResult>
@@ -543,10 +569,13 @@ NemoChonkTargetExecutor::TryVerifyGreedyTree(sampling::TokenId current_token,
     return std::nullopt;
   // The session's known context and the current token.
   ContextCopy copy;
-  if (const auto hist = s.history(); hist.size() == pos0)
-    copy = FindCopy(hist, static_cast<std::int32_t>(current_token),
-                    guide != nullptr ? kGuidedCopyLeast : kCopyLeast,
-                    Engine::kCopyDepth);
+  if (const auto hist = s.history(); hist.size() == pos0) {
+    const auto least = guide != nullptr ? kGuidedCopyLeast : kCopyLeast;
+    const auto current = static_cast<std::int32_t>(current_token);
+    copy = WithViewCopy(FindCopy(hist, current, least, Engine::kCopyDepth),
+                        *slot_, hist, current, least, Engine::kCopyDepth,
+                        guide != nullptr);
+  }
   const auto max_rows = static_cast<int>(
       std::min<std::size_t>({static_cast<std::size_t>(Engine::kMaxCopyRows),
                              budget, e.max_context() - pos0}));
@@ -645,9 +674,11 @@ int NemoChonkMtpDraftBackend::Begin(
       hit.assign(forced.begin(), forced.end());
   }
   if (hit.empty() && hist.size() == current_pos) {
+    const auto current = static_cast<std::int32_t>(prompt_tokens.back());
+    const auto depth = at_most(Engine::kLookupDepth);
     const auto copy =
-        FindCopy(hist, static_cast<std::int32_t>(prompt_tokens.back()),
-                 kLookupLeast, at_most(Engine::kLookupDepth));
+        WithViewCopy(FindCopy(hist, current, kLookupLeast, depth), *slot_, hist,
+                     current, kLookupLeast, depth, guide_.has_value(), sampled);
     hit.assign(copy.tokens.begin(), copy.tokens.end());
     if (copy.match < kCopySure)
       hit.resize(std::min(hit.size(), at_most(Engine::kDraftDepth)));

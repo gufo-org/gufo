@@ -364,8 +364,11 @@ struct ContextCopy {
   std::size_t match{0};  // tokens of the suffix; 0: none
   std::vector<std::int32_t> tokens;
 };
-/// Suffixes of `least` to 32 tokens of `history` and then `current`, the
-/// latest of equal ones, within the last 16,384 tokens; `depth` tokens.
+/// The longest match FindCopy counts.
+inline constexpr std::size_t kCopyLongest = 32;
+/// Suffixes of `least` to kCopyLongest tokens of `history` and then
+/// `current`, the latest of equal ones, within the last 16,384 tokens;
+/// `depth` tokens.
 [[nodiscard]] ContextCopy FindCopy(std::span<const std::int32_t> history,
                                    std::int32_t current, std::size_t least,
                                    std::size_t depth);
