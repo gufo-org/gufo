@@ -10,7 +10,9 @@
 #include <string>
 #include <vector>
 
+#include "src/platform/os/gpu_queue_remap.hpp"
 #include "src/platform/os/net.hpp"
+#include "src/runtime/distributed/gpu_stop_watch.hpp"
 #include "src/runtime/distributed/tp_communicator.hpp"
 
 namespace gufo::distributed {
@@ -58,6 +60,9 @@ struct RdmaCommunicatorConfig {
   /// How long one exchange waits for a living peer. A dead peer closes the
   /// watch connection, and a lost link raises a device event, long before.
   std::chrono::milliseconds exchange_timeout{std::chrono::minutes(3)};
+  /// How the exchange thread restarts this rank's GPU when it stops before
+  /// it publishes a queued partial or before it drains (ExpectDrain).
+  GpuStopConfig gpu_stop{.remap = platform::RemapGpuQueue};
 };
 
 /// A two-rank reliable-connected RDMA communicator. Each exchange is one
