@@ -458,11 +458,13 @@ bool TpControlChannel::Handshake(const TpControlConfig& config,
       .prefill_chunk_tokens = config.prefill_chunk_tokens,
       .max_draft_tokens = config.max_draft_tokens,
       .sessions = config.sessions,
+      .model_identity = {},
       .use_mtp = static_cast<std::uint8_t>(config.use_mtp),
       .vision = static_cast<std::uint8_t>(config.vision),
       .yarn = static_cast<std::uint8_t>(config.yarn),
       .decode_rows = config.decode_rows,
       .lora_count = config.lora_count,
+      .lora_identity = {},
   };
   std::ranges::copy(config.model_identity, mine.model_identity);
   std::ranges::copy(config.lora_identity, mine.lora_identity);

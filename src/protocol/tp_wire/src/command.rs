@@ -591,9 +591,8 @@ fn decode_request<'a>(read: &mut Reader<'a>, command: &mut Command<'a>) -> Resul
         let mut lora = Vec::new();
         lora.try_reserve_exact(count).map_err(|_| Error::Memory)?;
         for _ in 0..count {
-            let entry = (|| {
-                Some(GufoTpLora { id: read.u32()?, scale: f32::from_bits(read.u32()?) })
-            })();
+            let entry =
+                (|| Some(GufoTpLora { id: read.u32()?, scale: f32::from_bits(read.u32()?) }))();
             lora.push(entry.ok_or_else(|| truncated("request lora"))?);
         }
         command.lora = Cow::Owned(lora);

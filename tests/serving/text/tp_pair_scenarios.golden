@@ -43,17 +43,17 @@ rank 0, another protocol
   stranger saw 0 bytes, then closed
   rank 0 ok
   rank 1 ok
-rank 0, version 32
-  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 33 here, 32 on the peer: run the same Gufo on both ranks"
+rank 0, version 33
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 34 here, 33 on the peer: run the same Gufo on both ranks"
   stranger saw 0 bytes, then closed
   rank 0 ok
   rank 1 ok
-rank 0, version 34
-  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 33 here, 34 on the peer: run the same Gufo on both ranks"
+rank 0, version 35
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 34 here, 35 on the peer: run the same Gufo on both ranks"
   stranger saw 0 bytes, then closed
-  rank 0 error: TP rank 1 did not pair within the timeout (last refused connection: TP pairing: TP protocol version 33 here, 34 on the peer: run the same Gufo on both ranks)
-rank 0, version 289 (high byte)
-  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 33 here, 289 on the peer: run the same Gufo on both ranks"
+  rank 0 error: TP rank 1 did not pair within the timeout (last refused connection: TP pairing: TP protocol version 34 here, 35 on the peer: run the same Gufo on both ranks)
+rank 0, version 290 (high byte)
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 34 here, 290 on the peer: run the same Gufo on both ranks"
   stranger saw 0 bytes, then closed
   rank 0 ok
   rank 1 ok
@@ -108,14 +108,14 @@ rank 0, trickled bytes
   rank 0 ok
   rank 1 ok
 rank 0, eight refused connections
-  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 33 here, 30 on the peer: run the same Gufo on both ranks"
-  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 33 here, 30 on the peer: run the same Gufo on both ranks"
-  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 33 here, 30 on the peer: run the same Gufo on both ranks"
-  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 33 here, 30 on the peer: run the same Gufo on both ranks"
-  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 33 here, 30 on the peer: run the same Gufo on both ranks"
-  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 33 here, 30 on the peer: run the same Gufo on both ranks"
-  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 33 here, 30 on the peer: run the same Gufo on both ranks"
-  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 33 here, 30 on the peer: run the same Gufo on both ranks"
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 34 here, 30 on the peer: run the same Gufo on both ranks"
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 34 here, 30 on the peer: run the same Gufo on both ranks"
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 34 here, 30 on the peer: run the same Gufo on both ranks"
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 34 here, 30 on the peer: run the same Gufo on both ranks"
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 34 here, 30 on the peer: run the same Gufo on both ranks"
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 34 here, 30 on the peer: run the same Gufo on both ranks"
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 34 here, 30 on the peer: run the same Gufo on both ranks"
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 34 here, 30 on the peer: run the same Gufo on both ranks"
   stranger saw eight refusals
   rank 0 ok
   rank 1 ok
@@ -135,12 +135,12 @@ rank 1, a hello cut short
 rank 1, another protocol
   rank 0 saw a hello, 0 bytes, then closed
   rank 1 error: TP pairing: TP peer is not a Gufo TP rank
-rank 1, version 32
+rank 1, version 33
   rank 0 saw a hello, 0 bytes, then closed
-  rank 1 error: TP pairing: TP protocol version 33 here, 32 on the peer: run the same Gufo on both ranks
-rank 1, version 34
+  rank 1 error: TP pairing: TP protocol version 34 here, 33 on the peer: run the same Gufo on both ranks
+rank 1, version 35
   rank 0 saw a hello, 0 bytes, then closed
-  rank 1 error: TP pairing: TP protocol version 33 here, 34 on the peer: run the same Gufo on both ranks
+  rank 1 error: TP pairing: TP protocol version 34 here, 35 on the peer: run the same Gufo on both ranks
 rank 1, the bulk channel
   rank 0 saw a hello, 0 bytes, then closed
   rank 1 error: TP pairing: TP peer connected to the control port from its bulk channel
@@ -243,8 +243,8 @@ rank 1, another kind of frame: error: TP frame is not of the kind expected here
   a second try: error: TP channel refused an earlier frame
 rank 1, no frame at all: error: TP frame header is invalid
   a second try: error: TP channel refused an earlier frame
-rank 0 configuration kind=1 sequence=0 payload=80[4:02 9:10 13:02 16:07 20:01 24:02 36:40 40:abababababababababababababababababababababababababababababababab 76:02]
-rank 1 configuration kind=1 sequence=0 payload=80[0:01 4:02 9:10 13:02 16:07 20:01 24:02 36:18 40:abababababababababababababababababababababababababababababababab 76:02]
+rank 0 configuration kind=1 sequence=0 payload=116[4:02 9:10 13:02 16:07 20:01 24:02 36:40 44:abababababababababababababababababababababababababababababababab 112:02]
+rank 1 configuration kind=1 sequence=0 payload=116[0:01 4:02 9:10 13:02 16:07 20:01 24:02 36:18 44:abababababababababababababababababababababababababababababababab 112:02]
 === control messages ===
 rank 1 sends a command: error: TP control command role is invalid
 rank 0 receives a command: error: TP control command role is invalid

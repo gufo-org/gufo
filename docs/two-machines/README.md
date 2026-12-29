@@ -195,7 +195,12 @@ refuses a size it can't hold. A disk tier needs `--cache-disk` with the same
 - For image input, pass the same `--mmproj` to both machines. Each one
   encodes a request's images itself, which takes about 1 GiB more memory on
   each and leaves rank 1 less room for its half of the prompt cache.
-- LoRA adapters are refused.
+- Text LoRA adapters (`--lora`, `--lora-scaled`, `--lora-init-without-apply`)
+  work on DeepSeek V4.1 Flash. Pass the same adapter files, order, and initial
+  scales to both machines; mismatched adapters fail at startup. Per-request
+  adapter selections and `POST /lora-adapters` updates on rank 0 mirror to rank
+  1, and prompt caching keeps selections apart on both machines.
+  Qwen3.8-Flash-Next refuses LoRA adapters on a pair.
 - If either machine exits or loses the link, rank 0 fails its open requests
   and exits. Run both under a supervisor that restarts them together; a
   restarted rank pairs again.

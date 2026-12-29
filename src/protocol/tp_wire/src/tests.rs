@@ -412,10 +412,7 @@ fn a_goodbye_carries_nothing() {
         Command { sequence: 4, ..goodbye.clone() },
         Command { max_tokens: 1, ..goodbye.clone() },
         Command { prompt_tokens: vec![1].into(), ..goodbye.clone() },
-        Command {
-            lora: Cow::Owned(vec![GufoTpLora { id: 0, scale: 1.0 }]),
-            ..goodbye.clone()
-        },
+        Command { lora: Cow::Owned(vec![GufoTpLora { id: 0, scale: 1.0 }]), ..goodbye.clone() },
         Command {
             instruction: Instruction { op: op::INVALIDATE, ..Instruction::default() },
             ..goodbye.clone()
@@ -459,24 +456,15 @@ fn command_validation_refuses_each_broken_rule() {
             "request is invalid",
         ),
         (
-            Command {
-                lora: Cow::Owned(vec![GufoTpLora { id: 0, scale: f32::NAN }]),
-                ..r()
-            },
+            Command { lora: Cow::Owned(vec![GufoTpLora { id: 0, scale: f32::NAN }]), ..r() },
             "request is invalid",
         ),
         (
-            Command {
-                lora: Cow::Owned(vec![GufoTpLora { id: 0, scale: f32::INFINITY }]),
-                ..r()
-            },
+            Command { lora: Cow::Owned(vec![GufoTpLora { id: 0, scale: f32::INFINITY }]), ..r() },
             "request is invalid",
         ),
         (
-            Command {
-                lora: Cow::Owned(vec![GufoTpLora { id: 0, scale: 0.0 }]),
-                ..r()
-            },
+            Command { lora: Cow::Owned(vec![GufoTpLora { id: 0, scale: 0.0 }]), ..r() },
             "request is invalid",
         ),
         (
@@ -501,9 +489,7 @@ fn command_validation_refuses_each_broken_rule() {
         ),
         (
             Command {
-                lora: Cow::Owned(
-                    (0..4097).map(|id| GufoTpLora { id, scale: 1.0 }).collect(),
-                ),
+                lora: Cow::Owned((0..4097).map(|id| GufoTpLora { id, scale: 1.0 }).collect()),
                 ..r()
             },
             "request is invalid",
@@ -979,10 +965,7 @@ fn command_decoder_refuses_each_malformed_request() {
     refused_u32(&payload, 9, payload.len() - 4, 4, "reasoning budget is invalid");
     // A request carrying LoRA selections refuses truncated or malformed lists.
     let adapted = Command {
-        lora: Cow::Owned(vec![
-            GufoTpLora { id: 0, scale: 0.5 },
-            GufoTpLora { id: 2, scale: 1.0 },
-        ]),
+        lora: Cow::Owned(vec![GufoTpLora { id: 0, scale: 0.5 }, GufoTpLora { id: 2, scale: 1.0 }]),
         ..command
     };
     let adapted_payload = encoded(&adapted);
