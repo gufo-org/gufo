@@ -529,7 +529,7 @@ namespace {
 /// Engine::kDraftDepth tokens, and Engine::kLookupDepth from kCopySure on.
 constexpr std::size_t kLookupLeast = 8;
 
-/// `copy`, or the prompt view's copy (CopyViews) of the same suffix: the
+/// `copy`, or the prompt view's copy (PromptViews) of the same suffix: the
 /// longer match is the likelier source. At equal length a plain view's,
 /// since the prompt's own numbered text matches up to a line's end and goes
 /// on with a number the reply leaves out; a JSON view's only when the reply
@@ -543,12 +543,12 @@ ContextCopy WithViewCopy(ContextCopy copy, const NemoChonkSlot& slot,
                          std::size_t depth, bool json, bool wait = false) {
   if (copy.match >= kCopyLongest)
     return copy;
-  const auto views = slot.copy_views();
+  const auto views = slot.prompt_views();
   if (views && wait)
     views->Wait();
   if (!views || !views->ready())
     return copy;
-  auto view = views->Find(history, current, least, depth, json);
+  auto view = views->Find(history, {&current, 1}, least, depth, json);
   if (view.match == 0 || view.match < copy.match ||
       (view.match == copy.match && view.json && !json))
     return copy;

@@ -82,9 +82,11 @@ the copied tokens being accepted disables that shorter gate, including after
 a full match. Copies stop at EOS when the request enables it.
 The index is private to the session and rebuilt after reset or snapshot
 restore. Snapshots retain the request boundary and copy-resume cursor.
-Lookup cycles and their following catch-up are excluded from the
-batch planner's neural cost measurements. The planner measures short neural
-chains before probing longer ones after copying. In all-greedy batches mixing
+Cycles in which every request copies, and their following catch-up, are
+excluded from the batch planner's neural cost measurements. Copies beside new
+text count, less the rows they verify beyond the planned width. The planner
+measures short neural chains before probing longer ones after copying. In
+all-greedy batches mixing
 copies with new text, copied suffixes are bounded to half the verifier or the
 planner's chosen width, whichever is larger, to limit pauses for other requests.
 All-copy batches retain full width; sampled proposal streams are unchanged.

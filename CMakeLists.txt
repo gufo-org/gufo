@@ -574,6 +574,7 @@ add_library(gufo_core STATIC
   src/runtime/lora/steering.cpp
   src/runtime/lora/adapter.cpp
   src/runtime/sampling/sampling.cpp
+  src/runtime/speculative/prompt_views.cpp
   src/runtime/hip/hipblaslt_plan_database.cpp
   src/runtime/quant/ggml_dequant.cpp
   src/runtime/quant/ggml_gemm.cpp
@@ -1905,9 +1906,9 @@ endfunction()
       set_tests_properties(persistent_deltanet_test PROPERTIES
         LABELS "hip;gpu;kernels;deltanet;speculative;qwen27b-gpu")
     endif()
-
-    add_subdirectory(tests/runtime/speculative)
   endif()
+
+  add_subdirectory(tests/runtime/speculative)
 endif()
 
 include(cmake/TargetGraph.cmake)

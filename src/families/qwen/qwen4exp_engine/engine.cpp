@@ -2875,10 +2875,27 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
     }
   }
   // Mark every survivor only after we know whether the whole pass counts.
-  // Neither the off-plan pass nor its replay measures a neural width.
-  const bool off_plan = std::ranges::any_of(pending, [mixed](const auto& p) {
-    return p.lookup != 0 || (mixed && p.grammar_draft != 0);
-  });
+  // Neither the off-plan pass nor its replay measures a neural width. Copies
+  // beside new text do measure it, less the rows they verify beyond the
+  // planned ones: a request that copies for long would otherwise keep its
+  // peers at a width chosen from the cost table alone.
+  const std::size_t planned = 1 + batch_drafts.value_or(0);
+  std::size_t rows = 0;
+  std::size_t surplus = 0;
+  bool new_text = false;
+  bool copies = false;
+  bool grammar = false;
+  for (const auto& p : pending) {
+    rows += p.chain.size();
+    new_text |= !p.chain.empty() && p.lookup == 0;
+    grammar |= p.grammar_draft != 0;
+    if (p.lookup != 0) {
+      copies = true;
+      surplus += p.chain.size() - std::min(p.chain.size(), planned);
+    }
+  }
+  const bool off_plan =
+      (copies && (mixed || !batch_drafts || !new_text)) || (mixed && grammar);
   const bool timed =
       batch_drafts && !off_plan && items.size() == requests.size() &&
       std::ranges::all_of(requests,
@@ -2907,7 +2924,7 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
                         std::chrono::steady_clock::now() - cycle_start)
                         .count();
     policy.Observe(requests.size(), batch_context, *batch_drafts, ms,
-                   same_drafts);
+                   same_drafts, rows, surplus);
   }
   return true;
 }

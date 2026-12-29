@@ -762,7 +762,7 @@ private:
   speculative::PromptLookup<> lookup_;
   /// The prompt's numbered lines (tool output such as `cat -n`) as an answer
   /// copying them writes them: without their line numbers, retokenized
-  /// (speculative::StripNumberedLines). Greedy copies also look here; a
+  /// (speculative::WithoutLineNumbers). Greedy copies also look here; a
   /// negative token separates blocks. Rebuilt from tokens_ when needed, so
   /// snapshots carry no state for it.
   speculative::PromptLookup<> view_lookup_;

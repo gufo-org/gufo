@@ -4,6 +4,18 @@ Rejected or neutral changes, measured November 22–29, 2026 on Strix Halo
 against the build they modified. Every variant is exact unless noted. Kept
 changes are in Git history; current speeds are in [benchmarks](BENCHMARKS.md).
 
+## Copies from prompt views, December 29, 2026
+
+UD-Q4_K_XL with DFlash2 over HTTP, `reasoning_budget_tokens` 32. Every greedy,
+seeded and four-user text is the one main writes. The width policy learns
+step costs across requests, so main alone takes 114 to 147 draft rounds for
+the same text: compare averages, not single runs.
+
+| Variant | Result |
+| --- | --- |
+| Copies from the prompt's text without its line numbers, and from its JSON-escaped form | **Retained.** Greedy, one user: a whole file shown with line numbers 91.2 → 119.8 tok/s, with `→` after the number 95.1 → 163.8, with `\r\n` endings 96.8 → 193.4, in an 18.7K-token prompt with five files 88.1 → 238.3, `grep -n` output 125.5 → 241.8, as a JSON-schema answer 129.4 → 274.2. Seeded sampled +13 to +121%, four users together 128.9 → 149.2 and 126.0 → 156.8. |
+| Any longer match in a view, also one whose tokens the prompt has as well | **Rejected.** Lines picked from a log 170 → 151 tok/s. Inside a line a view holds the same tokens as the prompt, so the match doesn't tell how the line ends. A match now counts only if it holds an escape or a line start without its number; the log is back at 171. |
+
 ## Text LoRA up to rank 512, December 12, 2026
 
 | Variant | Result |

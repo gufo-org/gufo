@@ -9,7 +9,7 @@
 #include <vector>
 
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
-#include "src/runtime/speculative/numbered_lines.hpp"
+#include "src/runtime/speculative/prompt_views.hpp"
 
 namespace gufo::models::qwen4exp {
 
@@ -86,7 +86,7 @@ void Session::ExtendLineView() {
   const auto& tokenizer = *model_->tokenizer_;
   std::vector<tokenization::TokenId> range(tokens_.begin() + view_scanned_,
                                            tokens_.begin() + end);
-  const auto blocks = speculative::StripNumberedLines(tokenizer.Decode(range));
+  const auto blocks = speculative::WithoutLineNumbers(tokenizer.Decode(range));
   for (const auto& block : blocks) {
     for (const auto token :
          tokenizer.Encode(block, {.parse_special_tokens = false}))
