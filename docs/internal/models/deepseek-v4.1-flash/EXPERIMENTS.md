@@ -399,6 +399,11 @@ Rejected or not taken:
   step to follow the time that a profile shows for one exchange.
   Workgroups that store straight into the window, which is uncached, and read
   the link's flag each made `o_a` about seven times slower (plain 32.4 → 15.0).
+- **A verification's grouped IQ gate and up behind the plan's ticket**, as the
+  MXFP4 ones wait, instead of an ordinary launch (December 29, pair, DSpark,
+  three alternated starts per build): -0.5% over eleven requests, nine of them
+  slower (-1.4 to +0.9%), same text. The change is also part of a patch by
+  spragnode ([discussion 2643](https://github.com/gufo-org/gufo/discussions/2643)).
 - **Copies from the prompt only from three tokens on** when a drafter is there
   (December 29, pair, DSpark): +0.5% over twelve requests, single ones -2.4 to
   +3.4%, within the noise. It would also change which seeded text a request
