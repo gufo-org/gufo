@@ -35,6 +35,7 @@ Decode GEMVs (`M = 1`) are 80–98% DRAM-bandwidth-bound on RDNA 3.5 (`210–239
 - **Anti-patterns & reopening:**
   - Deeper read-ahead at `M = 2..8` or on complex K-quants (`Q4_K`/`Q5_K`/`Q6_K` 2–16 block prefetch regressed −8–12% from VGPR/occupancy loss, and compile-time unrolling MoE chunk loops actually *reduced* loads in flight!).
   - Prefetching when already at 90–96% DRAM peak.
+  - An optional kernel argument that every block loads and tests, null for most launches (here a progress counter for a read-ahead that follows the step): 0.45% of a decode step on the model that never used it, with the same registers and scratch, so `check-kernel-resources.py` shows nothing. Make the argument's type a template parameter with an empty default, so that launches without it keep the old kernel ([measured](../../../../docs/internal/models/qwen3.8-flash-next/EXPERIMENTS.md#sampled-prose-with-dflash2-december-29-2026)).
 - **Numerics:** Unrolling lets `-ffast-math` split a single accumulator into two, breaking bit-exactness — pin FMA order explicitly.
 
 ## 4. Dequantization ISA tricks & the compute crossover to INT8/FP16 WMMA

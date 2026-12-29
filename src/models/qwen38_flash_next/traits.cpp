@@ -100,10 +100,14 @@ constexpr qwen4exp::Dflash2PolicyTable kDflash2Policy{
     .sampled_prior = {0.29, 0.29, 0.37, 0.38, 0.44, 0.48, 0.48, 0.53, 0.59,
                       0.72, 0.80, 0.85, 0.93, 0.99},
     .long_run_rate = true,
+    .sampled_fit = {{-0.424, 2.021, -0.599, 0.674, -2.762}},
 };
 
 class FlashNextTraits final : public qwen4exp::ModelTraits {
 public:
+  [[nodiscard]] bool reads_stored_steps() const noexcept override {
+    return true;
+  }
   [[nodiscard]] const qwen4exp::Geometry& geometry() const noexcept override {
     return qwen4exp::kFlashNextGeometry;
   }

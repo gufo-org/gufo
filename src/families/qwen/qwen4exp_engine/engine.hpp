@@ -237,7 +237,7 @@ public:
   [[nodiscard]] std::size_t SessionBytes(core::SessionMode mode,
                                          std::uint32_t context) const;
   /// What the load allocated, in the terms of ext::MemoryNeed: the trunk's
-  /// and the MTP block's weights, and the executor's buffers with the share
+  /// and the draft model's weights, and the executor's buffers with the share
   /// of the GPU runtime. `host` leaves out the sessions' pinned memory.
   struct AllocatedBytes {
     std::uint64_t weights{0};
@@ -686,6 +686,11 @@ private:
   /// The greedy DFlash2 calibration and long-run rate of this session's
   /// target.
   [[nodiscard]] Dflash2Calibration& D2Calibration();
+  /// What the width rules take for a proposal: writes a value per draft to
+  /// `p` and returns the calibration that maps them to its chance to be
+  /// accepted.
+  [[nodiscard]] const Dflash2Calibration& D2Chances(
+      const Dflash2::Request& rq, std::array<float, Dflash2::kMaxDraft>& p);
   [[nodiscard]] Dflash2Calibration& D2ChainCalibration();
   [[nodiscard]] Dflash2Rate& D2Rate();
 

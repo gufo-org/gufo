@@ -323,6 +323,8 @@ public:
   [[nodiscard]] const void* head_sketch() const noexcept {
     return head_sketch_;
   }
+  /// Whether it has one; for a planned model, whether the load will write it.
+  [[nodiscard]] bool has_head_sketch() const noexcept { return head_sketched_; }
   const DeviceMixer& hc_head() const noexcept { return hc_head_; }
   const std::vector<DeviceLayer>& layers() const noexcept { return layers_; }
   [[nodiscard]] bool has_mtp() const noexcept { return has_mtp_; }
@@ -383,6 +385,7 @@ private:
   /// Allocates and writes head_sketch_, the sketch of target_head().
   [[nodiscard]] bool AddHeadSketch(std::string* error_msg);
   void* head_sketch_{nullptr};
+  bool head_sketched_{false};
   DeviceTensor draft_source_;
   std::size_t draft_source_bytes_{0};
   std::vector<std::int32_t> draft_specials_;

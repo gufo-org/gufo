@@ -52,12 +52,14 @@ struct StepPlan {
   StepStage stage[kMaxStages];
 };
 
-/// Device words the launches and the reader share, zeroed once.
+/// Device words the launches and the reader share, zeroed at first.
 struct StepProgress {
   std::uint32_t stage;
   std::uint32_t next[kStepReaderBlocks];  ///< each block's next chunk
   std::uint32_t off;                      ///< the reader sits this step out
   std::uint32_t skip;                     ///< further steps to sit out
+  /// Blocks started of the launch of each stage that counts them.
+  std::uint32_t done[StepPlan::kMaxStages];
 };
 
 /// Records a step's launches while its graph is captured. Without an active
@@ -87,6 +89,11 @@ public:
   /// (`listed`), or routed experts, which nobody can read ahead.
   void Counts(const std::uint32_t* counter, std::uint32_t units,
               std::size_t bytes, bool listed);
+
+  /// The step's word for the last launch's blocks, a counter for Counts.
+  [[nodiscard]] std::uint32_t* Done() const {
+    return host_ != nullptr ? &progress_->done[stage_] : nullptr;
+  }
 
   /// Before other work takes the side stream, and after it.
   void Leave();

@@ -7,7 +7,8 @@
 // long-run rate (ChooseDflash2WidthAtRate; the model's choice,
 // Dflash2PolicyTable::long_run_rate): the drafter's probability of its top
 // candidate at each position, mapped through an acceptance calibration that
-// keeps learning from the outcomes, gives the chance that a prefix survives.
+// keeps learning from the outcomes, gives the chance that a prefix survives
+// (a sampled one's by the model's fit, if it has one: Dflash2SampledChances).
 // The costs are the model's fixed table (ModelTraits::dflash2_policy), never
 // request timings, so a seeded sampled request replays the same widths
 // (MtpLengthController's rule). None of this
@@ -23,6 +24,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 
@@ -48,7 +50,15 @@ public:
       hit_[b] = kPriorWeight * prior[b];
     }
   }
+  /// The calibration of probabilities that are estimates of acceptance
+  /// already (Dflash2SampledChances).
+  [[nodiscard]] static const Dflash2Calibration& Given() {
+    static const Dflash2Calibration given;
+    return given;
+  }
   [[nodiscard]] double Estimate(float p) const {
+    if (given_)
+      return p;
     const std::size_t b = Bin(p);
     return hit_[b] / seen_[b];
   }
@@ -63,6 +73,7 @@ public:
   }
 
 private:
+  Dflash2Calibration() : given_(true) {}
   static constexpr double kPriorWeight = 16, kWindow = 1024;
   static std::size_t Bin(float p) {
     if (p != p)  // NaN: the lowest bin
@@ -76,7 +87,37 @@ private:
     return b;
   }
   std::array<double, kBins> seen_{}, hit_{};
+  bool given_ = false;
 };
+
+/// Each sampled draft's chance to be accepted if those before it are, by the
+/// model's fit (Dflash2PolicyTable::sampled_fit): a logistic function of the
+/// drafter's top probability and of how concentrated its proposal is after
+/// the sampling controls. The target accepts by that proposal, which top-p may
+/// leave with one candidate, sure or not. Nothing here depends on the draw.
+inline void Dflash2SampledChances(const Dflash2::Request& rq,
+                                  const std::array<double, 5>& fit,
+                                  float* chance) {
+  for (int j = 0; j < rq.n; ++j) {
+    double sum = 0, squares = 0, largest = 0;
+    for (const std::uint32_t m : rq.mass[j]) {
+      const double c = m;
+      sum += c;
+      squares += c * c;
+      largest = std::max(largest, c);
+    }
+    const double top = std::clamp<double>(rq.top[j], 1e-9, 1 - 1e-4);
+    if (!(sum > 0) || top != top) {
+      chance[j] = 0;
+      continue;
+    }
+    const double x = fit[0] + fit[1] * std::log(top) +
+                     fit[2] * std::log1p(-top) +
+                     fit[3] * std::log(squares / (sum * sum)) +
+                     fit[4] * std::log(largest / sum);
+    chance[j] = static_cast<float>(1 / (1 + std::exp(-x)));
+  }
+}
 
 /// An uninformed prior for a calibration of chain survival: each bin starts
 /// at its own estimate.

@@ -327,6 +327,43 @@ int main() {
     REQUIRE(w2[0] == w1[0] && w2[1] == w1[1]);
   }
 
+  // A sampled draft's fitted chance: the logistic function of its own
+  // position's top probability and proposal, whatever was drawn.
+  {
+    const std::array<double, 5> fit{-0.4, 2.0, -0.6, 0.7, -2.8};
+    auto rq = Block(4, true);
+    float chance[7], again[7];
+    qfn::Dflash2SampledChances(rq, fit, chance);
+    for (int j = 0; j < rq.n; ++j) {
+      double sum = 0, squares = 0, largest = 0;
+      for (const auto m : rq.mass[j]) {
+        sum += m;
+        squares += static_cast<double>(m) * m;
+        largest = std::max<double>(largest, m);
+      }
+      const double p = std::min<double>(rq.top[j], 1 - 1e-4);
+      const double x = -0.4 + 2.0 * std::log(p) - 0.6 * std::log(1 - p) +
+                       0.7 * std::log(squares / sum / sum) -
+                       2.8 * std::log(largest / sum);
+      REQUIRE(std::fabs(chance[j] - 1 / (1 + std::exp(-x))) < 1e-5);
+      REQUIRE(qfn::Dflash2Calibration::Given().Estimate(chance[j]) ==
+              chance[j]);
+    }
+    auto drawn = rq;
+    for (int j = 0; j < rq.n; ++j) {
+      drawn.tokens[j] = rq.ids[j][5];
+      drawn.confidence[j] = 0.01f;
+    }
+    drawn.top[3] = 0.999f;
+    qfn::Dflash2SampledChances(drawn, fit, again);
+    REQUIRE(std::equal(chance, chance + 3, again));
+    REQUIRE(again[3] > chance[3]);
+    drawn.top[0] = std::nanf("");
+    drawn.mass[1] = {};
+    qfn::Dflash2SampledChances(drawn, fit, again);
+    REQUIRE(again[0] == 0 && again[1] == 0 && again[2] == chance[2]);
+  }
+
   // FitDflash2Block, greedy: an admitted block is unchanged; a refused draft
   // becomes the most likely admitted candidate, its confidence its share of
   // the admitted mass; later drafts stay; the block ends where no candidate
