@@ -212,6 +212,14 @@ bool CheckPinnedCheckpoint() {
       {9707, 11, 50891, 0, 220, 220, 17, 15, 17, 21, 198, 104811, 51950, 594});
   CheckIds(tokenizer, "🙂a!\n", {145080, 64, 4894});
   CheckIds(tokenizer, kImStart, {151644});
+  // The tokens of tokenizer_config.json, as Transformers encodes them.
+  CheckIds(tokenizer, "a <d>[English] Hi.</d> b",
+           {64, 220, 151669, 58, 22574, 60, 21018, 13, 151670, 293});
+  CheckIds(tokenizer,
+           "<|cutoff|><|lyrics_start|><|lyrics_end|><|caption_start|>"
+           "<|caption_end|>",
+           {151671, 151672, 151673, 151674, 151675});
+  CheckIds(tokenizer, "<D>", {29061, 29});
   CheckIds(
       tokenizer, "A cinematic close-up of a clockwork bird taking flight.",
       {32, 64665, 3265, 5239, 315, 264, 8866, 1778, 11958, 4633, 10971, 13});

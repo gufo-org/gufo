@@ -64,6 +64,26 @@ The native VisualVAE projections and attention change decoded frames of the
 same latent by at most one level of 255, at least 90.6 dB PSNR. In a `dev`
 frame, 0.006% of the values change.
 
+## Text prompts
+
+The text encoder runs the transformer's attention kernel, which rounds in another
+order than the kernel before it, so every prompt's embedding changes in its last
+bits. On 11 prompts of 200 to 1,456 tokens from MiniMax's guides and scripts,
+December 29, 2026, both are equally far from an FP32 teacher:
+
+| Relative L2 of hidden state 50 from FP32, geometric mean | After / before | After / release |
+| --- | ---: | ---: |
+| All values | 1.01 | 1.03 |
+| Median row | 1.00 | 0.94 |
+| Mean row | 0.98 | 0.92 |
+
+One prompt's total varies more, from 0.90 to 1.27 times, because a few rows with
+very large activations dominate it.
+
+MiniMax adds seven tokens to Qwen3-VL's, `<d>` and `</d>` around dialogue among
+them, and lists them only in `tokenizer_config.json`. Token ids match those of
+Transformers with that file (`minimax_h3_tokenizer_corpus_test`).
+
 ## Reference conditioning
 
 The teacher is the released Diffusers pipeline on one request with a 3584×2048
