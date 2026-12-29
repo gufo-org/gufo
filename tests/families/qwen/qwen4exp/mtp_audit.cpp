@@ -138,20 +138,62 @@ void AuditMtp(q::rocm::Executor& exec, const q::rocm::DeviceModel& device,
   const auto& c = exec.config();
   const auto stream = exec.stream();
   std::string error;
-  // Verify the upload split byte for byte against the ORIGINAL GGUF rows.
+  // Q5_K and Q6_K are re-encoded before splitting. Build the expected
+  // bytes from scalar-dequantized GGUF rows, independently of the uploader.
+  using gufo::core::GgmlType;
   const auto& combined = mtp.block.nextn_eh_proj;
-  const auto half_row = combined.RowBytes() / 2;
+  const bool reencoded =
+      combined.type == GgmlType::kQ5_K || combined.type == GgmlType::kQ6_K;
+  constexpr std::size_t block_cols = 32;
+  constexpr std::size_t block_bytes = 34;
+  const auto half_cols = combined.cols / 2;
+  Require(half_cols > 0 && combined.cols % 2 == 0 &&
+              (!reencoded || half_cols % block_cols == 0),
+          "invalid MTP split projection width");
+  const auto half_row = reencoded ? half_cols / block_cols * block_bytes
+                                  : combined.RowBytes() / 2;
+  std::vector<float> values(reencoded ? combined.cols : 0);
+  std::vector<std::uint8_t> expected(half_row);
   for (unsigned part = 0; part < 2; ++part) {
     const auto& tensor =
         part ? device.mtp().nextn_fc_hidden : device.mtp().nextn_fc_embedding;
+    Require(tensor.data && tensor.rows == combined.rows &&
+                tensor.cols == half_cols && tensor.experts == 1 &&
+                tensor.type == (reencoded ? GgmlType::kQ8_0 : combined.type),
+            "unexpected MTP split projection layout");
     std::vector<std::uint8_t> bytes(half_row * combined.rows);
     Hip(hipMemcpy(bytes.data(), tensor.data, bytes.size(),
                   hipMemcpyDeviceToHost));
     for (std::size_t r = 0; r < combined.rows; ++r) {
-      const auto* original = static_cast<const std::uint8_t*>(combined.data) +
-                             r * combined.RowBytes() + part * half_row;
-      Require(std::memcmp(bytes.data() + r * half_row, original, half_row) == 0,
-              "split projection changed GGUF weight bytes");
+      const std::uint8_t* expected_row = expected.data();
+      if (reencoded) {
+        q::cpu::DequantizeRow(combined, 0, r, values.data());
+        for (std::size_t col = 0; col < half_cols; col += block_cols) {
+          const auto* block = values.data() + part * half_cols + col;
+          float peak = 0.0F;
+          for (std::size_t k = 0; k < block_cols; ++k)
+            peak = std::max(peak, std::abs(block[k]));
+          const float scale = peak / 127.0F;
+          const float inverse = scale != 0.0F ? 1.0F / scale : 0.0F;
+          const auto half_scale = static_cast<_Float16>(scale);
+          auto* encoded = expected.data() + col / block_cols * block_bytes;
+          std::memcpy(encoded, &half_scale, sizeof(half_scale));
+          for (std::size_t k = 0; k < block_cols; ++k) {
+            const auto code =
+                static_cast<std::int8_t>(std::lround(block[k] * inverse));
+            encoded[sizeof(half_scale) + k] = static_cast<std::uint8_t>(code);
+          }
+        }
+      } else {
+        expected_row = static_cast<const std::uint8_t*>(combined.data) +
+                       r * combined.RowBytes() + part * half_row;
+      }
+      if (std::memcmp(bytes.data() + r * half_row, expected_row, half_row) !=
+          0) {
+        throw std::runtime_error("split projection mismatch at part " +
+                                 std::to_string(part) + ", row " +
+                                 std::to_string(r));
+      }
     }
   }
   Arena arena;
