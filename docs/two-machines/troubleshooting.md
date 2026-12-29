@@ -29,9 +29,10 @@ Fix a USB4 link that stops, slows down or fails to pair.
   to one rank only.
 - **A reply pauses and the log says `event=gpu_queue_restarted`.** The GPU's
   driver or firmware stopped a queue with work pending, and Gufo restarted it.
-  The reply is not affected. Please report how often the line appears. After
-  `event=gpu_queue_stopped` the restarts didn't help: the pair ends when the
-  3-minute exchange limit passes; start both ranks again.
+  That takes about 0.3 seconds while a reply is written and about 3 seconds
+  while a prompt is read. The text is not affected. Please report how often the
+  line appears. After `event=gpu_queue_stopped` the restarts didn't help: the
+  pair ends when the 3-minute exchange limit passes; start both ranks again.
 - **Rank 1 refuses the prompt cache size.** Rank 0 has a `--cache-ram-bytes`
   larger than rank 1 can hold: lower it, or remove it from both (see
   [Memory](README.md#memory)).

@@ -30,7 +30,7 @@ void GpuStopWatch::Look(Clock::time_point now) {
     }
   }
   tried_ = 0;
-  next_ = now + config_.stop_time;
+  next_ = now + stop_time_;
   if (++round_ == config_.rounds) {
     Logger::Error("tp", "event=gpu_queue_stopped waited_ms=" +
                             std::to_string(Milliseconds(now - start_)) +

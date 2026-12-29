@@ -584,10 +584,12 @@ public:
     };
     {
       std::lock_guard jobs(jobs_mutex_);
+      pass_bytes_ = std::max(pass_bytes_, bytes);
       jobs_.push_back({.bytes = bytes,
                        .length = ScopeLength(bytes),
                        .scope_id = *bound_scope_,
                        .operation_id = operation,
+                       .pass_bytes = pass_bytes_,
                        .queued = true});
     }
     ++next_operation_;
@@ -609,6 +611,7 @@ public:
     {
       std::lock_guard jobs(jobs_mutex_);
       draining_ = false;
+      pass_bytes_ = 0;
     }
     if (!poisoned_.load(std::memory_order_acquire) &&
         Flag<std::uint32_t>(kTimedOutOffset).load(std::memory_order_acquire) !=
@@ -952,6 +955,8 @@ private:
     std::size_t length{0};
     std::uint64_t scope_id{0};
     std::uint64_t operation_id{0};
+    /// The widest exchange of its pass so far (QueuePartial).
+    std::size_t pass_bytes{0};
     /// A QueuePartial exchange: the GPU stages it and waits for it.
     bool queued{false};
   };
@@ -1456,13 +1461,15 @@ private:
   }
 
   /// Waits until the GPU has published the partial of queued exchange
-  /// `value - 1`: spins briefly, then polls.
-  [[nodiscard]] bool WaitReady(std::uint64_t value, std::string* error) {
+  /// `value - 1`: spins briefly, then polls. `pass_bytes` is the widest
+  /// exchange of its pass up to that one.
+  [[nodiscard]] bool WaitReady(std::uint64_t value, std::size_t pass_bytes,
+                               std::string* error) {
     const auto start = Clock::now();
     const auto spin_deadline = start + kSpinWindow;
     const auto deadline = start + config_.exchange_timeout;
     auto touch = start + kTouchInterval;
-    GpuStopWatch stop(config_.gpu_stop, start, &stopped_queue_);
+    GpuStopWatch stop(config_.gpu_stop, start, pass_bytes, &stopped_queue_);
     std::uint32_t spins = 0;
     while (Flag<std::uint64_t>(kReadyOffset).load(std::memory_order_acquire) <
            value) {
@@ -1540,7 +1547,8 @@ private:
   /// `jobs` except while it looks.
   template<typename Woken>
   void WatchDrain(std::unique_lock<std::mutex>& jobs, const Woken& woken) {
-    GpuStopWatch stop(config_.gpu_stop, Clock::now(), &stopped_queue_);
+    GpuStopWatch stop(config_.gpu_stop, Clock::now(), pass_bytes_,
+                      &stopped_queue_);
     while (stop.active() && draining_ &&
            !jobs_ready_.wait_until(jobs, stop.next(), woken) && draining_) {
       jobs.unlock();
@@ -1583,7 +1591,7 @@ private:
       if (!Usable(&finished.error)) {
         // Reported as it is.
       } else if (job.queued) {
-        if (WaitReady(job.operation_id + 1, &finished.error)) {
+        if (WaitReady(job.operation_id + 1, job.pass_bytes, &finished.error)) {
           finished.peer = Transfer(job.scope_id, job.operation_id, job.bytes,
                                    job.length, &finished.error);
         }
@@ -1767,6 +1775,8 @@ private:
   // The caller waits for its stream to drain (ExpectDrain); guarded by
   // jobs_mutex_.
   bool draining_{false};
+  // The widest exchange queued since CheckQueued; guarded by jobs_mutex_.
+  std::size_t pass_bytes_{0};
   // The queue whose remap last brought progress; the exchange thread's.
   int stopped_queue_{0};
   std::mutex jobs_mutex_;

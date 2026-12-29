@@ -23,12 +23,16 @@ void Require(bool condition, const std::string& message) {
   }
 }
 
+constexpr std::size_t kNarrow = 4096;
+constexpr std::size_t kWide = 2 << 20;
+
 /// A process with GPU queues 0, 1 and 2; each remap takes 5 ms.
 struct Fixture {
   GpuStopWatch::Clock::time_point now{};
   std::vector<int> remapped;
   int last{0};
   GpuStopConfig config{.stop_time = milliseconds(250),
+                       .wide_stop_time = milliseconds(3000),
                        .remap_time = milliseconds(20),
                        .rounds = 2,
                        .remap =
@@ -52,15 +56,24 @@ struct Fixture {
 
 void AnOrdinaryWaitRemapsNothing() {
   Fixture f;
-  GpuStopWatch watch(f.config, f.now, &f.last);
+  GpuStopWatch watch(f.config, f.now, kNarrow, &f.last);
   f.Wait(watch, milliseconds(250));
   watch.Progress();
   Require(f.remapped.empty(), "a wait below the stop time remapped a queue");
 }
 
+void AWidePassWaitsLonger() {
+  Fixture f;
+  GpuStopWatch watch(f.config, f.now, kWide, &f.last);
+  f.Wait(watch, milliseconds(3000));
+  Require(f.remapped.empty(), "a wide pass was not given its longer time");
+  f.Wait(watch, milliseconds(1));
+  Require(f.remapped == std::vector<int>{0}, "a wide pass is never remapped");
+}
+
 void QueuesAreRemappedOneAtATime() {
   Fixture f;
-  GpuStopWatch watch(f.config, f.now, &f.last);
+  GpuStopWatch watch(f.config, f.now, kNarrow, &f.last);
   f.Wait(watch, milliseconds(251));
   Require(f.remapped == std::vector<int>{0}, "the first remap is not queue 0");
   f.Wait(watch, milliseconds(19));
@@ -71,7 +84,7 @@ void QueuesAreRemappedOneAtATime() {
   Require(f.last == 1, "the queue that helped is not remembered");
 
   f.remapped.clear();
-  GpuStopWatch later(f.config, f.now, &f.last);
+  GpuStopWatch later(f.config, f.now, kNarrow, &f.last);
   f.Wait(later, milliseconds(330));
   Require(f.remapped == std::vector<int>{1, 2, 0},
           "a later stop does not start with the queue that helped");
@@ -79,7 +92,7 @@ void QueuesAreRemappedOneAtATime() {
 
 void ItGivesUpAfterItsRounds() {
   Fixture f;
-  GpuStopWatch watch(f.config, f.now, &f.last);
+  GpuStopWatch watch(f.config, f.now, kNarrow, &f.last);
   f.Wait(watch, milliseconds(10'000));
   Require(f.remapped == std::vector<int>{0, 1, 2, 0, 1, 2},
           "two rounds are not two remaps of each queue");
@@ -90,6 +103,7 @@ void ItGivesUpAfterItsRounds() {
 
 int main() {
   AnOrdinaryWaitRemapsNothing();
+  AWidePassWaitsLonger();
   QueuesAreRemappedOneAtATime();
   ItGivesUpAfterItsRounds();
   std::puts("distributed_gpu_stop_watch_test: ok");

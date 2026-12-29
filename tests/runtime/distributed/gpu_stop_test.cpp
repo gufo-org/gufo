@@ -40,6 +40,7 @@ constexpr std::uint32_t kQueuePair = 700;
 constexpr std::uint64_t kPage = 4096;
 constexpr int kStoppedQueue = 2;
 constexpr auto kStopTime = milliseconds(150);
+constexpr auto kWideStopTime = milliseconds(900);
 constexpr auto kLate = milliseconds(500);
 // Ten seconds of the 100 MHz device wall clock bound every kernel's wait.
 constexpr std::uint64_t kTicks = 1'000'000'000;
@@ -116,7 +117,8 @@ public:
   }
 
   bool Open(int helps = kStoppedQueue,
-            milliseconds timeout = std::chrono::seconds(8)) {
+            milliseconds timeout = std::chrono::seconds(8),
+            std::size_t wide_bytes = kBytes) {
     helps_ = helps;
     hooks_.set_next_qp_num(kQueuePair);
     std::string error;
@@ -128,6 +130,8 @@ public:
          .device_windows = false,
          .exchange_timeout = timeout,
          .gpu_stop = {.stop_time = kStopTime,
+                      .wide_stop_time = kWideStopTime,
+                      .wide_bytes = wide_bytes,
                       .remap = [this](int id) { return Remap(id); }}},
         bootstrap_, &error);
     return Check(communicator_ != nullptr, "pairing failed: " + error) &&
@@ -362,6 +366,36 @@ bool Run(const Hooks& hooks) {
   return ok;
 }
 
+/// A pass with a wide exchange gets its longer time, before the exchange and
+/// behind it.
+bool WaitsLongerInAWidePass(const Hooks& hooks) {
+  Pair pair(hooks);
+  if (!pair.Open(kStoppedQueue, std::chrono::seconds(8), kBytes - 1)) {
+    return false;
+  }
+  bool ok = true;
+  for (const bool behind : {false, true}) {
+    ok = pair.Start(1) && ok;
+    const auto start = std::chrono::steady_clock::now();
+    if (behind) {
+      ok = pair.Sum() && ok;
+      pair.Stop();
+      pair.ExpectDrain();
+    } else {
+      pair.Stop();
+      ok = pair.Sum() && ok;
+    }
+    ok =
+        pair.Finish("wide pass", 2,
+                    behind ? std::vector<int>{2} : std::vector<int>{0, 1, 2}) &&
+        ok;
+    ok = Check(std::chrono::steady_clock::now() - start >= kWideStopTime,
+               "a wide pass was remapped early") &&
+         ok;
+  }
+  return ok;
+}
+
 /// No remap helps: after five rounds of four remaps the exchange's own time
 /// limit ends the pair.
 bool GivesUp(const Hooks& hooks) {
@@ -392,6 +426,7 @@ int main() {
   }
   bool ok = RemapsRunningQueues(stream);
   ok = Run(hooks) && ok;
+  ok = WaitsLongerInAWidePass(hooks) && ok;
   ok = GivesUp(hooks) && ok;
   (void)hipStreamDestroy(stream);
   if (ok) {
