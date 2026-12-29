@@ -442,6 +442,17 @@ void TpExecutor::RunStored(const TpInstruction& job) {
       throw std::runtime_error("device transfer failed");
     }
   };
+  if (job.op == TpInstructionOp::kStash && job.count != 0) {
+    // Rank 0 copies a checkpoint kept inside the last prefill.
+    if (kept_state_ != job.state) {
+      throw std::logic_error("TP stash names no kept checkpoint");
+    }
+    auto live = job;
+    live.count = 0;
+    tp_->ReadPrefillCapture(StateFor(job.state), job.count - 1,
+                            [&] { RunStored(live); });
+    return;
+  }
   if (job.op == TpInstructionOp::kStash) {
     const std::size_t rows = whole ? 1 : job.end - job.first;
     const cache::PayloadRequest request{
@@ -922,6 +933,12 @@ bool TpExecutor::ExecuteCommand(const TpControlCommand& command,
     return false;
   }
   const auto& instruction = command.instruction;
+  // Kept checkpoints serve only the copies that follow their prefill.
+  if (RunsForward(instruction.op) ||
+      (instruction.op != TpInstructionOp::kStash &&
+       kept_state_ == instruction.state)) {
+    kept_state_.reset();
+  }
   // Rank 0 sends a multi-token decode only with its draft counts: without
   // them each rank would choose its own cycle width.
   if ((instruction.op == TpInstructionOp::kDecode && instruction.drafts == 0) ||
@@ -1257,8 +1274,15 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
                     request.prompt.size() - instruction.prompt_size)));
         // Rank 0's plan of the pass's shape, which it chose from its own
         // free memory.
+        std::vector<std::size_t> boundaries;
+        for (const auto& [component, rows] : instruction.positions) {
+          boundaries.push_back(rows);
+        }
         const auto step =
-            instruction.prefill_plan != 0
+            !boundaries.empty()
+                ? tp_->PrefillKeeping(state, prefill_prompt, instruction.offset,
+                                      instruction.count, boundaries)
+            : instruction.prefill_plan != 0
                 ? tp_->PrefillPlanned(state, prefill_prompt, instruction.offset,
                                       instruction.count,
                                       instruction.prefill_plan - 1)
@@ -1266,6 +1290,9 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
                                    instruction.count);
         DigestTpPrefill(request.digest, step,
                         runner_->CheckpointPosition(state));
+        if (!boundaries.empty()) {
+          kept_state_ = instruction.state;
+        }
         // Rank 0 selects next.
         choose = request.greedy && step.decode_ready;
         break;

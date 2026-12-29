@@ -211,7 +211,17 @@ fn validate_instruction(sequence: u64, instruction: &Instruction) -> Result<()> 
         return Err(Error::invalid("TP instruction transfer arguments are invalid"));
     }
     let positions = i.op == op::BEGIN_RESTORE || i.op == op::VALIDATE;
-    if positions == i.positions.is_empty() || i.positions.len() > MAX_CACHE_POSITIONS {
+    // A prefill may name the boundaries whose checkpoints it keeps.
+    let captures = i.op == op::PREFILL
+        && i.positions.iter().all(|at| at.component == 0)
+        && i.positions.windows(2).all(|pair| pair[0].rows < pair[1].rows)
+        && i.positions.iter().all(|at| {
+            at.rows > u64::from(i.offset) && at.rows < u64::from(i.offset) + u64::from(i.count)
+        });
+    if (positions && i.positions.is_empty())
+        || (!positions && !captures && !i.positions.is_empty())
+        || i.positions.len() > MAX_CACHE_POSITIONS
+    {
         return Err(Error::invalid("TP instruction component positions are invalid"));
     }
     let batch = i.op == op::ADVANCE_BATCH || i.op == op::DECODE_BATCH;
@@ -261,7 +271,9 @@ fn validate_instruction(sequence: u64, instruction: &Instruction) -> Result<()> 
         | op::BEGIN_RESTORE
         | op::VALIDATE
         | op::RECONCILE => only(false, false, false, false, false),
-        op::STASH | op::LOAD_STASHED => only(false, false, false, false, false) && i.end > i.first,
+        // A stash's count names the kept in-pass checkpoint it reads.
+        op::STASH => only(false, false, true, false, false) && i.end > i.first,
+        op::LOAD_STASHED => only(false, false, false, false, false) && i.end > i.first,
         op::PREFILL => {
             only(false, true, true, true, false)
                 && i.count != 0

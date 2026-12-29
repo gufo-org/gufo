@@ -674,7 +674,7 @@ public:
                 // A pass split at a checkpoint decodes the experts' weights
                 // again, and reads the uncached ones again; it keeps the
                 // checkpoints it covers instead. A TP2 pair cannot.
-                .in_pass_checkpoint = !tp(),
+                .in_pass_checkpoint = true,
                 .max_in_pass_checkpoints = DS41_DECODER_MAX_CAPTURES,
             },
         .sampling_defaults = SamplingDefaults(),
@@ -894,8 +894,21 @@ public:
                        consume);
   }
 
+  [[nodiscard]] bool TpInPassCheckpoints() const override { return true; }
+  [[nodiscard]] TextPrefillStep PrefillKeeping(
+      TextRunnerState& state, std::span<const TextRunnerToken> prompt,
+      std::size_t offset, std::size_t max_input_tokens,
+      std::span<const std::size_t> boundaries) const override {
+    return PrefillStep(state, prompt, offset, max_input_tokens, boundaries, {});
+  }
+  void ReadPrefillCapture(TextRunnerState& state, std::size_t index,
+                          const std::function<void()>& read) const override {
+    auto& deepseek = RequireDeepSeekState(state);
+    deepseek.adapter().ReadInPassCapture(deepseek.slot(), index, read);
+  }
+
   // One prefill step; it keeps the `boundaries` it covers for `consume`
-  // (PrefillThrough).
+  // (PrefillThrough), or without one for ReadPrefillCapture.
   [[nodiscard]] TextPrefillStep PrefillStep(
       TextRunnerState& state, std::span<const TextRunnerToken> prompt,
       std::size_t offset, std::size_t max_input_tokens,
@@ -990,8 +1003,8 @@ public:
           state.adapter().ConsumeInPassCaptures(state.slot(), {});
       }
     } drop{deepseek, !kept.empty()};
-    if (!kept.empty())
-      deepseek.adapter().SetInPassCaptures(deepseek.slot(), kept);
+    // Without any it drops those a peer's last step kept.
+    deepseek.adapter().SetInPassCaptures(deepseek.slot(), kept);
     // The decoder layers run over the whole prompt's last tokens only, also
     // when this step ends at a cache boundary: a capture there continues only
     // prompts whose replay starts within the rows it holds (CanContinue).
@@ -1002,7 +1015,8 @@ public:
     deepseek.set_position(next_position);
     if (!kept.empty()) {
       drop.set = false;
-      deepseek.adapter().ConsumeInPassCaptures(deepseek.slot(), consume);
+      if (consume)
+        deepseek.adapter().ConsumeInPassCaptures(deepseek.slot(), consume);
     }
     if (next_position >= whole_end) {
       wide_->End(deepseek.session());

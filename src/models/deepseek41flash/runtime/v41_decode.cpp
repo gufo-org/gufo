@@ -5519,7 +5519,7 @@ int ds41_decoder_eval_prompt(ds41_decoder* d, const int* tokens, uint32_t n,
 }
 
 bool ds41_decoder_in_pass_captures(const ds41_decoder* d) {
-  return d && !d->engine->tp && !d->engine->exact_prefill;
+  return d && !d->engine->exact_prefill;
 }
 
 int ds41_decoder_set_captures(ds41_decoder* d, const uint32_t* positions,
