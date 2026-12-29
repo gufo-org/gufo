@@ -1080,12 +1080,10 @@ int main() {
                                .token = 4};
           }));
   refuses("a LoRA install with a token", with([](auto& bad) {
-            bad.instruction = {.op = TpInstructionOp::kInstallLora,
-                               .token = 4};
+            bad.instruction = {.op = TpInstructionOp::kInstallLora, .token = 4};
           }));
-  refuses("a LoRA list on an instruction", with([](auto& bad) {
-            bad.lora = {{.id = 0, .scale = 1.0F}};
-          }));
+  refuses("a LoRA list on an instruction",
+          with([](auto& bad) { bad.lora = {{.id = 0, .scale = 1.0F}}; }));
   refuses("a sampling configuration",
           with([](auto& bad) { bad.sampling.temperature = 0.5F; }));
   refuses("logprobs on an instruction",
@@ -1283,9 +1281,8 @@ int main() {
                   [](auto& bad) { bad.cache_prefix_tokens = 4; });
   invalid_request("an oversized client id",
                   [](auto& bad) { bad.client_id.assign(4097, 'x'); });
-  invalid_request("a zero LoRA scale", [](auto& bad) {
-    bad.lora = {{.id = 0, .scale = 0.0F}};
-  });
+  invalid_request("a zero LoRA scale",
+                  [](auto& bad) { bad.lora = {{.id = 0, .scale = 0.0F}}; });
   invalid_request("a nonfinite LoRA scale", [](auto& bad) {
     bad.lora = {{.id = 0, .scale = std::numeric_limits<float>::infinity()}};
   });
@@ -1389,11 +1386,11 @@ int main() {
     mismatch_client_thread.join();
     Require(!mismatch_server_handshake && !mismatch_client_handshake,
             "TP control rejects a LoRA identity mismatch");
-    Require(server_error.find("different LoRA adapters") != std::string::npos &&
-                client_error.find("different LoRA adapters") !=
-                    std::string::npos,
-            "TP control names the LoRA identity mismatch: " + server_error +
-                " / " + client_error);
+    Require(
+        server_error.find("different LoRA adapters") != std::string::npos &&
+            client_error.find("different LoRA adapters") != std::string::npos,
+        "TP control names the LoRA identity mismatch: " + server_error + " / " +
+            client_error);
   }
 
   PairingGuards();

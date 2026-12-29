@@ -56,8 +56,8 @@ TextLoraRegistry::TextLoraRegistry(ext::TextModelRunner& runner,
   defaults_ = Resolve(scales);
   crypto::Sha256Hasher identity;
   constexpr std::string_view kDomain = "gufo-tp-lora-v1\n";
-  identity.Update({reinterpret_cast<const std::uint8_t*>(kDomain.data()),
-                   kDomain.size()});
+  identity.Update(
+      {reinterpret_cast<const std::uint8_t*>(kDomain.data()), kDomain.size()});
   std::vector<std::uint8_t> words;
   Append32(words, static_cast<std::uint32_t>(entries_.size()));
   identity.Update(words);

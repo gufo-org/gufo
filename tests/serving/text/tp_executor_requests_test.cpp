@@ -690,8 +690,8 @@ TEST_CASE("LoRaAdaptersMirrorPerRequestAndDynamicDefaults") {
   pair.RequireSameCalls("default a");
 
   const gufo::ext::TextLoraScale stock_override[] = {{.id = 0, .scale = 0.0F}};
-  const auto stock = pair.Run(prompt, 5, {}, {}, {}, false, 0, {}, nullptr,
-                              stock_override);
+  const auto stock =
+      pair.Run(prompt, 5, {}, {}, {}, false, 0, {}, nullptr, stock_override);
   Require(stock.worker_error.empty(), "stock: " + stock.worker_error);
   Require(stock.result.tokens != def_a.result.tokens,
           "adapted reply differs from stock reply");
@@ -777,7 +777,8 @@ TEST_CASE("LoRaAdaptersPartitionRamAndDiskCacheOnBothRanks") {
 
     const auto hit_a =
         pair.Run(prompt, 4, {}, {}, {}, true, 0, {}, nullptr, scale1);
-    Require(hit_a.worker_error.empty() && hit_a.result.tokens == scale1_tokens &&
+    Require(hit_a.worker_error.empty() &&
+                hit_a.result.tokens == scale1_tokens &&
                 pair.rank0().prefill_calls() == prefills_after_half,
             "repeated adapted request hits its RAM cache partition");
     pair.RequireSameCalls("adapted cache hit");
@@ -835,8 +836,7 @@ TEST_CASE("LoRaNonfiniteLogitsIsolatesRequestWithoutBreakingPair") {
   const gufo::ext::TextLoraScale normal[] = {{.id = 0, .scale = 1.0F}};
   const auto recovered =
       pair.Run(prompt, 5, {}, {}, {}, false, 0, {}, nullptr, normal);
-  Require(recovered.worker_error.empty() &&
-              recovered.result.tokens.size() == 5,
+  Require(recovered.worker_error.empty() && recovered.result.tokens.size() == 5,
           "subsequent adapted request succeeds after nonfinite failure: " +
               recovered.worker_error);
   pair.RequireSameCalls("after nonfinite lora recovery");

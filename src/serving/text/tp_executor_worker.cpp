@@ -1034,9 +1034,9 @@ bool TpExecutor::Open(const TpControlCommand& begin, std::string* error) {
       }
     }
     if (!lora_error.empty()) {
-      const auto reason = "TP request " + std::to_string(begin.sequence) +
-                          " has a LoRA selection rank 1 could not resolve: " +
-                          lora_error;
+      const auto reason =
+          "TP request " + std::to_string(begin.sequence) +
+          " has a LoRA selection rank 1 could not resolve: " + lora_error;
       if (scope_ != nullptr) {
         // Rank 0 may already wait in the request's first exchange.
         scope_->Abort(reason);
@@ -1278,8 +1278,8 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
         runner_->SetPromptContext(state, request.images);
         break;
       case TpInstructionOp::kInstallLora: {
-        const auto terms = request.lora != nullptr ? request.lora->terms
-                                                   : nullptr;
+        const auto terms =
+            request.lora != nullptr ? request.lora->terms : nullptr;
         DigestTpLora(request.digest, terms);
         auto* capability = runner_->TextLora();
         if (capability == nullptr) {
@@ -1527,8 +1527,7 @@ bool TpExecutor::ExecuteBatch(const TpInstruction& instruction,
           });
     } catch (const sampling::NonfiniteLogits&) {
       mirrored_failure = std::ranges::any_of(
-          members,
-          [](const Request* member) { return member->lora_active(); });
+          members, [](const Request* member) { return member->lora_active(); });
     } catch (...) {
     }
     batch_error = "rank 1 " + std::string(OpName(instruction.op)) +

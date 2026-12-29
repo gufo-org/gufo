@@ -206,10 +206,10 @@ bool TextModel::load(std::shared_ptr<ext::TextModelRunner> runner,
                                   ? disk_cache_config.capacity_bytes
                                   : 0,
           .decode_rows = hooks->TpDecodeRows(),
-          .lora_count = new_state->registry != nullptr
-                            ? static_cast<std::uint32_t>(
-                                  new_state->registry->size())
-                            : 0,
+          .lora_count =
+              new_state->registry != nullptr
+                  ? static_cast<std::uint32_t>(new_state->registry->size())
+                  : 0,
           .lora_identity = new_state->registry != nullptr
                                ? new_state->registry->StartupIdentity()
                                : std::array<std::uint8_t, 32>{},

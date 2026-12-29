@@ -1446,11 +1446,10 @@ void CheckOutputRowSlicing(const std::filesystem::path& dir) {
 
   const auto make_sites = [](bool sliced, std::uint64_t first,
                              std::uint64_t count) {
-    return std::vector<TextSite>{
-        {"dense.weight", 0, TextLayout::Dense, kIn, kOut, 1, sliced, first,
-         count},
-        {"exp.weight", 1, TextLayout::ExpertStack, kIn, kOut, kExperts, sliced,
-         first, count}};
+    return std::vector<TextSite>{{"dense.weight", 0, TextLayout::Dense, kIn,
+                                  kOut, 1, sliced, first, count},
+                                 {"exp.weight", 1, TextLayout::ExpertStack, kIn,
+                                  kOut, kExperts, sliced, first, count}};
   };
   // Invalid slice bounds must be rejected.
   {
@@ -1494,8 +1493,8 @@ void CheckOutputRowSlicing(const std::filesystem::path& dir) {
   const auto plan_full = install_plan(model_full, reg_full, scratch_full);
 
   // Equal split (64 + 64), uneven split (80 + 48), and empty slice (128 + 0).
-  for (const std::uint64_t split : {std::uint64_t{64}, std::uint64_t{80},
-                                    std::uint64_t{128}}) {
+  for (const std::uint64_t split :
+       {std::uint64_t{64}, std::uint64_t{80}, std::uint64_t{128}}) {
     const gufo::hip::DeviceLoraModel model0, model1;
     const auto reg0 = gufo::hip::RegisterDeviceLora(
         model0, path.string(), "test", make_sites(true, 0, split));
@@ -1507,9 +1506,8 @@ void CheckOutputRowSlicing(const std::filesystem::path& dir) {
     const auto plan1 = install_plan(model1, reg1, scratch1);
 
     // Dense SmallRows (4 rows) and Matrix (20 rows), FP32 and FP16 inputs.
-    for (const auto [rows, regime] :
-         {std::pair{4U, LowRankRegime::SmallRows},
-          std::pair{20U, LowRankRegime::Matrix}}) {
+    for (const auto [rows, regime] : {std::pair{4U, LowRankRegime::SmallRows},
+                                      std::pair{20U, LowRankRegime::Matrix}}) {
       const auto x_host = fill(rows * kIn, 5);
       std::vector<__half> x16_host(x_host.size());
       for (std::size_t i = 0; i < x_host.size(); ++i)
@@ -1526,7 +1524,8 @@ void CheckOutputRowSlicing(const std::filesystem::path& dir) {
         DeviceBuffer<__half> x16_dev(x16_host);
         DeviceBuffer<float> y_full(base_host);
         DeviceBuffer<float> y0(base0);
-        DeviceBuffer<float> y1(base1.empty() ? std::vector<float>{0.0F} : base1);
+        DeviceBuffer<float> y1(base1.empty() ? std::vector<float>{0.0F}
+                                             : base1);
         const auto run_dense = [&](const gufo::hip::DeviceLoraPlan& plan,
                                    float* y) {
           const gufo::hip::DeviceLoraPlan::Submission sub{plan, nullptr};
@@ -1578,10 +1577,9 @@ void CheckOutputRowSlicing(const std::filesystem::path& dir) {
       const gufo::hip::LowRankRoutes routes{.experts = experts_dev.data(),
                                             .weights = nullptr,
                                             .compact_to_pair = nullptr};
-      for (const auto [p, y] :
-           {std::pair{plan_full.get(), y_full.data()},
-            std::pair{plan0.get(), y0.data()},
-            std::pair{plan1.get(), y1.data()}}) {
+      for (const auto [p, y] : {std::pair{plan_full.get(), y_full.data()},
+                                std::pair{plan0.get(), y0.data()},
+                                std::pair{plan1.get(), y1.data()}}) {
         const gufo::hip::DeviceLoraPlan::Submission sub{*p, nullptr};
         p->AddIndexed(1, xe_dev.data(), y, kPairs, routes, nullptr);
       }
@@ -1610,13 +1608,13 @@ void CheckOutputRowSlicing(const std::filesystem::path& dir) {
       DeviceBuffer<float> y_full(base_host);
       DeviceBuffer<float> y0(base0);
       DeviceBuffer<float> y1(base1.empty() ? std::vector<float>{0.0F} : base1);
-      for (const auto [p, y] :
-           {std::pair{plan_full.get(), y_full.data()},
-            std::pair{plan0.get(), y0.data()},
-            std::pair{plan1.get(), y1.data()}}) {
+      for (const auto [p, y] : {std::pair{plan_full.get(), y_full.data()},
+                                std::pair{plan0.get(), y0.data()},
+                                std::pair{plan1.get(), y1.data()}}) {
         const gufo::hip::DeviceLoraPlan::Submission sub{*p, nullptr};
-        p->AddSum(1, x_half ? static_cast<const void*>(xe16_dev.data())
-                            : static_cast<const void*>(xe_dev.data()),
+        p->AddSum(1,
+                  x_half ? static_cast<const void*>(xe16_dev.data())
+                         : static_cast<const void*>(xe_dev.data()),
                   x_half, y, kRows, kGroup, experts_dev.data(), nullptr);
       }
       HIP_CHECK(hipStreamSynchronize(nullptr));
@@ -1654,12 +1652,12 @@ void CheckOutputRowSlicing(const std::filesystem::path& dir) {
     const auto r_full = gufo::hip::RegisterDeviceLora(
         gufo::hip::DeviceLoraModel{}, mixed_path.string(), "test",
         site(false, 0, 0));
-    const auto r0 = gufo::hip::RegisterDeviceLora(
-        gufo::hip::DeviceLoraModel{}, mixed_path.string(), "test",
-        site(true, 0, 64));
-    const auto r1 = gufo::hip::RegisterDeviceLora(
-        gufo::hip::DeviceLoraModel{}, mixed_path.string(), "test",
-        site(true, 64, 64));
+    const auto r0 = gufo::hip::RegisterDeviceLora(gufo::hip::DeviceLoraModel{},
+                                                  mixed_path.string(), "test",
+                                                  site(true, 0, 64));
+    const auto r1 = gufo::hip::RegisterDeviceLora(gufo::hip::DeviceLoraModel{},
+                                                  mixed_path.string(), "test",
+                                                  site(true, 64, 64));
     const auto& d_full =
         static_cast<const gufo::hip::DeviceLoraAdapter&>(*r_full.handle);
     const auto& d0 =

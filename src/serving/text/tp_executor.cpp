@@ -2267,9 +2267,9 @@ std::vector<TextDecodeStep> TpMirroredRunner::DecodeBatch(
       // A member's failure rank 1 may not share breaks the pair, as a
       // failure of the whole batch does.
       for (std::size_t index = 0; index < result.size(); ++index) {
-        const auto unshared = UnsharedMemberFailure(
-            index, result[index].failure, shared[index] != 0,
-            lora_shared[index] != 0);
+        const auto unshared =
+            UnsharedMemberFailure(index, result[index].failure,
+                                  shared[index] != 0, lora_shared[index] != 0);
         if (!unshared.empty())
           throw std::runtime_error(unshared);
       }
@@ -2498,7 +2498,8 @@ void TpMirroredRunner::MirroredLora::Install(
     std::string error;
     if (!owner_.sink_->Send(sequence, instruction, nullptr, &error)) {
       owner_.FailLocked(error.empty() ? "send failed" : error);
-      throw std::runtime_error("TP instruction send failed: " + owner_.failure_);
+      throw std::runtime_error("TP instruction send failed: " +
+                               owner_.failure_);
     }
   }
   capability->Install(mirrored.inner(), std::move(selection));

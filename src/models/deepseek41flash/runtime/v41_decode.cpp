@@ -2358,8 +2358,8 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
 }
 
 /* attention() with the request's update of its output projection. Under TP2,
- * each rank already adds its output-row slice inside output_b / output_overlapped
- * before gathering attn_out. */
+ * each rank already adds its output-row slice inside output_b /
+ * output_overlapped before gathering attn_out. */
 bool adapted_attention(ds41_decoder* d, uint32_t il, uint32_t n,
                        const Joint* joint) {
   return attention(d, il, n, joint) &&
@@ -3513,7 +3513,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
    * input rows (weighted by the router). A batch adds a token's
    * DS41_N_EXPERT_USED updates to the shared output, written once, instead of
    * to each routed row; few rows finish sooner with a block per routed row.
-   * Under TP2 each rank adds its output-row slice before slot_sum and gather. */
+   * Under TP2 each rank adds its output-row slice before slot_sum and gather.
+   */
   const auto add_down_exps_lora = [&] {
     return lora_launch(d, [&](const gufo::hip::DeviceLoraPlan& plan) {
       const size_t site = lora_site(il, DS41_LORA_FFN_DOWN_EXPS);

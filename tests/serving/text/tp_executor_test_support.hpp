@@ -312,18 +312,19 @@ public:
       const std::string& path, gufo::ext::TextAdapterKind kind) override {
     return MakeToyAdapter(path, kind);
   }
-  void Install(
-      TextRunnerState& state,
-      std::shared_ptr<const gufo::ext::TextLoraSelection> selection)
+  void Install(TextRunnerState& state,
+               std::shared_ptr<const gufo::ext::TextLoraSelection> selection)
       const override {
     auto& target = Toy(state);
     int shift = 0;
     float max_scale = 0.0F;
     if (selection != nullptr) {
       for (const auto& term : *selection) {
-        const auto* handle = dynamic_cast<const ToyLoraHandle*>(term.handle.get());
+        const auto* handle =
+            dynamic_cast<const ToyLoraHandle*>(term.handle.get());
         Require(handle != nullptr, "toy LoRA handle expected");
-        shift += handle->offset * static_cast<int>(std::lround(term.scale * 100.0F));
+        shift +=
+            handle->offset * static_cast<int>(std::lround(term.scale * 100.0F));
         max_scale = std::max(max_scale, std::abs(term.scale));
       }
     }
@@ -334,7 +335,8 @@ public:
     }
     target.lora_shift = shift;
     target.lora_scale = max_scale;
-    Record("lora s" + std::to_string(target.id()) + " " + std::to_string(shift));
+    Record("lora s" + std::to_string(target.id()) + " " +
+           std::to_string(shift));
   }
   [[nodiscard]] std::string TpModelIdentity() const override { return "toy"; }
   /// Unlike the base runner, so that a wrapper that forgets it shows.
@@ -767,8 +769,8 @@ private:
     gufo::crypto::Sha256Hasher hasher;
     const std::string_view prefix =
         kind == gufo::ext::TextAdapterKind::kLora ? "toy-lora:" : "toy-steer:";
-    hasher.Update({reinterpret_cast<const std::uint8_t*>(prefix.data()),
-                   prefix.size()});
+    hasher.Update(
+        {reinterpret_cast<const std::uint8_t*>(prefix.data()), prefix.size()});
     hasher.Update(
         {reinterpret_cast<const std::uint8_t*>(base.data()), base.size()});
     const auto digest = hasher.Finish();
@@ -882,11 +884,12 @@ public:
     };
     TpControlConfig rank1 = rank0;
     rank1.rank = 1;
-    rank1.lora_count =
-        registry1_ != nullptr ? static_cast<std::uint32_t>(registry1_->size())
-                              : 0;
-    rank1.lora_identity = registry1_ != nullptr ? registry1_->StartupIdentity()
-                                                : std::array<std::uint8_t, 32>{};
+    rank1.lora_count = registry1_ != nullptr
+                           ? static_cast<std::uint32_t>(registry1_->size())
+                           : 0;
+    rank1.lora_identity = registry1_ != nullptr
+                              ? registry1_->StartupIdentity()
+                              : std::array<std::uint8_t, 32>{};
     bool server_ok = false;
     bool client_ok = false;
     std::thread handshake(
@@ -919,8 +922,8 @@ public:
     if (!peer_budget) {
       executor_load.join();
     }
-    mirrored_ = std::make_shared<TpMirroredRunner>(
-        inner0_, sink_, bulk0, options, std::move(scope0));
+    mirrored_ = std::make_shared<TpMirroredRunner>(inner0_, sink_, bulk0,
+                                                   options, std::move(scope0));
     std::optional<gufo::server::TextRunnerDiskCacheOptions> disk_options;
     if (!disk.empty()) {
       disk_options = gufo::server::TextRunnerDiskCacheOptions{
