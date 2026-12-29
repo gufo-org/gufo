@@ -384,6 +384,13 @@ Rejected or not taken:
   rows 5.62 → 5.34 and 11.08 → 10.60. That is 0.3-0.4% of a pair's prefill by
   its profile, less than a series on the pair resolves, for a second dense
   kernel. Not run in the engine.
+- **Activations of the IQ gate and up experts through LDS**, as the `MXFP4` pair
+  kernel keeps them, so that they no longer queue behind the weight loads
+  (December 29, standalone, one token, six experts of a rank's 1,152 rows, same
+  bits). Read from DRAM, old → new: `IQ2_XXS` 98 → 101 us, `IQ2_XS` 102 → 110,
+  `IQ2_S` 124 → 125, `IQ3_XXS` 127 → 132. With the weights in the cache the old
+  kernels take 61-68 us, so arithmetic does not bound them. At one host's
+  2,304 rows only `IQ2_XXS` gained, 186 → 179 us. Not run in the engine.
 - **DSpark drafter on both ranks**: one rank idles while the other drafts, on
   December 29 (`UD-Q2_K_XL`, 722 profiled cycles) 4.4 ms of a 47.5 ms cycle.
   Three ways to use it, none built then:
