@@ -108,6 +108,13 @@ __device__ __forceinline__ int RoundInput(float v, int i) {
   return min(static_cast<int>(floorf(v + u)), kInputMax);
 }
 
+/// The even k nearest to v.
+constexpr float kCoarseClip = 2.75f;
+__device__ __forceinline__ int CoarseInput(float v) {
+  constexpr int kMost = kInputMax / 2;
+  return 2 * max(-kMost, min(static_cast<int>(rintf(0.5f * v)), kMost));
+}
+
 /// The 8-point Walsh-Hadamard transform of v (not normalized).
 __device__ __forceinline__ void Hadamard8(float (&v)[8]) {
 #pragma unroll
@@ -377,8 +384,8 @@ int Build(const void* w, int rows, int cols, void* sketch,
   return host[0] != 0 || host[1] == 0 ? 1 : 0;
 }
 
-/// The inputs a sketch is asked with: rows of Q8_1 blocks or of floats, read
-/// 32 values at a time.
+/// The inputs a sketch is asked with: rows of Q8_1 blocks, of floats or of
+/// half floats, read 32 values at a time.
 struct Q8Input {
   using Element = block_q8_1;
   __device__ __forceinline__ static void Block(const Element* x, int b,
@@ -402,13 +409,25 @@ struct FloatInput {
   }
 };
 
-/// Rotates an input (a block each), rounds it and writes its Query.
-template <class Input, int kCols>
+struct HalfInput {
+  using Element = _Float16;
+  __device__ __forceinline__ static void Block(const Element* x, int b,
+                                               float (&v)[kBlock]) {
+#pragma unroll
+    for (int j = 0; j < kBlock; ++j)
+      v[j] = static_cast<float>(x[b * kBlock + j]);
+  }
+};
+
+/// Rotates an input (a block each), rounds it and writes its Query. kCoarse
+/// is for estimates without a bound: the nearest even k, so that the lowest
+/// plane is empty, with the few values beyond kCoarseClip deviations clipped
+/// for a finer step.
+template <class Input, int kCols, bool kCoarse = false>
 static __global__ __launch_bounds__(kRotateThreads) void PrepareKernel(
     const void* __restrict__ sketch,
     const typename Input::Element* __restrict__ input,
-    qwen4exp_screen::Scratch* __restrict__ scratch, int rows,
-    int input_stride) {
+    Query* __restrict__ queries, int rows, int input_stride) {
   constexpr int kBlocks = kCols / kBlock;
   __shared__ float a[kCols];
   __shared__ float2 part[2];
@@ -442,16 +461,19 @@ static __global__ __launch_bounds__(kRotateThreads) void PrepareKernel(
   __syncthreads();
   top = fmaxf(part[0].x, part[1].x);
   __syncthreads();
-  const float step = top / static_cast<float>(kInputMax);
+  if constexpr (kCoarse)
+    top = fminf(top, kCoarseClip * sqrtf(whole.y / static_cast<float>(kCols)));
+  const float step = top / static_cast<float>(kCoarse ? kInputMax - 1 : kInputMax);
   const float inverse = step > 0.0f ? 1.0f / step : 0.0f;
-  Query& q = scratch->query[blockIdx.x];
+  Query& q = queries[blockIdx.x];
   int sum = 0;
   for (int word = tid; word < kBlocks; word += kRotateThreads) {
     std::uint32_t planes[kPlanes] = {}, high[4] = {};
 #pragma unroll
     for (int i = 0; i < 32; ++i) {
       const int at = 32 * word + i;
-      const int k = RoundInput(a[at] * inverse, at);
+      const int k = kCoarse ? CoarseInput(a[at] * inverse)
+                            : RoundInput(a[at] * inverse, at);
       sum += k;
 #pragma unroll
       for (int b = 0; b < kPlanes; ++b)
@@ -512,28 +534,18 @@ __device__ __forceinline__ void DotNibbles(std::uint32_t x, std::uint32_t y,
       : "v"(x), "s"(y));
 }
 
-/// Bounds of `tokens` prepared inputs from the first codes, written to
-/// out[t][row] (a lane per row: the input's low bits are counted, its upper
-/// four summed by dot products). Each wave nominates its best row by the
-/// estimate (ScreenKernel of the head screens).
-template <int tokens, int kCols>
-static __global__ __launch_bounds__(kBlockRows) void ScreenKernel(
-    const void* __restrict__ sketch, float* __restrict__ out,
-    qwen4exp_screen::Scratch* __restrict__ scratch,
-    const Selection* __restrict__ selections,
-    const unsigned* __restrict__ mask_words, int rows) {
+/// The dot products of a lane's row (its first code at `at`) with `tokens`
+/// inputs: of their low bits, counted (without kLow, left out), and of their
+/// upper four, summed by dot products.
+template <int tokens, int kCols, bool kLow = true>
+__device__ __forceinline__ void DotFirstCode(const uint4* __restrict__ at,
+                                             const Query* __restrict__ queries,
+                                             int (&low)[tokens],
+                                             int (&high)[tokens]) {
   constexpr int kSteps = kCols / 128;
-  const int lane = threadIdx.x % 32, wave = threadIdx.x / 32;
-  const int row = blockIdx.x * kBlockRows + threadIdx.x;
-  const View view(sketch, rows, kCols);
-  const uint4* at = view.first +
-                    static_cast<std::size_t>(blockIdx.x) * kSteps * kBlockRows +
-                    threadIdx.x;
-  const Coef coef = view.first_coef[row];
   // The loop's body stays below the 32 KB instruction cache.
   constexpr int kChunk = tokens <= 3 ? kSteps : kSteps / 4;
   static_assert(kSteps % kChunk == 0);
-  int low[tokens] = {}, high[tokens] = {};
 #pragma nounroll
   for (int from = 0; from < kSteps; from += kChunk) {
     uint4 c[kChunk];
@@ -554,10 +566,11 @@ static __global__ __launch_bounds__(kBlockRows) void ScreenKernel(
       for (int t = 0; t < tokens; ++t) {
         // Constant during the launch: scalar loads.
         const auto* q = (const __attribute__((address_space(4))) Query*)
-                            &scratch->query[t];
+                            &queries[t];
+        if constexpr (kLow)
 #pragma unroll
-        for (int w = 0; w < 4; ++w)
-          CountBits(bits[w], q->planes[from + j][0][w], low[t]);
+          for (int w = 0; w < 4; ++w)
+            CountBits(bits[w], q->planes[from + j][0][w], low[t]);
 #pragma unroll
         for (int g = 0; g < 4; ++g)
 #pragma unroll
@@ -566,6 +579,27 @@ static __global__ __launch_bounds__(kBlockRows) void ScreenKernel(
       }
     }
   }
+}
+
+/// Bounds of `tokens` prepared inputs from the first codes, written to
+/// out[t][row] (a lane per row). Each wave nominates its best row by the
+/// estimate (ScreenKernel of the head screens).
+template <int tokens, int kCols>
+static __global__ __launch_bounds__(kBlockRows) void ScreenKernel(
+    const void* __restrict__ sketch, float* __restrict__ out,
+    qwen4exp_screen::Scratch* __restrict__ scratch,
+    const Selection* __restrict__ selections,
+    const unsigned* __restrict__ mask_words, int rows) {
+  constexpr int kSteps = kCols / 128;
+  const int lane = threadIdx.x % 32, wave = threadIdx.x / 32;
+  const int row = blockIdx.x * kBlockRows + threadIdx.x;
+  const View view(sketch, rows, kCols);
+  const uint4* at = view.first +
+                    static_cast<std::size_t>(blockIdx.x) * kSteps * kBlockRows +
+                    threadIdx.x;
+  const Coef coef = view.first_coef[row];
+  int low[tokens] = {}, high[tokens] = {};
+  DotFirstCode<tokens, kCols>(at, scratch->query, low, high);
   const float error = __half2float(__ushort_as_half(coef.error));
   const int row0 = blockIdx.x * kBlockRows + 32 * wave;
 #pragma unroll
@@ -673,8 +707,8 @@ void LaunchScreen(const void* sketch, const typename Input::Element* x,
                   int input_stride, hipStream_t stream) {
   const auto launch = [&]<int kCols>() {
     PrepareKernel<Input, kCols>
-        <<<tokens, kRotateThreads, 0, stream>>>(sketch, x, scratch, rows,
-                                                input_stride);
+        <<<tokens, kRotateThreads, 0, stream>>>(sketch, x, scratch->query,
+                                                rows, input_stride);
     ScreenKernel<tokens, kCols>
         <<<(rows + kBlockRows - 1) / kBlockRows, kBlockRows, 0, stream>>>(
             sketch, out, scratch, selections, masks, rows);

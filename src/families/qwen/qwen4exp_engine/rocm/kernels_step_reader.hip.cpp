@@ -55,7 +55,15 @@ struct StepPosition {
   }
 };
 
-__global__ void StepResetKernel(StepProgress* step) {
+constexpr std::uint32_t kResetThreads = 256;
+static_assert(StepPlan::kMaxStages % kResetThreads == 0);
+
+__launch_bounds__(kResetThreads) __global__
+    void StepResetKernel(StepProgress* step) {
+  const std::uint32_t word = blockIdx.x * kResetThreads + threadIdx.x;
+  step->done[word] = 0;
+  if (word != 0)
+    return;
   step->stage = 0;
   for (std::uint32_t& next : step->next)
     next = 0;
@@ -191,7 +199,9 @@ __launch_bounds__(kThreads) __global__
 }  // namespace
 
 void StepReset(StepProgress* progress, hipStream_t stream) {
-  hipLaunchKernelGGL(StepResetKernel, dim3(1), dim3(1), 0, stream, progress);
+  hipLaunchKernelGGL(StepResetKernel,
+                     dim3(StepPlan::kMaxStages / kResetThreads),
+                     dim3(kResetThreads), 0, stream, progress);
 }
 
 void StepRead(const StepPlan* plan, StepProgress* progress, std::uint32_t part,

@@ -594,6 +594,110 @@ void Bench(std::uint32_t rows, std::uint32_t cols) {
   }
 }
 
+/// qwen4exp_mmq_head_sketch_estimate over the head's first `rows` rows, for
+/// more inputs than a pass over the codes takes: the final estimates are near
+/// the logits (the error of both codes, not of the first alone), the row an
+/// input points at is the best, about a third of the groups are final, and
+/// every input's results are those it has alone.
+void CheckEstimates(const Head& h, std::uint32_t rows) {
+  constexpr std::uint32_t kInputs = 19;
+  const std::uint32_t groups = (rows + 31) / 32;
+  auto x = MakeInputs(h, kInputs, Inputs::kPeaked, 77 + rows);
+  std::vector<_Float16> half(x.size());
+  for (std::size_t i = 0; i < x.size(); ++i)
+    x[i] = half[i] = static_cast<_Float16>(x[i]);
+  auto dx = Allocate<_Float16>(half.size());
+  auto out = Allocate<float>(std::size_t{kInputs} * rows);
+  auto words = Allocate<std::uint32_t>(std::size_t{kInputs} * groups);
+  auto scratch =
+      Allocate<std::uint8_t>(qwen4exp_mmq_head_sketch_estimate_scratch_bytes());
+  const auto run = [&](std::uint32_t from, std::uint32_t n,
+                       std::vector<float>* e, std::vector<std::uint32_t>* p) {
+    CheckHip(hipMemcpy(dx.get(), &half[std::size_t{from} * h.cols],
+                       std::size_t{n} * h.cols * 2, hipMemcpyHostToDevice),
+             "estimate inputs");
+    CHECK(qwen4exp_mmq_head_sketch_estimate(
+              h.sketch.get(), h.rows, h.cols, dx.get(), n, rows, out.get(),
+              rows, words.get(), scratch.get(), nullptr) == 0,
+          "sketch estimates");
+    e->resize(std::size_t{n} * rows);
+    p->resize(std::size_t{n} * groups);
+    CheckHip(
+        hipMemcpy(e->data(), out.get(), e->size() * 4, hipMemcpyDeviceToHost),
+        "estimates");
+    CheckHip(
+        hipMemcpy(p->data(), words.get(), p->size() * 4, hipMemcpyDeviceToHost),
+        "group words");
+  };
+  const auto order = [](float v) {
+    std::uint32_t u;
+    std::memcpy(&u, &v, 4);
+    return (u & 0x80000000U) != 0 ? ~u : (u | 0x80000000U);
+  };
+  std::vector<float> together, alone;
+  std::vector<std::uint32_t> peaks, own;
+  run(0, kInputs, &together, &peaks);
+  for (std::uint32_t t = 0; t < kInputs; ++t) {
+    const std::string where = " of input " + std::to_string(t) +
+                              " K=" + std::to_string(h.cols) +
+                              " rows=" + std::to_string(rows);
+    run(t, 1, &alone, &own);
+    const float* e = &together[std::size_t{t} * rows];
+    const std::uint32_t* p = &peaks[std::size_t{t} * groups];
+    CHECK(std::equal(own.begin(), own.end(), p), "group words" + where);
+    std::uint32_t kept = 0, best = 0;
+    float top = -std::numeric_limits<float>::infinity();
+    double error = 0, offset = 0;
+    std::size_t refined = 0;
+    double norm = 0;
+    for (std::uint32_t i = 0; i < h.cols; ++i)
+      norm += static_cast<double>(x[std::size_t{t} * h.cols + i]) *
+              x[std::size_t{t} * h.cols + i];
+    for (std::uint32_t g = 0; g < groups; ++g) {
+      if (p[g] == 0)
+        continue;
+      ++kept;
+      float peak = -std::numeric_limits<float>::infinity();
+      for (std::uint32_t row = 32 * g; row < std::min(rows, 32 * g + 32);
+           ++row) {
+        CHECK(SameBits(e[row], alone[row]), "estimate" + where);
+        peak = std::max(peak, e[row]);
+        if (e[row] > top) {
+          top = e[row];
+          best = row;
+        }
+        if (!std::isfinite(e[row]) || refined >= 400)
+          continue;
+        double logit = 0, square = 0;
+        for (std::uint32_t i = 0; i < h.cols; ++i) {
+          const double w = RowValue(h, row, i);
+          logit += w * x[std::size_t{t} * h.cols + i];
+          square += w * w;
+        }
+        const double unit = std::sqrt(square * norm / h.cols);
+        error += (e[row] - logit) * (e[row] - logit) / (unit * unit);
+        offset += (e[row] - logit) / unit;
+        ++refined;
+      }
+      CHECK(p[g] == order(peak), "a group's largest estimate" + where);
+    }
+    CHECK(3 * kept >= groups && 3 * kept < 2 * groups,
+          "final groups" + where + ": " + std::to_string(kept));
+    // The errors of rows chosen for their estimates share an offset. Around
+    // it, one code's are 0.75 units and both codes' 0.37.
+    offset /= refined;
+    const double spread = std::sqrt(error / refined - offset * offset);
+    CHECK(refined > 100 && spread < 0.45 && offset < 0.6,
+          "estimates' error" + where + ": " + std::to_string(spread) + " at " +
+              std::to_string(offset));
+    double exact = 0;
+    for (std::uint32_t i = 0; i < h.cols; ++i)
+      exact += static_cast<double>(RowValue(h, best, i)) *
+               x[std::size_t{t} * h.cols + i];
+    CHECK(rows < h.rows || exact > 0.5 * top, "best row" + where);
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -620,6 +724,8 @@ int main(int argc, char** argv) {
           MakeHead(cols == 2560 ? 40004 : 40016, cols, 0x9E3779B9U ^ cols);
       CheckRoutes(h);
       CheckRowInvariance(h);
+      CheckEstimates(h, h.rows);
+      CheckEstimates(h, 20011);
       for (const Inputs kind :
            {Inputs::kPeaked, Inputs::kFlat, Inputs::kTies, Inputs::kNan}) {
         for (const int top : {1, 2, 20, 64}) {

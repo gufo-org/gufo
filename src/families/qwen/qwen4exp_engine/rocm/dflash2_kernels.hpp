@@ -135,9 +135,12 @@ void Attn(hipStream_t s, const Shape& sh, const AttnBatch& b);
 
 /// Top `kout` (16 or kShortlist) (value, id) of each of `rows` rows of
 /// `ld`-strided logits over columns [0, n), largest first (ties: lower id).
-/// ws: TopKWorkspace(rows, n) floats.
+/// ws: TopKWorkspace(rows, n) floats. `peaks`: ws already orders each row's
+/// groups of 32 columns by their largest value (a word that grows with the
+/// float), and those of a group whose word is 0 do not count.
 void TopK(hipStream_t s, const float* logits, int ld, int n, int rows,
-          float* ws, float* vals, int* ids, int kout = kTopK);
+          float* ws, float* vals, int* ids, int kout = kTopK,
+          bool peaks = false);
 inline std::size_t TopKWorkspace(int rows, int n) {
   return static_cast<std::size_t>(rows) * ((n + 31) / 32);
 }

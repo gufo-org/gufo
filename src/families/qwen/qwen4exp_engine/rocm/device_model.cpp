@@ -1946,6 +1946,7 @@ bool DeviceModel::AddHeadSketch(std::string* error_msg) {
       *error_msg = "device allocation failed for the output head sketch";
     return false;
   }
+  head_sketched_ = planned_;
   if (planned_)
     return true;
   const auto build = !output_q6k_.empty()    ? qwen4exp_mmq_q6_Kp_head_sketch
@@ -1957,8 +1958,10 @@ bool DeviceModel::AddHeadSketch(std::string* error_msg) {
       *error_msg = "output head sketch failed";
     return false;
   }
-  if (status == 0)
+  if (status == 0) {
     head_sketch_ = sketch;
+    head_sketched_ = true;
+  }
   return true;
 }
 

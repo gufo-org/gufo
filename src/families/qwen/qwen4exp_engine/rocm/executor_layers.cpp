@@ -21,17 +21,19 @@ bool Executor::Dense(const DeviceTensor& w, const Q8Input& q, float* out,
       AssignError(error_msg, "quantized input width mismatch");
       return false;
     }
-    if ((PlanarHead(w)
-             ? qwen4exp_mmq_q8_0p_dense_vec_preq(
-                   w.data, q.data, out, static_cast<int>(w.rows),
-                   static_cast<int>(q.n), static_cast<int>(w.cols), stream_)
-             : qwen4exp_mmq_q8_0_dense_vec_preq(
-                   w.data, nullptr, q.data, out, static_cast<int>(w.rows),
-                   static_cast<int>(q.n), static_cast<int>(w.cols), stream_)) !=
-        0) {
+    const bool planar = PlanarHead(w);
+    auto* const launch = planar ? nullptr : TrackLaunch();
+    if ((planar ? qwen4exp_mmq_q8_0p_dense_vec_preq(
+                      w.data, q.data, out, static_cast<int>(w.rows),
+                      static_cast<int>(q.n), static_cast<int>(w.cols), stream_)
+                : qwen4exp_mmq_q8_0_dense_vec_preq(
+                      w.data, nullptr, q.data, out, static_cast<int>(w.rows),
+                      static_cast<int>(q.n), static_cast<int>(w.cols), stream_,
+                      launch)) != 0) {
       AssignError(error_msg, "Q8_0 GEMV failed");
       return false;
     }
+    TrackedReads(launch, w.data, WeightBytes(w));
     return true;
   }
   return Dense(w, q.x, out, q.n, error_msg);
@@ -475,7 +477,8 @@ bool Executor::RouteHints(std::uint32_t n_tokens, std::string* error_msg,
 bool Executor::Experts(const DeviceTensor& w, const float* x,
                        const std::int32_t* ids, float* out,
                        std::uint32_t n_rows, std::uint32_t n_used,
-                       std::uint32_t n_tokens, std::string* error_msg) const {
+                       std::uint32_t n_tokens, std::string* error_msg,
+                       qwen4exp_mmq_progress* launch) const {
   if (w.format_state != nullptr) [[unlikely]] {
     return StageLinear(w, {x, n_rows, n_used, ids}, out, n_tokens, error_msg);
   }
@@ -496,7 +499,7 @@ bool Executor::Experts(const DeviceTensor& w, const float* x,
   int rc = -1;
   if (!tiled) {
     rc = qwen4exp_mmq_moe_vec(static_cast<int>(w.type), w.data, x, ids, out, M,
-                              K, T, E, U, stream_);
+                              K, T, E, U, stream_, nullptr, nullptr, launch);
   } else {
     switch (w.type) {
       case GgmlType::kQ4_K:
@@ -533,7 +536,8 @@ bool Executor::Experts(const DeviceTensor& w, const float* x,
 bool Executor::GatedExperts(const DeviceTensor& a, const DeviceTensor& b,
                             const float* x, const std::int32_t* ids, float* out,
                             std::uint32_t n_tokens, std::uint32_t n_used,
-                            std::string* error_msg) const {
+                            std::string* error_msg,
+                            qwen4exp_mmq_progress* launch) const {
   if (a.format_state != nullptr || b.format_state != nullptr) [[unlikely]] {
     const ext::qwen::qwen4exp::LinearJob jobs[] = {{ToTensor(a), out},
                                                    {ToTensor(b), s_.up_e}};
@@ -562,12 +566,12 @@ bool Executor::GatedExperts(const DeviceTensor& a, const DeviceTensor& b,
                    static_cast<int>(a.type), a.data, b.data, ready, ids, out,
                    static_cast<int>(a.rows), static_cast<int>(a.cols),
                    static_cast<int>(n_tokens), static_cast<int>(a.experts),
-                   static_cast<int>(n_used), stream_)
+                   static_cast<int>(n_used), stream_, launch)
              : qwen4exp_mmq_moe_gated_vec(
                    static_cast<int>(a.type), a.data, b.data, x, ids, out,
                    static_cast<int>(a.rows), static_cast<int>(a.cols),
                    static_cast<int>(n_tokens), static_cast<int>(a.experts),
-                   static_cast<int>(n_used), stream_)) != 0) {
+                   static_cast<int>(n_used), stream_, launch)) != 0) {
       AssignError(error_msg, "gated expert vector projection failed");
       return false;
     }
@@ -1578,16 +1582,20 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
       const auto* input = split ? ReadyQ8(x, n_tokens, w.cols) : nullptr;
       if (input) {
         const auto prefix = w.rows - GdnZTail::kRows;
+        const std::size_t row_bytes = core::QuantizedRowBytes(w.type, w.cols);
+        auto* const launch = TrackLaunch();
         if (qwen4exp_mmq_q8_0_dense_vec_preq(w.data, nullptr, input, s_.qkvz,
-                                             prefix, n_tokens, w.cols,
-                                             stream_)) {
+                                             prefix, n_tokens, w.cols, stream_,
+                                             launch)) {
           AssignError(error_msg, "Q8_0 QKV/Z prefix projection failed");
           return false;
         }
+        TrackedReads(launch, w.data, prefix * row_bytes);
         qkv_stride = z_stride = prefix;
-        tail = {static_cast<const std::byte*>(w.data) +
-                    prefix * core::QuantizedRowBytes(w.type, w.cols),
+        tail = {static_cast<const std::byte*>(w.data) + prefix * row_bytes,
                 input, s_.qkvz + n_tokens * prefix};
+        // The recurrence beside them takes the rest.
+        step_reader_.Reads(tail.weights, GdnZTail::kRows * row_bytes);
       } else if (!Dense(w, x, s_.qkvz, n_tokens, error_msg)) {
         return false;
       }
@@ -2841,10 +2849,18 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
     if (lora)
       AddLoraSlots(*lora, s_.gate_e, s_.down_e, slots, s_.ids);
   } else {
-    if (!gated_ready_ &&
-        !GatedExperts(l.ffn_gate_exps, l.ffn_up_exps, x, s_.ids, s_.gate_e,
-                      n_tokens, used, error_msg)) {
-      return false;
+    const auto expert_bytes = [](const DeviceTensor& w) {
+      return w.rows * core::QuantizedRowBytes(w.type, w.cols);
+    };
+    if (!gated_ready_) {
+      auto* const launch = TrackLaunch();
+      if (!GatedExperts(l.ffn_gate_exps, l.ffn_up_exps, x, s_.ids, s_.gate_e,
+                        n_tokens, used, error_msg, launch)) {
+        return false;
+      }
+      TrackedReads(launch, nullptr,
+                   slots * (expert_bytes(l.ffn_gate_exps) +
+                            expert_bytes(l.ffn_up_exps)));
     }
     // The routed gate left its masks at the start of up_e. The second
     // half has 1024 bytes per slot, enough for a 576-byte Q8_1 row.
@@ -2859,9 +2875,13 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
         AssignError(error_msg, "grouped down projection failed");
         return false;
       }
-    } else if (!down_ready_ && !Experts(down, s_.gate_e, s_.ids, s_.down_e,
-                                        slots, 1, n_tokens, error_msg)) {
-      return false;
+    } else if (!down_ready_) {
+      auto* const launch = TrackLaunch();
+      if (!Experts(down, s_.gate_e, s_.ids, s_.down_e, slots, 1, n_tokens,
+                   error_msg, launch)) {
+        return false;
+      }
+      TrackedReads(launch, nullptr, slots * expert_bytes(down));
     }
     if (lora)
       AddLoraSlots(*lora, s_.gate_e, s_.down_e, slots, s_.ids);
