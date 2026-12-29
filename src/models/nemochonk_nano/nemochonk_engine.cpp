@@ -1125,12 +1125,16 @@ std::unique_ptr<Engine> Engine::Load(
     e->BuildScreenHead();
     e->host_out_->wait_gave_up = 0;
     e->waits_.gave_up = &e->host_dev_->wait_gave_up;
-    // Column copies of the relu2 down matrices for decode.
-    for (auto& b : e->blocks_)
+    // Column copies of the relu2 down matrices for decode and drafts.
+    const auto column_down = [&e](const DeviceBlock& b) {
       if (b.down_col.qs != nullptr)
         hipk::BuildColQ8(e->stream_, *Relu2Down(b),
                          const_cast<std::int8_t*>(b.down_col.qs),
                          const_cast<__half*>(b.down_col.d));
+    };
+    for (const auto& b : e->blocks_)
+      column_down(b);
+    column_down(e->mtp_block_);
     Check(hipStreamSynchronize(e->stream_), "column down");
     // The prompt passes' GEMMs read the scales by chunk: in place of d where
     // decode finds them with the rows, else from the copy TakeBuffers made.
@@ -1302,11 +1306,11 @@ void Engine::TakeBuffers(hip::BufferSink& sink, bool stream,
   }
   decode_scratch_ = scratch(kMaxBatchRows, false, {}, nullptr, stream);
 
-  // Column copies of the relu2 down matrices for decode.
-  for (auto& b : blocks_) {
+  // Column copies of the relu2 down matrices for decode and drafts.
+  const auto column_down = [&](DeviceBlock& b) {
     const hipk::Q8Matrix* down = Relu2Down(b);
     if (down == nullptr)
-      continue;
+      return;
     auto* qs = owned(Take<std::int8_t>(
         sink, static_cast<std::size_t>(down->n) * down->k, "column down"));
     auto* d = owned(
@@ -1321,7 +1325,10 @@ void Engine::TakeBuffers(hip::BufferSink& sink, bool stream,
           owned(Take<float>(sink, col_scratch_bytes_ / 4, "column scratch"));
       weight_bytes_ += col_scratch_bytes_;
     }
-  }
+  };
+  for (auto& b : blocks_)
+    column_down(b);
+  column_down(mtp_block_);
   // The scales by chunk, a sixteenth of the matrix, where they cannot take
   // the place of d (PackQ8Tails).
   ForChunkedScales([&](hipk::Q8Matrix& w) {
@@ -1361,6 +1368,7 @@ Engine::Need Engine::Count(std::size_t weights, std::size_t mtp_weights,
   counter.max_context_ = max_context_;
   counter.blocks_ = blocks_;
   counter.gdp_blocks_ = gdp_blocks_;
+  counter.mtp_block_ = mtp_block_;
   counter.mtp_eh_proj_ = mtp_eh_proj_;
   counter.mtp_loaded_ = mtp_weights != 0;
   // The scales of the released weights all have a code; the load finds out.

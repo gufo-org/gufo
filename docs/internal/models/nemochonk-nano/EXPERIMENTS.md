@@ -306,6 +306,11 @@ on gfx1151; every retained change keeps the chunk-invariance dump identical.
 | Rows behind a draft that a middle layer already rules out read no more experts (logit lens on the head's candidates, with the MTP probabilities) | Rejected offline: at 95% precision it finds 1% of the rejected drafts after block 33, 12% after block 35 and 54% after block 37, when almost every expert is read |
 | Kernels that read their own code into the L2 as data at their start (NAPKIN's code warming, 40 decode kernels) | Rejected: bit-identical, neutral. Alternated twice: one-token decode 54.9 → 55.0 tok/s, verify 4 27.41 → 27.45 ms, planned tree 76.1 = 76.1 |
 | HIP waits that always spin (`ROC_ACTIVE_WAIT_TIMEOUT`) | Rejected: one-token decode 54.9 → 54.2 tok/s |
+| The MTP block's shared `down` read by columns too, as in the model's blocks (13 MB more) | **Retained.** Same drafts. Drafting 2.52/2.52 → 2.48/2.47 ms a step of three drafts, planned tree 74.0 → 74.1 tok/s (alternated twice) |
+| 4-bit copies of the MTP block's dense projections (`eh_proj`, `attn_q`, `attn_output`, shared `up` and `down`) | Rejected: weights rounded to a 4-bit grid accept fewer drafts, 84.98 → 84.51 tok/s greedy and 80.99 → 80.55 sampled at equal draft times (HTTP, 16 chat prompts); the smaller reads would give back 0.9% at most |
+| Drafts that score only the vocabulary rows of the nearest clusters (k-means of the head's rows, 2,048 or 4,096 clusters ranked by center and spread) | Rejected offline, 2,500 head inputs: reading 6% of the rows loses 1.5% of the drafts that are right, 12.5% loses 1.0%, about what the shorter read (0.2 ms a draft) gives |
+| Draft acceptance predicted from the hidden state as well (a linear fit) | Rejected in replay: the estimate ranks drafts better (AUC 0.855 → 0.874 across prompts), the planner is no faster (82.1 → 81.9 tok/s) |
+| ReLU² up projections in Q8 (shared experts, dense blocks) that skip the low bits of rows whose high bits prove them zero | Rejected offline: with exact bounds 4 high bits rule out under 0.5% of the rows, 5 bits 1 to 4% in most blocks, 21% at best |
 
 ## Verify-4 gap
 
