@@ -1540,6 +1540,65 @@ class ComparisonTest(unittest.TestCase):
         self.assertEqual([d for d, row in rows.items() if "unavailable" in row], ["65536", "131072", "258048"])
 
 
+class MeasureDepthTest(unittest.TestCase):
+    """Sizing of the measured turn against a server that counts 1.5 tokens per word."""
+
+    def measure(self, fixed: int, depths: list[int], *, warmup: bool = False) -> list[tuple[int, str, int, int]]:
+        """(depth, turn text, cache_n, prompt_n) per measured request; `fixed` tokens open every prompt."""
+        from gufo.model_bench.llm import Tokenizer, _measure_depth
+
+        turn = 6  # template tokens around one turn
+        requests: list[tuple[int, str, int, int]] = []
+
+        def tokens(messages):
+            return fixed + sum(turn + round(1.5 * len(m["content"].split())) for m in messages)
+
+        def request(_url, text, output_tokens, *, messages=None, **_):
+            messages = messages or [{"role": "user", "content": text}]
+            cached = tokens(messages[:-1]) if len(messages) > 1 else 0
+            requests.append((depth, text, cached, tokens(messages) - cached))
+            return mock.MagicMock(prompt_tokens=tokens(messages), cached_prompt_tokens=cached,
+                                  prefill_tokens=tokens(messages) - cached, completion_tokens=output_tokens)
+
+        session = mock.MagicMock(tokenizer_calibration={}, request=request)
+        session.chat_text.return_value = "a short reply"
+        depth = -1
+        tokenizer = Tokenizer(session, "http://unused")
+        tokenizer.count = lambda text: round(1.5 * len(text.split()))
+        self.overhead, self.ratio = tokenizer.overhead, tokenizer.ratio
+        requests.clear()
+        with redirect_stdout(io.StringIO()):
+            for depth in depths:
+                for repetition in ([-1] if warmup else []) + [0, 1]:
+                    _measure_depth(session, "http://unused", tokenizer, depth=depth, prompt_tokens=2048,
+                                   output_tokens=128, fraction=0.005, seed=1, repetition=repetition,
+                                   warmup=repetition < 0)
+        return requests
+
+    def test_fixed_template_turns_count_in_the_prefix_above_depth_0(self):
+        requests = self.measure(186, [0, 4096, 8192])
+        # The first turn above depth 0 comes out short by the fixed turns; no later one does.
+        self.assertEqual([d for d, *_ in requests], [0, 0, 4096, 4096, 4096, 8192, 8192])
+        self.assertLess(requests[2][3], 2048 - 150)
+        for depth, _, cached, prefill in requests[:2] + requests[3:]:
+            self.assertLessEqual(abs(cached - depth), 32)
+            self.assertLessEqual(abs(prefill - 2048), 32)
+
+    def test_a_warm_up_corrects_the_turn_before_the_timed_requests(self):
+        requests = self.measure(186, [4096], warmup=True)
+        self.assertEqual(len(requests), 3)
+        for _, _, _, prefill in requests[1:]:
+            self.assertLessEqual(abs(prefill - 2048), 32)
+
+    def test_a_template_without_fixed_turns_keeps_its_prompts(self):
+        from gufo.model_bench.llm import turn_prompt
+
+        requests = self.measure(0, [0, 4096])
+        self.assertEqual([text for _, text, *_ in requests],
+                         [turn_prompt(2048 - self.overhead, self.ratio, task="prose", depth=depth, repetition=repetition)
+                          for depth in (0, 4096) for repetition in (0, 1)])
+
+
 class PatchIdTest(unittest.TestCase):
     def git(self, root: Path, *args: str) -> str:
         return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout

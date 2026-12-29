@@ -347,6 +347,9 @@ class Tokenizer:
     def __init__(self, session: Session, base_url: str, variant: str | None = None):
         self.session = session
         self.base_url = base_url
+        # Template tokens of a turn that continues a cached prefix, once a miss showed they are not
+        # `overhead`: turns the template always writes (a default system prompt) are in the prefix.
+        self.turn_overhead: float | None = None
         if variant in session.tokenizer_calibration:
             self.overhead, self.ratio = session.tokenizer_calibration[variant]
             return
@@ -356,6 +359,20 @@ class Tokenizer:
         self.overhead = overhead
         self.ratio = (probe - overhead) / probe_words
         session.tokenizer_calibration[variant] = (self.overhead, self.ratio)
+
+    def recalibrate(self, observation: RequestObservation, *, overhead: int, words: int,
+                    turn_words: int | None = None) -> None:
+        """Correct the ratio from a request of `words` words, and the turn's template tokens from its last turn.
+
+        `turn_words` is the length of a new turn whose cached prefix landed on its depth but which
+        missed its own size: the tokens its words do not account for are the template's, a fixed
+        offset that no ratio corrects. They are part of `overhead`, which bounds what one noisy
+        request can move.
+        """
+        measured = observation.prefill_tokens + observation.cached_prompt_tokens
+        self.ratio = (measured - overhead) / words
+        if turn_words is not None:
+            self.turn_overhead = min(max(0.0, observation.prefill_tokens - turn_words * self.ratio), overhead)
 
     def words_for(self, tokens: int) -> int:
         return max(1, round(tokens / self.ratio))
@@ -701,7 +718,7 @@ RAW_WORKLOADS = {"raw-copy"}
 THINKING_WORKLOAD = "thinking"
 
 
-def turn_prompt(new_target: int, ratio: float, *, task: str, depth: int = 0,
+def turn_prompt(new_target: float, ratio: float, *, task: str, depth: int = 0,
                 repetition: int = 0, attempt: int = 0) -> str:
     """One shared prompt recipe for depth sweeps and pp-matched concurrency."""
     instruction = TASKS[task]
@@ -723,7 +740,6 @@ def _measure_depth(session: Session, base_url: str, tokenizer: Tokenizer, *, dep
     longer cut of one text (`prefix_text`), so the server reuses the cached
     state of the shallower depths up to its nearest checkpoint.
     """
-    new_target = prompt_tokens - tokenizer.overhead
     ratio = tokenizer.ratio
     # The template renders earlier turns differently when thinking is enabled, so the
     # prefix turn must carry the same options for its cached tokens to match.
@@ -755,18 +771,24 @@ def _measure_depth(session: Session, base_url: str, tokenizer: Tokenizer, *, dep
                                       extra_body=extra)
             messages = [{"role": "user", "content": prefix}, {"role": "assistant", "content": reply}]
         if observation is None:
+            turn_overhead = tokenizer.turn_overhead if depth > 0 else None
+            new_target = prompt_tokens - (tokenizer.overhead if turn_overhead is None else turn_overhead)
             new_text = turn_prompt(new_target, ratio, task=task, depth=depth,
                                    repetition=repetition, attempt=attempt)
             messages.append({"role": "user", "content": new_text})
             observation = session.request(base_url, new_text, output_tokens, index=attempt, messages=messages,
                                           extra_body=extra)
             expected_words = sum(len(m["content"].split()) for m in messages if m["role"] == "user")
+        cache_ok = abs(observation.cached_prompt_tokens - depth) <= _tolerance(depth, fraction)
+        prefill_ok = abs(observation.prefill_tokens - prompt_tokens) <= _tolerance(prompt_tokens, fraction)
+        # Only a miss of the turn alone: a prefix that was not cached is prefilled with the turn.
+        turn_missed = depth > 0 and task not in RAW_WORKLOADS and cache_ok and not prefill_ok
+        turn_words = len(new_text.split()) if turn_missed else None
         if warmup:
             # A discarded warm-up takes what it got: retrying one that stopped at EOS or
             # missed the tolerance would prefill another prefix (minutes at deep depths).
             if observation.cached_prompt_tokens + observation.prefill_tokens and expected_words:
-                tokenizer.ratio = ((observation.prefill_tokens + observation.cached_prompt_tokens - overhead)
-                                   / expected_words)
+                tokenizer.recalibrate(observation, overhead=overhead, words=expected_words, turn_words=turn_words)
             return observation
         if observation.completion_tokens < output_tokens:
             # Greedy decoding can still stop at EOS before the requested length: the next
@@ -780,17 +802,14 @@ def _measure_depth(session: Session, base_url: str, tokenizer: Tokenizer, *, dep
                   "retrying with another prefix and turn text")
             prefix_seed = seed + 7919 * (attempt + 1)
             continue
-        cache_ok = abs(observation.cached_prompt_tokens - depth) <= _tolerance(depth, fraction)
-        prefill_ok = abs(observation.prefill_tokens - prompt_tokens) <= _tolerance(prompt_tokens, fraction)
         if cache_ok and prefill_ok:
             return observation
         print(f"  d{depth} attempt {attempt}: cache_n {observation.cached_prompt_tokens} prompt_n "
               f"{observation.prefill_tokens}; recalibrating")
-        measured = observation.prefill_tokens + observation.cached_prompt_tokens
-        ratio = (measured - overhead) / expected_words
         # Long texts tokenize slightly differently from the 3000-word probe; keep the
-        # corrected ratio so later (deeper) points do not repeat the miss.
-        tokenizer.ratio = ratio
+        # corrections so later (deeper) points do not repeat the miss.
+        tokenizer.recalibrate(observation, overhead=overhead, words=expected_words, turn_words=turn_words)
+        ratio = tokenizer.ratio
     if short:
         raise RuntimeError(f"{short}, in all 4 attempts")
     raise RuntimeError(f"depth {depth}: cached prefix outside tolerance after 4 attempts")
