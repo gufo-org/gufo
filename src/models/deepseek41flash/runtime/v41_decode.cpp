@@ -1793,7 +1793,7 @@ bool keep_captures(ds41_decoder* d, uint32_t il, uint32_t n) {
  * rows. */
 constexpr uint32_t kOverlapRows = 512;
 
-bool output_overlapped(ds41_decoder* d, const ds41_tensor* wo_a,
+bool output_overlapped(ds41_decoder* d, uint32_t il, const ds41_tensor* wo_a,
                        const uint8_t* wo_a_dev, const ds41_tensor* wo_b,
                        uint32_t groups, bool o_half, uint32_t n) {
   using gufo::distributed::FinishGather;
@@ -1839,11 +1839,14 @@ bool output_overlapped(ds41_decoder* d, const ds41_tensor* wo_a,
     FinishGather(oa[i], nullptr);
     /* After the oa rows, which the other half's join still reads. */
     char* rows = own + ob_offset + (uint64_t)first[i] * ob_rows * sizeof(float);
-    if (ds41_v41_dense_f16((int)wo_b->type, wo_b_dev,
-                           reinterpret_cast<const char*>(d->oa) +
-                               first[i] * oa_full * sizeof(uint16_t),
-                           rows, ob_rows, count[i], (uint32_t)wo_b->dim[0], 1,
-                           DS41_V41_DENSE_X_HALF))
+    const char* oa_in = reinterpret_cast<const char*>(d->oa) +
+                        first[i] * oa_full * sizeof(uint16_t);
+    if (ds41_v41_dense_f16((int)wo_b->type, wo_b_dev, oa_in, rows, ob_rows,
+                           count[i], (uint32_t)wo_b->dim[0], 1,
+                           DS41_V41_DENSE_X_HALF) ||
+        !lora_add(d, il, DS41_LORA_ATTN_OUTPUT_B,
+                  reinterpret_cast<const float*>(oa_in), true,
+                  reinterpret_cast<float*>(rows), count[i]))
       return false;
     const GatherBlock block{.out = d->attn_out + (uint64_t)first[i] * kDim,
                             .rows = count[i],
@@ -2271,6 +2274,8 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
     }
     if (!ok || !tp)
       return ok;
+    if (!lora_add(d, il, DS41_LORA_ATTN_OUTPUT_B, d->oa, half, out, n))
+      return false;
     ok = tp_gather(d, out, d->attn_out, n, kDim, ds41_tp_split::kDimRows,
                    sizeof(float), &arrived) &&
          fill_exchange(d, arrived, n, {l->ffn_gate_shexp, l->ffn_up_shexp},
@@ -2323,7 +2328,7 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
       dense_f16(wo_a->type, DS41_N_LORA_O, kGroupDim, n) &&
       dense_f16(wo_b->type, (uint32_t)(wo_b->elements / wo_b->dim[0]),
                 (uint32_t)wo_b->dim[0], n))
-    return output_overlapped(d, wo_a, wo_a_dev, wo_b, groups, o_half, n);
+    return output_overlapped(d, il, wo_a, wo_a_dev, wo_b, groups, o_half, n);
   if (dense_f16(wo_a->type, DS41_N_LORA_O, kGroupDim, n)) {
     if (ds41_v41_dense_f16((int)wo_a->type, wo_a_dev, d->o, oa, DS41_N_LORA_O,
                            n, kGroupDim, groups,
@@ -2352,14 +2357,17 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
   return gather_oa(false) && output_b(false);
 }
 
-/* attention() with the request's update of its output projection. */
+/* attention() with the request's update of its output projection. Under TP2,
+ * each rank already adds its output-row slice inside output_b / output_overlapped
+ * before gathering attn_out. */
 bool adapted_attention(ds41_decoder* d, uint32_t il, uint32_t n,
                        const Joint* joint) {
   return attention(d, il, n, joint) &&
-         lora_add(
-             d, il, DS41_LORA_ATTN_OUTPUT_B, d->oa,
-             attention_oa_half(d, &d->engine->weights->layer[il], n, joint),
-             d->attn_out, n);
+         (d->engine->tp ||
+          lora_add(
+              d, il, DS41_LORA_ATTN_OUTPUT_B, d->oa,
+              attention_oa_half(d, &d->engine->weights->layer[il], n, joint),
+              d->attn_out, n));
 }
 
 /* Batched routed projections on the FP16 matrix cores (ds41_v41_routed_f16). */
@@ -3017,7 +3025,14 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
    * and up run, and the routed rows while the shared down projection runs.
    * Whether a rank streams its experts must not change this: one may while
    * its peer holds them all, and both make the same exchanges. */
-  const bool overlap = tp && n >= kOverlapRows && f16_gate && f16_down;
+  /* Disable overlapped routed gathers on layers with routed down-projection
+   * LoRA updates so mid16 stays in (token, slot) order for AddSum and matches
+   * single-machine arithmetic bit-for-bit. */
+  const bool has_down_exps_lora =
+      d->lora &&
+      !d->lora->sites[lora_site(il, DS41_LORA_FFN_DOWN_EXPS)].empty();
+  const bool overlap =
+      tp && n >= kOverlapRows && f16_gate && f16_down && !has_down_exps_lora;
   /* The shared rows leave in two parts when an uneven split makes them
    * larger than one exchange. */
   gufo::distributed::StartedGather sm_gather[2];
@@ -3418,7 +3433,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
         return false;
       if (i == 0) {
         gufo::distributed::FinishGather(sm_gather[sm_parts - 1], nullptr);
-        if (!linear(d, l->ffn_down_shexp, d->sm, d->sd, n))
+        if (!linear(d, l->ffn_down_shexp, d->sm, d->sd, n) ||
+            !lora_add(d, il, DS41_LORA_FFN_DOWN_SHEXP, d->sm, false, d->sd, n))
           return false;
       }
     }
@@ -3456,7 +3472,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
                   tp_gather(d, mid, mid_out, rows, DS41_N_FF_EXP,
                             tp->rows.routed, mid_bytes);
     if (!gathered || !fill_exchange(d, arrived, n, {l->ffn_down_shexp}) ||
-        !linear(d, l->ffn_down_shexp, d->sm, d->sd, n, arrived))
+        !linear(d, l->ffn_down_shexp, d->sm, d->sd, n, arrived) ||
+        !lora_add(d, il, DS41_LORA_FFN_DOWN_SHEXP, d->sm, false, d->sd, n))
       return false;
   }
   /* Each (token, slot) row multiplies its own expert's down projection
@@ -3492,6 +3509,27 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   } else {
     return false;  // the loader admits only down types the FP16 kernel takes
   }
+  /* Each routed row takes its own expert's factors, from the down projection's
+   * input rows (weighted by the router). A batch adds a token's
+   * DS41_N_EXPERT_USED updates to the shared output, written once, instead of
+   * to each routed row; few rows finish sooner with a block per routed row.
+   * Under TP2 each rank adds its output-row slice before slot_sum and gather. */
+  const auto add_down_exps_lora = [&] {
+    return lora_launch(d, [&](const gufo::hip::DeviceLoraPlan& plan) {
+      const size_t site = lora_site(il, DS41_LORA_FFN_DOWN_EXPS);
+      if (small)
+        plan.AddIndexed(site, d->mid6, d->down6, (uint32_t)rows,
+                        {.experts = d->route_ids,
+                         .weights = nullptr,
+                         .compact_to_pair = nullptr},
+                        nullptr);
+      else
+        plan.AddSum(site, f16_down ? static_cast<const void*>(mid16) : d->mid6,
+                    f16_down, d->sd, n, (uint32_t)used, d->route_ids, nullptr);
+    });
+  };
+  if (tp && !overlap && !add_down_exps_lora())
+    return false;
   /* The routed rows (down6) and the shared output (sd) are summed by block()'s
    * hc expand. A TP2 rank sums its output columns of them as the expand
    * would and gathers the sums into sd, which the expand then takes with no
@@ -3539,22 +3577,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   if (!d->engine->expert_store && !work.shared_done &&
       !shared_moe(d, l, n, shared_x16))
     return false;
-  /* Each routed row takes its own expert's factors, from the down projection's
-   * input rows (weighted by the router). A batch adds a token's
-   * DS41_N_EXPERT_USED updates to the shared output, written once, instead of
-   * to each routed row; few rows finish sooner with a block per routed row. */
-  return lora_launch(d, [&](const gufo::hip::DeviceLoraPlan& plan) {
-    const size_t site = lora_site(il, DS41_LORA_FFN_DOWN_EXPS);
-    if (small)
-      plan.AddIndexed(site, d->mid6, d->down6, (uint32_t)rows,
-                      {.experts = d->route_ids,
-                       .weights = nullptr,
-                       .compact_to_pair = nullptr},
-                      nullptr);
-    else
-      plan.AddSum(site, f16_down ? static_cast<const void*>(mid16) : d->mid6,
-                  f16_down, d->sd, n, (uint32_t)used, d->route_ids, nullptr);
-  });
+  return add_down_exps_lora();
 }
 
 /* The routed rows block()'s FFN close adds to sd: none on a TP2 rank, whose
