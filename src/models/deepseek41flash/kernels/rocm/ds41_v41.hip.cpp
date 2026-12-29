@@ -3456,7 +3456,8 @@ __device__ __forceinline__ void lds_barrier() {
  * cover them. With `rope` (rope_table_kernel at pos0 for the batch), q's
  * tail kAttnRope dimensions are rotated as ds41_v41_rope_tail does, and the
  * output gets ds41_v41_rope_fp8's inverse rotation and FP8 rounding. With
- * out16 the output rows are stored as FP16 there instead of out. With kQRope
+ * out16 the output rows are stored as FP16 there instead of out, with gap16
+ * values between them. With kQRope
  * q holds DS41_V41_DENSE_OUT_QROPE heads: the FP16 dimensions are the values
  * the FP32 rows round to, and the rope dimensions the same floats. The
  * kernel's code is kept within the instruction cache (a rolled epilogue,
@@ -3470,7 +3471,8 @@ __global__ __launch_bounds__(256)
         const void* q, const float* ring, const float* chunk, uint32_t window,
         uint32_t floor, ds41_fp4_rows comp, const uint32_t* all_idx, uint32_t k,
         uint32_t ratio, const float* sinks, float* out, _Float16* out16,
-        uint32_t pos0, uint32_t heads, float scale, const float2* rope) {
+        uint32_t pos0, uint32_t heads, float scale, const float2* rope,
+        uint32_t gap16) {
   constexpr uint32_t DIM = 512, HEADS = 32, ROWS = kAttnRows, ROPE = kAttnRope,
                      TAIL = DIM - ROPE;
   const uint32_t token = blockIdx.x;
@@ -3802,9 +3804,10 @@ __global__ __launch_bounds__(256)
       }
       const uint64_t o = ((uint64_t)token * heads + head0 + head) * DIM;
       if (out16) {
-        *reinterpret_cast<attn_half2*>(out16 + o + d_own) =
+        const uint64_t o16 = o + (uint64_t)token * gap16;
+        *reinterpret_cast<attn_half2*>(out16 + o16 + d_own) =
             attn_half2{(_Float16)v[0], (_Float16)v[1]};
-        *reinterpret_cast<attn_half2*>(out16 + o + d_other) =
+        *reinterpret_cast<attn_half2*>(out16 + o16 + d_other) =
             attn_half2{(_Float16)v[2], (_Float16)v[3]};
       } else {
         *reinterpret_cast<float2*>(out + o + d_own) = make_float2(v[0], v[1]);
@@ -6119,12 +6122,14 @@ extern "C" int ds41_v41_attention(
     float* partial, uint32_t pos0, uint32_t n, uint32_t heads,
     uint32_t head_dim, float scale, const float* inv_freq, uint32_t rope_dim,
     float* rope_scratch, float* ring_store, ds41_v41_ticket* ticket,
-    const ds41_v41_ticket* after) {
+    const ds41_v41_ticket* after, uint32_t half_stride) {
   static_assert(DS41_V41_ATTN_PARTIAL_PER_HEAD == kAttnSplits * kAttnPartial,
                 "partial layout");
   if (inv_freq && (rope_dim % 32 != 0 || rope_dim > head_dim))
     return 1;
   if (ring_store && (head_dim != 512 || n > window))
+    return 1;
+  if (half_stride && (!out_half || half_stride < heads * head_dim))
     return 1;
   /* The other forms store the ring rows after their attention. */
   const auto store = [&]() {
@@ -6153,7 +6158,8 @@ extern "C" int ds41_v41_attention(
     }
     attention_f16_kernel<false><<<dim3(n, heads / 32), 256>>>(
         q, ring, chunk, window, floor, comp, idx, k, ratio, sinks, out,
-        reinterpret_cast<_Float16*>(out_half), pos0, heads, scale, rope);
+        reinterpret_cast<_Float16*>(out_half), pos0, heads, scale, rope,
+        half_stride ? half_stride - heads * head_dim : 0);
     return launch_ok("attention") || store();
   }
   if (out_half)
@@ -6214,7 +6220,10 @@ extern "C" int ds41_v41_attention_qrope(
     uint32_t floor, ds41_fp4_rows comp, const uint32_t* idx, uint32_t k,
     uint32_t ratio, const float* sinks, float* out, uint16_t* out_half,
     uint32_t pos0, uint32_t n, uint32_t heads, uint32_t head_dim, float scale,
-    const float* inv_freq, uint32_t rope_dim, float* rope_scratch) {
+    const float* inv_freq, uint32_t rope_dim, float* rope_scratch,
+    uint32_t half_stride) {
+  if (half_stride && (!out_half || half_stride < heads * head_dim))
+    return 1;
   if (n < DS41_V41_ATTN_SPLIT_TOKENS || head_dim != 512 || heads % 32 != 0 ||
       window > 256 || (window & (window - 1)) != 0 ||
       (ratio != 0 && k > kAttnMaxTopk) || (inv_freq && rope_dim != kAttnRope))
@@ -6229,7 +6238,8 @@ extern "C" int ds41_v41_attention_qrope(
   }
   attention_f16_kernel<true><<<dim3(n, heads / 32), 256>>>(
       q, ring, chunk, window, floor, comp, idx, k, ratio, sinks, out,
-      reinterpret_cast<_Float16*>(out_half), pos0, heads, scale, rope);
+      reinterpret_cast<_Float16*>(out_half), pos0, heads, scale, rope,
+      half_stride ? half_stride - heads * head_dim : 0);
   return launch_ok("attention qrope");
 }
 

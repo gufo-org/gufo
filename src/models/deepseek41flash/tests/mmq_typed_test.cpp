@@ -1174,6 +1174,22 @@ bool DenseF16Case(const TypeCase& t, int M, int N, int K, int groups,
                       hipMemcpyDeviceToHost);
       same = same && wide == want_wide;
       (void)hipFree(yw);
+      /* So do activation rows further apart; what lies between is unread. */
+      const std::size_t taken = static_cast<std::size_t>(groups) * K;
+      const std::size_t apart = taken + DS41_V41_ROW_GAP;
+      std::vector<uint16_t> packed(x.size());
+      (void)hipMemcpy(packed.data(), x16, packed.size() * sizeof(uint16_t),
+                      hipMemcpyDeviceToHost);
+      std::vector<uint16_t> spread(N * apart, 0x7E00);
+      for (int row = 0; row < N; ++row)
+        std::copy_n(&packed[row * taken], taken, &spread[row * apart]);
+      auto* xs = Device(spread);
+      same = same &&
+             ds41_v41_dense_f16(t.type, dw, xs, y, M, N, K, groups,
+                                DS41_V41_DENSE_X_HALF, 0,
+                                static_cast<uint32_t>(apart)) == 0 &&
+             Host(y, n_out) == ref;
+      (void)hipFree(xs);
     }
     /* QROPE heads: the first 448 rows of each 512 rounded as above, the
      * rope rows the floats. */

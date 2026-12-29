@@ -242,24 +242,35 @@ double Case(uint32_t pos0, uint32_t n, uint32_t ratio, uint32_t comp_rows,
     for (float* p : {dq2, dring2, dout2})
       (void)hipFree(p);
   }
-  /* The matrix-core form's FP16 output is its FP32 output rounded. */
-  if (rc == 0 && matrix) {
-    uint16_t* dhalf = nullptr;
-    (void)hipMalloc(&dhalf, sizeof(uint16_t) * out.size());
-    rc = ds41_v41_attention(dq, dring, dchunk, kWindow, floor, dcomp, didx,
-                            kTopK, ratio, dsinks, nullptr, dhalf, nullptr, pos0,
-                            n, kHeads, kDim, scale, rope ? dfreq : nullptr,
-                            kRope, dtable, nullptr);
-    std::vector<uint16_t> half(out.size());
+  /* The matrix-core form's FP16 output is its FP32 output rounded, with its
+   * rows packed or apart; what lies between them stays as it was. */
+  constexpr uint32_t kRow = kHeads * kDim;
+  const auto half_rows = [&](uint32_t stride, const auto& attend) {
+    const uint32_t line = stride ? stride : kRow;
+    std::vector<uint16_t> half((std::size_t)n * line, 0x7B7B), want = half;
+    for (std::size_t i = 0; i < out.size(); i++)
+      want[i / kRow * line + i % kRow] =
+          std::bit_cast<uint16_t>(static_cast<_Float16>(out[i]));
+    auto* dhalf = Device(half);
+    const int failed = attend(dhalf, stride);
+    (void)hipDeviceSynchronize();
     (void)hipMemcpy(half.data(), dhalf, half.size() * sizeof(uint16_t),
                     hipMemcpyDeviceToHost);
     (void)hipFree(dhalf);
-    for (std::size_t i = 0; rc == 0 && i < out.size(); i++)
-      if (half[i] != std::bit_cast<uint16_t>(static_cast<_Float16>(out[i]))) {
-        std::printf("attention n=%u: FP16 output differs at %zu\n", n, i);
-        rc = 1;
-      }
-  }
+    if (!failed && half == want)
+      return 0;
+    std::printf("attention n=%u: FP16 output differs, stride %u\n", n, line);
+    return 1;
+  };
+  for (const uint32_t stride : {0u, kRow + DS41_V41_ROW_GAP})
+    if (rc == 0 && matrix)
+      rc = half_rows(stride, [&](uint16_t* dhalf, uint32_t apart) {
+        return ds41_v41_attention(dq, dring, dchunk, kWindow, floor, dcomp,
+                                  didx, kTopK, ratio, dsinks, nullptr, dhalf,
+                                  nullptr, pos0, n, kHeads, kDim, scale,
+                                  rope ? dfreq : nullptr, kRope, dtable,
+                                  nullptr, nullptr, nullptr, apart);
+      });
   /* Q as DS41_V41_DENSE_OUT_QROPE heads (FP16 except the rope floats) gives
    * the FP32 rows' output bit for bit. */
   if (rc == 0 && matrix && kDim == 512 && kRope == 64) {
@@ -292,6 +303,14 @@ double Case(uint32_t pos0, uint32_t n, uint32_t ratio, uint32_t comp_rows,
       std::printf("attention n=%u: QROPE input differs\n", n);
       rc = 1;
     }
+    for (const uint32_t stride : {0u, kRow + DS41_V41_ROW_GAP})
+      if (rc == 0)
+        rc = half_rows(stride, [&](uint16_t* dhalf, uint32_t apart) {
+          return ds41_v41_attention_qrope(
+              dmixed, dring, dchunk, kWindow, floor, dcomp, didx, kTopK, ratio,
+              dsinks, nullptr, dhalf, pos0, n, kHeads, kDim, scale,
+              rope ? dfreq : nullptr, kRope, dtable, apart);
+        });
     (void)hipFree(dmixed);
     (void)hipFree(dqr);
   }

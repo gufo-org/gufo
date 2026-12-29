@@ -105,6 +105,7 @@ struct CrossGather {
   std::size_t cols[2]{};
   std::size_t element_bytes{4};
   std::size_t send_stride{0};
+  std::size_t out_stride{0};  ///< elements between rows of `out`, 0 if packed
 };
 struct StartedCross {
   TpCommunicator::QueuedPartial queued;

@@ -271,7 +271,7 @@ void FinishCross(const StartedCross& started, const void* own,
   const CrossGather& gather = started.gather;
   GatherColumns(own, q.peer, gather.out, gather.rows[1 - started.rank],
                 gather.cols[0], gather.cols[1], gather.element_bytes,
-                started.rank, stream);
+                started.rank, stream, gather.out_stride);
 }
 
 bool StartRows(TpCommunicator& communicator, std::span<const RowArray> arrays,

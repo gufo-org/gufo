@@ -455,7 +455,7 @@ __global__ __launch_bounds__(kThreads) void dense_f16_kernel(
     uint32_t m, uint32_t n, uint32_t k, uint32_t groups, uint32_t token0,
     const uint8_t* __restrict__ w2, Y* __restrict__ out2, uint32_t m2,
     uint32_t row_blocks, uint32_t tiles, uint32_t chunk_rows,
-    uint32_t chunk_tiles, uint32_t out_line) {
+    uint32_t chunk_tiles, uint32_t out_line, uint32_t x_line) {
   __shared__ __attribute__((aligned(16))) _Float16 act[2][kTokens * kPitch];
   const int tid = threadIdx.x, wave = tid / 32, lane = tid % 32, h = lane / 16;
   const uint64_t row_bytes = RowBytes<F>(k);
@@ -492,7 +492,7 @@ __global__ __launch_bounds__(kThreads) void dense_f16_kernel(
    * constant one makes the compiler hoist every fragment load and spill. */
   const uint32_t rows16 = (n - t0 + 15) / 16;
   const int live = (int)(rows16 < kTiles ? rows16 : kTiles);
-  const uint64_t x_stride = (uint64_t)groups * k;
+  const uint64_t x_stride = x_line ? x_line : (uint64_t)groups * k;
 
   /* Activation staging: a quarter of a stage row (16 values) of one token
    * per thread, loaded kAhead stages ahead into a ring of registers (FP16
@@ -672,6 +672,7 @@ struct DenseArgs {
   void* out2;
   uint32_t m2;
   uint32_t out_stride;  // values between rows of out, 0 if packed
+  uint32_t x_stride;    // and of x
 };
 
 /* The order of a launch's workgroups (dense_f16_kernel): chunks of `tiles`
@@ -726,7 +727,7 @@ int dense_launch(const DenseArgs& a, const DenseChunks* order) {
         <<<dim3(blocks * tiles * a.groups), kThreads>>>(
             a.w, xt, yt, a.m, a.n, a.k, a.groups, first, a.w2, y2, a.m2, blocks,
             tiles, std::min(c.rows, blocks), std::min(c.tiles, tiles),
-            a.out_stride);
+            a.out_stride, a.x_stride);
   };
   /* One whole tile and up to 16 tokens more, as a prompt's decoder replay takes
    * (140 rows), run as one wider tile: a second tile would decode every weight
@@ -768,6 +769,9 @@ int dense_run(int type, const DenseArgs& a, uint32_t io,
   if (a.out_stride && (a.out_stride < (uint64_t)a.groups * a.m || a.m2 != 0 ||
                        (io & DS41_V41_DENSE_OUT_QROPE)))
     return 1;
+  if (a.x_stride &&
+      (a.x_stride < (uint64_t)a.groups * a.k || a.x_stride % 8 != 0))
+    return 1;
   if ((type != 8 && type != DS41_V41_Q8_LEVELS && type != 12 && type != 13 &&
        type != 14) ||
       a.m % (kRows / 2) != 0 || a.m2 % (kRows / 2) != 0 || a.k % 256 != 0 ||
@@ -791,10 +795,10 @@ int dense_run(int type, const DenseArgs& a, uint32_t io,
 extern "C" int ds41_v41_dense_f16(int type, const void* w, const void* x,
                                   void* out, uint32_t m, uint32_t n, uint32_t k,
                                   uint32_t groups, uint32_t io,
-                                  uint32_t out_stride) {
+                                  uint32_t out_stride, uint32_t x_stride) {
   return dense_run(type,
                    {static_cast<const uint8_t*>(w), x, out, m, n, k, groups,
-                    nullptr, nullptr, 0, out_stride},
+                    nullptr, nullptr, 0, out_stride, x_stride},
                    io);
 }
 
@@ -804,7 +808,7 @@ extern "C" int ds41_v41_dense_f16_pair(int type, const void* w1, void* out1,
                                        uint32_t k, uint32_t io) {
   return dense_run(type,
                    {static_cast<const uint8_t*>(w1), x, out1, m1, n, k, 1,
-                    static_cast<const uint8_t*>(w2), out2, m2, 0},
+                    static_cast<const uint8_t*>(w2), out2, m2, 0, 0},
                    io);
 }
 

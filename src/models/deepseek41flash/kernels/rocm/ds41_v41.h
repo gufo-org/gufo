@@ -317,15 +317,19 @@ int ds41_v41_gemv_experts_grouped(
  * DS41_V41_QROPE_HEAD_BYTES: its first 448 rows as FP16 (rounded from the
  * floats), then its 64 rope rows as the floats, for ds41_v41_attention_qrope.
  * Rows of out lie out_stride values apart (0: packed), except with
- * DS41_V41_DENSE_OUT_QROPE. Returns 1 for other types, m not a multiple of 256
- * or k not a multiple of 256. */
+ * DS41_V41_DENSE_OUT_QROPE, and rows of x x_stride values (0: packed; a
+ * multiple of 8). Packed rows of a multiple of 2 KiB are slower to read: 11-22%
+ * for o_a's against rows with DS41_V41_ROW_GAP values between them. Returns 1
+ * for other types, m not a multiple of 256 or k not a multiple of 256. */
 #define DS41_V41_DENSE_X_HALF 1u
 #define DS41_V41_DENSE_OUT_HALF 2u
 #define DS41_V41_DENSE_OUT_QROPE 4u
 #define DS41_V41_QROPE_HEAD_BYTES (448u * 2u + 64u * 4u)
 int ds41_v41_dense_f16(int type, const void* w, const void* x, void* out,
                        uint32_t m, uint32_t n, uint32_t k, uint32_t groups,
-                       uint32_t io, uint32_t out_stride = 0);
+                       uint32_t io, uint32_t out_stride = 0,
+                       uint32_t x_stride = 0);
+#define DS41_V41_ROW_GAP 64u
 /* out1 = W1 x and out2 = W2 x in one launch, as two ds41_v41_dense_f16
  * calls of one group (the same results): W1 [m1][k] and W2 [m2][k] of one
  * type share the x rows. m2 must be a multiple of 256 as well. */
@@ -697,7 +701,8 @@ int ds41_v41_topk_few(const float* score, uint64_t score_stride,
  * its own blocks, with the arithmetic of a single-row launch. Without it,
  * batches from DS41_V41_ATTN_SPLIT_TOKENS rows take the matrix cores; only
  * that form takes out_half, which then receives the output rows as FP16 in
- * place of out (returns 1 for out_half on a batch of another form).
+ * place of out, half_stride values apart (0: packed), and returns 1 for
+ * out_half on a batch of another form.
  * With ring_store (ring, writable; n <= window, head_dim 512), chunk's rows
  * then go to their slots, as the window ring's newest rows. The launches of the
  * `partial` form, and only they, count their steps on `ticket`, if there is
@@ -705,25 +710,26 @@ int ds41_v41_topk_few(const float* score, uint64_t score_stride,
 #define DS41_V41_ATTN_SPLIT_TOKENS 8u
 #define DS41_V41_ATTN_SPLIT_MAX_TOKENS 16u
 #define DS41_V41_ATTN_PARTIAL_PER_HEAD (10u * 516u)
-int ds41_v41_attention(float* q, const float* ring, const float* chunk,
-                       uint32_t window, uint32_t floor, ds41_fp4_rows comp,
-                       const uint32_t* idx, uint32_t k, uint32_t ratio,
-                       const float* sinks, float* out, uint16_t* out_half,
-                       float* partial, uint32_t pos0, uint32_t n,
-                       uint32_t heads, uint32_t head_dim, float scale,
-                       const float* inv_freq, uint32_t rope_dim,
-                       float* rope_scratch, float* ring_store,
-                       ds41_v41_ticket* ticket = nullptr,
-                       const ds41_v41_ticket* after = nullptr);
+int ds41_v41_attention(
+    float* q, const float* ring, const float* chunk, uint32_t window,
+    uint32_t floor, ds41_fp4_rows comp, const uint32_t* idx, uint32_t k,
+    uint32_t ratio, const float* sinks, float* out, uint16_t* out_half,
+    float* partial, uint32_t pos0, uint32_t n, uint32_t heads,
+    uint32_t head_dim, float scale, const float* inv_freq, uint32_t rope_dim,
+    float* rope_scratch, float* ring_store, ds41_v41_ticket* ticket = nullptr,
+    const ds41_v41_ticket* after = nullptr, uint32_t half_stride = 0);
 /* ds41_v41_attention's matrix-core form (n >= DS41_V41_ATTN_SPLIT_TOKENS,
  * D512, 64 rope dimensions) taking q as DS41_V41_DENSE_OUT_QROPE heads: the
  * same results as the FP32 rows, with 44% fewer Q bytes. */
-int ds41_v41_attention_qrope(
-    const void* q, const float* ring, const float* chunk, uint32_t window,
-    uint32_t floor, ds41_fp4_rows comp, const uint32_t* idx, uint32_t k,
-    uint32_t ratio, const float* sinks, float* out, uint16_t* out_half,
-    uint32_t pos0, uint32_t n, uint32_t heads, uint32_t head_dim, float scale,
-    const float* inv_freq, uint32_t rope_dim, float* rope_scratch);
+int ds41_v41_attention_qrope(const void* q, const float* ring,
+                             const float* chunk, uint32_t window,
+                             uint32_t floor, ds41_fp4_rows comp,
+                             const uint32_t* idx, uint32_t k, uint32_t ratio,
+                             const float* sinks, float* out, uint16_t* out_half,
+                             uint32_t pos0, uint32_t n, uint32_t heads,
+                             uint32_t head_dim, float scale,
+                             const float* inv_freq, uint32_t rope_dim,
+                             float* rope_scratch, uint32_t half_stride = 0);
 
 /* Routing per token: scores = sqrt(softplus(logits)); top-k of scores + bias;
  * weights normalized and multiplied by route_scale. ids/weights are [n, k].

@@ -1037,6 +1037,19 @@ uint64_t q_dim(const ds41_decoder* d) {
   return (uint64_t)n_heads(d) * DS41_N_HEAD_DIM;
 }
 
+/* Values between the starts of attention's FP16 output rows in o. The gap keeps
+ * o_a's reads apart (ds41_v41_dense_f16); FP16 rows take half of o, so there is
+ * room for it. */
+uint32_t o_half_stride(const ds41_decoder* d) {
+  return (uint32_t)q_dim(d) + DS41_V41_ROW_GAP;
+}
+
+/* The same for the FP16 rows of oa, which o_b reads. An adapter reads them
+ * packed. */
+uint32_t oa_half_stride(const ds41_decoder* d) {
+  return DS41_N_OUT_GROUP * DS41_N_LORA_O + (d->lora ? 0 : DS41_V41_ROW_GAP);
+}
+
 /* The device rows of TP2 scratch for this rank's block of a split output
  * (make_activations sizes it); null on one GPU. */
 void* tp_own(const ds41_decoder* d) {
@@ -1879,9 +1892,11 @@ bool output_overlapped(ds41_decoder* d, const ds41_tensor* wo_a,
     return false;
   const uint32_t h = std::min<uint32_t>(n - 1, (n / 2 + 127) / 128 * 128);
   const uint32_t first[2] = {0, h}, count[2] = {h, n - h};
-  const uint64_t qd = q_dim(d);
-  const uint64_t x_bytes = o_half ? sizeof(uint16_t) : sizeof(float);
+  const uint32_t o_stride = o_half ? o_half_stride(d) : 0;
+  const uint64_t o_bytes =
+      o_half ? o_stride * sizeof(uint16_t) : q_dim(d) * sizeof(float);
   const uint64_t oa_full = (uint64_t)DS41_N_OUT_GROUP * DS41_N_LORA_O;
+  const uint32_t oa_line = oa_half_stride(d);
   const uint32_t ob_rows = (uint32_t)(wo_b->elements / wo_b->dim[0]);
   /* Both projections write this rank's columns where the joined rows need
    * them. */
@@ -1890,19 +1905,20 @@ bool output_overlapped(ds41_decoder* d, const ds41_tensor* wo_a,
   const uint64_t ob_first = tp->rank == 0 ? 0 : ds41_tp_split::kDimRows;
   StartedGather oa[2], out[2];
   for (int i = 0; i < 2; i++) {
-    uint16_t* rows = oa_full_rows + first[i] * oa_full;
+    uint16_t* rows = oa_full_rows + first[i] * oa_line;
     if (ds41_v41_dense_f16(
             (int)wo_a->type, wo_a_dev,
-            reinterpret_cast<const char*>(d->o) + first[i] * qd * x_bytes,
+            reinterpret_cast<const char*>(d->o) + first[i] * o_bytes,
             rows + oa_first, DS41_N_LORA_O, count[i], kGroupDim, groups,
             (o_half ? DS41_V41_DENSE_X_HALF : 0) | DS41_V41_DENSE_OUT_HALF,
-            (uint32_t)oa_full))
+            oa_line, o_stride))
       return false;
     const GatherBlock block{.out = rows,
                             .rows = count[i],
                             .cols0 = ds41_tp_split::kOutputARows,
                             .cols1 = oa_full - ds41_tp_split::kOutputARows,
-                            .element_bytes = sizeof(uint16_t)};
+                            .element_bytes = sizeof(uint16_t),
+                            .out_stride = oa_line};
     if (!StartGather(*tp->communicator, nullptr, block, nullptr, &oa[i],
                      &tp->error))
       return false;
@@ -1911,9 +1927,9 @@ bool output_overlapped(ds41_decoder* d, const ds41_tensor* wo_a,
     FinishGather(oa[i], nullptr);
     float* rows = d->attn_out + (uint64_t)first[i] * kDim;
     if (ds41_v41_dense_f16((int)wo_b->type, wo_b_dev,
-                           oa_full_rows + first[i] * oa_full, rows + ob_first,
+                           oa_full_rows + first[i] * oa_line, rows + ob_first,
                            ob_rows, count[i], (uint32_t)wo_b->dim[0], 1,
-                           DS41_V41_DENSE_X_HALF, kDim))
+                           DS41_V41_DENSE_X_HALF, kDim, oa_line))
       return false;
     const GatherBlock block{.out = rows,
                             .rows = count[i],
@@ -1944,9 +1960,11 @@ bool output_divided(ds41_decoder* d, const ds41_tensor* wo_a,
   const void* wo_b_dev = dev(d, wo_b);
   if (!wo_b_dev)
     return false;
-  const uint64_t qd = q_dim(d);
-  const uint64_t x_bytes = o_half ? sizeof(uint16_t) : sizeof(float);
+  const uint32_t o_stride = o_half ? o_half_stride(d) : 0;
+  const uint64_t o_bytes =
+      o_half ? o_stride * sizeof(uint16_t) : q_dim(d) * sizeof(float);
   const uint64_t oa_full = (uint64_t)DS41_N_OUT_GROUP * DS41_N_LORA_O;
+  const uint32_t oa_line = oa_half_stride(d);
   const uint32_t ob_rows = (uint32_t)(wo_b->elements / wo_b->dim[0]);
   /* Columns that this rank needs itself are written where the joined rows
    * need them; o_b's for the peer's rows only leave. */
@@ -1960,26 +1978,27 @@ bool output_divided(ds41_decoder* d, const ds41_tensor* wo_a,
   const auto project_a = [&](uint64_t f, uint32_t m) {
     return ds41_v41_dense_f16(
                (int)wo_a->type, wo_a_dev,
-               reinterpret_cast<const char*>(d->o) + f * qd * x_bytes,
-               oa + f * oa_full + oa_first, DS41_N_LORA_O, m, kGroupDim, groups,
+               reinterpret_cast<const char*>(d->o) + f * o_bytes,
+               oa + f * oa_line + oa_first, DS41_N_LORA_O, m, kGroupDim, groups,
                (o_half ? DS41_V41_DENSE_X_HALF : 0) | DS41_V41_DENSE_OUT_HALF,
-               (uint32_t)oa_full) == 0;
+               oa_line, o_stride) == 0;
   };
   const auto project_b = [&](uint64_t f, uint32_t m, float* out,
                              uint32_t stride) {
-    return ds41_v41_dense_f16((int)wo_b->type, wo_b_dev, oa + f * oa_full, out,
+    return ds41_v41_dense_f16((int)wo_b->type, wo_b_dev, oa + f * oa_line, out,
                               ob_rows, m, (uint32_t)wo_b->dim[0], 1,
-                              DS41_V41_DENSE_X_HALF, stride) == 0;
+                              DS41_V41_DENSE_X_HALF, stride, oa_line) == 0;
   };
   const auto start_a = [&](uint64_t send, uint64_t keep, size_t rows0,
                            size_t rows1, StartedCross* started) {
-    return StartCross(*tp->communicator, oa + send * oa_full + oa_first,
-                      {.out = oa + keep * oa_full,
+    return StartCross(*tp->communicator, oa + send * oa_line + oa_first,
+                      {.out = oa + keep * oa_line,
                        .rows = {rows0, rows1},
                        .cols = {ds41_tp_split::kOutputARows,
                                 oa_full - ds41_tp_split::kOutputARows},
                        .element_bytes = sizeof(uint16_t),
-                       .send_stride = oa_full},
+                       .send_stride = oa_line,
+                       .out_stride = oa_line},
                       nullptr, started, &tp->error);
   };
   StartedCross a[2], b;
@@ -2417,20 +2436,22 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
         const bool ring_store = !q_rope && !e->spec_eval && m <= DS41_N_SWA;
         /* q_rope holds a single batch: m is n, so partial is null. */
         const int attn_rc =
-            q_rope ? ds41_v41_attention_qrope(
-                         e->q, s.window, e->kvn, DS41_N_SWA, floor, comp,
-                         e->topk, DS41_N_INDEXER_TOP_K, ratio, sinks, e->o,
-                         o_half ? reinterpret_cast<uint16_t*>(e->o) : nullptr,
-                         e->pos, m, heads, kHeadDim,
-                         1.0f / sqrtf((float)kHeadDim), freq, kRot, e->rope)
-                   : ds41_v41_attention(
-                         e->q, s.window, e->kvn, DS41_N_SWA, floor, comp,
-                         e->topk, DS41_N_INDEXER_TOP_K, ratio, sinks, e->o,
-                         o_half ? reinterpret_cast<uint16_t*>(e->o) : nullptr,
-                         partial, e->pos, m, heads, kHeadDim,
-                         1.0f / sqrtf((float)kHeadDim), freq, kRot, e->rope,
-                         ring_store ? s.window : nullptr, steps,
-                         chained_q ? &projected : nullptr);
+            q_rope
+                ? ds41_v41_attention_qrope(
+                      e->q, s.window, e->kvn, DS41_N_SWA, floor, comp, e->topk,
+                      DS41_N_INDEXER_TOP_K, ratio, sinks, e->o,
+                      o_half ? reinterpret_cast<uint16_t*>(e->o) : nullptr,
+                      e->pos, m, heads, kHeadDim, 1.0f / sqrtf((float)kHeadDim),
+                      freq, kRot, e->rope, o_half ? o_half_stride(e) : 0)
+                : ds41_v41_attention(
+                      e->q, s.window, e->kvn, DS41_N_SWA, floor, comp, e->topk,
+                      DS41_N_INDEXER_TOP_K, ratio, sinks, e->o,
+                      o_half ? reinterpret_cast<uint16_t*>(e->o) : nullptr,
+                      partial, e->pos, m, heads, kHeadDim,
+                      1.0f / sqrtf((float)kHeadDim), freq, kRot, e->rope,
+                      ring_store ? s.window : nullptr, steps,
+                      chained_q ? &projected : nullptr,
+                      o_half ? o_half_stride(e) : 0);
         return attn_rc == 0 &&
                (e->spec_eval
                     ? (windows.add(spec_rows(e, e->spec_window, il, 0), e->kvn,
@@ -2485,8 +2506,8 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
       ok = wo_b_dev &&
            ds41_v41_dense_f16((int)wo_b->type, wo_b_dev, d->oa, out,
                               (uint32_t)(wo_b->elements / wo_b->dim[0]), n,
-                              (uint32_t)wo_b->dim[0], 1,
-                              DS41_V41_DENSE_X_HALF) == 0;
+                              (uint32_t)wo_b->dim[0], 1, DS41_V41_DENSE_X_HALF,
+                              0, tp ? 0 : oa_half_stride(d)) == 0;
     } else {
       ok = linear(d, wo_b, d->oa, out, n, arrived);
     }
@@ -2554,7 +2575,9 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
     if (ds41_v41_dense_f16((int)wo_a->type, wo_a_dev, d->o, oa, DS41_N_LORA_O,
                            n, kGroupDim, groups,
                            (o_half ? DS41_V41_DENSE_X_HALF : 0) |
-                               (oa_half ? DS41_V41_DENSE_OUT_HALF : 0)))
+                               (oa_half ? DS41_V41_DENSE_OUT_HALF : 0),
+                           oa_half && !tp ? oa_half_stride(d) : 0,
+                           o_half ? o_half_stride(d) : 0))
       return false;
     return gather_oa(oa_half) && output_b(oa_half);
   }
