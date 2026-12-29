@@ -103,7 +103,7 @@ LoraSnapshot TextLoraRegistry::Resolve(
   // stock must never bridge two otherwise incompatible adapters.
   if (entries_.size() == 1) {
     const auto& reg = entries_.front().registration;
-    if (reg.kind == ext::TextAdapterKind::kLora && reg.mixed_decode)
+    if (reg.mixed_decode)
       snapshot->decode_group = reg.handle;
   }
   std::shared_ptr<ext::TextLoraSelection> terms;

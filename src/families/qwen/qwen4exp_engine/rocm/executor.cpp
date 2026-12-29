@@ -601,6 +601,7 @@ Executor::~Executor() {
     (void)ngram_->WaitRead();
   }
   (void)hipFree(batch_logits_);
+  (void)hipFree(batch_steer_scales_);
   (void)hipFree(attn_batch_table_);
   (void)hipFree(attn_batch_partials_);
   (void)hipFree(attn_batch_lists_);
@@ -2166,6 +2167,10 @@ std::size_t Executor::DeferredScratchBytes() const {
     bytes += HookParkBytes();
   if (!batch_controls_)
     bytes += kDecodeSessions * sizeof(Session::Control);
+  if (!batch_steer_scales_host_)
+    bytes += kDecodeBatchRows * sizeof(float);
+  if (!batch_steer_scales_)
+    bytes += kDecodeBatchRows * sizeof(float);
   if (has_mtp() && !batch_candidates_host_)
     bytes += kDecodeSessions * sizeof(MtpCandidateLogits);
   if (!batch_gdn_host_ && c.ssm_head_dim == 128 && c.ssm_conv_kernel == 4)

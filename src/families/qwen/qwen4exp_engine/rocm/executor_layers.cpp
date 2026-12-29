@@ -750,7 +750,7 @@ void Executor::Combine(float* res, const float* gamma, std::uint32_t n_tokens,
   if (fuse_next) {
     pending_combine_ = {next,      res,           gamma, s_.block_out,
                         s_.inject, inject_parts_, s_.xn, s_.xn_q8_1,
-                        n_tokens,  moe_vec,       steer};
+                        n_tokens,  moe_vec,       steer, steer_scales_};
     if (!packed_next)
       xn_q8_ready_ = {s_.xn, s_.xn_q8_1, n_tokens, c.HcDim()};
     return;
@@ -758,12 +758,13 @@ void Executor::Combine(float* res, const float* gamma, std::uint32_t n_tokens,
   if (!MatrixRows(n_tokens) && UnpaddedQ8(c.HcDim()) &&
       HcCombineQ8_1(res, s_.block_out, s_.inject, inject_parts_, gamma, s_.xn,
                     s_.xn_q8_1, n_tokens, c.hidden_size, c.hc_count, c.rms_eps,
-                    stream_, steer)) {
+                    stream_, steer, steer_scales_)) {
     xn_q8_ready_ = {s_.xn, s_.xn_q8_1, n_tokens, c.HcDim()};
     return;
   }
   HcCombine(res, s_.block_out, s_.inject, inject_parts_, gamma, s_.xn, n_tokens,
-            c.hidden_size, c.hc_count, c.rms_eps, stream_, false, steer);
+            c.hidden_size, c.hc_count, c.rms_eps, stream_, false, steer,
+            steer_scales_);
 }
 
 bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
@@ -857,8 +858,8 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
       const bool vec_rows = n_tokens <= kVecBatch;
       if (!vec_rows)
         mix.mixed_q8 = nullptr;
-      if (options_.ops->hc_mix_q8_fused(hc_fused_state_, mix, n_tokens,
-                                        stream_)) {
+      if (options_.ops->hc_mix_q8_fused(hc_fused_state_, mix, n_tokens, stream_,
+                                        p.steer_scales)) {
         if (step_reader_.active()) {
           for (const DeviceTensor* w : {&m.down, &m.up}) {
             const auto [data, size] = DecodeWeights(*w, n_tokens);
@@ -887,7 +888,7 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
       PendingMoeEpilogue(p.n);
     HcCombineQ8_1(p.res, p.block_out, p.inject, p.inject_parts, p.gamma, p.xn,
                   p.xn_q8, p.n, c.hidden_size, c.hc_count, c.rms_eps, stream_,
-                  p.steer);
+                  p.steer, p.steer_scales);
   }
   // Without `normed` this mixer's grouped norm of res is computed here (F32);
   // otherwise the previous combine produced it, as F16 plus tiled Q8 on the

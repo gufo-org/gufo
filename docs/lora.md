@@ -63,10 +63,13 @@ curl -s http://127.0.0.1:8080/lora-adapters \
 - You can leave the `mmproj` vision sidecar beside the model; Gufo loads it
   automatically. A request with images, including images in cached conversation
   history, never shares a pass with a different scale.
-- In every other configuration, including steering vectors and several
-  registered adapters, different selections decode in separate passes. While
-  an adapted request decodes, a stock request on the same server waits for its
-  pass, so its decode rate roughly halves.
+- With one registered [steering vector](#steering-vectors) on Qwen3.8 Flash-Next
+  or Qwen4 35B-A3B, on one machine, text-only requests at different scales,
+  including stock, also decode together.
+- In every other configuration, including several registered files, different
+  selections decode in separate passes. While an adapted request decodes, a
+  stock request on the same server waits for its pass, so its decode rate
+  roughly halves.
 - Each selection has its own [cache](cache.md): a prompt cached with one
   selection is never reused by another. Keep a conversation on one selection.
 - Draft models (DFlash2, MTP, DSpark) keep their original weights; the adapted
