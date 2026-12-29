@@ -367,9 +367,9 @@ Rejected or not taken:
   58%: 7,676 tokens 2,607 / 2,574 / 2,531, 25,253 tokens 2,666 / 2,643 /
   2,579, 99,574 tokens 2,570 / 2,567 / 2,511. Second series 50 / 46 / 42%:
   2,628 / 2,572 / 2,558, 2,670 / 2,639 / 2,580 and 2,570 / 2,535 / 2,473. The
-  two hosts have the same GPU, and one runs about 5-10% slower per kernel. Shares that
-  follow a measured speed were therefore not built. A pair with different
-  GPUs was not tested and could differ.
+  two hosts have the same GPU; in a profile at 25K one took 1-16% longer for
+  the large kernels. Shares that follow a measured speed were therefore not
+  built. A pair with different GPUs was not tested and could differ.
 - **Smaller Engram costs in prefill**: FP16 instead of FP32 messages would save
   about 3 ms at each of two exchanges a pass, 0.2% (0.4% on a link of
   1.75 GB/s), by the profile. A gap between the projection's input rows makes
