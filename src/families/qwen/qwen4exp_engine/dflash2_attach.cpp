@@ -1,9 +1,15 @@
 // Attaching a DFlash2 drafter to the trunk (Model::OpenDflash2): the drafter
-// reads the trunk's own embedding and head rows instead of copies.
+// reads the trunk's own embedding and head rows instead of copies. And what a
+// session hands it: the kept rows' features, and the chances its width rule
+// takes.
+#include <algorithm>
+#include <array>
+#include <cstdint>
 #include <string>
 
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/device_model.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/weight_source.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 
@@ -53,6 +59,49 @@ bool Model::OpenDflash2(const std::string& path, bool planar_head,
                                       head.data == device_->target_head().data},
                     error_msg);
   return dflash_ != nullptr;
+}
+
+const Dflash2Calibration& Session::D2Chances(
+    const Dflash2::Request& rq, std::array<float, Dflash2::kMaxDraft>& p) {
+  const auto& fit = model_->traits().dflash2_policy().sampled_fit;
+  if (rq.sampled && !rq.constrained && fit) {
+    Dflash2SampledChances(rq, *fit, p.data());
+    return Dflash2Calibration::Given();
+  }
+  p = rq.top;
+  return rq.sampled ? d2_cal_sampled_ : D2Calibration();
+}
+
+void Session::D2Commit(bool prompt, std::size_t pos0, std::uint32_t keep,
+                       std::uint32_t offset) {
+  if (!D2Enabled() || keep == 0)
+    return;
+  auto& exec = *model_->executor_;
+  model_->dflash_->Rebuild(exec.stream(), d2_);
+  const auto f = exec.LastDflashFeatures(prompt);
+  // the captured range holding the last kept row, from its start
+  const std::uint32_t end = offset + keep;
+  const rocm::Executor::DflashRange* range = nullptr;
+  for (std::uint32_t i = 0; i < f.count; ++i)
+    if (end - 1 >= f.ranges[i].first &&
+        end - 1 < f.ranges[i].first + f.ranges[i].rows)
+      range = &f.ranges[i];
+  if (f.data == nullptr || range == nullptr) {
+    // no features: the context restarts after these rows
+    d2_.first = d2_.valid = pos0 + keep;
+    return;
+  }
+  // only the last window of rows is ever read
+  const std::uint32_t lo =
+      std::max({offset, range->first,
+                end > Dflash2::kWindow
+                    ? end - static_cast<std::uint32_t>(Dflash2::kWindow)
+                    : 0U});
+  model_->dflash_->Inject(
+      exec.stream(), d2_,
+      f.data + static_cast<std::size_t>(range->row + (lo - range->first)) *
+                   model_->dflash_->FeatureValues(),
+      pos0 + (lo - offset), static_cast<int>(end - lo));
 }
 
 }  // namespace gufo::models::qwen4exp

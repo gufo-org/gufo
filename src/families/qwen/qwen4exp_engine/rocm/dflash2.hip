@@ -1807,10 +1807,11 @@ void Attn(hipStream_t s, const Shape& sh, const AttnBatch& b) {
   Chk("attn");
 }
 void TopK(hipStream_t s, const float* logits, int ld, int n, int rows,
-          float* ws, float* vals, int* ids, int kout) {
+          float* ws, float* vals, int* ids, int kout, bool peaks) {
   const int ng = (n + 31) / 32;
   uint32_t* gk = reinterpret_cast<uint32_t*>(ws);
-  k_tk_gmax<<<dim3((ng + 255) / 256, rows), 256, 0, s>>>(logits, ld, n, ng, gk);
+  if (!peaks)
+    k_tk_gmax<<<dim3((ng + 255) / 256, rows), 256, 0, s>>>(logits, ld, n, ng, gk);
   if (kout == kShortlist)
     k_tk_select<kShortlist>
         <<<rows, kTkThreads, 0, s>>>(logits, ld, n, ng, gk, vals, ids);

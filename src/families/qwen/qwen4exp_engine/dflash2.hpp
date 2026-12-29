@@ -79,7 +79,14 @@ public:
     /// `output` becomes a planar head (qwen4exp_mmq_{q8_0p,q6_Kp}_convert)
     /// once Open returns: the drafter rescores its rows in that layout.
     bool output_planar = false;
+    /// UseHeadSketch will follow: a count has its scratch instead of the
+    /// rounded head.
+    bool head_sketch = false;
   };
+  /// Shortlists with the sketch of the target head (qwen4exp_mmq.h, all its
+  /// rows) from now on, and frees the drafter's own rounded copy of it. Null:
+  /// keeps that copy.
+  void UseHeadSketch(const void* sketch);
   /// Rows of a session's draft vocabulary table.
   static constexpr std::size_t kTableRows = 1024;
 
@@ -212,6 +219,9 @@ public:
   [[nodiscard]] std::size_t WeightBytes() const noexcept {
     return weight_bytes_;
   }
+  /// Device bytes held, and pinned host bytes, without the sessions' States.
+  [[nodiscard]] std::size_t HeldBytes() const noexcept;
+  [[nodiscard]] std::size_t HostBytes() const noexcept;
   /// Device bytes of one session's State.
   [[nodiscard]] std::size_t StateBytes() const noexcept;
   [[nodiscard]] bool NewState(State* st, std::string* error) const;

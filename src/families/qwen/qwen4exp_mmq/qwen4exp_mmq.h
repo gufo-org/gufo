@@ -39,13 +39,25 @@ int qwen4exp_mmq_q4_K_moe_pair_unique(const void* W_a, const void* W_b,
                                  int n_tokens, int n_experts, int n_expert_used,
                                  hipStream_t stream);
 
+// Where a launch says how far it is, for a reader that loads weights ahead of
+// it (the engine's StepReader): `value` in *stage as it starts, then in *done
+// (zero before) how many of its blocks have started. The call sets `blocks` to
+// how many it launched, or to zero for a route that says nothing.
+typedef struct {
+  uint32_t* stage;
+  uint32_t value;
+  uint32_t* done;
+  uint32_t blocks;
+} qwen4exp_mmq_progress;
+
 // Routed vector projection for GGML Q4_K/Q5_K/Q5_1/Q8_0. Optional paired
 // weights use the same shape, routing and quantized input; both outputs are
 // [n_tokens][n_expert_used][M]. W_b and out_b must be supplied together.
 int qwen4exp_mmq_moe_vec(int weight_type, const void* W, const float* X_f32,
                     const int32_t* ids, float* out, int M, int K, int n_tokens,
                     int n_experts, int n_expert_used, hipStream_t stream,
-                    const void* W_b = nullptr, float* out_b = nullptr);
+                    const void* W_b = nullptr, float* out_b = nullptr,
+                    qwen4exp_mmq_progress* progress = nullptr);
 
 // The routed down projection (one expert per slot row) through a fixed
 // route, for operator tests and benchmarks: -1 as qwen4exp_mmq_moe_vec
@@ -133,6 +145,22 @@ int qwen4exp_mmq_q8_0p_head_sketch(const void* W, int M, int K, void* sketch,
                                    hipStream_t stream);
 int qwen4exp_mmq_q6_Kp_head_sketch(const void* W, int M, int K, void* sketch,
                                    hipStream_t stream);
+
+// Estimated logits of head rows 0 to `rows` - 1 from the sketch alone, for N
+// (1 to QWEN4EXP_MMQ_SKETCH_INPUTS) rows of K half floats: a drafter's
+// shortlist, whose rows the caller scores exactly. estimates[t * stride + r]
+// has input t's; peaks[t * ceil(rows / 32) + g] orders its groups of 32 rows
+// by their largest estimate (an unsigned word that grows with the float), 0
+// for a group whose rows are all outside about the best third's range. Only
+// the other groups' estimates are final: from both codes, -inf for a row out
+// of that range. An input's results do not depend on the others'.
+enum { QWEN4EXP_MMQ_SKETCH_INPUTS = 64 };
+size_t qwen4exp_mmq_head_sketch_estimate_scratch_bytes(void);
+int qwen4exp_mmq_head_sketch_estimate(const void* sketch, int M, int K,
+                                      const void* X_f16, int N, int rows,
+                                      float* estimates, int stride,
+                                      uint32_t* peaks, void* scratch,
+                                      hipStream_t stream);
 
 // The screened head: for each of N (1-8) caller-quantized rows, the head rows
 // that can be among its selection's `top` largest logits, with their exact
@@ -266,14 +294,16 @@ int qwen4exp_mmq_moe_down_vec_routed(int weight_type, const void* W,
 int qwen4exp_mmq_moe_gated_vec(int weight_type, const void* gate, const void* up,
                           const float* x, const int32_t* ids, float* out, int m,
                           int k, int tokens, int experts, int experts_used,
-                          hipStream_t stream);
+                          hipStream_t stream,
+                          qwen4exp_mmq_progress* progress = nullptr);
 
 // qwen4exp_mmq_moe_gated_vec over x already in qwen4exp_mmq_quantize_q8_1's layout.
 int qwen4exp_mmq_moe_gated_vec_preq(int weight_type, const void* gate,
                                const void* up, const void* x_q8,
                                const int32_t* ids, float* out, int m, int k,
                                int tokens, int experts, int experts_used,
-                               hipStream_t stream);
+                               hipStream_t stream,
+                               qwen4exp_mmq_progress* progress = nullptr);
 
 // Whether qwen4exp_mmq_moe_gated_down_vec computes these rows in one launch:
 // one to eight tokens' eight Q8_0 experts of 512 x 2,048 on gfx1151.
@@ -310,7 +340,8 @@ int qwen4exp_mmq_quantize_q8_1(const float* X_f32, void* X_q8, int N, int K,
 // Only N output rows are written.
 int qwen4exp_mmq_q8_0_dense_vec_preq(const void* W_q8_0, const void* W_gate,
                                 const void* X_q8, float* out_f32, int M, int N,
-                                int K, hipStream_t stream);
+                                int K, hipStream_t stream,
+                                qwen4exp_mmq_progress* progress = nullptr);
 
 int qwen4exp_mmq_build_ids_maps(
         const int32_t * ids, int32_t * ids_src1, int32_t * ids_dst, int32_t * expert_bounds,

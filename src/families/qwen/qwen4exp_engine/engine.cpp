@@ -294,6 +294,8 @@ std::shared_ptr<Model> Model::Load(
     return nullptr;
   if (m->builtin_traversal_ && !m->device_->PrepareHead(planar_head, error_msg))
     return nullptr;
+  if (dflash)
+    m->dflash_->UseHeadSketch(m->device_->head_sketch());
   auto exec = m->SetUpExecutor().options;
   if (options.tp_communicator != nullptr) {
     auto reduce = gufo::distributed::MakeTpAllReduce(options.tp_communicator);
@@ -341,6 +343,7 @@ Model::ExecutorSetup Model::SetUpExecutor() const {
     exec.dflash2_mixed = dflash_->feature() == Dflash2::Feature::kMixedRead;
   }
   exec.bf16_prefill_residual = options_.traits->bf16_prefill_residual();
+  exec.reads_stored_steps = options_.traits->reads_stored_steps();
   exec.ops = options_.ops;
   exec.text_lora = SupportsTextLora();
   exec.mixed_lora = exec.text_lora && builtin_traversal_ &&
@@ -366,7 +369,8 @@ void Model::Announce(rocm::DeviceModel& planned,
         Dflash2::Open(path,
                       {.width = static_cast<int>(c.hidden_size),
                        .layers = static_cast<int>(c.num_layers),
-                       .vocab = static_cast<int>(c.vocab_size)},
+                       .vocab = static_cast<int>(c.vocab_size),
+                       .head_sketch = planned.has_head_sketch()},
                       &ignored, &drafter);
     if (counted == nullptr)
       return;  // the load fails with the reason
@@ -438,9 +442,10 @@ std::unique_ptr<Session> Model::CreateSession(core::SessionMode mode,
 }
 
 Model::AllocatedBytes Model::Allocated() const noexcept {
-  return {.weights = device_->held_bytes(),
-          .buffers = executor_->buffer_bytes() + kRuntimeBytes,
-          .host = executor_->host_bytes()};
+  return {
+      .weights = device_->held_bytes() + (dflash_ ? dflash_->HeldBytes() : 0),
+      .buffers = executor_->buffer_bytes() + kRuntimeBytes,
+      .host = executor_->host_bytes() + (dflash_ ? dflash_->HostBytes() : 0)};
 }
 
 std::uint32_t Model::VocabSize() const noexcept {
@@ -586,7 +591,7 @@ std::size_t Model::SessionBytes(core::SessionMode mode,
   return executor_->SessionBytes(mode, context, executor_->max_verify() - 1) +
          VisionStateBytes(context) +
          (mode == core::SessionMode::kSpeculative && dflash_
-              ? dflash_->StateBytes()
+              ? hip::DeviceHeapBytes(dflash_->StateBytes())
               : 0);
 }
 
@@ -1593,38 +1598,6 @@ bool Session::AppendGrammarDraft(PendingDecode& pending,
   return true;
 }
 
-void Session::D2Commit(bool prompt, std::size_t pos0, std::uint32_t keep,
-                       std::uint32_t offset) {
-  if (!D2Enabled() || keep == 0)
-    return;
-  auto& exec = *model_->executor_;
-  model_->dflash_->Rebuild(exec.stream(), d2_);
-  const auto f = exec.LastDflashFeatures(prompt);
-  // the captured range holding the last kept row, from its start
-  const std::uint32_t end = offset + keep;
-  const rocm::Executor::DflashRange* range = nullptr;
-  for (std::uint32_t i = 0; i < f.count; ++i)
-    if (end - 1 >= f.ranges[i].first &&
-        end - 1 < f.ranges[i].first + f.ranges[i].rows)
-      range = &f.ranges[i];
-  if (f.data == nullptr || range == nullptr) {
-    // no features: the context restarts after these rows
-    d2_.first = d2_.valid = pos0 + keep;
-    return;
-  }
-  // only the last window of rows is ever read
-  const std::uint32_t lo =
-      std::max({offset, range->first,
-                end > Dflash2::kWindow
-                    ? end - static_cast<std::uint32_t>(Dflash2::kWindow)
-                    : 0U});
-  model_->dflash_->Inject(
-      exec.stream(), d2_,
-      f.data + static_cast<std::size_t>(range->row + (lo - range->first)) *
-                   model_->dflash_->FeatureValues(),
-      pos0 + (lo - offset), static_cast<int>(end - lo));
-}
-
 void Session::D2CheckpointWindow(rocm::PrefillCheckpoint& checkpoint,
                                  std::size_t pos0) {
   if (!D2Enabled() || checkpoint.dflash_window == nullptr)
@@ -1818,6 +1791,8 @@ void Session::D2ProposeBatch(std::span<const DecodeRequest> requests,
   // session is planned jointly too: priced as if it decoded alone, a draft
   // costs a batch about twice what it returns at the margin.
   std::array<int, Dflash2::kMaxSessions> widths{}, shared{};
+  std::array<std::array<float, Dflash2::kMaxDraft>, Dflash2::kMaxSessions>
+      chances{};
   int joint = 0;
   bool draws = false;
   for (int g = 0; g < n; ++g) {
@@ -1828,10 +1803,11 @@ void Session::D2ProposeBatch(std::span<const DecodeRequest> requests,
       continue;
     }
     // The rule it takes alone, with its own calibration and rate.
-    const auto& own = *requests[who[g]].session;
-    widths[g] = ChooseDflash2SessionWidth(rq[g].top.data(), rq[g].n,
-                                          own.d2_cal_sampled_, own.d2_costs_,
-                                          own.d2_rate_sampled_, p.base, false);
+    auto& own = *requests[who[g]].session;
+    const auto& cal = own.D2Chances(rq[g], chances[g]);
+    widths[g] = ChooseDflash2SessionWidth(chances[g].data(), rq[g].n, cal,
+                                          own.d2_costs_, own.d2_rate_sampled_,
+                                          p.base, false);
     fixed_rows += 1 + widths[g];
     ++fixed_sessions;
   }
@@ -1863,11 +1839,9 @@ void Session::D2ProposeBatch(std::span<const DecodeRequest> requests,
       context = std::max<std::uint32_t>(context, pending[who[shared[j]]].base);
     for (int k = 0; k < planned; ++k) {
       const int g = shared[leader[k]];
-      conf[k] = rq[g].top.data();
       count[k] = rq[g].n;
-      auto& own = *requests[who[g]].session;
-      cal[k] =
-          pending[who[g]].sampled ? &own.d2_cal_sampled_ : &own.D2Calibration();
+      cal[k] = &requests[who[g]].session->D2Chances(rq[g], chances[g]);
+      conf[k] = chances[g].data();
     }
     const Dflash2Costs& costs = requests[who[shared[0]]].session->d2_costs_;
     ChooseDflash2BatchWidths(planned, conf.data(), count.data(), cal.data(),
@@ -2114,9 +2088,10 @@ bool Session::PrepareDecode(const DecodeRequest& request,
     model_->dflash_->Propose(exec.stream(), std::span(&rq, 1),
                              [&exec] { exec.PrefetchStep(); });
     ConstrainDflash2Drafts(rq, sampler);
-    const auto& cal = sampled ? d2_cal_sampled_ : D2Calibration();
+    std::array<float, Dflash2::kMaxDraft> chance{};
+    const auto& cal = D2Chances(rq, chance);
     const auto& rate = sampled ? d2_rate_sampled_ : D2Rate();
-    const int w = ChooseDflash2SessionWidth(rq.top.data(), rq.n, cal, d2_costs_,
+    const int w = ChooseDflash2SessionWidth(chance.data(), rq.n, cal, d2_costs_,
                                             rate, base, !sampled);
     D2Append(*pending, rq, w, stop_at_eos);
     if (pending->lookup == 0 && sampler.HasConstraint())
