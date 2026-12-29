@@ -251,9 +251,10 @@ void Lookups() {
   gs::ViewLookup views;
   Expect(!views.built() && views.Find({}, {}, 4, 0, 8, false).match == 0,
          "lookup: nothing before it is built");
+  // Before the build: its thread uses the test's tokenizer, which has no lock.
+  const auto reply = Ids(*tok, "a b c d e f g h\ni j k l");
   views.Build(prompt, ForViews(tok));
   Expect(views.built(), "lookup: built");
-  const auto reply = Ids(*tok, "a b c d e f g h\ni j k l");
   gs::ViewCopy copy;
   for (int i = 0; i < 1000 && copy.match == 0; ++i) {
     copy = views.Find(reply, {}, 12, 0, 4, false);
