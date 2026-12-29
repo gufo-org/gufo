@@ -1567,6 +1567,8 @@ private:
   [[nodiscard]] bool AllReduce(float* data, std::uint32_t rows,
                                std::string* error_msg) const;
   struct PinnedInputGuard;
+  /// The same for the event `counts_ready_`.
+  [[nodiscard]] hipError_t SynchronizeCounts() const;
   /// Synchronize, then the failure of any exchange it waited for.
   [[nodiscard]] bool Drained(const char* what, std::string* error_msg) const;
   /// Rank 0 alone adds a shared expert both ranks hold whole: the other

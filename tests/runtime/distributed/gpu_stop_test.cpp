@@ -18,6 +18,7 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <vector>
@@ -436,12 +437,25 @@ bool WatchesWaitsOutsideAPass(const Hooks& hooks) {
   ok = pair.Start(1) && ok;
   for (int i = 0; i < 6; ++i) {
     const auto next = pair.Wait();
-    std::this_thread::sleep_for(kStopTime / 2);
+    std::this_thread::sleep_for(kStopTime / 3);
     wait = pair.Wait();
   }
   wait.reset();
   std::this_thread::sleep_for(kLate);
-  return pair.Finish("short waits", 1, {}) && ok;
+  ok = pair.Finish("short waits", 1, {}) && ok;
+
+  // Another thread's short waits do not hold up the restart.
+  ok = pair.Start(1) && ok;
+  pair.Stop();
+  wait = pair.Wait();
+  std::jthread busy([&pair](const std::stop_token& stop) {
+    while (!stop.stop_requested()) {
+      const auto next = pair.Wait();
+      std::this_thread::sleep_for(milliseconds(10));
+    }
+  });
+  ok = pair.Finish("stopped beside short waits", 1, {2}) && ok;
+  return ok;
 }
 
 /// No remap helps: after five rounds of four remaps the exchange's own time

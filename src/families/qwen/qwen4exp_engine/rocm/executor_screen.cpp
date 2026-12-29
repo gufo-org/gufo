@@ -285,7 +285,7 @@ ScreenedRow Executor::ReadAllowedRow(
                          ? qwen4exp_mmq_q8_0p_head_rows_preq
                          : qwen4exp_mmq_q6_Kp_head_rows_preq,
                      input)) != 0 ||
-      hipStreamSynchronize(beside_stream_) != hipSuccess)
+      Synchronize(beside_stream_) != hipSuccess)
     return result;
   for (std::size_t i = 0; i < count; ++i)
     if (const float value = screen_list_host_->logits[i]; std::isfinite(value))
@@ -317,7 +317,7 @@ bool Executor::FullHeadRow(const Session& session, std::uint64_t pass,
                            hipMemcpyDeviceToHost, beside_stream_),
             "full head row download", error_msg);
   const bool done =
-      Check(hipStreamSynchronize(beside_stream_), "full head row", error_msg);
+      Check(Synchronize(beside_stream_), "full head row", error_msg);
   return copied && done;
 }
 

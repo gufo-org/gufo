@@ -109,8 +109,9 @@ public:
                                           QueuedPartial* partial,
                                           std::string* error) = 0;
   /// A thread of this rank waits for its own GPU between the two (GpuWait).
-  virtual void BeginGpuWait() {}
-  virtual void EndGpuWait() {}
+  /// Begin returns what End takes.
+  virtual std::uint64_t BeginGpuWait() { return 0; }
+  virtual void EndGpuWait(std::uint64_t /*wait*/) {}
   /// After the stream has drained: false with the first failure of a queued
   /// exchange.
   [[nodiscard]] virtual bool CheckQueued(std::string* error) = 0;
@@ -138,23 +139,24 @@ public:
 /// While one lives, its thread only launches GPU work and waits for it. A GPU
 /// that stops meanwhile is restarted, as one that stops before an exchange is;
 /// time in which an exchange is queued or waits for the peer does not count.
-/// Any thread may hold one, and several may live at once. Does nothing
-/// without a communicator.
+/// Any thread may hold one; of several, the oldest is watched. Does nothing
+/// without a communicator, or before the first queued or started exchange.
 class GpuWait {
 public:
   explicit GpuWait(TpCommunicator* communicator) : communicator_(communicator) {
     if (communicator_ != nullptr)
-      communicator_->BeginGpuWait();
+      wait_ = communicator_->BeginGpuWait();
   }
   ~GpuWait() {
     if (communicator_ != nullptr)
-      communicator_->EndGpuWait();
+      communicator_->EndGpuWait(wait_);
   }
   GpuWait(const GpuWait&) = delete;
   GpuWait& operator=(const GpuWait&) = delete;
 
 private:
   TpCommunicator* communicator_;
+  std::uint64_t wait_{0};
 };
 
 }  // namespace gufo::distributed

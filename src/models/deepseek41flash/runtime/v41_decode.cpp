@@ -5514,6 +5514,7 @@ bool ds41_decoder_sample(ds41_decoder* d, uint32_t row,
         memcmp(d->sample_mask_words.data(), mask, kWords * sizeof(uint32_t)) !=
             0) {
       d->sample_mask_words.clear();
+      const auto wait = ds41_gpu_wait(d->engine->tp);
       if (hipMemcpy(d->sample_mask, mask, kWords * sizeof(uint32_t),
                     hipMemcpyHostToDevice) != hipSuccess) {
         (void)hipGetLastError();
@@ -5580,6 +5581,7 @@ bool ds41_decoder_draw(ds41_decoder* d, uint32_t row, const float* host_row,
       return false;
     if (!d->draw_row)
       d->draw_row = alloc<float>(d->allocations, DS41_N_VOCAB);
+    const auto wait = ds41_gpu_wait(d->engine->tp);
     if (!d->draw_row ||
         hipMemcpy(d->draw_row, host_row, DS41_N_VOCAB * sizeof(float),
                   hipMemcpyHostToDevice) != hipSuccess)

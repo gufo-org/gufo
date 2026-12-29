@@ -2305,8 +2305,7 @@ bool Executor::SetYarnFactor(Session& s, float factor, std::string* error_msg) {
     RerotateKeys(s.mtp_.block_k, s.mtp_.block_k, 0, s.mtp_.blocks, 1,
                  c.indexer_head_dim, c.rotary_dim, c.compress_ratio,
                  c.rope_theta, mtp_rope, from, to, stream_);
-  if (hipStreamSynchronize(stream_) != hipSuccess ||
-      hipGetLastError() != hipSuccess) {
+  if (Synchronize(stream_) != hipSuccess || hipGetLastError() != hipSuccess) {
     AssignError(error_msg, "dynamic YaRN re-rotation failed");
     return false;
   }

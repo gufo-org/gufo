@@ -390,10 +390,15 @@ void Executor::RoutedHints(const DeviceTensor& w,
       RoutedTileCols(n_tokens, config().num_experts_used, w.experts));
 }
 
+hipError_t Executor::SynchronizeCounts() const {
+  const gufo::distributed::GpuWait wait(options_.communicator.get());
+  return hipEventSynchronize(counts_ready_);
+}
+
 bool Executor::WaitCounts(std::uint32_t n_tokens,
                           std::string* error_msg) const {
   return !ExpertMatrixRows(n_tokens) ||
-         Check(hipEventSynchronize(counts_ready_), "expert counts", error_msg);
+         Check(SynchronizeCounts(), "expert counts", error_msg);
 }
 
 bool Executor::RouteHints(std::uint32_t n_tokens, std::string* error_msg,
@@ -412,7 +417,7 @@ bool Executor::RouteHints(std::uint32_t n_tokens, std::string* error_msg,
   if (!ExpertMatrixRows(n_tokens)) {
     return true;
   }
-  if (!Check(hipEventSynchronize(counts_ready_), "expert counts", error_msg)) {
+  if (!Check(SynchronizeCounts(), "expert counts", error_msg)) {
     return false;
   }
   // The F16 expert GEMM launches one block per (expert, row tile of its
