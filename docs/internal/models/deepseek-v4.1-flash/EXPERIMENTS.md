@@ -415,6 +415,15 @@ Rejected or not taken:
   (December 29, pair, DSpark): +0.5% over twelve requests, single ones -2.4 to
   +3.4%, within the noise. It would also change which seeded text a request
   with top-p, top-k or penalties gets.
+- **Always five draft rows on a pair** instead of three to five by what the last
+  cycles accepted (December 29, pair, DSpark, 49 texts of eight kinds of text and
+  depth, two starts, same text): median -0.7%, 17 of 49 texts faster. An earlier
+  twelve requests had shown +1.1%.
+- **Copies from the prompt on 12 to 23 matching tokens only when the drafter's own
+  drafts start as the copy does** (December 29, the same 49 texts, same text):
+  -0.3%, and -3.0% where the reply returns a file of 24K tokens with an edit. The
+  drafter is wrong just after an edited line, where the copy is right. It did stop
+  the copies in JSON and code that keep 2 or 3 of 15 tokens.
 - **Activations of the IQ gate and up experts through LDS**, as the `MXFP4` pair
   kernel keeps them, so that they no longer queue behind the weight loads
   (December 29, standalone, one token, six experts of a rank's 1,152 rows, same
