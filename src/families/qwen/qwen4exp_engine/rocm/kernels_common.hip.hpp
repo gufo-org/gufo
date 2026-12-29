@@ -18,6 +18,7 @@
 
 #include "src/families/qwen/qwen4exp_engine/mtp_sampling.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
+#include "src/families/qwen/qwen4exp_kernels/step_mark.hip.hpp"
 
 namespace gufo::models::qwen4exp::rocm {
 namespace {

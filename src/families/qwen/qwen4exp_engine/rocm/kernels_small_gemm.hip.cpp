@@ -269,7 +269,8 @@ __launch_bounds__(kC12Threads) __global__ void SmallGemmC12Kernel(
     const std::uint8_t* __restrict__ b, const uint4* __restrict__ side_b,
     const float* __restrict__ x, float* __restrict__ out_a,
     float* __restrict__ out_b, std::uint32_t m_a, std::uint32_t m_b,
-    std::uint32_t k, std::uint32_t n_live) {
+    std::uint32_t k, std::uint32_t n_live, StepMark mark) {
+  MarkStart(mark);
   // Past eight tokens wave t also takes token t + 8 (n_live of them): every
   // block decodes its rows once for up to sixteen tokens.
   constexpr unsigned kWaves = kC12Threads / 32;
@@ -401,7 +402,8 @@ template<unsigned tokens>
 void LaunchSmallGemmC12(const C12Weights& a, const C12Weights& b,
                         const float* x, float* out_a, float* out_b,
                         std::uint32_t m_a, std::uint32_t m_b, std::uint32_t k,
-                        hipStream_t stream, std::uint32_t n_live = tokens) {
+                        hipStream_t stream, StepMark mark,
+                        std::uint32_t n_live = tokens) {
   const dim3 grid((m_a + m_b + kC12Rows - 1) / kC12Rows);
   const auto* rows_a = static_cast<const std::uint8_t*>(a.rows);
   const auto* rows_b = static_cast<const std::uint8_t*>(b.rows);
@@ -410,11 +412,11 @@ void LaunchSmallGemmC12(const C12Weights& a, const C12Weights& b,
   if (a.bf16) {
     hipLaunchKernelGGL((SmallGemmC12Kernel<tokens, true>), grid,
                        dim3(kC12Threads), 0, stream, rows_a, side_a, rows_b,
-                       side_b, x, out_a, out_b, m_a, m_b, k, n_live);
+                       side_b, x, out_a, out_b, m_a, m_b, k, n_live, mark);
   } else {
     hipLaunchKernelGGL((SmallGemmC12Kernel<tokens, false>), grid,
                        dim3(kC12Threads), 0, stream, rows_a, side_a, rows_b,
-                       side_b, x, out_a, out_b, m_a, m_b, k, n_live);
+                       side_b, x, out_a, out_b, m_a, m_b, k, n_live, mark);
   }
 }
 
@@ -546,41 +548,41 @@ bool LaunchSmallGemmC12Narrow(const C12Weights& w, const float* x,
 bool SmallGemmC12Launch(const C12Weights& a, const C12Weights& b,
                         const float* x, float* out_a, float* out_b,
                         std::uint32_t n_tokens, std::uint32_t m_a,
-                        std::uint32_t m_b, std::uint32_t k,
-                        hipStream_t stream) {
+                        std::uint32_t m_b, std::uint32_t k, hipStream_t stream,
+                        StepMark mark = {}) {
   if (a.rows == nullptr ||
       (m_b != 0 && (b.rows == nullptr || b.bf16 != a.bf16)) ||
       k % kCoopChunkK != 0 || reinterpret_cast<std::uintptr_t>(x) % 16 != 0)
     return false;
   switch (n_tokens) {
     case 1:
-      LaunchSmallGemmC12<1>(a, b, x, out_a, out_b, m_a, m_b, k, stream);
+      LaunchSmallGemmC12<1>(a, b, x, out_a, out_b, m_a, m_b, k, stream, mark);
       return true;
     case 2:
-      LaunchSmallGemmC12<2>(a, b, x, out_a, out_b, m_a, m_b, k, stream);
+      LaunchSmallGemmC12<2>(a, b, x, out_a, out_b, m_a, m_b, k, stream, mark);
       return true;
     case 3:
-      LaunchSmallGemmC12<3>(a, b, x, out_a, out_b, m_a, m_b, k, stream);
+      LaunchSmallGemmC12<3>(a, b, x, out_a, out_b, m_a, m_b, k, stream, mark);
       return true;
     case 4:
-      LaunchSmallGemmC12<4>(a, b, x, out_a, out_b, m_a, m_b, k, stream);
+      LaunchSmallGemmC12<4>(a, b, x, out_a, out_b, m_a, m_b, k, stream, mark);
       return true;
     case 5:
-      LaunchSmallGemmC12<5>(a, b, x, out_a, out_b, m_a, m_b, k, stream);
+      LaunchSmallGemmC12<5>(a, b, x, out_a, out_b, m_a, m_b, k, stream, mark);
       return true;
     case 6:
-      LaunchSmallGemmC12<6>(a, b, x, out_a, out_b, m_a, m_b, k, stream);
+      LaunchSmallGemmC12<6>(a, b, x, out_a, out_b, m_a, m_b, k, stream, mark);
       return true;
     case 7:
-      LaunchSmallGemmC12<7>(a, b, x, out_a, out_b, m_a, m_b, k, stream);
+      LaunchSmallGemmC12<7>(a, b, x, out_a, out_b, m_a, m_b, k, stream, mark);
       return true;
     case 8:
-      LaunchSmallGemmC12<8>(a, b, x, out_a, out_b, m_a, m_b, k, stream);
+      LaunchSmallGemmC12<8>(a, b, x, out_a, out_b, m_a, m_b, k, stream, mark);
       return true;
     default:
       if (n_tokens > 16)
         return false;
-      LaunchSmallGemmC12<16>(a, b, x, out_a, out_b, m_a, m_b, k, stream,
+      LaunchSmallGemmC12<16>(a, b, x, out_a, out_b, m_a, m_b, k, stream, mark,
                              n_tokens);
       return true;
   }
@@ -911,13 +913,14 @@ bool EncodeC12(const std::uint16_t* bf, const std::uint16_t* values,
 
 bool SmallGemmC12(const C12Weights& w, const float* x, float* out,
                   std::uint32_t n_tokens, std::uint32_t m, std::uint32_t k,
-                  hipStream_t stream) {
+                  hipStream_t stream, StepMark mark) {
   if (k == kC12NarrowK)
     return LaunchSmallGemmC12Narrow<false>(w, x, x, out, n_tokens, m, stream);
   if (k == kC12MixerK)
     return LaunchSmallGemmC12Narrow<false, kC12MixerK, true>(
         w, x, x, out, n_tokens, m, stream);
-  return SmallGemmC12Launch(w, {}, x, out, nullptr, n_tokens, m, 0, k, stream);
+  return SmallGemmC12Launch(w, {}, x, out, nullptr, n_tokens, m, 0, k, stream,
+                            mark);
 }
 
 bool SmallGemmC12Swiglu(const C12Weights& w, const float* gate, const float* up,

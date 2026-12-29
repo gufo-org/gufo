@@ -2,6 +2,7 @@
 
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/side_launch.hpp"
 
 namespace gufo::models::qwen4exp::rocm {
 
@@ -314,13 +315,21 @@ bool Executor::Dense(const DeviceTensor& w, const float* x, float* out,
     return true;
   }
   if (!MatrixRows(n_tokens)) {
+    const StepMark mark = step_reader_.Stage();
+    const auto [data, bytes] = DecodeWeights(w, n_tokens);
     if (SmallGemmC11(w.c11, x, out, n_tokens, w.rows, w.cols, c11_claims_,
-                     stream_))
+                     stream_, mark)) {
+      step_reader_.Reads(data, bytes);
+      step_reader_.Counts(c11_claims_, C11Units(w.rows, w.cols), bytes, true);
       return true;
+    }
     if (w.c12 != nullptr &&
         SmallGemmC12({w.c12, w.c12_side, w.type == GgmlType::kBF16}, x, out,
-                     n_tokens, w.rows, w.cols, stream_))
+                     n_tokens, w.rows, w.cols, stream_, mark)) {
+      step_reader_.Reads(data, bytes);
       return true;
+    }
+    step_reader_.Unmarked();
     if (w.data == nullptr) {
       AssignError(error_msg, "C12 projection refused its input");
       return false;
@@ -842,6 +851,7 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
         mix.moe_k = c.num_experts_used;
         mix.moe_block_out = s_.block_out;
       }
+      mix.mark = step_reader_.Stage(true);
       // Past a vector batch the projections that follow quantize their own
       // input.
       const bool vec_rows = n_tokens <= kVecBatch;
@@ -849,6 +859,12 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
         mix.mixed_q8 = nullptr;
       if (options_.ops->hc_mix_q8_fused(hc_fused_state_, mix, n_tokens,
                                         stream_)) {
+        if (step_reader_.active()) {
+          for (const DeviceTensor* w : {&m.down, &m.up}) {
+            const auto [data, size] = DecodeWeights(*w, n_tokens);
+            step_reader_.Reads(data, size);
+          }
+        }
         inject_fused_ = nullptr;
         q8t_src_ = nullptr;
         half_src_ = nullptr;
@@ -858,6 +874,7 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
         return inject == nullptr || m.inject.empty() || fused_inject ||
                Dense(m.inject, s_.xn, inject, n_tokens, error_msg);
       }
+      step_reader_.Unmarked();
       // An ops override may decline a steered mix (Qwen4expOps): the combine
       // and the mixer then run unfused below, as they would without it.
       if (p.steer.v == nullptr) {
@@ -1750,58 +1767,6 @@ bool Executor::Attention(const DeviceLayer& l, Session::AttentionState& s,
   return true;
 }
 
-// The fork and join must both be in the captured graph. Finish restores
-// the main stream for independent work; JoinSide waits at the first consumer.
-// Early returns and exceptions must not let either stream outlive its scratch.
-struct Executor::SideLaunch {
-  const Executor& e;
-  hipStream_t main{e.stream_};
-  bool active{false};
-  bool finished{false};
-
-  bool Start(std::string* error_msg) {
-    if (!Check(hipEventRecord(e.side_start_, main), "side stream fork",
-               error_msg) ||
-        !Check(hipStreamWaitEvent(e.side_stream_, e.side_start_, 0),
-               "side stream wait", error_msg))
-      return false;
-    if (e.capturing_) {
-      hipStreamCaptureStatus status = hipStreamCaptureStatusNone;
-      if (!Check(hipStreamIsCapturing(e.side_stream_, &status),
-                 "side stream capture query", error_msg) ||
-          status != hipStreamCaptureStatusActive) {
-        AssignError(error_msg, "side stream did not join the graph capture");
-        return false;
-      }
-    }
-    active = true;
-    e.stream_ = e.side_stream_;
-    return true;
-  }
-
-  hipError_t Finish() noexcept {
-    if (!active || finished)
-      return hipSuccess;
-    e.stream_ = main;
-    finished = true;
-    const auto status = hipEventRecord(e.side_done_, e.side_stream_);
-    if (status == hipSuccess)
-      e.side_pending_ = true;
-    else if (!e.capturing_)
-      // Capture cleanup discards recorded work; eager work needs a host
-      // wait when no completion event could be recorded.
-      (void)hipStreamSynchronize(e.side_stream_);
-    return status;
-  }
-
-  ~SideLaunch() {
-    if (active) {
-      (void)Finish();
-      (void)e.JoinSide(nullptr);
-    }
-  }
-};
-
 bool Executor::DefaultAttention(
     const DeviceLayer& l, Session::AttentionState& s, const float* x,
     float* out, std::uint32_t n_tokens, const std::uint32_t* pos,
@@ -1865,8 +1830,10 @@ bool Executor::DefaultAttention(
   const bool early = !sparse && PrefetchOutputEarly(l.attn_qkv, n_tokens);
   if (project_output && early)
     Prefetch(n_tokens, &l.attn_out, kPrefetchOutputBytes);
-  const bool overlap =
-      fused_indexer && !projections_ready && decode_overlap_ && !side_pending_;
+  // Beside a StepReader neither moves: it reads the projections ahead while
+  // the selection runs.
+  const bool overlap = fused_indexer && !projections_ready && decode_overlap_ &&
+                       !side_pending_ && !step_reader_.active();
   // Require producer-written Q8_1 rows so neither branch stages x. Honor
   // the same graph/runtime exclusions as shared-expert overlap.
   const bool side_qkv = overlap && !prefill_phase && halo_wave32_ &&
@@ -2378,6 +2345,7 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
              l.shexp_gate.c12 ? kPrefetchBf16Blocks : kPrefetchBlocks);
   // Router logits and the shared-expert gate come out of one GEMM.
   // A decode pass projects and selects in one launch (see RouterFusedKernel).
+  const StepMark mark = step_reader_.Stage();
   const bool fused =
       l.router.format_state == nullptr && !MatrixRows(n_tokens) &&
       l.router.rows == c.num_experts + 1 &&
@@ -2386,7 +2354,16 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
       RouterFused(l.router.data, SmallType(l.router.type), x, s_.router, s_.ids,
                   s_.weights, n_tokens, l.router.rows, l.router.cols,
                   c.num_experts, used, router_fused_state_, stream_,
-                  s_.expert_counts, groups);
+                  s_.expert_counts, groups, mark);
+  if (!fused)
+    step_reader_.Unmarked();
+  if (step_reader_.active()) {
+    for (const DeviceTensor* w :
+         {&l.router, &l.shexp_gate, &l.shexp_up, &l.shexp_down}) {
+      const auto [data, size] = DecodeWeights(*w, n_tokens);
+      step_reader_.Reads(data, size);
+    }
+  }
   if (!fused) {
     if (!Dense(l.router, x, s_.router, n_tokens, error_msg)) {
       return false;
@@ -2691,16 +2668,6 @@ void Executor::EnsureRes32(std::uint32_t rows) const {
               static_cast<std::size_t>(rows) * config().HcDim(), stream_);
 }
 
-bool Executor::JoinSide(std::string* error_msg) const {
-  if (!side_pending_)
-    return true;
-  side_pending_ = false;
-  const auto status = hipStreamWaitEvent(stream_, side_done_, 0);
-  if (status != hipSuccess && !capturing_)
-    (void)hipStreamSynchronize(side_stream_);
-  return Check(status, "side stream join wait", error_msg);
-}
-
 bool Executor::WmmaExperts(const DeviceLayer& l, std::uint32_t n_tokens) const {
   const Config& c = config();
   // Q8_0 gate/up (UD-Q8_K_XL, llama.cpp's Q8_0 conversion) pair only on
@@ -2878,6 +2845,17 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
             static_cast<std::uint32_t*>(moe_down_q8_state_), stream_) != 0) {
       AssignError(error_msg, "routed expert vector projections failed");
       return false;
+    }
+    if (step_reader_.active() && OneExpertLaunch(l, n_tokens)) {
+      std::uint32_t units = 0;
+      const std::uint32_t* taken = qwen4exp_mmq_moe_one_launch_taken(
+          static_cast<const std::uint32_t*>(moe_down_q8_state_),
+          static_cast<int>(n_tokens), &units);
+      const std::size_t expert =
+          (WeightBytes(l.ffn_gate_exps) + WeightBytes(l.ffn_up_exps) +
+           WeightBytes(l.ffn_down_exps)) /
+          l.ffn_gate_exps.experts;
+      step_reader_.Counts(taken, units, slots * expert, false);
     }
     if (lora)
       AddLoraSlots(*lora, s_.gate_e, s_.down_e, slots, s_.ids);

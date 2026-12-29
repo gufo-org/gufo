@@ -16,6 +16,7 @@
 #include <gufo/ext/experimental/steering_device.hpp>
 
 #include "src/families/qwen/qwen4exp_kernels/hc_mix.hpp"
+#include "src/families/qwen/qwen4exp_kernels/step_mark.hip.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 
 namespace gufo::models::qwen4exp::rocm {
@@ -723,6 +724,7 @@ template<int kTokens, std::uint32_t kGeomHidden, std::uint32_t kGeomRank,
          bool kSteer = false, HcMixWeights kWeights = HcMixWeights::kQ8_0>
 __launch_bounds__(kThreads) __global__
     void HcMixQ8FusedKernel(HcFusedMix a, HcFusedState* st) {
+  MarkStart(a.mark);
   // This launch's geometry (Flash-Next 2560 x rank 320, Qwen4-35B-A3B 2048 x
   // rank 256), shadowing the namespace maxima HcFusedState is sized for.
   constexpr std::uint32_t kFusedHidden = kGeomHidden;
@@ -1335,6 +1337,7 @@ __launch_bounds__(kThreads) __global__
     }
     FusedClear(&st->loading);
     FusedClear(&st->exited);
+    MarkEnd(a.mark);
   }
   CodeEnd<kCode>();
 }

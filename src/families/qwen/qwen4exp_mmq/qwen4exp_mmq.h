@@ -279,6 +279,11 @@ int qwen4exp_mmq_moe_gated_vec_preq(int weight_type, const void* gate,
 // one to eight tokens' eight Q8_0 experts of 512 x 2,048 on gfx1151.
 bool qwen4exp_mmq_moe_one_launch(int gate_type, int down_type, int m, int k,
                                  int experts_used, int tokens);
+// The word of that launch's counters that rises to `total` as it reads its
+// weights, zero before and after: a share of eight experts per token, those
+// that tokens have in common counted from the start.
+const uint32_t* qwen4exp_mmq_moe_one_launch_taken(const uint32_t* counters,
+                                                  int tokens, uint32_t* total);
 // Routed gate/up (qwen4exp_mmq_moe_gated_vec_preq, SwiGLU rows in gate_out)
 // and down projection (qwen4exp_mmq_moe_vec's expert-ordered route over those
 // rows, into down_out) in one launch, or for one token of the other formats in

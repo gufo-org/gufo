@@ -101,6 +101,7 @@ src/families/qwen/qwen4exp_engine/stages.hpp
 src/families/qwen/qwen4exp_engine/weight_source.hpp
 src/families/qwen/qwen4exp_kernels/hc_mix.hpp
 src/families/qwen/qwen4exp_kernels/qwen4exp_ops.hpp
+src/families/qwen/qwen4exp_kernels/step_mark.hpp
 src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h
 src/families/qwen/qwen4exp_model/config.hpp
 src/families/qwen/qwen4exp_model/model_traits.hpp

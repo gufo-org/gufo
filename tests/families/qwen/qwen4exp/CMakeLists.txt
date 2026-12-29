@@ -216,6 +216,14 @@ set_tests_properties(qwen4exp.hc_mix_ops PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;rdna35;qwen4exp-kernels")
 add_dependencies(qwen4exp_tests qwen4exp_hc_mix_ops_test)
 
+add_executable(qwen4exp_step_reader_test step_reader_test.cpp)
+target_include_directories(qwen4exp_step_reader_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_step_reader_test PRIVATE gufo_qwen_qwen4exp_engine)
+add_test(NAME qwen4exp.step_reader COMMAND qwen4exp_step_reader_test)
+set_tests_properties(qwen4exp.step_reader PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;rdna35;qwen4exp-kernels")
+add_dependencies(qwen4exp_tests qwen4exp_step_reader_test)
+
 add_executable(qwen4exp_hc_route_ops_test hc_route_ops_test.cpp)
 target_include_directories(qwen4exp_hc_route_ops_test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(qwen4exp_hc_route_ops_test PRIVATE qwen4exp_test_hip)

@@ -1,5 +1,10 @@
+#include <algorithm>
+#include <cstring>
+#include <memory>
+
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/side_launch.hpp"
 
 namespace gufo::models::qwen4exp::rocm {
 
@@ -49,7 +54,8 @@ bool Executor::PrefetchOutputEarly(const DeviceTensor& input,
 void Executor::Prefetch(std::uint32_t n_tokens, const DeviceTensor* a,
                         std::size_t a_bytes, const DeviceTensor* b,
                         std::size_t b_bytes, std::uint32_t blocks) const {
-  if (!decode_prefetch_ || prefill_phase || n_tokens > kVecBatch)
+  if (!decode_prefetch_ || prefill_phase || n_tokens > kVecBatch ||
+      step_reader_.active())
     return;
   PrefetchRanges ranges;
   for (auto [w, bytes] : {std::pair{a, a_bytes}, std::pair{b, b_bytes}}) {
@@ -114,6 +120,67 @@ void Executor::PrefetchStep() const {
   PrefetchRangesKernelLaunch(ranges, kPrefetchBlocks, side_stream_);
 }
 
+bool Executor::StepReaderCovers(const DeviceModel& model) {
+  const auto counted = [](const DeviceTensor& w) {
+    return w.c11.data != nullptr;
+  };
+  const auto copied = [](const DeviceTensor& w) { return w.c12 != nullptr; };
+  return !model.layers().empty() &&
+         std::ranges::all_of(model.layers(), [&](const DeviceLayer& l) {
+           return counted(l.linear ? l.ssm_in : l.attn_qkv) &&
+                  copied(l.linear ? l.ssm_out : l.attn_out) &&
+                  l.hc_attn.down.packed() && l.hc_ffn.down.packed() &&
+                  copied(l.shexp_gate) && copied(l.shexp_up) &&
+                  copied(l.shexp_down) &&
+                  qwen4exp_mmq_moe_one_launch(
+                      static_cast<int>(l.ffn_gate_exps.type),
+                      static_cast<int>(l.ffn_down_exps.type),
+                      static_cast<int>(l.ffn_gate_exps.rows),
+                      static_cast<int>(l.ffn_gate_exps.cols), 8, 1);
+         });
+}
+
+bool Executor::ReserveStepPlan(std::uint64_t key) const {
+  auto& plan = step_plans_[key];
+  if (plan.device != nullptr)
+    return true;
+  plan.host = std::make_unique<StepPlan>();
+  plan.copied = std::make_unique<StepPlan>();
+  // Zeroed, as `copied` is: a plan without weights, which no part reads.
+  if (hipMalloc(&plan.device, sizeof(StepPlan)) != hipSuccess ||
+      hipMemset(plan.device, 0, sizeof(StepPlan)) != hipSuccess) {
+    (void)hipFree(plan.device);
+    plan.device = nullptr;
+    return false;
+  }
+  return true;
+}
+
+bool Executor::BeginStepReader(std::uint64_t key, std::uint32_t rows) const {
+  auto& plan = step_plans_[key];
+  *plan.host = {};
+  if (!step_reader_.Begin(plan.host.get(), plan.device, step_progress_,
+                          prefetch_fork_, stream_, side_stream_, rows))
+    return false;
+  prefetch_pending_ = true;
+  return true;
+}
+
+bool Executor::EndStepReader(std::uint64_t key, std::string* error_msg) const {
+  step_reader_.End();
+  auto& plan = step_plans_[key];
+  if (std::memcmp(plan.host.get(), plan.copied.get(), sizeof(StepPlan)) == 0)
+    return true;
+  // A graph of the same shape may still be reading the plan this replaces.
+  if (!Check(hipStreamSynchronize(stream_), "read-ahead plan", error_msg) ||
+      !Check(hipMemcpy(plan.device, plan.host.get(), sizeof(StepPlan),
+                       hipMemcpyHostToDevice),
+             "read-ahead plan", error_msg))
+    return false;
+  *plan.copied = *plan.host;
+  return true;
+}
+
 void Executor::JoinPrefetch() const {
   if (!prefetch_pending_)
     return;
@@ -121,6 +188,60 @@ void Executor::JoinPrefetch() const {
   if (hipEventRecord(prefetch_done_, side_stream_) != hipSuccess ||
       hipStreamWaitEvent(stream_, prefetch_done_, 0) != hipSuccess)
     (void)hipStreamSynchronize(side_stream_);
+}
+
+bool Executor::SideLaunch::Start(std::string* error_msg) {
+  e.step_reader_.Leave();
+  if (!Check(hipEventRecord(e.side_start_, main), "side stream fork",
+             error_msg) ||
+      !Check(hipStreamWaitEvent(e.side_stream_, e.side_start_, 0),
+             "side stream wait", error_msg))
+    return false;
+  if (e.capturing_) {
+    hipStreamCaptureStatus status = hipStreamCaptureStatusNone;
+    if (!Check(hipStreamIsCapturing(e.side_stream_, &status),
+               "side stream capture query", error_msg) ||
+        status != hipStreamCaptureStatusActive) {
+      AssignError(error_msg, "side stream did not join the graph capture");
+      return false;
+    }
+  }
+  active = true;
+  e.stream_ = e.side_stream_;
+  return true;
+}
+
+hipError_t Executor::SideLaunch::Finish() noexcept {
+  if (!active || finished)
+    return hipSuccess;
+  e.stream_ = main;
+  finished = true;
+  const auto status = hipEventRecord(e.side_done_, e.side_stream_);
+  if (status == hipSuccess)
+    e.side_pending_ = true;
+  else if (!e.capturing_)
+    // Capture cleanup discards recorded work; eager work needs a host
+    // wait when no completion event could be recorded.
+    (void)hipStreamSynchronize(e.side_stream_);
+  e.step_reader_.Return();
+  return status;
+}
+
+Executor::SideLaunch::~SideLaunch() {
+  if (active) {
+    (void)Finish();
+    (void)e.JoinSide(nullptr);
+  }
+}
+
+bool Executor::JoinSide(std::string* error_msg) const {
+  if (!side_pending_)
+    return true;
+  side_pending_ = false;
+  const auto status = hipStreamWaitEvent(stream_, side_done_, 0);
+  if (status != hipSuccess && !capturing_)
+    (void)hipStreamSynchronize(side_stream_);
+  return Check(status, "side stream join wait", error_msg);
 }
 
 }  // namespace gufo::models::qwen4exp::rocm

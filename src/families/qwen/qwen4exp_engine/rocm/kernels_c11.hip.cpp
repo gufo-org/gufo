@@ -177,7 +177,9 @@ __device__ __forceinline__ std::uint32_t C11SumBelow(std::uint32_t v,
 template<unsigned kChunks, unsigned tokens>
 __launch_bounds__(kC11Threads) __global__
     void SmallGemmC11Kernel(C11Weights w, const float* x, float* out,
-                            std::uint32_t* claims, std::uint32_t units) {
+                            std::uint32_t* claims, std::uint32_t units,
+                            StepMark mark) {
+  MarkStart(mark);
   __shared__ std::uint32_t table[1U << kC11TableBits];
   constexpr unsigned kXSteps = kChunks * kC11Steps;
   constexpr unsigned kLdsSteps = std::min(tokens * kXSteps, kC11LdsSteps);
@@ -375,30 +377,32 @@ __launch_bounds__(kC11Threads) __global__
 
 template<unsigned kChunks, unsigned tokens>
 void LaunchC11(const C11Weights& w, const float* x, float* out,
-               std::uint32_t* claims, std::uint32_t units, hipStream_t stream) {
+               std::uint32_t* claims, std::uint32_t units, StepMark mark,
+               hipStream_t stream) {
   static_assert(tokens <= C11MaxRows(kChunks * kC11ChunkK));
   const std::uint32_t blocks =
       std::min(tokens == 1 ? kC11Blocks : kC11RowsBlocks,
                (units + kC11Waves - 1) / kC11Waves);
   hipLaunchKernelGGL((SmallGemmC11Kernel<kChunks, tokens>), dim3(blocks),
-                     dim3(kC11Threads), 0, stream, w, x, out, claims, units);
+                     dim3(kC11Threads), 0, stream, w, x, out, claims, units,
+                     mark);
 }
 
 }  // namespace
 
 bool SmallGemmC11(const C11Weights& w, const float* x, float* out,
                   std::uint32_t n_tokens, std::uint32_t m, std::uint32_t k,
-                  std::uint32_t* claims, hipStream_t stream) {
+                  std::uint32_t* claims, hipStream_t stream, StepMark mark) {
   const std::uint32_t chunks = k / kC11ChunkK;
   if (w.data == nullptr || claims == nullptr || n_tokens == 0 ||
       n_tokens > C11MaxRows(k) || m * chunks % 2 != 0 ||
       reinterpret_cast<std::uintptr_t>(x) % 16 != 0)
     return false;
-  const std::uint32_t units = m * chunks / 2;
+  const std::uint32_t units = C11Units(m, k);
   switch (chunks * 16 + n_tokens) {
-#define GUFO_C11(C, T)                                 \
-  case C * 16 + T:                                     \
-    LaunchC11<C, T>(w, x, out, claims, units, stream); \
+#define GUFO_C11(C, T)                                       \
+  case C * 16 + T:                                           \
+    LaunchC11<C, T>(w, x, out, claims, units, mark, stream); \
     return true;
     GUFO_C11(1, 1)
     GUFO_C11(1, 2)

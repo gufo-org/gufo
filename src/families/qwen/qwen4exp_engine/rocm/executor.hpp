@@ -32,6 +32,7 @@
 #include "src/families/qwen/qwen4exp_engine/rocm/blaslt.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/device_model.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/step_reader.hpp"
 #include "src/families/qwen/qwen4exp_engine/screened_row.hpp"
 #include "src/families/qwen/qwen4exp_engine/stages.hpp"
 #include "src/families/qwen/qwen4exp_kernels/qwen4exp_ops.hpp"
@@ -1368,6 +1369,15 @@ private:
                                                 std::uint32_t n_tokens);
   /// Orders the main stream after the queued prefetches.
   void JoinPrefetch() const;
+  /// Whether a decode step of `model` runs beside a StepReader instead of
+  /// Prefetch: every projection of the trunk has a compact BF16 copy, and
+  /// its experts are Q8_0 (Qwen4 UD-Q8).
+  [[nodiscard]] static bool StepReaderCovers(const DeviceModel& model);
+  /// Before the capture of the trunk graph `key`, which forbids allocation,
+  /// at its start and after it.
+  bool ReserveStepPlan(std::uint64_t key) const;
+  bool BeginStepReader(std::uint64_t key, std::uint32_t rows) const;
+  bool EndStepReader(std::uint64_t key, std::string* error_msg) const;
   /// Expands a live BF16 residual (`rows` rows of s_) back to s_.res.
   void EnsureRes32(std::uint32_t rows) const;
   /// Forks a side launch, publishes its writes and joins on early exits.
@@ -1745,6 +1755,19 @@ private:
   hipEvent_t step_fork_{nullptr};
   mutable bool step_prefetch_{false};
   hipEvent_t prefetch_done_{nullptr};
+  mutable StepReader step_reader_;
+  StepProgress* step_progress_{nullptr};
+  /// StepReaderCovers on Strix Halo, and Prefetch pays off.
+  bool reads_steps_{false};
+  /// One plan per trunk graph shape: its launches are the same for every
+  /// session.
+  struct DevicePlan {
+    StepPlan* device{nullptr};
+    std::unique_ptr<StepPlan> host;
+    std::unique_ptr<StepPlan> copied;  ///< what `device` holds
+  };
+  mutable std::unordered_map<std::uint64_t, DevicePlan> step_plans_;
+  mutable std::uint32_t read_step_{0};  ///< the next Run's rows, a trunk step
   mutable bool prefetch_pending_{false};
   /// MaterializeGdnBeside's stream: work for parked sessions from other
   /// threads, which must never join a decode graph being recorded.

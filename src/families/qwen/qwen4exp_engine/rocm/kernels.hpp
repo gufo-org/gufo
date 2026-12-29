@@ -563,7 +563,7 @@ inline constexpr std::uint32_t kC12MixerK = 256;
 /// for other widths and shapes.
 bool SmallGemmC12(const C12Weights& w, const float* x, float* out,
                   std::uint32_t n_tokens, std::uint32_t m, std::uint32_t k,
-                  hipStream_t stream);
+                  hipStream_t stream, StepMark mark = {});
 /// Encodes BF16 rows of `cols` (whole kC12ChunkK chunks, or one narrower
 /// chunk) in C12Weights' layout at `out`. A block whose exponents span more
 /// than 16 values, or whose base falls outside [kC12MinBase, kC12MaxBase],
@@ -591,7 +591,12 @@ bool SmallGemmC12Pair(const C12Weights& a, const C12Weights& b, const float* x,
 /// each. Returns false (launching nothing) for other shapes.
 bool SmallGemmC11(const C11Weights& w, const float* x, float* out,
                   std::uint32_t n_tokens, std::uint32_t m, std::uint32_t k,
-                  std::uint32_t* claims, hipStream_t stream);
+                  std::uint32_t* claims, hipStream_t stream,
+                  StepMark mark = {});
+/// What SmallGemmC11 counts in `claims` over its weights.
+constexpr std::uint32_t C11Units(std::uint32_t m, std::uint32_t k) {
+  return m * (k / kC11ChunkK) / 2;
+}
 
 /// F32/BF16/F16 projection in groups of up to eight token rows. Each token
 /// keeps the same accumulation order at every batch width.
@@ -1154,7 +1159,7 @@ bool RouterFused(const void* w, WeightType type, const float* x, float* logits,
                  std::uint32_t m, std::uint32_t k, std::uint32_t n_experts,
                  std::uint32_t top_k, void* state, hipStream_t stream,
                  std::uint32_t* counts = nullptr,
-                 std::int32_t* groups = nullptr);
+                 std::int32_t* groups = nullptr, StepMark mark = {});
 
 /// out[t][i] = sum_s weights[t][s] * expert_out[t*k + s][i]
 ///           + sigmoid(gate[t * gate_stride]) * shared[t][i].

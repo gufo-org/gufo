@@ -130,6 +130,10 @@ void mul_mat_vec_moe_fused_q8_dispatch(const void* gate, const void* up,
                                       float* down_out, block_q8_1* y,
                                       uint32_t* counters, int tokens,
                                       hipStream_t stream);
+// The word of `counters` that counts the launch's weights up to `total`, which
+// covers eight different experts per token.
+const uint32_t* moe_fused_q8_taken(const uint32_t* counters, int tokens,
+                                  uint32_t* total);
 
 // Rows over MMVQ_MAX_BATCH_SIZE: experts shared by 2..8 rows read their
 // weights once; experts a single row uses take one wave32 per four rows. Both

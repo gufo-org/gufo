@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <gufo/ext/experimental/steering_kernels.hpp>
 
+#include "src/families/qwen/qwen4exp_kernels/step_mark.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 
 namespace gufo::models::qwen4exp::rocm {
@@ -76,6 +77,8 @@ struct HcFusedMix {
   HcMixWeights weights{HcMixWeights::kQ8_0};
   const void* down_side{nullptr};
   const void* up_side{nullptr};
+  /// Optional: says when the launch starts and when it is over.
+  StepMark mark{};
 };
 /// Device bytes of HcMixQ8Fused's counters and intermediates. Allocate them
 /// zeroed once; every launch leaves its counters zero again, so captured

@@ -90,6 +90,12 @@ Attention, indexer, DeltaNet head and PLE n-gram shapes are the same.
   A tensor that doesn't fit the 12.25-bit form keeps its F16 rows, and so does
   every tensor when an extension supplies the stages or the weights. The
   indexer and PLE stay BF16, as on Q4.
+- Decode graphs of UD-Q8_K_XL, of one to eight rows, run beside one launch on the
+  side stream that reads the step's weights into Strix Halo's 32 MiB cache
+  (`StepReader`). It follows the step through the launches' marks (`StepMark`)
+  and progress counters, stays at most 24 MiB ahead, and sits out 128 steps when
+  the step doesn't advance beside it. Other files, eager passes and passes with
+  a LoRA adapter read ahead with the fixed `Prefetch` launches.
 - The Q8_0 routed experts of UD-Q8_K_XL have kernels of their own. In wide
   prefill `RoutedPairQ8F16Kernel` computes 128 output rows of both projections
   and the SwiGLU in one launch. For one to eight decode rows

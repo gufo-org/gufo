@@ -64,6 +64,12 @@
         "made by the first pass that needs it, not by the load"
       ]
     },
+    "rocm/executor_prefetch.cpp": {
+      "ReserveStepPlan": [
+        1,
+        "made by the first pass that needs it, not by the load"
+      ]
+    },
     "rocm/executor_screen.cpp": {
       "PrepareScreen": [
         1,
