@@ -26,9 +26,8 @@ struct TensorFormatMatrix {
 };
 
 struct TensorFormat {
-  /// The GGUF tensor type. It means this format only in a file whose metadata
-  /// has `gufo.format.<id>` = `name`, so a type GGML assigns later is never
-  /// read as an extension's.
+  /// The GGUF tensor type. A file may confirm it with `gufo.format.<id>` =
+  /// `name`; a file that names another format there is not read as this one.
   std::uint32_t id{};
   std::string name;
   /// `id` is the one GGML assigned to this very format, which files use
@@ -50,8 +49,8 @@ struct TensorFormat {
 void RegisterTensorFormat(TensorFormat format);
 
 /// The format of tensors of type `id` in `file`, or null when none is
-/// registered, or the file does not declare one whose id is not GGML's. The
-/// pointer stays valid.
+/// registered, or the file names another format for an id that is not GGML's.
+/// The pointer stays valid.
 [[nodiscard]] const TensorFormat* FindTensorFormat(const core::GgufReader& file,
                                                    std::uint32_t id) noexcept;
 

@@ -84,7 +84,7 @@ const TensorFormat* FindTensorFormat(const core::GgufReader& file,
   char* digits = std::ranges::copy(kPrefix, key.data()).out;
   const char* end = std::to_chars(digits, key.data() + key.size(), id).ptr;
   const auto name = file.GetMetadataString({key.data(), end});
-  return name && *name == format->name ? &*format : nullptr;
+  return !name || *name == format->name ? &*format : nullptr;
 }
 
 std::size_t TensorFormatBytes(const TensorFormat& format,

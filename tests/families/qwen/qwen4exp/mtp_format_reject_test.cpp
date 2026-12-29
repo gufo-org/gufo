@@ -150,8 +150,11 @@ int main() {
   Expect(error == "missing tensor blk.48.hc_attn_up.weight",
          "a registered format binds: " + error);
   bind("");
+  Expect(error == "missing tensor blk.48.hc_attn_up.weight",
+         "a registered format binds without its key: " + error);
+  bind("other");
   Expect(error.find("blk.48.hc_attn_down_inject.weight has unsupported") !=
              std::string::npos,
-         "an undeclared id is still rejected: " + error);
+         "an id the file names as another format is rejected: " + error);
   return 0;
 }
