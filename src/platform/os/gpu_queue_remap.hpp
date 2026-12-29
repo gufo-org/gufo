@@ -10,6 +10,7 @@ inline constexpr int kGpuQueueIds = 64;
 /// and put it back, which restarts a compute queue that stopped with work
 /// pending (seen on gfx1151 after an ordinary queue eviction; the driver
 /// reports nothing). Running work is saved and resumed, as in any eviction.
+/// A stream made with a compute-unit mask loses the mask.
 /// False for an id that is not a queue of this process, and on Windows.
 bool RemapGpuQueue(int id) noexcept;
 
