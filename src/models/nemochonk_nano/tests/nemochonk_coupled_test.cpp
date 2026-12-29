@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "src/models/nemochonk_nano/nemochonk_config.hpp"
@@ -201,8 +202,9 @@ void Uniforms() {
 }
 
 /// CoupledDraftPick over MtpDraftTop-style candidates (best first, some
-/// outside the vocabulary or non-finite) picks the rule's token, and its
-/// second-best is the rule's pick without the best.
+/// outside the vocabulary or non-finite) picks the rule's token with the
+/// gaps sharpened, its second-best is the pick without the best, and their
+/// probabilities are the rule's own.
 void DraftPick() {
   bool same = true;
   for (std::uint32_t pos = 0; pos < 2000; ++pos) {
@@ -220,25 +222,32 @@ void DraftPick() {
     const auto key = c.expanded();
     int best = -1, alt = -1;
     float bs = -INFINITY, as = -INFINITY;
+    double z = 0.0, pb = 0.0, pa = 0.0;
     for (int i = 0; i < kCoupledDraftTop; ++i) {
       const float dd = lg[i] - lg[0];
       if (ids[i] >= 1000 || !(dd >= c.delta) || !(dd > -INFINITY))
         continue;
-      const float s =
-          dd / c.temperature +
+      const float g =
           hipk::CoupledGumbel(key, pos, static_cast<std::uint32_t>(ids[i]));
+      const double w = std::exp(static_cast<double>(dd / c.temperature + g));
+      const float s = kCoupledDraftSharpness * dd / c.temperature + g;
+      z += w;
       if (s > bs) {
         as = bs;
         alt = best;
+        pa = pb;
         bs = s;
         best = ids[i];
+        pb = w;
       } else if (s > as) {
         as = s;
         alt = ids[i];
+        pa = w;
       }
     }
-    same = same && d.best == best && d.alt == alt && d.p_best > 0.0f &&
-           d.p_best <= 1.0f && d.p_alt <= d.p_best;
+    same = same && d.best == best && d.alt == alt &&
+           std::abs(d.p_best - pb / z) < 1e-4 &&
+           std::abs(d.p_alt - pa / z) < 1e-4;
   }
   Expect(same, "CoupledDraftPick == the coupled rule over its candidates");
 }

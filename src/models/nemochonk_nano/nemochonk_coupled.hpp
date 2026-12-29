@@ -216,8 +216,9 @@ inline constexpr std::int32_t kGuidedUnresolved = -1;
     const std::function<bool(std::int32_t)>& is_stop, std::size_t* accepted);
 
 /// A coupled draft: the best and second-best perturbed candidates of a draft
-/// row (-1: none) and their probabilities under the softmax of the
-/// perturbed scores (how sure the draft is of its pick, given the noise).
+/// row (-1: none), ranked with kCoupledDraftSharpness, and their
+/// probabilities under the softmax of the rule's perturbed scores (how sure
+/// the draft is of its pick, given the noise).
 struct CoupledDraft {
   std::int32_t best{-1}, alt{-1};
   float p_best{0.0f}, p_alt{0.0f};
@@ -225,6 +226,12 @@ struct CoupledDraft {
 
 /// Candidates of a draft row (MtpDraftTop's ids and logits, best first).
 inline constexpr int kCoupledDraftTop = 8;
+/// A coupled draft is the argmax of the rule's score with the head's logit
+/// gaps multiplied by this. The noise favours unlikely candidates that the
+/// model itself rates lower still, so the rule's own score drafts them too
+/// often (15,857 drafts at temperature 1: 59.6% accepted at 1, 60.2% at 1.2,
+/// 60.4% at 1.5 and at 2).
+inline constexpr float kCoupledDraftSharpness = 1.5f;
 [[nodiscard]] CoupledDraft CoupledDraftPick(const std::int32_t* ids,
                                             const float* logits, int k,
                                             std::uint32_t pos,

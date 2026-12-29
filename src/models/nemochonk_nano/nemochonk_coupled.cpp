@@ -492,39 +492,46 @@ CoupledDraft CoupledDraftPick(const std::int32_t* ids, const float* logits,
   const float m = logits[0];
   const float inv_t = 1.0f / c.temperature;
   const auto key = c.expanded();
+  // Candidates are ranked by the sharpened score and weighed by the rule's.
   float sb = -INFINITY, sa = -INFINITY;
   float score[Engine::kMaxDraftTop];
+  float best_score = 0.0f, alt_score = 0.0f;
   int n = 0;
   for (int i = 0; i < k; ++i) {
     const float d = logits[i] - m;
     if (ids[i] < 0 || static_cast<std::uint32_t>(ids[i]) >= c.vocab ||
         !(d >= c.delta) || !(d > -INFINITY))
       continue;
-    const float sc =
-        d * inv_t +
+    const float noise =
         hipk::CoupledGumbel(key, pos, static_cast<std::uint32_t>(ids[i]));
-    score[n++] = sc;
+    const float rule = d * inv_t + noise;
+    const float sc = kCoupledDraftSharpness * d * inv_t + noise;
+    score[n++] = rule;
     // Candidates come best logit first, so a later equal score has the
     // larger position; ties keep the earlier one.
     if (sc > sb) {
       sa = sb;
       out.alt = out.best;
+      alt_score = best_score;
       sb = sc;
       out.best = ids[i];
+      best_score = rule;
     } else if (sc > sa) {
       sa = sc;
       out.alt = ids[i];
+      alt_score = rule;
     }
   }
   if (out.best < 0)
     return out;
   double z = 0.0;
   for (int i = 0; i < n; ++i)
-    z += std::exp(static_cast<double>(score[i] - sb));
+    z += std::exp(static_cast<double>(score[i] - best_score));
   out.p_best = static_cast<float>(1.0 / z);
   out.p_alt =
       out.alt >= 0
-          ? static_cast<float>(std::exp(static_cast<double>(sa - sb)) / z)
+          ? static_cast<float>(
+                std::exp(static_cast<double>(alt_score - best_score)) / z)
           : 0.0f;
   return out;
 }
