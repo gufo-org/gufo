@@ -384,6 +384,18 @@ Rejected or not taken:
   rows 5.62 → 5.34 and 11.08 → 10.60. That is 0.3-0.4% of a pair's prefill by
   its profile, less than a series on the pair resolves, for a second dense
   kernel. Not run in the engine.
+- **A pair's kernels send their own rows**: the last workgroup of one token's
+  `o_a` and `o_b` and of the slot sums copies the rows into the send window and
+  releases the send, so that it no longer waits for the exchange's launch
+  (December 29, `UD-Q2_K_XL`, same text). In a profile the joined rows are there
+  9-11 us sooner after a matvec's end and 5-7 us after a slot sum's, while those
+  kernels take 1-6 us longer. Two alternated starts per build, medians and range
+  in tok/s: plain 32.4 (31.9-35.7) → 32.4 (31.4-35.9), at 23,492 tokens 31.7 →
+  31.7; DSpark by the starts' medians +0.4%, and +0.5% at 23,492 tokens, ranges
+  overlap. A likely reason, not tested alone: the read-ahead works during an
+  exchange, so a shorter one leaves more weights for the matvecs to read.
+  Workgroups that store straight into the window, which is uncached, and read
+  the link's flag each made `o_a` about seven times slower (plain 32.4 → 15.0).
 - **Activations of the IQ gate and up experts through LDS**, as the `MXFP4` pair
   kernel keeps them, so that they no longer queue behind the weight loads
   (December 29, standalone, one token, six experts of a rank's 1,152 rows, same
