@@ -2565,6 +2565,10 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
       entry = nullptr;
       common = 0;
     }
+    if (!live) {
+      entry->branch = std::make_shared<const std::uint8_t>(0);
+      entry->durable.reset();
+    }
     if (pin && pin->active) {
       impl_->entries.at(pin->slot)->reserved = false;
       pin->Disarm();
@@ -2573,10 +2577,6 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
     entry->busy = true;
     entry->used = ++impl_->clock;
     entry->adapted = adapted;
-    if (!live) {
-      entry->branch = std::make_shared<const std::uint8_t>(0);
-      entry->durable.reset();
-    }
     if (entry->live) {
       impl_->index.Erase(*entry->live);
       entry->live.reset();
