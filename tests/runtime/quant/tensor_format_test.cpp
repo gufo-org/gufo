@@ -112,8 +112,8 @@ void TestReader() {
       GgufReader::OpenMemory(unnamed.data(), unnamed.size(), &error);
   Expect(unnamed_reader != nullptr,
          "the id alone selects a registered format: " + error);
-  const auto other = File("other");
-  Expect(!GgufReader::OpenMemory(other.data(), other.size(), &error),
+  const auto misnamed = File("other");
+  Expect(!GgufReader::OpenMemory(misnamed.data(), misnamed.size(), &error),
          "a file naming another format is refused");
 }
 
