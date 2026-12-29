@@ -113,6 +113,11 @@ typedef struct GufoTpBatchMember {
   int32_t pending;
 } GufoTpBatchMember;
 
+typedef struct GufoTpLora {
+  uint32_t id;
+  float scale;
+} GufoTpLora;
+
 typedef struct GufoTpTool {
   GufoTpText name;
   GufoTpText description;
@@ -170,6 +175,8 @@ typedef struct GufoTpCommand {
   uint64_t reasoning_budget;
   const int32_t* prompt_tokens;
   size_t prompt_token_count;
+  const GufoTpLora* lora;
+  size_t lora_count;
   GufoTpText client_id;
   GufoTpText prompt_context;
   GufoTpSampling sampling;
@@ -220,6 +227,10 @@ typedef struct GufoTpConfig {
   /* The widest decode step the rank's memory fits, 0 for no limit. The only
    * field that may differ: both ranks then use the narrower one. */
   uint32_t decode_rows;
+  /* Registered LoRA adapters, and a digest of their files, order, kinds and
+   * initial scales (zero when lora_count is zero). */
+  uint32_t lora_count;
+  uint8_t lora_identity[32];
 } GufoTpConfig;
 
 /* TpBulkHeader. */

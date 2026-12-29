@@ -919,3 +919,23 @@ fn a_stopped_broker_hands_out_no_result() {
     broker.fail_all("rank 0 stops".to_owned());
     assert_eq!(broker.wait_for_response(5).map(|_| ()), Err("rank 0 stops".to_owned()));
 }
+
+#[test]
+fn lora_mismatch_is_named_by_count_and_identity() {
+    let mut rank0 = config(0);
+    let mut rank1 = config(1);
+    assert_eq!(crate::mismatch::mismatch(&rank0, &rank1), None);
+    rank0.lora_count = 1;
+    rank0.lora_identity = [1; 32];
+    let count = crate::mismatch::mismatch(&rank0, &rank1).expect("count mismatch");
+    assert!(count.contains("LoRA adapters (--lora) 1 here, 0 on the peer"), "{count}");
+    rank1.lora_count = 1;
+    rank1.lora_identity = [2; 32];
+    let identity = crate::mismatch::mismatch(&rank0, &rank1).expect("identity mismatch");
+    assert!(
+        identity.contains("different LoRA adapters (files, order, kinds, or scales)"),
+        "{identity}"
+    );
+    rank1.lora_identity = [1; 32];
+    assert_eq!(crate::mismatch::mismatch(&rank0, &rank1), None);
+}

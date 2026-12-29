@@ -100,7 +100,6 @@ pub struct GufoTextLaunch {
     pub draft_tokens_given: bool,
     pub min_draft_tokens_given: bool,
     pub draft_policy_given: bool,
-    pub lora_given: bool,
     pub tp_supported: bool,
     pub tp_world_size: u32,
     pub tp_rank: u32,
@@ -158,7 +157,6 @@ impl GufoTextLaunch {
             draft_tokens_given: self.draft_tokens_given,
             min_draft_tokens_given: self.min_draft_tokens_given,
             draft_policy_given: self.draft_policy_given,
-            lora_given: self.lora_given,
             tp: TpOptions {
                 supported: self.tp_supported,
                 world_size: self.tp_world_size,

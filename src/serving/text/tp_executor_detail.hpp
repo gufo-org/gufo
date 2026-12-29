@@ -58,6 +58,8 @@ inline void SetError(std::string* error, std::string message) {
       return "load-stashed";
     case TpInstructionOp::kDecodeBatch:
       return "batched decode";
+    case TpInstructionOp::kInstallLora:
+      return "lora";
     case TpInstructionOp::kEnd:
       return "end";
     case TpInstructionOp::kNone:

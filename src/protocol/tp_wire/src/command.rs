@@ -1,6 +1,6 @@
 //! Commands, rank 0 to rank 1: a request, or one model call within one.
 
-use crate::abi::{GufoTpBatchMember, GufoTpPosition, GufoTpSampling};
+use crate::abi::{GufoTpBatchMember, GufoTpLora, GufoTpPosition, GufoTpSampling};
 use crate::error::{Error, Result};
 use crate::wire::{Reader, Writer};
 use std::borrow::Cow;
@@ -21,6 +21,7 @@ const MAX_CLIENT_ID_BYTES: usize = 4096;
 const MAX_PROMPT_CONTEXT_BYTES: usize = (1 << 30) - (64 << 20);
 /// Far above any model's component count; bounds a corrupt frame.
 const MAX_CACHE_POSITIONS: usize = 4096;
+const MAX_LORA_ADAPTERS: usize = 4096;
 const MAX_LOGPROBS: u32 = 20;
 
 /// `TpInstructionOp`.
@@ -41,6 +42,7 @@ pub mod op {
     pub const RECONCILE: u8 = 18;
     pub const STASH: u8 = 19;
     pub const LOAD_STASHED: u8 = 20;
+    pub const INSTALL_LORA: u8 = 21;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -131,6 +133,7 @@ pub struct Command<'a> {
     pub cache_prompt: bool,
     pub cache_prefix_tokens: u32,
     pub prompt_tokens: Cow<'a, [i32]>,
+    pub lora: Cow<'a, [GufoTpLora]>,
     pub client_id: &'a [u8],
     pub prompt_context: &'a [u8],
     pub sampling: GufoTpSampling,
@@ -154,6 +157,7 @@ impl Default for Command<'_> {
             cache_prompt: false,
             cache_prefix_tokens: 0,
             prompt_tokens: Cow::Borrowed(&[]),
+            lora: Cow::Borrowed(&[]),
             client_id: &[],
             prompt_context: &[],
             sampling: GufoTpSampling::default(),
@@ -172,6 +176,7 @@ fn has_request_fields(command: &Command) -> bool {
         || command.cache_prompt
         || command.cache_prefix_tokens != 0
         || !command.prompt_tokens.is_empty()
+        || !command.lora.is_empty()
         || !command.client_id.is_empty()
         || !command.prompt_context.is_empty()
         || command.sampling != GufoTpSampling::default()
@@ -258,6 +263,7 @@ fn validate_instruction(sequence: u64, instruction: &Instruction) -> Result<()> 
         op::CANCEL_PREPARE
         | op::INVALIDATE
         | op::PROMPT_CONTEXT
+        | op::INSTALL_LORA
         | op::BEGIN_RESTORE
         | op::VALIDATE
         | op::RECONCILE => only(false, false, false, false, false),
@@ -290,6 +296,7 @@ fn validate_instruction(sequence: u64, instruction: &Instruction) -> Result<()> 
             | op::STASH
             | op::LOAD_STASHED
             | op::PROMPT_CONTEXT
+            | op::INSTALL_LORA
             | op::ADVANCE_BATCH
             | op::DECODE_BATCH
     );
@@ -316,6 +323,9 @@ pub fn validate(command: &Command) -> Result<()> {
                 || command.client_id.len() > MAX_CLIENT_ID_BYTES
                 || command.prompt_context.len() > MAX_PROMPT_CONTEXT_BYTES
                 || command.prompt_tokens.iter().any(|&token| token < 0)
+                || command.lora.len() > MAX_LORA_ADAPTERS
+                || command.lora.iter().any(|entry| !entry.scale.is_finite() || entry.scale == 0.0)
+                || command.lora.windows(2).any(|pair| pair[0].id >= pair[1].id)
                 || command.sampling.logprobs > MAX_LOGPROBS + 1
                 || command.reasoning_initial > 3
                 || (command.reasoning_budget.is_none() && command.reasoning_initial != 0)
@@ -358,7 +368,8 @@ pub fn encode(command: &Command, out: &mut Writer) -> Result<()> {
     out.reserve(
         96 + command.prompt_tokens.len() * 4
             + command.client_id.len()
-            + command.prompt_context.len(),
+            + command.prompt_context.len()
+            + command.lora.len() * 8,
     )?;
     out.u64(command.sequence);
     out.u32(u32::from(command.kind));
@@ -390,13 +401,15 @@ pub fn encode(command: &Command, out: &mut Writer) -> Result<()> {
         out.u32(s.presence_penalty.to_bits());
         out.u32(s.logprobs);
         // Bit 0 constrained decoding, bit 1 decoding past EOS, bit 2 the
-        // constraint's source follows, bit 3 the reasoning budget follows it.
+        // constraint's source follows, bit 3 the reasoning budget follows it,
+        // bit 4 LoRA selections follow it.
         let source = command.constraint_source.as_ref();
         out.u32(
             u32::from(command.constrained || source.is_some())
                 | if command.stop_at_eos { 0 } else { 2 }
                 | if source.is_some() { 4 } else { 0 }
-                | if command.reasoning_budget.is_some() { 8 } else { 0 },
+                | if command.reasoning_budget.is_some() { 8 } else { 0 }
+                | if !command.lora.is_empty() { 16 } else { 0 },
         );
         if let Some(source) = source {
             out.string(source.response_format_json);
@@ -422,6 +435,13 @@ pub fn encode(command: &Command, out: &mut Writer) -> Result<()> {
         if let Some(budget) = command.reasoning_budget {
             out.u64(budget);
             out.u32(u32::from(command.reasoning_initial));
+        }
+        if !command.lora.is_empty() {
+            out.u32(command.lora.len() as u32);
+            for entry in command.lora.iter() {
+                out.u32(entry.id);
+                out.u32(entry.scale.to_bits());
+            }
         }
     } else {
         let i = &command.instruction;
@@ -514,7 +534,7 @@ fn decode_request<'a>(read: &mut Reader<'a>, command: &mut Command<'a>) -> Resul
         return Err(Error::invalid("TP control request logprobs is invalid"));
     }
     let flags = read.u32().ok_or_else(|| truncated("request sampling"))?;
-    if flags > 15 || (flags & 4 != 0 && flags & 1 == 0) {
+    if flags > 31 || (flags & 4 != 0 && flags & 1 == 0) {
         return Err(Error::invalid("TP control request flags are invalid"));
     }
     command.constrained = flags & 1 != 0;
@@ -563,6 +583,21 @@ fn decode_request<'a>(read: &mut Reader<'a>, command: &mut Command<'a>) -> Resul
         }
         command.reasoning_initial = initial as u8;
     }
+    if flags & 16 != 0 {
+        let count = read.u32().ok_or_else(|| truncated("request lora"))? as usize;
+        if count == 0 || count > MAX_LORA_ADAPTERS || count > read.remaining() / 8 {
+            return Err(Error::invalid("TP control request lora is invalid"));
+        }
+        let mut lora = Vec::new();
+        lora.try_reserve_exact(count).map_err(|_| Error::Memory)?;
+        for _ in 0..count {
+            let entry = (|| {
+                Some(GufoTpLora { id: read.u32()?, scale: f32::from_bits(read.u32()?) })
+            })();
+            lora.push(entry.ok_or_else(|| truncated("request lora"))?);
+        }
+        command.lora = Cow::Owned(lora);
+    }
     Ok(())
 }
 
@@ -589,7 +624,7 @@ fn decode_instruction<'a>(read: &mut Reader<'a>, command: &mut Command<'a>) -> R
         Some((op, read.u32()?))
     })();
     let (op, position_count) = fixed.ok_or_else(invalid)?;
-    if op > u32::from(op::LOAD_STASHED) || position_count as usize > MAX_CACHE_POSITIONS {
+    if op > u32::from(op::INSTALL_LORA) || position_count as usize > MAX_CACHE_POSITIONS {
         return Err(invalid());
     }
     i.op = op as u8;

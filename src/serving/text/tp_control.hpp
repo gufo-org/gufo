@@ -50,6 +50,11 @@ struct TpControlConfig {
   /// (`TpTextRunner::TpDecodeRows`), zero for no limit. The ranks' may
   /// differ: both use the narrower one (`TpControlChannel::decode_rows`).
   std::uint32_t decode_rows{0};
+  /// Registered LoRA adapters and a digest of their files, order, kinds and
+  /// initial scales (zero when `lora_count` is zero): ranks started with
+  /// different adapters or scales refuse to pair.
+  std::uint32_t lora_count{0};
+  std::array<std::uint8_t, 32> lora_identity{};
 };
 
 enum class TpControlCommandKind : std::uint8_t {
@@ -122,6 +127,10 @@ enum class TpInstructionOp : std::uint8_t {
   /// sequence 0; each member names its request and carries its budget and
   /// draw state, like `kDecode`.
   kDecodeBatch = 15,
+  /// `TextLoraCapability::Install(state, selection)`: installs the request's
+  /// resolved LoRA selection on the leased state, or clears to stock when
+  /// sent with sequence 0.
+  kInstallLora = 21,
 };
 
 /// One member of a batched instruction: a request, the state it leases, and
@@ -235,6 +244,9 @@ struct TpControlCommand {
   bool cache_prompt{false};
   std::uint32_t cache_prefix_tokens{0};
   std::vector<std::int32_t> prompt_tokens;
+  /// kSingle only: the request's resolved nonzero LoRA selections sorted by
+  /// adapter ID; empty for stock.
+  std::vector<ext::TextLoraScale> lora;
   std::string client_id;
   /// The request's prompt context (its images), as the runner encodes it;
   /// empty for a text-only request.

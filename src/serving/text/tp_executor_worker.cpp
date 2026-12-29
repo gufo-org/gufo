@@ -1296,6 +1296,7 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
       case TpInstructionOp::kReconcile:
       case TpInstructionOp::kStash:
       case TpInstructionOp::kLoadStashed:
+      case TpInstructionOp::kInstallLora:
       case TpInstructionOp::kEnd:
       case TpInstructionOp::kNone:
         throw std::logic_error("TP instruction has no model call");

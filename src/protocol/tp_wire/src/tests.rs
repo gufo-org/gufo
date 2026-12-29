@@ -228,6 +228,7 @@ fn request<'a>() -> Command<'a> {
         cache_prompt: true,
         cache_prefix_tokens: 2,
         prompt_tokens: Cow::Owned(vec![1, 2, 3]),
+        lora: Cow::Borrowed(&[]),
         client_id: b"client",
         prompt_context: b"\x00\x01images",
         sampling: GufoTpSampling { temperature: 0.7, seed: 42, logprobs: 4, ..Default::default() },
@@ -306,6 +307,8 @@ fn instructions() -> Vec<Command<'static>> {
         instruction(1, Instruction { op: op::CANCEL_PREPARE, ..Default::default() }),
         instruction(0, Instruction { op: op::INVALIDATE, state: 2, ..Default::default() }),
         instruction(0, Instruction { op: op::PROMPT_CONTEXT, ..Default::default() }),
+        instruction(0, Instruction { op: op::INSTALL_LORA, ..Default::default() }),
+        instruction(1, Instruction { op: op::INSTALL_LORA, state: 2, ..Default::default() }),
         instruction(
             0,
             Instruction {
@@ -377,6 +380,13 @@ fn commands_round_trip() {
     let mut all = instructions();
     all.push(request());
     all.push(Command {
+        lora: Cow::Owned(vec![
+            GufoTpLora { id: 0, scale: 0.5 },
+            GufoTpLora { id: 2, scale: -1.25 },
+        ]),
+        ..request()
+    });
+    all.push(Command {
         constraint_source: None,
         reasoning_budget: None,
         reasoning_initial: 0,
@@ -402,6 +412,10 @@ fn a_goodbye_carries_nothing() {
         Command { sequence: 4, ..goodbye.clone() },
         Command { max_tokens: 1, ..goodbye.clone() },
         Command { prompt_tokens: vec![1].into(), ..goodbye.clone() },
+        Command {
+            lora: Cow::Owned(vec![GufoTpLora { id: 0, scale: 1.0 }]),
+            ..goodbye.clone()
+        },
         Command {
             instruction: Instruction { op: op::INVALIDATE, ..Instruction::default() },
             ..goodbye.clone()
@@ -443,6 +457,61 @@ fn command_validation_refuses_each_broken_rule() {
         (
             Command { sampling: GufoTpSampling { logprobs: 22, ..Default::default() }, ..r() },
             "request is invalid",
+        ),
+        (
+            Command {
+                lora: Cow::Owned(vec![GufoTpLora { id: 0, scale: f32::NAN }]),
+                ..r()
+            },
+            "request is invalid",
+        ),
+        (
+            Command {
+                lora: Cow::Owned(vec![GufoTpLora { id: 0, scale: f32::INFINITY }]),
+                ..r()
+            },
+            "request is invalid",
+        ),
+        (
+            Command {
+                lora: Cow::Owned(vec![GufoTpLora { id: 0, scale: 0.0 }]),
+                ..r()
+            },
+            "request is invalid",
+        ),
+        (
+            Command {
+                lora: Cow::Owned(vec![
+                    GufoTpLora { id: 1, scale: 0.5 },
+                    GufoTpLora { id: 1, scale: 1.0 },
+                ]),
+                ..r()
+            },
+            "request is invalid",
+        ),
+        (
+            Command {
+                lora: Cow::Owned(vec![
+                    GufoTpLora { id: 2, scale: 0.5 },
+                    GufoTpLora { id: 1, scale: 1.0 },
+                ]),
+                ..r()
+            },
+            "request is invalid",
+        ),
+        (
+            Command {
+                lora: Cow::Owned(
+                    (0..4097).map(|id| GufoTpLora { id, scale: 1.0 }).collect(),
+                ),
+                ..r()
+            },
+            "request is invalid",
+        ),
+        (
+            instruction(1, Instruction { op: op::ADVANCE, ..Default::default() })
+                .with(|c| c.lora = Cow::Owned(vec![GufoTpLora { id: 0, scale: 1.0 }])),
+            "request fields",
         ),
         (
             instruction(1, Instruction { op: op::ADVANCE, ..Default::default() })
@@ -897,7 +966,7 @@ fn command_decoder_refuses_each_malformed_request() {
     let sampling = 36 + 12 + command.client_id.len() + command.prompt_context.len();
     let logprobs = sampling + 52;
     refused_u32(&payload, 9, logprobs, 22, "logprobs is invalid");
-    refused_u32(&payload, 9, logprobs + 4, 16, "flags are invalid");
+    refused_u32(&payload, 9, logprobs + 4, 32, "flags are invalid");
     refused_u32(&payload, 9, logprobs + 4, 4, "flags are invalid");
     let source = logprobs + 8;
     let source_flags =
@@ -908,6 +977,25 @@ fn command_decoder_refuses_each_malformed_request() {
     refused_u32(&payload, 9, source_flags + 8, 1 << 20, "constraint is invalid");
     // The reasoning budget's initial output state ends the request.
     refused_u32(&payload, 9, payload.len() - 4, 4, "reasoning budget is invalid");
+    // A request carrying LoRA selections refuses truncated or malformed lists.
+    let adapted = Command {
+        lora: Cow::Owned(vec![
+            GufoTpLora { id: 0, scale: 0.5 },
+            GufoTpLora { id: 2, scale: 1.0 },
+        ]),
+        ..command
+    };
+    let adapted_payload = encoded(&adapted);
+    let lora_at = adapted_payload.len() - (4 + 2 * 8);
+    for len in lora_at..adapted_payload.len() {
+        assert!(command::decode(&adapted_payload[..len], 9).is_err(), "lora prefix {len}");
+    }
+    refused_u32(&adapted_payload, 9, lora_at, 0, "lora is invalid");
+    refused_u32(&adapted_payload, 9, lora_at, 4097, "lora is invalid");
+    refused_u32(&adapted_payload, 9, lora_at, 100, "lora is invalid");
+    refused_u32(&adapted_payload, 9, lora_at + 8, 0.0f32.to_bits(), "request is invalid");
+    refused_u32(&adapted_payload, 9, lora_at + 8, f32::NAN.to_bits(), "request is invalid");
+    refused_u32(&adapted_payload, 9, lora_at + 12, 0, "request is invalid");
 }
 
 #[test]
@@ -926,7 +1014,7 @@ fn command_decoder_refuses_each_malformed_instruction() {
         assert!(command::decode(&payload[..len], 0).is_err(), "prefix {len}");
     }
     // op 12, position count 104, batch size after the position and 5 words.
-    refused_u32(&payload, 0, 12, 21, "instruction is invalid");
+    refused_u32(&payload, 0, 12, 22, "instruction is invalid");
     refused_u32(&payload, 0, 104, 4097, "instruction is invalid");
     refused_u32(&payload, 0, 108 + 12 + 20, 9, "instruction is invalid");
     refused_u32(&payload, 0, 12, u32::from(op::VALIDATE) + 100, "instruction is invalid");
@@ -1034,6 +1122,8 @@ fn configurations_round_trip_and_refuse_malformed_payloads() {
         vision: 0,
         yarn: 1,
         decode_rows: 64,
+        lora_count: 2,
+        lora_identity: core::array::from_fn(|at| (at as u8) ^ 0x5a),
     };
     let mut out = Writer(Vec::new());
     config::encode(&value, &mut out).unwrap();
