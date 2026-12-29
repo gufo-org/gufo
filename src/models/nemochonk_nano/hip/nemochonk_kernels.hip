@@ -48,13 +48,13 @@ __device__ inline void Fp4x4(std::uint32_t nib, float (&out)[4]) {
 
 template<int kTokens, int kRows = kGemvRowsPerWave, int kWaves = kGemvWaves,
          bool kExact = false, int kK = 0, bool kTail = false,
-         int kAhead = kK / 512>
+         int kAhead = kK / 512, bool kStageX = (kTokens >= 3)>
 __global__ __launch_bounds__(kWaves* kWave) void GemvQ8Kernel(
     const std::int8_t* __restrict__ qs, const __half* __restrict__ d, int n,
     int k, int ldq, const float* __restrict__ x, int ldx, float* __restrict__ y,
     int ldy, int rows, int ep) {
-  __shared__ float4 sx[kTokens >= 3 ? kTokens : 1][4][kWave];
-  GemvQ8Rows<kTokens, kRows, kWaves, kExact, kK, kTail, kAhead>(
+  __shared__ float4 sx[kStageX ? kTokens : 1][4][kWave];
+  GemvQ8Rows<kTokens, kRows, kWaves, kExact, kK, kTail, kAhead, false, kStageX>(
       static_cast<int>(blockIdx.y) * kWaves * kRows,
       static_cast<int>(blockIdx.x) * kTokens,
       static_cast<int>(threadIdx.x) % kWave,
@@ -3291,8 +3291,16 @@ void GemvQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx, float* y,
         launch(GemvQ8Kernel<kTokens, kRows, kWaves, kExact, kK>, kWaves * kRows,
                kTokens);
       };
+  // One row a wave: the tall shapes, and at three and four tokens the narrow
+  // ones (latent_down, the indexer's query).
   const bool one_row =
-      (w.n >= 3072 && w.n <= 4736) && (rows == 1 || w.k <= 4096);
+      w.n >= 3072 ? w.n <= 4736 && (rows == 1 || w.k <= 4096)
+                  : rows == 3 || rows == 4;
+  // Two stripes or fewer (latent_up) at three and four tokens: staging x
+  // costs more than every wave reading it.
+  const auto short_rows = [&]<int kTokens>() {
+    launch(GemvQ8Kernel<kTokens, 1, 8, true, 0, false, 0, false>, 8, kTokens);
+  };
   const auto dispatch_small = [&]<int kTokens, bool kExact>() {
     if constexpr (kTokens <= 2) {
       // One row a wave, the stripe loop unrolled: every shape at k 3072
@@ -3315,13 +3323,18 @@ void GemvQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx, float* y,
       dispatch_small.template operator()<2, true>();
       break;
     case 3:
-      if (one_row)
+      if (w.k <= 1024)
+        short_rows.template operator()<3>();
+      else if (one_row)
         run.template operator()<3, 1, 8, true>();
       else
         run.template operator()<4, 2, 8, false>();
       break;
     case 4:
-      dispatch_small.template operator()<4, true>();
+      if (w.k <= 1024)
+        short_rows.template operator()<4>();
+      else
+        dispatch_small.template operator()<4, true>();
       break;
     case 5:
       run.template operator()<5, 2, 8, true>();
