@@ -35,6 +35,7 @@ void GpuStopWatch::Look(Clock::time_point now) {
     Logger::Error("tp", "event=gpu_queue_stopped waited_ms=" +
                             std::to_string(Milliseconds(now - start_)) +
                             " remaps=" + std::to_string(remaps_));
+    queue_ = -1;
   }
 }
 
@@ -48,7 +49,7 @@ void GpuStopWatch::Progress() {
 }
 
 GpuStopWatch::~GpuStopWatch() {
-  if (queue_ >= 0 && active()) {
+  if (queue_ >= 0) {
     Warn("gpu_queue_remapped");
   }
 }

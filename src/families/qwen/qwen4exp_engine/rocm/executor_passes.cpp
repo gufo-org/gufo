@@ -126,7 +126,7 @@ struct Executor::PinnedInputGuard {
     if (!completed) {
       if (executor->ple_pending_)
         (void)executor->WaitPle(nullptr);
-      (void)hipStreamSynchronize(stream);
+      (void)executor->Synchronize(stream);
       // The next forward must not reuse this pass's deferred scratch.
       executor->defer_residual_ = false;
       executor->res_deferred_ = false;

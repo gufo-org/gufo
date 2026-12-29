@@ -120,6 +120,7 @@ void EveryRemapIsLogged() {
   watch_for(milliseconds(260), true);
   watch_for(milliseconds(260), false);
   watch_for(milliseconds(10'000), false);
+  watch_for(milliseconds(10'000), true);
   std::fflush(stderr);
   std::string events;
   std::ifstream log(path);
@@ -129,7 +130,9 @@ void EveryRemapIsLogged() {
       events += line.substr(at + 6, line.find(' ', at) - at - 6) + ";";
     }
   }
-  if (events != "gpu_queue_restarted;gpu_queue_remapped;gpu_queue_stopped;") {
+  if (events !=
+      "gpu_queue_restarted;gpu_queue_remapped;gpu_queue_stopped;gpu_queue_"
+      "stopped;") {
     std::printf("FAIL: logged %s\n", events.c_str());
     std::exit(1);
   }

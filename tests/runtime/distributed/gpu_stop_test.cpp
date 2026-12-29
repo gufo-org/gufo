@@ -166,6 +166,24 @@ public:
         gate_, 1, kTicks, reinterpret_cast<std::uint32_t*>(gate_ + 8), stream_);
   }
 
+  /// Lets the GPU go on by itself once `remaps` remaps did not help; the next
+  /// stop is helped as usual.
+  bool GoesOnAfter(std::size_t remaps) {
+    for (int tries = 0; tries < 500; ++tries) {
+      {
+        std::lock_guard lock(mutex_);
+        if (remapped_.size() == remaps) {
+          break;
+        }
+      }
+      std::this_thread::sleep_for(milliseconds(5));
+    }
+    std::this_thread::sleep_for(milliseconds(40));
+    helps_ = kStoppedQueue;
+    Release();
+    return Check(hipStreamSynchronize(stream_) == hipSuccess, "drain failed");
+  }
+
   /// Queues one exchange, whose peer answers `late` after this rank's send,
   /// or never when `late` is negative.
   bool Sum(milliseconds late = {}) {
@@ -296,7 +314,7 @@ private:
   std::shared_ptr<distributed::TpCommunicator> communicator_;
   std::mutex mutex_;
   std::vector<int> remapped_;
-  int helps_{kStoppedQueue};
+  std::atomic<int> helps_{kStoppedQueue};
   std::size_t count_{kCount};
   float* data_{nullptr};
   std::uint64_t* gate_{nullptr};
@@ -458,6 +476,31 @@ bool WatchesWaitsOutsideAPass(const Hooks& hooks) {
   return ok;
 }
 
+/// A wide pass that goes on by itself after a round without help: the next
+/// wait does not lose the wide pass's time.
+bool NoticesTheNextStop(const Hooks& hooks) {
+  Pair pair(hooks);
+  if (!pair.Open(-1, std::chrono::seconds(8), kBytes - 1) || !pair.Start(1) ||
+      !pair.Sum()) {
+    return false;
+  }
+  pair.Stop();
+  auto wait = pair.Wait();
+  bool ok = pair.GoesOnAfter(4);
+  wait.reset();
+  ok = pair.Finish("a round without help", 2, {0, 1, 2, 3}) && ok;
+
+  // Queue 3 was the last one remapped before the GPU went on.
+  ok = pair.Start(1) && ok;
+  const auto start = std::chrono::steady_clock::now();
+  pair.Stop();
+  wait = pair.Wait();
+  ok = pair.Finish("the next stop", 1, {3, 0, 1, 2}) && ok;
+  return Check(std::chrono::steady_clock::now() - start < 4 * kStopTime,
+               "the next stop was noticed late") &&
+         ok;
+}
+
 /// No remap helps: after five rounds of four remaps the exchange's own time
 /// limit ends the pair.
 bool GivesUp(const Hooks& hooks) {
@@ -490,6 +533,7 @@ int main() {
   ok = Run(hooks) && ok;
   ok = WaitsLongerInAWidePass(hooks) && ok;
   ok = WatchesWaitsOutsideAPass(hooks) && ok;
+  ok = NoticesTheNextStop(hooks) && ok;
   ok = GivesUp(hooks) && ok;
   (void)hipStreamDestroy(stream);
   if (ok) {

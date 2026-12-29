@@ -334,7 +334,9 @@ bool SelectGid(const RdmaCommunicatorConfig& config, rdma::LinkLayer* layer,
 class RdmaCommunicator final : public TpCommunicator {
 public:
   RdmaCommunicator(const RdmaCommunicatorConfig& config, net::Socket watch)
-      : config_(config), watch_(watch) {}
+      : config_(config), watch_(watch) {
+    gpu_waits_.reserve(16);  // threads that wait at once
+  }
   ~RdmaCommunicator() override { Cleanup(); }
 
   RdmaCommunicator(const RdmaCommunicator&) = delete;
@@ -1596,10 +1598,12 @@ private:
       return gpu_waits_.empty() || gpu_waits_.front().id != wait;
     };
     while (!ended() && !woken()) {
-      if (!stop->active()) {
-        (void)jobs_ready_.wait_for(jobs, config_.gpu_stop.stop_time, woken);
-      } else if (!jobs_ready_.wait_until(jobs, stop->next(), woken) &&
-                 !ended()) {
+      // The end of a wait wakes nobody; the next one's time runs from then on.
+      auto wake = Clock::now() + config_.gpu_stop.stop_time;
+      if (stop->active()) {
+        wake = std::min(wake, stop->next());
+      }
+      if (!jobs_ready_.wait_until(jobs, wake, woken) && !ended()) {
         jobs.unlock();
         stop->Look(Clock::now());
         jobs.lock();

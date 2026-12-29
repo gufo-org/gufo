@@ -138,7 +138,7 @@ public:
 
 /// While one lives, its thread only launches GPU work and waits for it. A GPU
 /// that stops meanwhile is restarted, as one that stops before an exchange is;
-/// time in which an exchange is queued or waits for the peer does not count.
+/// each exchange starts its time again, so a late peer does not count.
 /// Any thread may hold one; of several, the oldest is watched. Does nothing
 /// without a communicator, or before the first queued or started exchange.
 class GpuWait {

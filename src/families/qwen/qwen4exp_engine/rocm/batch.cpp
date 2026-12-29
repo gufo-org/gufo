@@ -541,7 +541,7 @@ bool Executor::MtpForwardBatch(std::span<const MtpBatchItem> items,
   try {
     ok = body();
   } catch (...) {
-    (void)hipStreamSynchronize(stream_);
+    (void)Synchronize(stream_);
     UseScratch(base);
     throw;
   }
@@ -752,7 +752,7 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
   try {
     ok = body();
   } catch (...) {
-    (void)hipStreamSynchronize(stream_);
+    (void)Synchronize(stream_);
     UseScratch(base);
     throw;
   }
@@ -2085,8 +2085,8 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
   } catch (...) {
     // A shared-down launch can throw before MoeBatch records its join.
     if (lora.mixed && side_stream_)
-      (void)hipStreamSynchronize(side_stream_);
-    (void)hipStreamSynchronize(stream_);
+      (void)Synchronize(side_stream_);
+    (void)Synchronize(stream_);
     UseScratch(base);
     throw;
   }
