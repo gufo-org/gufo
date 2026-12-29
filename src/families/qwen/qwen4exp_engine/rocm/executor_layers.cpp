@@ -2637,26 +2637,6 @@ bool Executor::DefaultMoeFfn(const DeviceLayer& l,
     }
     return MoeExperts(l, x, out + c.hidden_size, 1, error_msg);
   }
-  if (last_only && l.ffn_gate_exps.type == GgmlType::kQ8_0 &&
-      l.ffn_up_exps.type == GgmlType::kQ8_0 &&
-      l.ffn_down_exps.type == GgmlType::kQ8_0) {
-    // Catch-up retains only the final predictor residual. Keep the router
-    // and shared-expert shapes, then run its routed experts with the same
-    // tiled quantization and accumulation as the complete prompt batch.
-    const auto base = s_;
-    UseScratch(RowScratch(base, n_tokens - 1));
-    PrefillPhase phase(true);
-    try {
-      const std::size_t offset =
-          static_cast<std::size_t>(n_tokens - 1) * c.hidden_size;
-      const bool ok = MoeExperts(l, x + offset, out + offset, 1, error_msg);
-      UseScratch(base);
-      return ok;
-    } catch (...) {
-      UseScratch(base);
-      throw;
-    }
-  }
   return MoeExperts(l, x, out, n_tokens, error_msg) && JoinSide(error_msg);
 }
 

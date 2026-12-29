@@ -1441,8 +1441,6 @@ bool Executor::CalibrateDecodeOverlap(std::string* error_msg) {
         // every layer converts its input instead of reusing the previous
         // layer's copy of the same s_.mixed.
         DropReadyQ8();
-        q8t_src_ = nullptr;
-        half_src_ = nullptr;
         if (!Moe(l, s_.mixed, s_.block_out, 1, error_msg))
           return false;
       }
@@ -2214,6 +2212,10 @@ void Executor::DropReadyQ8() const {
   xn_q8_ready_ = {};
   mixed_q8_ready_ = {};
   pending_combine_ = {};  // a cancelled pass may have left one
+  // Scratch rows are reused: the draft embeddings share the mixed row's buffer,
+  // so a wide pass would otherwise read the previous pass's activations.
+  q8t_src_ = nullptr;
+  half_src_ = nullptr;
 }
 
 bool Executor::Quantize(const float* x, std::uint32_t n_tokens, std::uint32_t k,
