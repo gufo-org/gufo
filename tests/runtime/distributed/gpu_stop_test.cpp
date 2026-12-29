@@ -143,8 +143,10 @@ public:
                  "HIP setup failed");
   }
 
-  /// Fills the partial with `value` and forgets earlier remaps.
-  bool Start(float value) {
+  /// Fills the partial with `value`, for exchanges of `count` rows, and
+  /// forgets earlier remaps.
+  bool Start(float value, std::size_t count = kCount) {
+    count_ = count;
     std::vector<float> rows(kCount, value);
     {
       std::lock_guard lock(mutex_);
@@ -168,15 +170,17 @@ public:
   bool Sum(milliseconds late = {}) {
     std::string error;
     distributed::TpCommunicator::QueuedPartial queued;
-    if (!Check(communicator_->QueuePartial(kBytes, &queued, &error), error)) {
+    if (!Check(communicator_->QueuePartial(count_ * sizeof(float), &queued,
+                                           &error),
+               error)) {
       return false;
     }
-    distributed::StagePartial(data_, queued.send, kCount, queued.arrivals,
+    distributed::StagePartial(data_, queued.send, count_, queued.arrivals,
                               queued.ready, queued.arrived, queued.value,
                               stream_);
     distributed::WaitValue(queued.arrived, queued.value, queued.wait_ticks,
                            queued.timed_out, stream_);
-    distributed::AddPeerPartial(queued.peer, data_, kCount, stream_);
+    distributed::AddPeerPartial(queued.peer, data_, count_, stream_);
     if (late >= milliseconds(0)) {
       peer_ = std::jthread([this, queued, late] { Answer(queued, late); });
     }
@@ -189,10 +193,10 @@ public:
   /// remapped since Start must be `remapped`.
   bool Finish(const std::string& what, float value,
               const std::vector<int>& remapped) {
-    std::vector<float> rows(kCount);
+    std::vector<float> rows(count_);
     const bool read =
-        hipMemcpyWithStream(rows.data(), data_, kBytes, hipMemcpyDeviceToHost,
-                            stream_) == hipSuccess;
+        hipMemcpyWithStream(rows.data(), data_, count_ * sizeof(float),
+                            hipMemcpyDeviceToHost, stream_) == hipSuccess;
     if (peer_.joinable()) {
       peer_.join();
     }
@@ -281,7 +285,7 @@ private:
     std::memcpy(window(queued.peer), window(queued.send), kPage);
     (void)hooks_.complete_receive(
         kQueuePair, abi::kCompletionReceiveWriteWithImmediate, immediate,
-        static_cast<std::uint32_t>(kBytes));
+        static_cast<std::uint32_t>(count_ * sizeof(float)));
   }
 
   const Hooks& hooks_;
@@ -290,6 +294,7 @@ private:
   std::mutex mutex_;
   std::vector<int> remapped_;
   int helps_{kStoppedQueue};
+  std::size_t count_{kCount};
   float* data_{nullptr};
   std::uint64_t* gate_{nullptr};
   hipStream_t stream_{nullptr};
@@ -367,7 +372,7 @@ bool Run(const Hooks& hooks) {
 }
 
 /// A pass with a wide exchange gets its longer time, before the exchange and
-/// behind it.
+/// behind it. The next pass does not.
 bool WaitsLongerInAWidePass(const Hooks& hooks) {
   Pair pair(hooks);
   if (!pair.Open(kStoppedQueue, std::chrono::seconds(8), kBytes - 1)) {
@@ -393,6 +398,14 @@ bool WaitsLongerInAWidePass(const Hooks& hooks) {
                "a wide pass was remapped early") &&
          ok;
   }
+  ok = pair.Start(1, kCount / 2) && ok;
+  const auto start = std::chrono::steady_clock::now();
+  pair.Stop();
+  ok = pair.Sum() && ok;
+  ok = pair.Finish("narrow pass after a wide one", 2, {2}) && ok;
+  ok = Check(std::chrono::steady_clock::now() - start < kWideStopTime,
+             "a narrow pass waited as long as the wide one before it") &&
+       ok;
   return ok;
 }
 
