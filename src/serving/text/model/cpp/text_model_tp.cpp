@@ -165,6 +165,8 @@ std::unique_ptr<TpRequest> BeginTp(SchedulerLane& lane,
     begin.prompt_context =
         state->tp_runner->EncodePromptContext(*lane.prompt_context);
   }
+  const auto lora_scales = lane.lora.Scales();
+  begin.lora.assign(lora_scales.begin(), lora_scales.end());
   begin.prompt_tokens.reserve(lane.prompt.size());
   for (const auto token : lane.prompt) {
     if (token > static_cast<TextRunnerToken>(
@@ -194,7 +196,8 @@ std::unique_ptr<TpRequest> BeginTp(SchedulerLane& lane,
     // Rank 0's runner first: a request it cannot open never reaches rank
     // 1, which would otherwise hold a request rank 0 cannot end.
     state->tp_runner->BeginRequest(begin.sequence,
-                                   begin.constraint_source.has_value());
+                                   begin.constraint_source.has_value(),
+                                   !begin.lora.empty());
     began = true;
     std::string error;
     if (!state->response_broker->RegisterPendingResponse(begin.sequence,

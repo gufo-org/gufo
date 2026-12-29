@@ -24,6 +24,7 @@
 #include "src/ext/text_tp.hpp"
 #include "src/runtime/cache/tp_peer_store.hpp"
 #include "src/serving/text/expert_cache_grant.hpp"
+#include "src/serving/text/text_lora.hpp"
 #include "src/serving/text/text_model_runner.hpp"
 #include "src/serving/text/tp_bulk.hpp"
 #include "src/serving/text/tp_control.hpp"
@@ -194,7 +195,8 @@ public:
   /// which rebuilds the constraint or breaks the pair. Its multi-token cycles
   /// are then mirrored like an unconstrained request's, and the constraint's
   /// runtime failures end a call on both ranks instead of breaking the pair.
-  void BeginRequest(std::uint64_t sequence, bool constraint_mirrored = false);
+  void BeginRequest(std::uint64_t sequence, bool constraint_mirrored = false,
+                    bool lora_mirrored = false);
   /// Withdraws `sequence` after `BeginRequest` when rank 1 was never told
   /// about it: no model call was made, nothing is sent, and nothing of it
   /// is kept (it is no rejected producer).
@@ -325,17 +327,24 @@ public:
       const TextRunnerState& state) const override;
   void PrepareCancellation(TextRunnerState& state) const override;
   void Idle() const override;
-  /// Rank 1 does not mirror adapters yet: registering one fails, naming TP2,
-  /// rather than reporting that the model has no text LoRA.
+  /// Forwards registration to the wrapped runner and mirrors `Install` to rank
+  /// 1 when the wrapped runner supports text LoRA; null otherwise.
   [[nodiscard]] ext::TextLoraCapability* TextLora() override;
 
 private:
-  class NoTp2Lora final : public ext::TextLoraCapability {
+  class MirroredLora final : public ext::TextLoraCapability {
   public:
+    explicit MirroredLora(const TpMirroredRunner& owner) : owner_(owner) {}
     ext::TextLoraRegistration Register(const std::string& path) override;
+    ext::TextLoraRegistration RegisterSteering(
+        const std::string& path, ext::TextAdapterKind kind) override;
     void Install(
-        TextRunnerState&,
+        TextRunnerState& state,
         std::shared_ptr<const ext::TextLoraSelection> selection) const override;
+    void FinalizeRegistration(std::size_t sessions) override;
+
+  private:
+    const TpMirroredRunner& owner_;
   };
   [[nodiscard]] std::unique_ptr<ComponentCacheResources>
   WrapComponentCacheResources(
@@ -352,6 +361,7 @@ private:
     std::uint64_t count{0};
     TpExecutionDigest digest;
     bool constraint_mirrored{false};
+    bool lora_mirrored{false};
   };
   /// Where an instruction went: its request and channel-wide index.
   struct Sent {
@@ -369,6 +379,9 @@ private:
   [[nodiscard]] bool ConstraintShared(
       const TextRunnerState& state,
       const sampling::SamplerState& sampler) const;
+  /// Whether the request `state` is leased to runs with an active LoRA
+  /// selection mirrored to rank 1.
+  [[nodiscard]] bool LoraShared(const TextRunnerState& state) const;
   /// One token for each member: selected here, then advanced as one mirrored
   /// batch. For a batch rank 1 could not run with rank 0's draft counts.
   [[nodiscard]] std::vector<TextDecodeStep> DecodeOneTokenBatch(
@@ -414,7 +427,7 @@ private:
   const ext::experimental::TpTextRunner* tp_{nullptr};
   std::shared_ptr<TpInstructionSink> sink_;
   std::shared_ptr<TpCallScope> scope_;
-  NoTp2Lora no_lora_;
+  MirroredLora lora_{*this};
   mutable std::recursive_mutex call_mutex_;
   bool multi_token_decode_{false};
   mutable std::mutex mutex_;
@@ -477,7 +490,8 @@ public:
       cache::TpPeerStoreOptions store = {},
       std::optional<std::size_t> load_read_ahead = std::nullopt,
       bool peer_budget = false,
-      std::chrono::milliseconds budget_timeout = TpLinkOptions{}.load_timeout);
+      std::chrono::milliseconds budget_timeout = TpLinkOptions{}.load_timeout,
+      std::shared_ptr<const TextLoraRegistry> lora_registry = {});
   ~TpExecutor();
 
   using Respond = std::function<bool(const TpControlResponse&, std::string*)>;
@@ -564,6 +578,7 @@ private:
   [[nodiscard]] bool EndScope(std::uint64_t index, std::string* error);
 
   std::shared_ptr<TextModelRunner> runner_;
+  std::shared_ptr<const TextLoraRegistry> lora_registry_;
   /// `runner_`'s TP2 hooks, or the defaults without them.
   const ext::experimental::TpTextRunner* tp_{nullptr};
   std::shared_ptr<TpCallScope> scope_;

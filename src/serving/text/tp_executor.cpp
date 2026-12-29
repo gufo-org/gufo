@@ -35,6 +35,7 @@ namespace gufo::server {
 namespace {
 
 using tp_detail::DigestTpContext;
+using tp_detail::DigestTpLora;
 using tp_detail::DrawFromWire;
 using tp_detail::EncodeDescriptors;
 using tp_detail::Hex;
@@ -294,9 +295,14 @@ public:
   /// `constraint_shared`: the call samples under a constraint rank 1 holds
   /// too, so the constraint's runtime failure is met at the same point on
   /// both ranks.
+  /// `lora_shared`: the call runs an adapted forward both ranks mirror, so
+  /// nonfinite logits are detected on identical gathered logits on both ranks.
   CallScope(const TpMirroredRunner& owner, std::uint64_t index,
-            bool constraint_shared = false)
-      : owner_(owner), index_(index), constraint_shared_(constraint_shared) {
+            bool constraint_shared = false, bool lora_shared = false)
+      : owner_(owner),
+        index_(index),
+        constraint_shared_(constraint_shared),
+        lora_shared_(lora_shared) {
     if (owner_.scope_ == nullptr) {
       return;
     }
@@ -373,6 +379,9 @@ private:
         } catch (const sampling::ConstraintRuntimeError& error) {
           mirrored = constraint_shared_;
           reason += ": " + std::string(error.what());
+        } catch (const sampling::NonfiniteLogits& error) {
+          mirrored = lora_shared_;
+          reason += ": " + std::string(error.what());
         } catch (const std::exception& error) {
           reason += ": " + std::string(error.what());
         } catch (...) {
@@ -394,6 +403,7 @@ private:
   const TpMirroredRunner& owner_;
   std::uint64_t index_;
   bool constraint_shared_;
+  bool lora_shared_;
   bool bound_{false};
 };
 
@@ -1278,14 +1288,16 @@ TpMirroredRunner::~TpMirroredRunner() {
 }
 
 void TpMirroredRunner::BeginRequest(std::uint64_t sequence,
-                                    bool constraint_mirrored) {
+                                    bool constraint_mirrored,
+                                    bool lora_mirrored) {
   const std::lock_guard<std::mutex> lock(mutex_);
   if (sequence == 0 || requests_.contains(sequence) ||
       unsettled_.contains(sequence) || rejected_.contains(sequence)) {
     throw std::logic_error("TP request is unnamed or already open");
   }
   requests_.emplace(sequence,
-                    Request{.constraint_mirrored = constraint_mirrored});
+                    Request{.constraint_mirrored = constraint_mirrored,
+                            .lora_mirrored = lora_mirrored});
   unsettled_.insert(sequence);
 }
 
@@ -1305,6 +1317,15 @@ bool TpMirroredRunner::ConstraintShared(
     return false;
   const auto request = requests_.find(lease->second);
   return request != requests_.end() && request->second.constraint_mirrored;
+}
+
+bool TpMirroredRunner::LoraShared(const TextRunnerState& state) const {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  const auto lease = leases_.find(Mirrored(state).id());
+  if (lease == leases_.end())
+    return false;
+  const auto request = requests_.find(lease->second);
+  return request != requests_.end() && request->second.lora_mirrored;
 }
 
 bool TpMirroredRunner::EndRequest(std::uint64_t sequence, std::string* error) {
@@ -2058,10 +2079,11 @@ TextPrefillStep TpMirroredRunner::Prefill(
       .prefill_plan = plan.has_value()
                           ? ToWire(std::size_t{*plan} + 1, "prefill plan")
                           : 0};
+  const bool lora_shared = LoraShared(state);
   const auto sent = Send(mirrored.id(), instruction, prompt);
   TextPrefillStep step;
   try {
-    CallScope scope(*this, sent.index);
+    CallScope scope(*this, sent.index, false, lora_shared);
     step = scope.Run([&] {
       return plan.has_value()
                  ? tp_->PrefillPlanned(mirrored.inner(), prompt, offset, count,
@@ -2087,11 +2109,12 @@ void TpMirroredRunner::Advance(TextRunnerState& state,
                                TextRunnerToken token) const {
   const std::lock_guard<std::recursive_mutex> call_lock(call_mutex_);
   auto& mirrored = Mirrored(state);
+  const bool lora_shared = LoraShared(state);
   const auto sent = Send(mirrored.id(), {.op = TpInstructionOp::kAdvance,
                                          .state = mirrored.id(),
                                          .token = TokenToWire(token)});
   try {
-    CallScope scope(*this, sent.index);
+    CallScope scope(*this, sent.index, false, lora_shared);
     scope.Run([&] { inner_->Advance(mirrored.inner(), token); });
   } catch (...) {
     Record(sent.sequence, DigestTpFailure);
@@ -2138,6 +2161,7 @@ TextDecodeStep TpMirroredRunner::DecodeStep(
   // decode it frees no slot until this rank joins the forward, so taking the
   // lock in between can deadlock the pair.
   const bool constraint_shared = ConstraintShared(state, sampler);
+  const bool lora_shared = LoraShared(state);
   const auto sent = Send(
       mirrored.id(), {.op = TpInstructionOp::kDecode,
                       .state = mirrored.id(),
@@ -2147,7 +2171,7 @@ TextDecodeStep TpMirroredRunner::DecodeStep(
                       .drafts = ToWire(std::size_t{*plan} + 1, "draft count")});
   TextDecodeStep step;
   try {
-    CallScope scope(*this, sent.index, constraint_shared);
+    CallScope scope(*this, sent.index, constraint_shared, lora_shared);
     step = scope.Run([&] {
       return tp_->DecodeStepPlanned(mirrored.inner(), count, sampler, *plan);
     });
@@ -2218,16 +2242,22 @@ std::vector<TextDecodeStep> TpMirroredRunner::DecodeBatch(
   }
   // Every member's constraint is shared or absent (checked above).
   std::vector<std::uint8_t> shared;
+  std::vector<std::uint8_t> lora_shared;
   shared.reserve(decodes.size());
-  for (const auto& decode : decodes)
+  lora_shared.reserve(decodes.size());
+  for (const auto& decode : decodes) {
     shared.push_back(
         ConstraintShared(decode.state.get(), decode.sampler.get()) ? 1 : 0);
+    lora_shared.push_back(LoraShared(decode.state.get()) ? 1 : 0);
+  }
   const bool constraint_shared =
       std::ranges::find(shared, std::uint8_t{1}) != shared.end();
+  const bool any_lora_shared =
+      std::ranges::find(lora_shared, std::uint8_t{1}) != lora_shared.end();
   const auto sent = SendBatch(instruction);
   std::vector<TextDecodeStep> steps;
   try {
-    CallScope scope(*this, sent.index, constraint_shared);
+    CallScope scope(*this, sent.index, constraint_shared, any_lora_shared);
     steps = scope.Run([&] {
       auto result = tp_->DecodeBatchPlanned(inner, plan, member_plans);
       if (result.size() != decodes.size()) {
@@ -2238,7 +2268,8 @@ std::vector<TextDecodeStep> TpMirroredRunner::DecodeBatch(
       // failure of the whole batch does.
       for (std::size_t index = 0; index < result.size(); ++index) {
         const auto unshared = UnsharedMemberFailure(
-            index, result[index].failure, shared[index] != 0);
+            index, result[index].failure, shared[index] != 0,
+            lora_shared[index] != 0);
         if (!unshared.empty())
           throw std::runtime_error(unshared);
       }
@@ -2345,16 +2376,22 @@ void TpMirroredRunner::AdvanceBatch(
                      .token = advances[index].token,
                      .failure = &failures[index]});
   }
+  std::vector<std::uint8_t> lora_shared;
+  lora_shared.reserve(advances.size());
+  for (const auto& advance : advances)
+    lora_shared.push_back(LoraShared(advance.state.get()) ? 1 : 0);
+  const bool any_lora_shared =
+      std::ranges::find(lora_shared, std::uint8_t{1}) != lora_shared.end();
   const auto sent = SendBatch(instruction);
   try {
-    CallScope scope(*this, sent.index);
+    CallScope scope(*this, sent.index, false, any_lora_shared);
     scope.Run([&] {
       inner_->AdvanceBatch(inner);
-      // An advance samples nothing, so no member failure is shared: it
-      // breaks the pair, as a failure of the whole batch does.
+      // An advance samples nothing; only nonfinite logits on an adapted member
+      // are shared between both ranks.
       for (std::size_t index = 0; index < failures.size(); ++index) {
-        const auto unshared =
-            UnsharedMemberFailure(index, failures[index], false);
+        const auto unshared = UnsharedMemberFailure(
+            index, failures[index], false, lora_shared[index] != 0);
         if (!unshared.empty())
           throw std::runtime_error(unshared);
       }
@@ -2406,21 +2443,65 @@ void TpMirroredRunner::Idle() const {
 }
 
 ext::TextLoraCapability* TpMirroredRunner::TextLora() {
-  return &no_lora_;
+  return inner_->TextLora() != nullptr ? &lora_ : nullptr;
 }
 
-ext::TextLoraRegistration TpMirroredRunner::NoTp2Lora::Register(
+ext::TextLoraRegistration TpMirroredRunner::MirroredLora::Register(
     const std::string& path) {
-  throw std::invalid_argument(path + ": text LoRA is not supported under TP2");
+  return owner_.inner_->TextLora()->Register(path);
 }
 
-void TpMirroredRunner::NoTp2Lora::Install(
-    TextRunnerState&,
+ext::TextLoraRegistration TpMirroredRunner::MirroredLora::RegisterSteering(
+    const std::string& path, ext::TextAdapterKind kind) {
+  return owner_.inner_->TextLora()->RegisterSteering(path, kind);
+}
+
+void TpMirroredRunner::MirroredLora::FinalizeRegistration(
+    std::size_t sessions) {
+  owner_.inner_->TextLora()->FinalizeRegistration(sessions);
+}
+
+void TpMirroredRunner::MirroredLora::Install(
+    TextRunnerState& state,
     std::shared_ptr<const ext::TextLoraSelection> selection) const {
-  // Nothing registers, so only stock reaches here.
-  if (selection != nullptr && !selection->empty()) {
-    throw std::invalid_argument("text LoRA is not supported under TP2");
+  auto* capability = owner_.inner_->TextLora();
+  if (capability == nullptr) {
+    throw std::logic_error("TP mirrored runner has no LoRA capability");
   }
+  auto& mirrored = Mirrored(state);
+  const bool active = selection != nullptr && !selection->empty();
+  const std::lock_guard<std::recursive_mutex> call_lock(owner_.call_mutex_);
+  {
+    const std::lock_guard<std::mutex> lock(owner_.mutex_);
+    if (!owner_.failure_.empty()) {
+      throw std::runtime_error("TP instruction channel failed: " +
+                               owner_.failure_);
+    }
+    std::uint64_t sequence = 0;
+    const auto lease = owner_.leases_.find(mirrored.id());
+    if (lease == owner_.leases_.end()) {
+      if (active) {
+        throw std::logic_error("TP LoRA install outside a request");
+      }
+    } else {
+      sequence = lease->second;
+    }
+    const TpInstruction instruction{.op = TpInstructionOp::kInstallLora,
+                                    .state = mirrored.id()};
+    if (sequence != 0) {
+      auto& open = owner_.requests_.at(sequence);
+      open.lora_mirrored = active;
+      DigestTpCall(open.digest, instruction);
+      DigestTpLora(open.digest, selection);
+      ++open.count;
+    }
+    std::string error;
+    if (!owner_.sink_->Send(sequence, instruction, nullptr, &error)) {
+      owner_.FailLocked(error.empty() ? "send failed" : error);
+      throw std::runtime_error("TP instruction send failed: " + owner_.failure_);
+    }
+  }
+  capability->Install(mirrored.inner(), std::move(selection));
 }
 
 void TpMirroredRunner::PrepareCancellation(TextRunnerState& state) const {

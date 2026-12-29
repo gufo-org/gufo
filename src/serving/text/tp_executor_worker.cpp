@@ -27,6 +27,7 @@
 
 namespace gufo::server {
 using tp_detail::DigestTpContext;
+using tp_detail::DigestTpLora;
 using tp_detail::DrawFromWire;
 using tp_detail::EncodeDescriptors;
 using tp_detail::Hex;
@@ -57,8 +58,14 @@ struct TpExecutor::Request {
 
   std::vector<TextRunnerToken> prompt;
   bool stop_at_eos{true};
+  [[nodiscard]] bool lora_active() const noexcept {
+    return lora != nullptr && lora->terms != nullptr && !lora->terms->empty();
+  }
+
   /// The request's prompt context (its images), rebuilt from `kSingle`.
   std::shared_ptr<const TextPromptContext> images;
+  /// The request's resolved LoRA selection, rebuilt from `kSingle`.
+  LoraSnapshot lora;
   /// Under greedy decoding the logits are bit-identical on both ranks, so rank
   /// 1's own choice must equal every token rank 0 advances. Rank 0's token is
   /// what both ranks feed, so without this check a numerical divergence (the
@@ -673,8 +680,11 @@ TpExecutor::TpExecutor(
     std::shared_ptr<TextModelRunner> runner, std::size_t state_count,
     std::shared_ptr<TpBulkSocket> bulk, std::shared_ptr<TpCallScope> scope,
     cache::TpPeerStoreOptions store, std::optional<std::size_t> load_read_ahead,
-    bool peer_budget, std::chrono::milliseconds budget_timeout)
-    : runner_(std::move(runner)), scope_(std::move(scope)) {
+    bool peer_budget, std::chrono::milliseconds budget_timeout,
+    std::shared_ptr<const TextLoraRegistry> lora_registry)
+    : runner_(std::move(runner)),
+      lora_registry_(std::move(lora_registry)),
+      scope_(std::move(scope)) {
   if (runner_ == nullptr || state_count == 0 || bulk == nullptr) {
     throw std::invalid_argument(
         "TP executor needs a runner, a state and a bulk connection");
@@ -1009,6 +1019,32 @@ bool TpExecutor::Open(const TpControlCommand& begin, std::string* error) {
     }
     prompt.push_back(static_cast<TextRunnerToken>(token));
   }
+  // A LoRA selection rank 1 cannot resolve breaks the pair: rank 0 already
+  // validated it against the same registered adapters.
+  LoraSnapshot lora;
+  if (!begin.lora.empty()) {
+    std::string lora_error;
+    if (lora_registry_ == nullptr) {
+      lora_error = "rank 1 has no registered LoRA adapters";
+    } else {
+      try {
+        lora = lora_registry_->ResolveExplicit(begin.lora);
+      } catch (const std::exception& exception) {
+        lora_error = exception.what();
+      }
+    }
+    if (!lora_error.empty()) {
+      const auto reason = "TP request " + std::to_string(begin.sequence) +
+                          " has a LoRA selection rank 1 could not resolve: " +
+                          lora_error;
+      if (scope_ != nullptr) {
+        // Rank 0 may already wait in the request's first exchange.
+        scope_->Abort(reason);
+      }
+      SetError(error, reason);
+      return false;
+    }
+  }
   // A reasoning budget rank 1 cannot rebuild fails the request, not the pair.
   // A constraint it cannot rebuild breaks the pair: rank 0 builds it from the
   // same source with the same code, so the ranks have diverged, and rank 0
@@ -1085,6 +1121,7 @@ bool TpExecutor::Open(const TpControlCommand& begin, std::string* error) {
                     exception.what());
     }
   }
+  request->lora = std::move(lora);
   requests_.emplace(begin.sequence, std::move(request));
   return true;
 }
@@ -1092,13 +1129,18 @@ bool TpExecutor::Open(const TpControlCommand& begin, std::string* error) {
 bool TpExecutor::ExecuteIdle(const TpInstruction& instruction,
                              std::string* error) {
   if (instruction.op != TpInstructionOp::kInvalidate &&
-      instruction.op != TpInstructionOp::kPromptContext) {
+      instruction.op != TpInstructionOp::kPromptContext &&
+      instruction.op != TpInstructionOp::kInstallLora) {
     SetError(error, "TP worker received a model call outside a request");
     return false;
   }
   try {
     if (instruction.op == TpInstructionOp::kPromptContext) {
       runner_->SetPromptContext(StateFor(instruction.state), nullptr);
+    } else if (instruction.op == TpInstructionOp::kInstallLora) {
+      if (auto* capability = runner_->TextLora()) {
+        capability->Install(StateFor(instruction.state), nullptr);
+      }
     } else {
       // A restore rank 0 abandoned leaves the slot refusing execution; this
       // rank's adapter makes it an empty slot again.
@@ -1235,6 +1277,18 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
         DigestTpContext(request.digest, request.images);
         runner_->SetPromptContext(state, request.images);
         break;
+      case TpInstructionOp::kInstallLora: {
+        const auto terms = request.lora != nullptr ? request.lora->terms
+                                                   : nullptr;
+        DigestTpLora(request.digest, terms);
+        auto* capability = runner_->TextLora();
+        if (capability == nullptr) {
+          throw std::invalid_argument(
+              "TP worker runner does not support text LoRA");
+        }
+        capability->Install(state, terms);
+        break;
+      }
       case TpInstructionOp::kInvalidate:
         state.Invalidate();
         break;
@@ -1296,7 +1350,6 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
       case TpInstructionOp::kReconcile:
       case TpInstructionOp::kStash:
       case TpInstructionOp::kLoadStashed:
-      case TpInstructionOp::kInstallLora:
       case TpInstructionOp::kEnd:
       case TpInstructionOp::kNone:
         throw std::logic_error("TP instruction has no model call");
@@ -1304,6 +1357,12 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
   } catch (const sampling::ConstraintRuntimeError&) {
     mirrored_failure = instruction.op == TpInstructionOp::kDecode &&
                        request.sampler.config().constraint != nullptr;
+    call_error = "rank 1 " + std::string(OpName(instruction.op)) +
+                 " failed: " + Describe(std::current_exception());
+    DigestTpFailure(request.digest);
+    request.Note(call_error);
+  } catch (const sampling::NonfiniteLogits&) {
+    mirrored_failure = forward && request.lora_active();
     call_error = "rank 1 " + std::string(OpName(instruction.op)) +
                  " failed: " + Describe(std::current_exception());
     DigestTpFailure(request.digest);
@@ -1466,6 +1525,10 @@ bool TpExecutor::ExecuteBatch(const TpInstruction& instruction,
           decode && std::ranges::any_of(members, [](const Request* member) {
             return member->sampler.config().constraint != nullptr;
           });
+    } catch (const sampling::NonfiniteLogits&) {
+      mirrored_failure = std::ranges::any_of(
+          members,
+          [](const Request* member) { return member->lora_active(); });
     } catch (...) {
     }
     batch_error = "rank 1 " + std::string(OpName(instruction.op)) +
@@ -1481,7 +1544,8 @@ bool TpExecutor::ExecuteBatch(const TpInstruction& instruction,
        ++index) {
     batch_error = UnsharedMemberFailure(
         index, failures[index],
-        decode && members[index]->sampler.config().constraint != nullptr);
+        decode && members[index]->sampler.config().constraint != nullptr,
+        members[index]->lora_active());
   }
   if (!batch_error.empty() && !mirrored_failure && scope_ != nullptr) {
     // As in ExecuteCall: rank 0 may wait in an exchange this rank never made.
