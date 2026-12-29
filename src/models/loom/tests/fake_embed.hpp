@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -90,6 +91,15 @@ struct State {
   std::uint32_t pins{0};
   // Checkpoints released, in order.
   std::vector<const void*> released;
+  // The layout of checkpoint images (unsupported while the block is zero) and
+  // the pages rows and new checkpoints share.
+  std::uint32_t image_block{0};
+  std::uint64_t image_fixed{0}, image_page{0};
+  std::uint32_t pool_pages{0};
+  // Image checkpoints not released yet, and the most image bytes one call
+  // moved.
+  std::set<const void*> images;
+  std::size_t largest_image_copy{0};
 };
 
 State& state();

@@ -345,9 +345,10 @@ public:
     };
     std::fprintf(
         stderr,
-        "loom: device memory %.1f GiB, KV pool %.1f GiB of it (%llu tokens "
+        "loom: device memory %.1f GiB, KV pool %.1f GiB of it%s (%llu tokens "
         "shared by %u sessions)\n",
-        gib(memory_.device_bytes), gib(KvBytes()),
+        gib(WeightsBytes() + KvBytes()), gib(KvBytes()),
+        images_ ? " as sessions fill it" : "",
         static_cast<unsigned long long>(memory_.state_tokens), rows_);
     std::fprintf(stderr, "loom: reasoning close %s (%s)\n",
                  close_tokens_.empty()
@@ -460,10 +461,9 @@ public:
   [[nodiscard]] ext::TextRunnerResourceClaim ResourceClaim() const override {
     // From what Loom committed (loom_text_embed_memory): the pool holds every
     // session's full context, so each claims its share of the KV; the host
-    // cache holds only checkpoint names and its own metadata.
+    // cache holds only checkpoint names and its own metadata, or the images.
     return {
-        .resident_weights_bytes =
-            memory_.device_bytes - std::min(memory_.device_bytes, KvBytes()),
+        .resident_weights_bytes = WeightsBytes(),
         .per_request_state_bytes = KvBytes() / rows_,
         .temporary_scratch_bytes = 0,
         // Image blocks fill ImageCacheBytes; the cache's own metadata,
@@ -1598,7 +1598,6 @@ private:
     loom.slot->position = 0;
     loom.slot->deferred = -1;
     loom.slot->stale = false;
-    ++loom.slot->generation;
     loom.bound.clear();
     loom.ResetHost();
   }
@@ -2357,6 +2356,14 @@ private:
     return memory_.block_size
                ? memory_.state_tokens / memory_.block_size * memory_.page_bytes
                : 0;
+  }
+
+  // Device bytes beside the KV pool. A fixed pool is committed at load, so it
+  // is part of what Loom reports; the elastic one image mode uses is not yet.
+  [[nodiscard]] std::uint64_t WeightsBytes() const {
+    return images_ ? memory_.device_bytes
+                   : memory_.device_bytes -
+                         std::min(memory_.device_bytes, KvBytes());
   }
 
   // Host bytes the RAM tier may hold as images: --ram-cache, or room for a
