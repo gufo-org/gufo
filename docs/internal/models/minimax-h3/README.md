@@ -3,12 +3,14 @@
 Developer detail behind the [public model page](../../../models/minimax-h3.md).
 [Benchmarks](BENCHMARKS.md) · [Quality](QUALITY.md) · [Experiments](EXPERIMENTS.md) · [ROCm](ROCM.md)
 
-Gufo runs the FL2VA text-to-video and keyframe-conditioned paths on Linux
-gfx1151: prompt encoding with a native Qwen3-VL vision tower, the 50-block
-BF16 transformer, F32 Euler integration, VisualVAE encode/decode, AudioVAE,
-and MP4 composition. Model code lives in
+Gufo runs text-to-video and keyframe-conditioned generation with the FL2VA
+transformer and reference-conditioned generation with the Ref2VA one: prompt
+encoding with a native Qwen3-VL vision tower, the 50-block BF16 transformer, F32
+Euler integration, VisualVAE and AudioVAE encode/decode, and MP4 composition.
+Model code lives in
 [`src/models/minimax_h3`](../../../../src/models/minimax_h3).
-Image references, Ref2VA, and 2K regeneration are unsupported. Model tensor
+MiniMax has not released its prompt rewriter (H3-Context-IR), its 2K
+regeneration (H3-Regenerate-2K) or its sparse attention. Model tensor
 computation runs on HIP; host work handles loading, planning, progress, and
 media composition.
 
@@ -17,6 +19,31 @@ payloads, converted weights, or private authorization documents. Build,
 installation, and server startup do not download this model.
 See [third-party notices](../../../../THIRD_PARTY_NOTICES.md) for the model and
 implementation licensing records.
+
+## Checkpoint
+
+| Item | Pinned identity |
+| --- | --- |
+| MiniMaxAI/MiniMax-H3 | `42ed227ee7df40d41602854ae760620d6eb651fe` |
+| FL2VA source manifest SHA-256 | `00a83367b87017f1f3d5547a963b20567a46d7aea44f0aac495c816147720d89` |
+| License, August 2, 2026, SHA-256 | `59b99642b95ea21630e311198ddbfffbfe05aadba0c2f5d884cbdf4efcc90f44` |
+
+`gufo model install` downloads the pinned files. To do it by hand, and add
+`--include "Ref2VA/**"` for references:
+
+```sh
+hf download MiniMaxAI/MiniMax-H3 \
+  --revision 42ed227ee7df40d41602854ae760620d6eb651fe \
+  --include LICENSE --include README.md --include model_index.json \
+  --include "FL2VA/**" --local-dir /var/llms/huggingface/MiniMax-H3
+python3 tools/h3/gufo-h3-manifest.py \
+  --model-root /var/llms/huggingface/MiniMax-H3 \
+  --verify src/models/minimax_h3/MINIMAX_H3_FL2VA_BF16.source-manifest.json
+```
+
+The Ref2VA download holds only the transformer that differs: its text encoder,
+tokenizer, processor and VAEs are byte for byte those of FL2VA, so Gufo reads
+them from `FL2VA/`. It needs no conversion.
 
 The inventory tool checks revision metadata, payload hashes, safetensors
 headers, tensor shapes/dtypes, and shard coverage without executing
@@ -105,17 +132,53 @@ corresponding prompt tokens. Anchored requests otherwise follow the selected
 preset unchanged; presets that cannot condition report an error instead of
 silently ignoring the anchor.
 
-Requests use the released 24-fps, `17n + 5` frame alignment and 345-frame
-ceiling. Durations in the 5–15-second range must align within that ceiling
-(14.375 seconds of output); five seconds aligns to 124 frames. The
-one-second/22-frame diagnostic extension is also supported. The prompt
-encoder enforces **4,096 tokens after tokenization and NFC normalization**.
-The HTTP byte budget is a separate request-resource limit.
+Requests use 24 frames per second and the released `17n + 5` alignment. Durations
+of 4 to 15 seconds round up to it, so four seconds give 107 frames, five 124 and
+fifteen 362; one second (22 frames) is a diagnostic extension. A request that
+names no length takes that of the one reference with sound, by the same rule;
+`gufo video` does so for every preset that writes an MP4. The prompt encoder
+takes up to 262,144 tokens, the published maximum of its text model, references
+included. The HTTP byte budget is a separate request-resource limit.
 
 The API's `dev` preset requires `size: "256x256"` and
 `gufo.output_format: "ppm"` and returns one selected frame. An explicit
 `gufo.frames` must match the aligned duration. Unsupported conditioning and
 conflicting preset/model selections are rejected.
+
+## Reference conditioning
+
+`references` over HTTP and `--reference` on the CLI select the Ref2VA transformer.
+[`h3_references`](../../../../src/models/minimax_h3/h3_references.cpp) tells images,
+videos and sounds apart by content and applies MiniMax's limits when a job is
+admitted, and again before it runs. Then each file is prepared as in the released
+pipeline:
+
+| Reference | Prompt encoder | Transformer |
+| --- | --- | --- |
+| Image | Short edge 2048, through the vision tower | The same picture through the VisualVAE |
+| Video | Two frames a second with their times, as frame pairs | 24 frames per second on a 768p canvas of its own shape, through the VisualVAE |
+| Its sound, or a sound file | Only its place in the text | 32 kHz stereo through the AudioVAE |
+
+- **Sequence:** the text, the references in request order, the target's sound, the
+  target's video. References keep their size whatever the preset, so they add the
+  same number of rows to each: 7,168 for a 3584×2048 image, and as many again in
+  the prompt. All of it may take 262,144 rows. A request over that is refused when
+  it is admitted, and once more when its prompt is tokenized.
+- **Noise:** images and videos stay at timestep 0.999 with that little noise, drawn
+  before the target's; sounds stay clean at 1. The velocities of all of them are
+  discarded.
+- **Clips:** the VisualVAE encodes 17 frames at a time on their own, repeats the
+  last frame to fill the last group, and drops the latents that only cover the
+  filling. A file that decodes to fewer than 22 frames is refused, whatever length
+  it declares. A soundtrack with nothing in the part used counts as none.
+- **Reuse:** a server keeps the latents and conditioning of the last job's
+  references, compared by content. A change between FL2VA and Ref2VA jobs loads
+  the other transformer.
+
+Aspect ratios come from `gufo.aspect_ratio` or `--aspect-ratio`, not from the
+references. MiniMax's `auto` means 16:9 there; Gufo keeps the preset's canvas.
+Keyframes and references exclude each other, because each transformer was trained
+for one of them.
 
 One worker executes H3 jobs, with one additional queued job; excess admissions
 receive HTTP 429. Status, progress, cancellation, content ranges, expiry, and

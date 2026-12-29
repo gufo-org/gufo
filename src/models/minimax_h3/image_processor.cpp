@@ -6,6 +6,7 @@
 #include "src/models/minimax_h3/image_processor.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <numbers>
@@ -132,7 +133,111 @@ int BankerRound(double value) {
   return (low % 2 == 0) ? low : low + 1;
 }
 
+struct Taps {
+  int first{0};
+  std::vector<std::int32_t> weights;
+};
+struct BicubicTaps {
+  std::vector<Taps> taps;
+  int precision{0};
+};
+BicubicTaps BicubicFilter(int input, int output) {
+  const double scale = static_cast<double>(input) / output;
+  const double stretch = std::max(scale, 1.0);
+  const auto cubic = [](double x) {
+    constexpr double a = -0.5;
+    x = std::abs(x);
+    if (x < 1.0) {
+      return ((a + 2.0) * x - (a + 3.0)) * x * x + 1.0;
+    }
+    return x < 2.0 ? (((x - 5.0) * x + 8.0) * x - 4.0) * a : 0.0;
+  };
+  BicubicTaps filter;
+  filter.taps.resize(output);
+  std::vector<std::vector<double>> exact(output);
+  double largest = 0.0;
+  for (int target = 0; target < output; ++target) {
+    const double center = (target + 0.5) * scale;
+    const int first =
+        std::max(0, static_cast<int>(center - 2.0 * stretch + 0.5));
+    const int last =
+        std::min(input, static_cast<int>(center + 2.0 * stretch + 0.5));
+    std::vector<double>& weights = exact[target];
+    double sum = 0.0;
+    for (int index = first; index < last; ++index) {
+      weights.push_back(cubic((index - center + 0.5) * (1.0 / stretch)));
+      sum += weights.back();
+    }
+    for (double& weight : weights) {
+      weight /= sum;
+      largest = std::max(largest, weight);
+    }
+    filter.taps[target].first = first;
+  }
+  // The most fraction bits that keep the largest weight in 16 bits.
+  while (filter.precision < 22 &&
+         static_cast<int>(0.5 + largest * (1 << (filter.precision + 1))) <
+             (1 << 15)) {
+    ++filter.precision;
+  }
+  for (int target = 0; target < output; ++target) {
+    for (const double weight : exact[target]) {
+      filter.taps[target].weights.push_back(static_cast<std::int32_t>(
+          (weight < 0.0 ? -0.5 : 0.5) + weight * (1 << filter.precision)));
+    }
+  }
+  return filter;
+}
+
 }  // namespace
+
+std::vector<std::uint8_t> ResizeBicubic(std::span<const std::uint8_t> input,
+                                        int input_width, int input_height,
+                                        int width, int height) {
+  const auto round = [](std::int32_t sum, int precision) {
+    return static_cast<std::uint8_t>(std::clamp(sum >> precision, 0, 255));
+  };
+  const BicubicTaps columns = BicubicFilter(input_width, width);
+  const BicubicTaps rows = BicubicFilter(input_height, height);
+  const std::size_t stride = static_cast<std::size_t>(width) * 3U;
+  std::vector<std::uint8_t> narrowed(stride * input_height);
+  for (int y = 0; y < input_height; ++y) {
+    const std::uint8_t* const source =
+        input.data() + static_cast<std::size_t>(y) * input_width * 3U;
+    std::uint8_t* target = narrowed.data() + y * stride;
+    for (const Taps& taps : columns.taps) {
+      std::array<std::int32_t, 3> sum{};
+      sum.fill(1 << (columns.precision - 1));
+      const std::uint8_t* pixel = source + taps.first * 3;
+      for (const std::int32_t weight : taps.weights) {
+        for (std::int32_t& channel : sum) {
+          channel += weight * *pixel++;
+        }
+      }
+      for (const std::int32_t channel : sum) {
+        *target++ = round(channel, columns.precision);
+      }
+    }
+  }
+  std::vector<std::uint8_t> output(stride * height);
+  std::vector<std::int32_t> line(stride);
+  for (int y = 0; y < height; ++y) {
+    const Taps& taps = rows.taps[y];
+    std::ranges::fill(line, 1 << (rows.precision - 1));
+    for (std::size_t tap = 0; tap < taps.weights.size(); ++tap) {
+      const std::int32_t weight = taps.weights[tap];
+      const std::uint8_t* const source =
+          narrowed.data() + (taps.first + tap) * stride;
+      for (std::size_t index = 0; index < stride; ++index) {
+        line[index] += weight * source[index];
+      }
+    }
+    for (std::size_t index = 0; index < stride; ++index) {
+      output[y * stride + index] = round(line[index], rows.precision);
+    }
+  }
+  return output;
+}
 
 bool PrepareKeyframe(const core::Image& image, int canvas_width,
                      int canvas_height, KeyframeFit fit,
@@ -202,23 +307,31 @@ bool PrepareKeyframe(const core::Image& image, int canvas_width,
 bool BuildKeyframeVision(const std::vector<std::uint8_t>& rgb, int width,
                          int height, KeyframeVision* output,
                          std::string* error) {
+  if (width > 0 && height > 0 &&
+      static_cast<std::int64_t>(width) * height < kVisionMinimumPixels) {
+    SetError(error, "MiniMax H3 keyframe canvas is below the vision minimum");
+    return false;
+  }
+  return BuildVision(rgb, rgb, width, height, output, error);
+}
+
+bool BuildVision(std::span<const std::uint8_t> first,
+                 std::span<const std::uint8_t> second, int width, int height,
+                 KeyframeVision* output, std::string* error) {
   if (output == nullptr) {
-    SetError(error, "MiniMax H3 keyframe vision output is missing");
+    SetError(error, "MiniMax H3 vision output is missing");
     return false;
   }
   *output = {};
   if (width <= 0 || height <= 0 || width % 32 != 0 || height % 32 != 0) {
     SetError(error,
-             "MiniMax H3 keyframe size must be a positive multiple "
+             "MiniMax H3 picture size must be a positive multiple "
              "of 32 for vision patching");
     return false;
   }
-  if (rgb.size() != static_cast<std::size_t>(width) * height * 3U) {
-    SetError(error, "MiniMax H3 keyframe pixels do not cover the canvas");
-    return false;
-  }
-  if (static_cast<std::int64_t>(width) * height < kVisionMinimumPixels) {
-    SetError(error, "MiniMax H3 keyframe canvas is below the vision minimum");
+  const std::size_t bytes = static_cast<std::size_t>(width) * height * 3U;
+  if (first.size() != bytes || second.size() != bytes) {
+    SetError(error, "MiniMax H3 picture pixels do not cover the canvas");
     return false;
   }
   const auto grid_h = height / 16;
@@ -240,10 +353,10 @@ bool BuildKeyframeVision(const std::vector<std::uint8_t>& rgb, int width,
         static_cast<int>(token % 2);
     float* row = output->pixel_values.data() + token * kRowWidth;
     for (int c = 0; c < 3; ++c) {
-      for (int t = 0; t < 2; ++t) {  // Temporal duplication of one frame.
+      for (int t = 0; t < 2; ++t) {
         for (int y = 0; y < 16; ++y) {
           const std::uint8_t* source =
-              rgb.data() +
+              (t == 0 ? first : second).data() +
               (static_cast<std::size_t>(py * 16 + y) * width + px * 16) * 3 + c;
           float* destination =
               row + (static_cast<std::size_t>(c * 2 + t) * 16 + y) * 16;

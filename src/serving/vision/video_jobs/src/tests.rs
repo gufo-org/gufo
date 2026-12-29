@@ -5,9 +5,10 @@
 
 use crate::host::{Generation, Host, HostFailed, LogLevel, Signals, Telemetry};
 use crate::model::{self, Output, Parameters};
-use crate::service::{Options, Refusal, Request, Service};
+use crate::service::{Options, Refusal, Refused, Request, Service};
 use crate::snapshot::{self, Snapshot, Status};
 use crate::storage;
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -73,13 +74,23 @@ struct Fake {
     duration_fails: AtomicBool,
     report_fails: AtomicBool,
     telemetry_fails: AtomicBool,
+    references_fail: AtomicBool,
     /// Reports wait for `release_reports` while set.
     report_blocks: AtomicBool,
+    /// Generations unwind once released or cancelled while set, leaving
+    /// their output.
+    generation_panics: AtomicBool,
+    /// The worker's next look at the clock unwinds once set.
+    worker_clock_panics: AtomicBool,
+    /// Logging a job's end unwinds while set.
+    finished_log_panics: AtomicBool,
     next_id: AtomicUsize,
     ids: Mutex<VecDeque<Vec<u8>>>,
     gate: Mutex<Gate>,
     changed: Condvar,
     logs: Mutex<Vec<String>>,
+    /// The bytes of the references of each generation.
+    generated_from: Mutex<Vec<Vec<Vec<u8>>>>,
 }
 
 impl Fake {
@@ -90,12 +101,17 @@ impl Fake {
             duration_fails: AtomicBool::new(false),
             report_fails: AtomicBool::new(false),
             telemetry_fails: AtomicBool::new(false),
+            references_fail: AtomicBool::new(false),
             report_blocks: AtomicBool::new(false),
+            generation_panics: AtomicBool::new(false),
+            worker_clock_panics: AtomicBool::new(false),
+            finished_log_panics: AtomicBool::new(false),
             next_id: AtomicUsize::new(0),
             ids: Mutex::new(VecDeque::new()),
             gate: Mutex::new(Gate::default()),
             changed: Condvar::new(),
             logs: Mutex::new(Vec::new()),
+            generated_from: Mutex::new(Vec::new()),
         })
     }
 
@@ -130,10 +146,20 @@ impl Fake {
     }
 }
 
+/// Panics without the hook's message on stderr.
+fn unwind() -> ! {
+    std::panic::resume_unwind(Box::new("test"))
+}
+
 impl Host for Arc<Fake> {
     type Payload = Payload;
 
     fn now(&self) -> Result<i64, HostFailed> {
+        if std::thread::current().name() == Some("video-jobs")
+            && self.worker_clock_panics.swap(false, Ordering::SeqCst)
+        {
+            unwind();
+        }
         let now = self.now.load(Ordering::SeqCst);
         if now == 0 { Err(HostFailed) } else { Ok(now) }
     }
@@ -152,7 +178,11 @@ impl Host for Arc<Fake> {
         if self.duration_fails.load(Ordering::SeqCst) {
             return Err(HostFailed);
         }
-        Ok((seconds == "1").then_some(22))
+        Ok(match seconds {
+            "1" => Some(22),
+            "4.5" => Some(124),
+            _ => None,
+        })
     }
 
     fn parameters_json(&self, _: &Payload) -> Result<Vec<u8>, HostFailed> {
@@ -172,12 +202,32 @@ impl Host for Arc<Fake> {
         Ok(b"{\"parameters\":true}".to_vec())
     }
 
+    /// Files that start with "bad" are refused, and the last one says how long
+    /// its sound is.
+    fn check_references(
+        &self,
+        _: &mut Payload,
+        paths: &[PathBuf],
+        seconds: &mut String,
+    ) -> Result<Option<String>, HostFailed> {
+        if self.references_fail.load(Ordering::SeqCst) {
+            return Err(HostFailed);
+        }
+        if seconds.is_empty() {
+            *seconds = fs::read_to_string(paths.last().unwrap()).unwrap();
+        }
+        let bad = paths.iter().position(|path| fs::read(path).unwrap().starts_with(b"bad"));
+        Ok(bad.map(|index| format!("reference {} is bad", index + 1)))
+    }
+
     fn generate(
         &self,
         _: &mut Payload,
         generation: &Generation<'_>,
         signals: &dyn Signals,
     ) -> Result<Telemetry, String> {
+        let references = generation.reference_paths.iter().map(|path| fs::read(path).unwrap());
+        self.generated_from.lock().unwrap().push(references.collect());
         signals.progress("denoiser", 2, 4);
         let call = {
             let mut gate = self.gate.lock().unwrap();
@@ -192,6 +242,10 @@ impl Host for Arc<Fake> {
             }
             gate.outcomes.pop_front()
         };
+        if self.generation_panics.load(Ordering::SeqCst) {
+            fs::write(generation.output_path, b"half").unwrap();
+            unwind();
+        }
         if signals.cancelled() {
             return Err("cancelled".into());
         }
@@ -214,6 +268,9 @@ impl Host for Arc<Fake> {
     }
 
     fn log(&self, _: LogLevel, text: &str, _: bool) {
+        if text.contains("event=finished") && self.finished_log_panics.load(Ordering::SeqCst) {
+            unwind();
+        }
         self.logs.lock().unwrap().push(text.to_owned());
     }
 }
@@ -291,8 +348,34 @@ impl Fixture {
     fn create_with(&self, output: Output, first_frame: &[u8]) -> Result<Snapshot, Refusal> {
         let payload = Payload { released: Arc::clone(&self.released) };
         self.service()
-            .create(Request { output, first_frame, last_frame: &[], accepted: true, payload })
+            .create(Request {
+                output,
+                frames: (first_frame, &[]),
+                references: &[],
+                accepted: true,
+                payload,
+            })
             .map_err(|refused| refused.kind)
+    }
+
+    fn create_from(&self, references: &[&'static [u8]]) -> Result<Snapshot, Refused> {
+        self.create_like(video(), references)
+    }
+
+    fn create_like(
+        &self,
+        output: Output,
+        references: &[&'static [u8]],
+    ) -> Result<Snapshot, Refused> {
+        let payload = Payload { released: Arc::clone(&self.released) };
+        let references: Vec<_> = references.iter().map(|&bytes| Cow::Borrowed(bytes)).collect();
+        self.service().create(Request {
+            output,
+            frames: (&[], &[]),
+            references: &references,
+            accepted: true,
+            payload,
+        })
     }
 
     fn create(&self, output: Output) -> Result<Snapshot, Refusal> {
@@ -417,6 +500,17 @@ fn snapshots_round_trip_and_recovery_rejects_what_it_cannot_trust() {
     );
     let known = |seconds: &str| Ok(seconds == "1");
     let now = 1_700_000_000;
+    let referenced = Snapshot {
+        first_frame_sha256: String::new(),
+        reference_sha256: vec!["aa".into(), "bb".into()],
+        ..job.clone()
+    };
+    let member = "\"references\":[{\"file\":\"reference_1.media\",\"sha256\":\"aa\"},\
+                  {\"file\":\"reference_2.media\",\"sha256\":\"bb\"}]}\n";
+    let stored = referenced.to_json().unwrap();
+    assert!(stored.ends_with(member), "{stored}");
+    let recovered = snapshot::recover(stored.as_bytes(), &id(1), now, known).unwrap();
+    assert_eq!(recovered, Some(referenced));
     let recover =
         |text: &[u8], directory: &str, now| snapshot::recover(text, directory, now, known).unwrap();
     assert_eq!(recover(text.as_bytes(), &id(1), now), Some(job.clone()));
@@ -451,7 +545,7 @@ fn snapshots_round_trip_and_recovery_rejects_what_it_cannot_trust() {
 }
 
 #[test]
-fn parameters_reports_carry_keyframe_provenance() {
+fn parameters_reports_carry_the_provenance_of_uploads() {
     let keyframed = Snapshot {
         first_frame_sha256: "aa".into(),
         last_frame_sha256: "bb".into(),
@@ -483,7 +577,12 @@ fn parameters_reports_carry_keyframe_provenance() {
         report(&last, "{\"keyframes\":0,\"seed\":1.50}"),
         "{\"seed\":1.50,\"keyframes\":{\"last_frame\":{\"file\":\"last_frame.img\",\"sha256\":\"bb\"}}}\n"
     );
-    // Without keyframes, or for a report that is not an object: unchanged.
+    let referenced = Snapshot { reference_sha256: vec!["cc".into()], ..Snapshot::default() };
+    assert_eq!(
+        report(&referenced, "{\"a\":1}"),
+        "{\"a\":1,\n  \"references\": [{\"file\":\"reference_1.media\",\"sha256\":\"cc\"}]\n}"
+    );
+    // Without uploads, or for a report that is not an object: unchanged.
     for text in [provider, "{}", "[1]", "not json", "", "{\"a\":1} x"] {
         assert_eq!(report(&Snapshot::default(), text), text);
         if !text.starts_with('{') || text.ends_with('x') {
@@ -744,7 +843,7 @@ fn admission_refuses_bad_requests_and_ids() {
         let payload = Payload { released: Arc::clone(&fixture.released) };
         fixture
             .service()
-            .create(Request { output, first_frame: &[], last_frame: &[], accepted, payload })
+            .create(Request { output, frames: (&[], &[]), references: &[], accepted, payload })
             .unwrap_err()
     };
     assert_eq!(refuse(video(), false).kind, Refusal::Invalid);
@@ -756,6 +855,59 @@ fn admission_refuses_bad_requests_and_ids() {
     assert_eq!(refuse(video(), true).message, "video job ID factory returned an invalid ID");
     assert_eq!(refuse(video(), true).message, "video job destination already exists");
     assert_eq!(fixture.released.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn references_are_staged_checked_and_followed() {
+    let fixture = Fixture::new("references", 1);
+    let refused = fixture.create_from(&[b"good", b"bad clip"]).unwrap_err();
+    let message = "reference 2 is bad".to_owned();
+    assert_eq!(refused, Refused { kind: Refusal::References, message });
+    fixture.host.references_fail.store(true, Ordering::SeqCst);
+    assert_eq!(fixture.create_from(&[b"good"]).unwrap_err().kind, Refusal::Internal);
+    fixture.host.references_fail.store(false, Ordering::SeqCst);
+    assert_eq!(fs::read_dir(&fixture.root).unwrap().count(), 0, "refused files go at once");
+    assert_eq!(fixture.released.load(Ordering::SeqCst), 2);
+
+    let files: [&[u8]; 3] = [b"one", b"two", b"one"];
+    let job = fixture.create_from(&files).unwrap();
+    assert_eq!(job.reference_sha256, files.map(storage::sha256_hex));
+    fixture.host.wait_calls(1);
+    fixture.create(video()).unwrap();
+    // A full queue refuses before it writes anything.
+    assert_eq!(fixture.create_from(&[b"bad"]).unwrap_err().kind, Refusal::QueueFull);
+    assert_eq!(fs::read_dir(&fixture.root).unwrap().count(), 2);
+    fixture.host.release(Outcome::Succeed);
+    assert_eq!(fixture.finish(&id(3)).status, Status::Completed);
+    assert_eq!(fixture.host.generated_from.lock().unwrap()[0], files);
+    let directory = fixture.root.join(id(3));
+    assert_eq!(fs::read(directory.join("reference_2.media")).unwrap(), b"two");
+    let report = fs::read_to_string(directory.join("parameters.json")).unwrap();
+    assert!(report.contains("\"references\": [{\"file\":\"reference_1.media\""), "{report}");
+    fixture.service().delete(id(3).as_bytes()).unwrap();
+    assert!(!directory.exists());
+    fixture.host.release(Outcome::Succeed);
+}
+
+#[test]
+fn a_job_without_seconds_takes_the_length_of_its_references() {
+    let fixture = Fixture::new("length", 2);
+    let open = || Output { seconds: String::new(), ..video() };
+    // The sound names a length no video can have, or there is none to follow.
+    assert_eq!(fixture.create_like(open(), &[b"a", b"9"]).unwrap_err().kind, Refusal::Invalid);
+    assert_eq!(fixture.create_like(open(), &[]).unwrap_err().kind, Refusal::Invalid);
+    assert_eq!(fs::read_dir(&fixture.root).unwrap().count(), 0);
+
+    let job = fixture.create_like(open(), &[b"a", b"4.5"]).unwrap();
+    assert_eq!(job.seconds, "4.5");
+    fixture.host.wait_calls(1);
+    let started = fixture.host.logs.lock().unwrap().iter().any(|line| line.contains("frames=124"));
+    assert!(started, "the worker sees the new length");
+    fixture.host.release(Outcome::Succeed);
+    assert_eq!(fixture.finish(&job.id).seconds, "4.5");
+    // A named length stays.
+    assert_eq!(fixture.create_from(&[b"4.5"]).unwrap().seconds, "1");
+    fixture.host.release(Outcome::Succeed);
 }
 
 #[test]
@@ -956,7 +1108,7 @@ fn recovery_stops_when_the_provider_fails_and_keeps_every_job() {
     host.duration_fails.store(true, Ordering::SeqCst);
     let payload = Payload { released: Arc::clone(&fixture.released) };
     let request =
-        Request { output: video(), first_frame: &[], last_frame: &[], accepted: true, payload };
+        Request { output: video(), frames: (&[], &[]), references: &[], accepted: true, payload };
     assert_eq!(restarted.create(request).unwrap_err().kind, Refusal::Internal);
 }
 
@@ -980,4 +1132,83 @@ fn the_worker_finishes_on_system_time_when_the_clock_fails() {
             as i64;
     assert_eq!(finished.status, Status::Completed);
     assert!((system - finished.completed_at).abs() < 60, "{}", finished.completed_at);
+}
+
+// A panic on the worker fails the job it ran and the worker goes on: otherwise
+// the job stays in progress and the queue stuck.
+#[test]
+fn a_panic_fails_the_running_job_and_the_worker_goes_on() {
+    let fixture = Fixture::new("panic", 1);
+    let host = &fixture.host;
+    host.generation_panics.store(true, Ordering::SeqCst);
+    fixture.create(video()).unwrap();
+    host.wait_calls(1);
+    fixture.create(video()).unwrap();
+    host.release(Outcome::Succeed);
+    // The next job runs. By then the failed one is persisted, its prompt
+    // wiped and its output gone.
+    host.wait_calls(2);
+    let failed = fixture.service().get(id(1).as_bytes()).unwrap();
+    assert_eq!(
+        (failed.status, &*failed.error_code, failed.progress),
+        (Status::Failed, "generation_failed", 45)
+    );
+    assert_eq!(failed.expires_at, failed.completed_at + 60);
+    assert_eq!(fixture.released.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.service().counts(), (0, 1));
+    let stored = |number| fs::read_to_string(fixture.root.join(id(number)).join("job.json"));
+    assert!(!fixture.root.join(id(1)).join("output.mp4").exists());
+    assert!(stored(1).unwrap().contains("\"status\":\"failed\""));
+    assert!(host.logs.lock().unwrap().contains(&format!("job={} event=worker_panicked", id(1))));
+
+    // Finishing a job can panic too, after its output is in place.
+    fixture.create(video()).unwrap();
+    host.generation_panics.store(false, Ordering::SeqCst);
+    host.worker_clock_panics.store(true, Ordering::SeqCst);
+    host.release(Outcome::Succeed);
+    host.wait_calls(3);
+    let failed = fixture.service().get(id(2).as_bytes()).unwrap();
+    assert_eq!((failed.status, &*failed.error_code), (Status::Failed, "generation_failed"));
+    assert!(!fixture.root.join(id(2)).join("output.mp4").exists());
+    assert!(stored(2).unwrap().contains("\"status\":\"failed\""));
+
+    host.release(Outcome::Succeed);
+    assert_eq!(fixture.finish(&id(3)).status, Status::Completed);
+    assert_eq!(fixture.service().counts(), (0, 0));
+}
+
+#[test]
+fn a_job_deleted_before_its_generation_panics_leaves_nothing() {
+    let fixture = Fixture::new("panic-deleted", 1);
+    fixture.host.generation_panics.store(true, Ordering::SeqCst);
+    fixture.create_with(video(), b"first image").unwrap();
+    fixture.host.wait_calls(1);
+    fixture.service().delete(id(1).as_bytes()).unwrap();
+    // The worker starts the next job once it is done with the deleted one.
+    fixture.create(video()).unwrap();
+    fixture.host.wait_calls(2);
+    assert!(!fixture.root.join(id(1)).exists());
+    assert_eq!(fixture.service().get(id(1).as_bytes()).unwrap_err().kind, Refusal::NotFound);
+    assert_eq!(fixture.released.load(Ordering::SeqCst), 1);
+    fixture.service().delete(id(2).as_bytes()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fixture.service().counts() != (0, 0) {
+        assert!(Instant::now() < deadline, "the deleted job still counts");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn a_panic_after_a_job_ended_changes_nothing() {
+    let fixture = Fixture::new("panic-ended", 1);
+    fixture.host.finished_log_panics.store(true, Ordering::SeqCst);
+    fixture.create(video()).unwrap();
+    fixture.host.release(Outcome::Succeed);
+    assert_eq!(fixture.finish(&id(1)).status, Status::Completed);
+    // The worker starts the next job once it is done with the first.
+    fixture.create(video()).unwrap();
+    fixture.host.wait_calls(2);
+    let ended = fixture.service().get(id(1).as_bytes()).unwrap();
+    assert_eq!((ended.status, ended.progress), (Status::Completed, 100));
+    assert_eq!(fixture.service().content(id(1).as_bytes()).unwrap().bytes, 3);
 }

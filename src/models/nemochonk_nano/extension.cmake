@@ -7,10 +7,13 @@ gufo_extension_target(
   NAME gufo_nemochonk_nano
   SOURCES
     nemochonk_config.cpp
+    nemochonk_lora_adapter.cpp
+    nemochonk_lora_sites.cpp
     nemochonk_weights.cpp
     nemochonk_probe.cpp
     nemochonk_extension.cpp
     text/nemochonk_chat_template.cpp
+    text/nemochonk_copy_views.cpp
     text/nemochonk_gguf_meta.cpp
     text/nemochonk_gufo_adapter.cpp
     text/nemochonk_json.cpp
@@ -23,6 +26,7 @@ gufo_extension_target(
   LINK_LIBRARIES
     gufo_ext_runtime
     gufo_ext_core
+    Threads::Threads
 )
 if(TARGET gufo_nemochonk_nano)
   target_include_directories(gufo_nemochonk_nano PUBLIC
@@ -74,6 +78,19 @@ if(TARGET nemochonk_nano_text_test)
     LABELS "cpu;nemochonk-nano")
 endif()
 
+# Prompt views for context copies (line numbers, rewritten texts); with
+# --model MODEL.gguf also the copies a rewritten reply finds.
+gufo_extension_target(
+  NAME nemochonk_nano_copy_views_test
+  SOURCES tests/text/nemochonk_copy_views_test.cpp
+  LINK_LIBRARIES gufo_nemochonk_nano
+)
+if(TARGET nemochonk_nano_copy_views_test)
+  add_test(NAME nemochonk_nano.copy_views COMMAND nemochonk_nano_copy_views_test)
+  set_tests_properties(nemochonk_nano.copy_views PROPERTIES
+    LABELS "cpu;nemochonk-nano")
+endif()
+
 # Tokenizer tool: ids of a text file, for comparison with llama.cpp's
 # llama-tokenize on the real GGUF.
 gufo_extension_target(
@@ -89,6 +106,7 @@ gufo_extension_target(
     nemochonk_cache_adapter.cpp
     nemochonk_coupled.cpp
     nemochonk_engine.cpp
+    nemochonk_lora.cpp
     nemochonk_provider.cpp
     nemochonk_runner.cpp
     nemochonk_speculative.cpp
@@ -120,6 +138,7 @@ if(TARGET gufo_nemochonk_nano_hip)
       hip/nemochonk_prefetch.hip
       hip/nemochonk_prefill.hip
       hip/nemochonk_sparse_gemv.hip
+      nemochonk_lora_kernel.hip
       vision/nemochonk_vision_encoder.hip
       vision/nemochonk_vision_kernels.hip
   )

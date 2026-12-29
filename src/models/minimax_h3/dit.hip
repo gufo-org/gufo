@@ -25,6 +25,7 @@
 #include "src/models/minimax_h3/dit.hpp"
 #include "src/models/minimax_h3/dit_ops.hip.hpp"
 #include "src/models/minimax_h3/h3_lora_fold.hpp"
+#include "src/models/minimax_h3/sampling.hpp"
 #include "src/models/minimax_h3/weight_loader.hpp"
 
 namespace gufo::minimax_h3 {
@@ -32,7 +33,6 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-constexpr std::size_t kMaximumAttentionRows = 131'072;
 constexpr std::size_t kMaximumScalarAttentionRows = 16'384;
 // Pinned by byte-repeat validation on gfx1151 with ROCm 7.2.3. If a newer
 // rocBLAS database removes an index, validate its default before using it.
@@ -516,7 +516,7 @@ DitBlockWorkspace::~DitBlockWorkspace() = default;
 
 std::shared_ptr<DitBlockWorkspace> DitBlockWorkspace::Create(
     const DitBlockWorkspaceOptions& options, std::string* error) {
-  if (options.rows == 0 || options.rows > kMaximumAttentionRows ||
+  if (options.rows == 0 || options.rows > kH3MaximumSequenceRows ||
       options.rows > std::numeric_limits<std::uint32_t>::max()) {
     SetError(error, "invalid MiniMax H3 shared DiT workspace options");
     return nullptr;
@@ -911,7 +911,7 @@ std::unique_ptr<DitBlockSession> DitBlockSession::Create(
     std::shared_ptr<DitBlockWorkspace> workspace,
     std::shared_ptr<const DitWeights> weights, std::string* error) {
   if (options.block_index >= kDitBlocks || options.rows == 0 ||
-      options.rows > kMaximumAttentionRows ||
+      options.rows > kH3MaximumSequenceRows ||
       options.rows > std::numeric_limits<std::uint32_t>::max() ||
       options.modulation_rows == 0 ||
       options.modulation_rows > std::numeric_limits<std::uint32_t>::max()) {

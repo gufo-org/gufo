@@ -22,6 +22,7 @@
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_prefetch.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_prefill.hpp"
+#include "src/models/nemochonk_nano/nemochonk_lora_kernel.hpp"
 
 namespace hipk = gufo::models::nemochonk::hipk;
 
@@ -163,21 +164,25 @@ int failures = 0;
 
 void Same(const char* what, int rows, const std::vector<float>& a,
           const std::vector<float>& b) {
-  std::size_t diff = 0;
+  std::size_t diff = 0, nonfinite = 0;
   double worst = 0.0;
-  for (std::size_t i = 0; i < a.size(); ++i)
-    if (std::memcmp(&a[i], &b[i], sizeof(float)) != 0 &&
-        !(a[i] == 0.0f && b[i] == 0.0f)) {
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    if (!std::isfinite(a[i]) || !std::isfinite(b[i])) {
       ++diff;
-      worst = std::max(worst, static_cast<double>(std::fabs(a[i] - b[i])));
+      ++nonfinite;
+    } else if (std::memcmp(&a[i], &b[i], sizeof(float)) != 0 &&
+               !(a[i] == 0.0f && b[i] == 0.0f)) {
+      ++diff;
+      worst = std::max(worst, std::fabs(static_cast<double>(a[i]) - b[i]));
     }
+  }
   std::size_t nonzero = 0;
   for (float v : a)
     nonzero += v != 0.0f && std::isfinite(v);
   std::printf(
-      "%-10s rows %4d: %zu of %zu values differ (max %.3g), %zu "
-      "nonzero\n",
-      what, rows, diff, a.size(), worst, nonzero);
+      "%-10s rows %4d: %zu of %zu values differ (%zu nonfinite, max finite "
+      "%.3g), %zu nonzero\n",
+      what, rows, diff, a.size(), nonfinite, worst, nonzero);
   if (diff != 0 || nonzero < a.size() / 4)
     ++failures;
 }
@@ -232,6 +237,52 @@ void Decode(const Experts& up, const Experts& down, int rows) {
                   static_cast<void*>(h), static_cast<void*>(yslot),
                   static_cast<void*>(latn)})
     (void)hipFree(p);
+}
+
+/// The LoRA path uses grouped decode kernels even for a prompt. Compare
+/// every unweighted slot with a one-token launch, not just the two layouts
+/// with each other: both used to leave slots after the 160th unwritten.
+void Adapted(const Experts& up, const Experts& down, int rows) {
+  using gufo::hip::DeviceLoraPlan;
+  using namespace gufo::models::nemochonk;
+  auto* ids = Upload(Routes(rows, 700 + rows));
+  auto* lat = Upload(Inputs(rows * kLatent, 800 + rows));
+  auto* ua = Upload(Inputs(kExperts * kLatent, 901));
+  auto* ub = Upload(Inputs(kExperts * kFf, 902));
+  auto* da = Upload(Inputs(kExperts * kFf, 903));
+  auto* db = Upload(Inputs(kExperts * kLatent, 904));
+  const DeviceLoraPlan::Update up_lora[] = {
+      {{{.single = ua}, {.single = ub}, 0, kLatent, kFf, 1}, .001f}};
+  const DeviceLoraPlan::Update down_lora[] = {
+      {{{.single = da}, {.single = db}, 1, kFf, kLatent, 1}, -.001f}};
+  const std::size_t entries = static_cast<std::size_t>(rows) * kUsed;
+  auto* h = DevAlloc<float>(entries * kFf);
+  auto* slots = DevAlloc<float>(entries * kLatent);
+  // Independent reference: no grouped launch or shared chunk offsets.
+  for (int t = 0; t < rows; ++t) {
+    const auto* x = lat + t * kLatent;
+    const auto* route = ids + t * kUsed;
+    auto* y = slots + t * kUsed * kLatent;
+    hipk::MoeUp(nullptr, up.resident, x, route, h, 1, false);
+    ApplyExpertUpLora(up_lora, x, h, route, 1, kUsed, nullptr);
+    ApplyRelu2(h, kFf, kFf, kUsed, nullptr);
+    hipk::MoeDownSlots(nullptr, down.resident, h, route, y, 1);
+    ApplyExpertDownLora(down_lora, h, y, kUsed, route, nullptr);
+  }
+  const auto reference = Down(slots, entries * kLatent);
+  for (bool streamed : {false, true}) {
+    // Unwritten slots must not inherit valid results from the reference.
+    HIPC(hipMemset(h, 0xff, entries * kFf * sizeof(float)));
+    HIPC(hipMemset(slots, 0xff, entries * kLatent * sizeof(float)));
+    ProjectExpertSlots(nullptr, streamed ? up.streamed : up.resident,
+                       streamed ? down.streamed : down.resident, lat, ids, h,
+                       slots, rows, up_lora, down_lora);
+    Same(streamed ? "stream LoRA" : "LoRA", rows, reference,
+         Down(slots, entries * kLatent));
+  }
+  HIPC(hipFree(ids));
+  for (auto* p : {lat, ua, ub, da, db, h, slots})
+    HIPC(hipFree(p));
 }
 
 /// Prompt pass: MoeUpGemm (F16 latent) and MoeDownGemm at kF16. The
@@ -298,6 +349,8 @@ int main(int argc, char** argv) {
   const Experts down = Make(kLatent, kFf, true, 119, 22);
   for (int rows : {1, 2, 3, 4, 7, 16})
     Decode(up, down, rows);
+  for (int rows : {17, 21, 32, 110})
+    Adapted(up, down, rows);
   for (int rows : {1, 33, 333, 2048})
     Prefill(up, down, rows);
   for (const Experts* x : {&up, &down})

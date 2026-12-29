@@ -21,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include "src/models/minimax_h3/attention.hip.hpp"
 #include "src/models/minimax_h3/denoiser.hpp"
 #include "src/models/minimax_h3/dit.hpp"
 #include "src/models/minimax_h3/dit_ops.hip.hpp"
@@ -516,7 +517,6 @@ struct DenoiserSession::Impl {
   std::shared_ptr<DenoiserModulations> modulations;
   std::vector<float> video_rows_host;
   std::vector<float> audio_rows_host;
-  std::vector<float> condition_rows_host;
   std::vector<std::unique_ptr<DitBlockSession>> blocks;
   std::vector<double> forward_history;
 
@@ -539,9 +539,9 @@ struct DenoiserSession::Impl {
 
   DeviceBuffer video_sample;
   DeviceBuffer audio_sample;
-  DeviceBuffer condition_sample;
   DeviceBuffer projection_scratch_f32;
-  DeviceBuffer refined_text;
+  // The refined text and the projected conditions, equal in every step.
+  DeviceBuffer prefix;
   DeviceBuffer hidden_device;
   DeviceBuffer block_row_maps;
   DeviceBuffer video_velocity_f32;
@@ -553,6 +553,8 @@ struct DenoiserSession::Impl {
   int active_blocks{static_cast<int>(kDitBlocks)};
   int reuse_interval{1};
   bool row_parallel_attention{true};
+  // The prompt has references.
+  bool referenced{false};
   // Kept until all weights are loaded.
   std::unique_ptr<LoraFold> lora_fold;
   // Declared last: its readers stop before the weights are freed.
@@ -646,6 +648,11 @@ struct DenoiserSession::Impl {
     const std::size_t qkv_elements = attention_elements * 3U;
     const std::size_t fc1_elements = rows * kDitFeedForwardSize * 2U;
     const std::size_t activated_elements = rows * kDitFeedForwardSize;
+    // The kernel for prompts without references scores a row in shared memory.
+    // It keeps their output, but is slow for long prompts and ends at 16,384
+    // rows.
+    constexpr std::size_t kSharedAttentionRows = 4'096;
+    const bool native_attention = referenced || rows > kSharedAttentionRows;
 
     DeviceBuffer source;
     DeviceBuffer hidden;
@@ -655,6 +662,7 @@ struct DenoiserSession::Impl {
     DeviceBuffer key;
     DeviceBuffer value;
     DeviceBuffer heads;
+    DeviceBuffer attention_scratch;
     DeviceBuffer branch;
     DeviceBuffer fc1;
     DeviceBuffer activated;
@@ -676,6 +684,10 @@ struct DenoiserSession::Impl {
         !key.Allocate(bf16(attention_elements), error) ||
         !value.Allocate(bf16(attention_elements), error) ||
         !heads.Allocate(bf16(attention_elements), error) ||
+        (native_attention &&
+         !attention_scratch.Allocate(bf16(dit_ops::RefinerAttentionScratch(
+                                         static_cast<std::uint32_t>(rows))),
+                                     error)) ||
         !branch.Allocate(bf16(hidden_elements), error) ||
         !fc1.Allocate(bf16(fc1_elements), error) ||
         !activated.Allocate(bf16(activated_elements), error) ||
@@ -699,7 +711,8 @@ struct DenoiserSession::Impl {
     base_telemetry.cumulative_allocation_bytes +=
         source.bytes() + hidden.bytes() + norm.bytes() + qkv.bytes() +
         query.bytes() + key.bytes() + value.bytes() + heads.bytes() +
-        branch.bytes() + fc1.bytes() + activated.bytes();
+        attention_scratch.bytes() + branch.bytes() + fc1.bytes() +
+        activated.bytes();
 
     dit_ops::LaunchFillBf16Pattern(hidden.As<std::uint16_t>(), hidden_elements,
                                    0x170001U, stream);
@@ -745,13 +758,21 @@ struct DenoiserSession::Impl {
           query.As<std::uint16_t>(), key.As<std::uint16_t>(),
           value.As<std::uint16_t>(), static_cast<std::uint32_t>(rows),
           kDitAttentionHeads, kDitHeadDimension, 0, kDitNormEpsilon, stream);
-      dit_ops::LaunchFullAttention(
-          query.As<std::uint16_t>(), key.As<std::uint16_t>(),
-          value.As<std::uint16_t>(), heads.As<std::uint16_t>(),
-          static_cast<std::uint32_t>(rows), kDitAttentionHeads,
-          kDitHeadDimension,
-          1.0F / std::sqrt(static_cast<float>(kDitHeadDimension)), stream,
-          row_parallel_attention);
+      if (native_attention) {
+        dit_ops::LaunchRefinerWmmaAttention(
+            query.As<std::uint16_t>(), key.As<std::uint16_t>(),
+            value.As<std::uint16_t>(), heads.As<std::uint16_t>(),
+            attention_scratch.As<std::uint16_t>(),
+            static_cast<std::uint32_t>(rows), stream);
+      } else {
+        dit_ops::LaunchFullAttention(
+            query.As<std::uint16_t>(), key.As<std::uint16_t>(),
+            value.As<std::uint16_t>(), heads.As<std::uint16_t>(),
+            static_cast<std::uint32_t>(rows), kDitAttentionHeads,
+            kDitHeadDimension,
+            1.0F / std::sqrt(static_cast<float>(kDitHeadDimension)), stream,
+            row_parallel_attention);
+      }
       if (!CheckLaunch("H3 text refiner attention", error)) {
         return false;
       }
@@ -885,22 +906,6 @@ struct DenoiserSession::Impl {
       }
     }
     return true;
-  }
-
-  std::vector<float> ModulationTimes() const {
-    std::vector<float> times(time_rows.time_rows, 0.0F);
-    for (int step = 0; step < schedule.evaluations(); ++step) {
-      const std::size_t index = static_cast<std::size_t>(step);
-      times[time_rows.video_rows[index]] = 1.0F - schedule.video[index];
-      times[time_rows.audio_rows[index]] = 1.0F - schedule.audio[index];
-    }
-    for (std::size_t index = 0; index < time_rows.condition_rows.size();
-         ++index) {
-      times[time_rows.condition_rows[index]] =
-          std::max(1.0F - schedule.video[index],
-                   kH3KeyframeConditionTimestep);
-    }
-    return times;
   }
 
   bool BuildTimeEmbedding(std::span<const float> times, DeviceBuffer* output,
@@ -1105,7 +1110,7 @@ struct DenoiserSession::Impl {
   bool BuildModulations(DenoiserReuse* reuse,
                         const CancellationToken* cancellation,
                         std::string* error) {
-    std::vector<float> times = ModulationTimes();
+    std::vector<float> times = TimeRowValues(schedule, time_rows);
     if (reuse->modulations != nullptr && reuse->modulations->times == times) {
       modulations = reuse->modulations;
       return true;
@@ -1269,8 +1274,6 @@ struct DenoiserSession::Impl {
         static_cast<std::size_t>(geometry.temporal.audio_latent_frames);
     const std::size_t video_rows = layout.video_target_rows;
     const std::size_t audio_rows = layout.audio_target_rows;
-    const std::size_t condition_elements =
-        layout.video_condition_rows * kH3VideoPatchWidth;
     const std::size_t hidden_elements = layout.rows() * kDitHiddenSize;
     const std::size_t maximum_projection_rows =
         std::max(video_rows, audio_rows);
@@ -1279,12 +1282,9 @@ struct DenoiserSession::Impl {
     };
     if (!video_sample.Allocate(video_elements * sizeof(float), error) ||
         !audio_sample.Allocate(audio_elements * sizeof(float), error) ||
-        (condition_elements != 0 &&
-         !condition_sample.Allocate(condition_elements * sizeof(float),
-                                    error)) ||
         !projection_scratch_f32.Allocate(
             maximum_projection_rows * kDitHiddenSize * sizeof(float), error) ||
-        !refined_text.Allocate(bf16(refined_text_host.size()), error) ||
+        !prefix.Allocate(bf16(layout.prefix_rows() * kDitHiddenSize), error) ||
         !hidden_device.Allocate(bf16(hidden_elements), error) ||
         !block_row_maps.Allocate(
             row_maps.size() * layout.rows() * sizeof(std::uint32_t), error) ||
@@ -1300,12 +1300,11 @@ struct DenoiserSession::Impl {
     audio_rows_host.resize(audio_elements);
     forward_history.reserve(static_cast<std::size_t>(schedule.evaluations()) +
                             16U);
-    const std::array<const DeviceBuffer*, 11> buffers = {
+    const std::array<const DeviceBuffer*, 10> buffers = {
         &video_sample,
         &audio_sample,
-        &condition_sample,
         &projection_scratch_f32,
-        &refined_text,
+        &prefix,
         &hidden_device,
         &block_row_maps,
         &video_velocity_f32,
@@ -1357,14 +1356,69 @@ struct DenoiserSession::Impl {
     return true;
   }
 
-  // Uploads what stays fixed for the whole Euler trajectory: the refined text,
-  // each step's modulation rows and the anchor rows (the reference writes them
-  // once before the loop; updates touch generated rows only).
-  bool UploadConstants(std::string* error) {
-    if (!CopyAsync(refined_text.data(), refined_text_host.data(),
-                   refined_text.bytes(), hipMemcpyHostToDevice,
-                   "copy H3 refined text", error)) {
+  // Projects latent rows into BF16 tokens with one of the patch projections.
+  bool ProjectRows(const DeviceBuffer& weight, const DeviceBuffer& bias,
+                   const DeviceBuffer& sample, std::size_t rows,
+                   std::size_t width, std::uint16_t* output,
+                   std::string* error) {
+    if (!projection_gemm.Run(weight.As<float>(), sample.As<float>(),
+                             projection_scratch_f32.As<float>(), rows,
+                             kDitHiddenSize, width, stream, error)) {
       return false;
+    }
+    dit_ops::LaunchAddBiasF32ToBf16(
+        projection_scratch_f32.As<float>(), bias.As<float>(), output,
+        static_cast<std::uint32_t>(rows), kDitHiddenSize, stream);
+    return CheckLaunch("H3 patch projection", error);
+  }
+
+  // Projects the rows of one condition segment. They pass through the sample
+  // buffer of the generated rows, which no step has filled yet.
+  bool ProjectCondition(const LayoutSegment& segment,
+                        std::span<const float>* video,
+                        std::span<const float>* audio, std::string* error) {
+    const bool is_audio = segment.kind == SegmentKind::kAudioCondition;
+    const std::size_t width =
+        is_audio ? kH3AudioLatentChannels : kH3VideoPatchWidth;
+    std::span<const float>* source = is_audio ? audio : video;
+    DeviceBuffer& sample = is_audio ? audio_sample : video_sample;
+    const std::size_t capacity = sample.bytes() / (width * sizeof(float));
+    for (std::size_t row = segment.begin; row < segment.end;) {
+      const std::size_t rows = std::min(segment.end - row, capacity);
+      if (!CopyAsync(sample.data(), source->data(),
+                     rows * width * sizeof(float), hipMemcpyHostToDevice,
+                     "copy H3 condition rows", error) ||
+          !ProjectRows(is_audio ? audio_patch_weight : video_patch_weight,
+                       is_audio ? audio_patch_bias : video_patch_bias, sample,
+                       rows, width,
+                       prefix.As<std::uint16_t>() + row * kDitHiddenSize,
+                       error)) {
+        return false;
+      }
+      *source = source->subspan(rows * width);
+      row += rows;
+    }
+    return true;
+  }
+
+  // Uploads what stays fixed for the whole Euler trajectory: the refined text,
+  // the conditions (the reference writes them once before the loop; updates
+  // touch generated rows only) and each step's modulation rows.
+  bool UploadConstants(const DenoiserConditioning& conditioning,
+                       std::string* error) {
+    if (!CopyAsync(prefix.data(), refined_text_host.data(),
+                   refined_text_host.size() * sizeof(std::uint16_t),
+                   hipMemcpyHostToDevice, "copy H3 refined text", error)) {
+      return false;
+    }
+    std::span<const float> video = conditioning.condition_rows;
+    std::span<const float> audio = conditioning.audio_condition_rows;
+    for (const LayoutSegment& segment : layout.segments) {
+      if ((segment.kind == SegmentKind::kVideoCondition ||
+           segment.kind == SegmentKind::kAudioCondition) &&
+          !ProjectCondition(segment, &video, &audio, error)) {
+        return false;
+      }
     }
     for (std::size_t step = 0; step < row_maps.size(); ++step) {
       if (!CopyAsync(StepRowMap(step), row_maps[step].data(),
@@ -1372,13 +1426,6 @@ struct DenoiserSession::Impl {
                      hipMemcpyHostToDevice, "copy H3 block row map", error)) {
         return false;
       }
-    }
-    if (!condition_rows_host.empty() &&
-        !CopyAsync(condition_sample.data(), condition_rows_host.data(),
-                   condition_rows_host.size() * sizeof(float),
-                   hipMemcpyHostToDevice, "copy H3 keyframe anchor rows",
-                   error)) {
-      return false;
     }
     const hipError_t status = hipStreamSynchronize(stream);
     if (status != hipSuccess) {
@@ -1437,56 +1484,20 @@ struct DenoiserSession::Impl {
       return false;
     }
     const auto begin = Clock::now();
-    const std::size_t condition_offset = layout.text_rows * kDitHiddenSize;
-    const std::size_t audio_offset =
-        (layout.text_rows + layout.video_condition_rows) * kDitHiddenSize;
+    const std::size_t audio_offset = layout.prefix_rows() * kDitHiddenSize;
     const std::size_t video_offset =
-        (layout.text_rows + layout.video_condition_rows +
-         layout.audio_target_rows) * kDitHiddenSize;
+        audio_offset + layout.audio_target_rows * kDitHiddenSize;
     // Compose the token sequence directly in its first trunk input buffer.
     // Separate projected-token allocations and D2D copies serve no purpose.
-    if (!projection_gemm.Run(
-            video_patch_weight.As<float>(), video_sample.As<float>(),
-            projection_scratch_f32.As<float>(), layout.video_target_rows,
-            kDitHiddenSize, kH3VideoPatchWidth, stream, error)) {
-      return false;
-    }
-    dit_ops::LaunchAddBiasF32ToBf16(
-        projection_scratch_f32.As<float>(), video_patch_bias.As<float>(),
-        hidden_device.As<std::uint16_t>() + video_offset,
-        static_cast<std::uint32_t>(layout.video_target_rows), kDitHiddenSize,
-        stream);
-    if (!projection_gemm.Run(
-            audio_patch_weight.As<float>(), audio_sample.As<float>(),
-            projection_scratch_f32.As<float>(), layout.audio_target_rows,
-            kDitHiddenSize, kH3AudioLatentChannels, stream, error)) {
-      return false;
-    }
-    dit_ops::LaunchAddBiasF32ToBf16(
-        projection_scratch_f32.As<float>(), audio_patch_bias.As<float>(),
-        hidden_device.As<std::uint16_t>() + audio_offset,
-        static_cast<std::uint32_t>(layout.audio_target_rows), kDitHiddenSize,
-        stream);
-    if (layout.video_condition_rows != 0) {
-      // Anchors share the generated-video projection (reference proj_in over
-      // the leading conditioned rows) but never receive velocity updates.
-      if (!projection_gemm.Run(
-              video_patch_weight.As<float>(), condition_sample.As<float>(),
-              projection_scratch_f32.As<float>(),
-              layout.video_condition_rows, kDitHiddenSize,
-              kH3VideoPatchWidth, stream, error)) {
-        return false;
-      }
-      dit_ops::LaunchAddBiasF32ToBf16(
-          projection_scratch_f32.As<float>(), video_patch_bias.As<float>(),
-          hidden_device.As<std::uint16_t>() + condition_offset,
-          static_cast<std::uint32_t>(layout.video_condition_rows),
-          kDitHiddenSize, stream);
-    }
-    if (!CheckLaunch("H3 patch projections", error) ||
-        !CopyAsync(hidden_device.data(), refined_text.data(),
-                   refined_text.bytes(), hipMemcpyDeviceToDevice,
-                   "copy H3 refined text", error)) {
+    if (!ProjectRows(video_patch_weight, video_patch_bias, video_sample,
+                     layout.video_target_rows, kH3VideoPatchWidth,
+                     hidden_device.As<std::uint16_t>() + video_offset, error) ||
+        !ProjectRows(audio_patch_weight, audio_patch_bias, audio_sample,
+                     layout.audio_target_rows, kH3AudioLatentChannels,
+                     hidden_device.As<std::uint16_t>() + audio_offset, error) ||
+        !CopyAsync(hidden_device.data(), prefix.data(), prefix.bytes(),
+                   hipMemcpyDeviceToDevice, "copy H3 text and conditions",
+                   error)) {
       return false;
     }
     const std::uint32_t* row_map = StepRowMap(static_cast<std::size_t>(step));
@@ -1623,32 +1634,37 @@ std::unique_ptr<DenoiserSession> DenoiserSession::Create(
           options.text_rows * kH3TextConditionWidth ||
       (!conditioning.tags.empty() &&
        conditioning.tags.size() != options.text_rows) ||
-      (!conditioning.anchor_temporal.empty()) !=
-          (options.condition_video_rows != 0) ||
-      conditioning.condition_rows.size() !=
-          options.condition_video_rows * kH3VideoPatchWidth ||
+      (!conditioning.anchor_temporal.empty() &&
+       !conditioning.references.empty()) ||
       IsCancelled(cancellation)) {
     SetError(error, "invalid MiniMax H3 denoiser creation arguments");
     return nullptr;
   }
-  const bool conditioned = !conditioning.anchor_temporal.empty();
   auto layout =
-      conditioned ? BuildKeyframeLayout(options.text_rows, options.geometry,
-                                        conditioning.anchor_temporal, error)
-                  : BuildTextOnlyLayout(options.text_rows, options.geometry,
-                                        error);
+      !conditioning.anchor_temporal.empty()
+          ? BuildKeyframeLayout(options.text_rows, options.geometry,
+                                conditioning.anchor_temporal, error)
+      : !conditioning.references.empty()
+          ? BuildReferenceLayout(options.text_rows, options.geometry,
+                                 conditioning.references, error)
+          : BuildTextOnlyLayout(options.text_rows, options.geometry, error);
   auto schedule = BuildServingSchedule(options.evaluations, error);
   if (!layout || !schedule) {
     return nullptr;
   }
-  if (conditioned &&
-      layout->video_condition_rows != options.condition_video_rows) {
-    SetError(error, "MiniMax H3 anchor rows differ from the packed layout");
+  if (!CheckSequenceRows(layout->rows(), error)) {
     return nullptr;
   }
-  auto time_rows = conditioned
-                       ? BuildConditionedTimeRowSchedule(*schedule, error)
-                       : BuildTimeRowSchedule(*schedule, error);
+  if (conditioning.condition_rows.size() !=
+          layout->video_condition_rows * kH3VideoPatchWidth ||
+      conditioning.audio_condition_rows.size() !=
+          layout->audio_condition_rows * kH3AudioLatentChannels) {
+    SetError(error, "MiniMax H3 condition rows differ from the packed layout");
+    return nullptr;
+  }
+  auto time_rows = BuildConditionedTimeRowSchedule(
+      *schedule, layout->video_condition_rows != 0,
+      layout->audio_condition_rows != 0, error);
   if (!time_rows) {
     return nullptr;
   }
@@ -1667,12 +1683,11 @@ std::unique_ptr<DenoiserSession> DenoiserSession::Create(
   impl->reuse_interval = options.reuse_interval;
   impl->row_parallel_attention = options.row_parallel_attention;
   impl->base_telemetry.row_parallel_attention = options.row_parallel_attention;
+  impl->referenced = !conditioning.references.empty();
   impl->text_tags.assign(conditioning.tags.begin(), conditioning.tags.end());
   if (impl->text_tags.empty()) {
     impl->text_tags.assign(options.text_rows, 1);
   }
-  impl->condition_rows_host.assign(conditioning.condition_rows.begin(),
-                                   conditioning.condition_rows.end());
   impl->row_maps.reserve(static_cast<std::size_t>(options.evaluations));
   for (int step = 0; step < options.evaluations; ++step) {
     auto rows = BuildModulationRowMap(impl->time_rows, step, impl->layout,
@@ -1714,7 +1729,7 @@ std::unique_ptr<DenoiserSession> DenoiserSession::Create(
       !impl->BuildModulations(reuse, cancellation, error) ||
       !impl->BuildBlocks(reuse, cancellation, error) ||
       !impl->LoadHeads(cancellation, error) || !impl->AllocateIo(error) ||
-      !impl->UploadConstants(error)) {
+      !impl->UploadConstants(conditioning, error)) {
     return nullptr;
   }
   // Text refinement and modulation precomputation are complete. Inference

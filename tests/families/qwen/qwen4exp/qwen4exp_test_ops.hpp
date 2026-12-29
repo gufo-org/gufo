@@ -3,6 +3,8 @@
 // The family's default operator tables at both known geometries, for tests
 // that exercise shared kernels without a model extension.
 
+#include <hip/hip_runtime.h>
+
 #include <cstddef>
 #include <cstdint>
 
@@ -18,5 +20,10 @@ namespace gufo::models::qwen4exp::rocm::testing {
 /// library's sincosf, compared on the device.
 [[nodiscard]] std::size_t RopeSinCosMismatches(const float* values,
                                                std::size_t count);
+
+/// Leaves neither instructions nor data of earlier launches in the GPU's
+/// caches: 64 KiB of code and `bytes` of reads, as the kernels between two
+/// of a decode step's mixers do.
+void EvictCaches(const void* data, std::size_t bytes, hipStream_t stream);
 
 }  // namespace gufo::models::qwen4exp::rocm::testing

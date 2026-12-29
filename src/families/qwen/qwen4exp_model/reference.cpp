@@ -53,9 +53,13 @@ void ReferenceModel::MatVec(const TensorRef& weight, std::uint64_t expert,
     cpu::MatVec(weight, expert, x, out);
     return;
   }
-  const auto quantized = weight.type == core::GgmlType::kQ8_0
-                             ? QuantizedInput(x)
-                             : std::vector<float>{};
+  // The decode kernels take Q8_1 activation rows for every block format, the
+  // routed experts' Q5_K and Q6_K included. BF16, F16 and F32 weights take the
+  // activations as they are.
+  const bool dense = weight.type == core::GgmlType::kF32 ||
+                     weight.type == core::GgmlType::kF16 ||
+                     weight.type == core::GgmlType::kBF16;
+  const auto quantized = dense ? std::vector<float>{} : QuantizedInput(x);
   if (!quantized.empty())
     x = quantized;
   std::vector<float> row(weight.cols);
@@ -131,7 +135,10 @@ void ReferenceModel::HcMix(const HcMixer& m, std::span<const float> res,
     v /= static_cast<float>(c_.hc_count);
   }
   if (!inject.empty()) {
-    MatVec(m.inject, 0, xn, inject);
+    // The device expands injection weights to F32 at upload, so even a
+    // Q8_0 GGUF tensor takes an F32 activation rather than a Q8_1 row.
+    for (std::size_t row = 0; row < inject.size(); ++row)
+      inject[row] = cpu::DotRow(m.inject, 0, row, xn);
   }
 }
 

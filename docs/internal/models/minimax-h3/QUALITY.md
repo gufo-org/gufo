@@ -1,6 +1,6 @@
 # MiniMax H3 quality
 
-**BF16 FL2VA passes the frozen component checks; full-video perceptual quality
+**BF16 FL2VA and Ref2VA pass their component checks; full-video perceptual quality
 is not qualified.** Independent teachers follow the released
 [Diffusers implementation](https://github.com/huggingface/diffusers/tree/fe15005a333d1270b490e4885a6ea13b66b1092a).
 The [quality contract](../../../../src/models/minimax_h3/tests/fixtures/quality-contract-v1.json)
@@ -63,6 +63,81 @@ with the same seed, two 512×512 clips differ from the previous ones by 40.5 and
 The native VisualVAE projections and attention change decoded frames of the
 same latent by at most one level of 255, at least 90.6 dB PSNR. In a `dev`
 frame, 0.006% of the values change.
+
+## Text prompts
+
+The text encoder runs the transformer's attention kernel, which rounds in another
+order than the kernel before it, so every prompt's embedding changes in its last
+bits. On 11 prompts of 200 to 1,456 tokens from MiniMax's guides and scripts,
+December 29, 2026, both are equally far from an FP32 teacher:
+
+| Relative L2 of hidden state 50 from FP32, geometric mean | After / before | After / release |
+| --- | ---: | ---: |
+| All values | 1.01 | 1.03 |
+| Median row | 1.00 | 0.94 |
+| Mean row | 0.98 | 0.92 |
+
+One prompt's total varies more, from 0.90 to 1.27 times, because a few rows with
+very large activations dominate it.
+
+MiniMax adds seven tokens to Qwen3-VL's, `<d>` and `</d>` around dialogue among
+them, and lists them only in `tokenizer_config.json`. Token ids match those of
+Transformers with that file (`minimax_h3_tokenizer_corpus_test`).
+
+## Reference conditioning
+
+The teacher is the released Diffusers pipeline on one request with a 3584×2048
+image, a 1568×672 clip of 22 frames with sound, and a sound file, for a
+512×512×22 video: 8,257 prompt tokens and 24,642 transformer rows.
+`tools/h3/h3_reference_golden.py` writes its tensors and
+`minimax_h3_references_real` compares every stage, December 29, 2026.
+
+These stages compute in FP32 or not at all:
+
+| Stage | Difference from the teacher |
+| --- | --- |
+| Prepared image and clip | None in 91.6 million values |
+| Resampled sound | Relative L2 5.6e-8 |
+| Token ids, tags and rotary positions | None |
+| VisualVAE posterior, image and clip | Relative L2 1.30e-6 and 1.42e-6 |
+| AudioVAE rows, clip and sound file | Relative L2 2.57e-6 and 6.44e-6 |
+| Packed rows and positions, given the teacher's noise | None |
+
+The other stages compute in BF16 in the release. Two BF16 orders of operations
+differ from each other by more than either differs from FP32, so FP32 is the
+teacher there, and the release's own distance from it is the limit, with 10%
+of tolerance:
+
+| Relative L2 from FP32 | Release | Gufo |
+| --- | ---: | ---: |
+| Vision tower | 0.0767 | 0.0618 |
+| Vision tower, intermediate layers | 0.0408 | 0.0352 |
+| Hidden state 50 | 0.649 | 0.423 |
+| Hidden state 50, median row | 0.0653 | 0.0525 |
+| Refined prompt | 0.00765 | 0.00767 |
+| Video velocity, first step | 0.0694 | 0.0528 |
+| Audio velocity, first step | 0.0384 | 0.0291 |
+
+A few prompt rows with very large activations dominate hidden state 50. The
+refined prompt and the velocities start from the release's BF16 prompt embedding
+in every column. With the refiner's other attention kernel, equally far from FP32,
+the velocities were at 0.0482 and 0.0318: a change of rounding moves them that much.
+
+Longer sequences have no teacher of their own. The refiner gives the same rows for
+the prompt repeated three times, 24,771 tokens, at 0.00768 from FP32. The frozen
+transformer block 0 repeated 270 times, 142,560 rows, keeps its distance to the
+teacher: 0.0054 against 0.0049 for the 528 rows once (`minimax_h3_dit_block0_long`).
+
+On the noise picture of the vision fixture, the release is 0.0394 from FP32 and
+Gufo 0.0488, where the kernel before it had 0.0422; on twelve real pictures they
+are 0.0508, 0.0462 and 0.0503. The maximum error allowed on that fixture is 3.0
+instead of 2.0, since the release's BF16 output is itself 2.17 from FP32.
+
+The rotary positions of keyframe and text canvases now use the release's exact
+linear interpolation. That moves 80 of 75,460 tested axes by one FP32 step, on
+custom canvases only; no preset's usual canvas changes.
+
+Videos made from references have not been generated or judged.
 
 ## Remaining limits
 

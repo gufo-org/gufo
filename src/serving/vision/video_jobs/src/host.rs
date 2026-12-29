@@ -2,7 +2,7 @@
 //! IDs, the provider's answers, the generation itself and logging. Each
 //! job's prompt and parameters stay with the host as its payload.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogLevel {
@@ -18,6 +18,8 @@ pub struct Generation<'a> {
     pub frames_directory: Option<&'a Path>,
     pub first_frame_path: Option<&'a Path>,
     pub last_frame_path: Option<&'a Path>,
+    /// The request's references, in its order.
+    pub reference_paths: &'a [PathBuf],
 }
 
 /// What a running generation reports, from any thread.
@@ -53,6 +55,15 @@ pub trait Host: Send + Sync + 'static {
     fn duration_frames(&self, seconds: &str) -> Result<Option<i32>, HostFailed>;
     /// The job's parameters report, `parameters.json`.
     fn parameters_json(&self, payload: &Self::Payload) -> Result<Vec<u8>, HostFailed>;
+    /// Why the model cannot follow the references at `paths`; `None` when it
+    /// can. Empty `seconds` become the length of their sound, whose frames the
+    /// payload's parameters then have.
+    fn check_references(
+        &self,
+        payload: &mut Self::Payload,
+        paths: &[PathBuf],
+        seconds: &mut String,
+    ) -> Result<Option<String>, HostFailed>;
     /// Generates the job's output, or fails with an error. The prompt is
     /// not needed afterwards.
     fn generate(

@@ -148,13 +148,19 @@ runner releases the oldest prefix-cache checkpoints and tries again.
 The pool holds `--sessions` full contexts (`--context`, the package's own by
 default), so every session can reach its context at once. It is fixed and
 committed at load, except with `--cache-disk`, whose checkpoint images need
-elastic backing.
+elastic backing: device memory then grows as sessions fill the pool.
+
+With `--cache-disk`, checkpoints are images, copies of a session's pages in
+the RAM and disk cache. They move between the cache and device pages a piece at
+a time, so the host holds no image beyond the RAM cache. A restore frees the
+session's pages first, because the pool has no room for both.
 
 At load the runner logs the device memory, the KV pool's share of it and the
 tokens the pool holds (`loom_text_embed_memory`). Its resource claim splits
 that memory: each session claims an equal share of the KV pool, and the rest
 counts as resident weights. Gufo's state ledger does not see the pool's pages,
-which Loom pages itself; the prefix cache's checkpoints share them.
+which Loom pages itself; without `--cache-disk`, the prefix cache's checkpoints
+share them.
 
 ## Runtime
 

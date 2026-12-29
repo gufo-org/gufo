@@ -1875,6 +1875,135 @@ void TestDeviceArch() {
   CHECK(adapter.DeviceArch() == "gfx1151", "the fake driver's GPU");
 }
 
+class NullGuard final : public cache::MutationGuard {
+public:
+  void BeforeOverwrite(cache::ComponentId, cache::Rows, cache::Rows) override {}
+  void BeforeRelease(cache::ComponentId, cache::Rows,
+                     cache::Rows) noexcept override {}
+};
+
+// With a disk cache, a checkpoint travels as the bytes of its pages: a piece
+// at a time, and into a pool that holds one context per session.
+void TestCheckpointImages() {
+  std::cerr << "images: checkpoints move in pieces and replace the row\n";
+  constexpr std::uint32_t kBlock = 16;
+  constexpr std::size_t kFixed = 24, kPage = 96, kSplit = 4;
+  constexpr std::size_t kPiece = 40;  // of private bytes
+  struct Case {
+    std::uint32_t consumed;  // by the row
+    std::int64_t deferred;   // a token only Gufo counts, or -1
+  };
+  // Inside a page, on a page end, and with a deferred token at each.
+  for (const auto [consumed, deferred] :
+       {Case{40, -1}, Case{48, -1}, Case{40, 9}, Case{48, 9}, Case{7, -1}}) {
+    const std::string note =
+        std::to_string(consumed) + (deferred < 0 ? "" : " and a deferred one");
+    fake::reset();
+    fake::state().script = PeakScript;
+    fake::state().image_block = kBlock;
+    fake::state().image_fixed = kFixed;
+    fake::state().image_page = kPage;
+    fake::state().pool_pages = 4;  // one 64-token session
+    Fixture f(false, 1);
+    auto* embed = f.model->embed();
+    LoomAdapter adapter(f.model, 1,
+                        ImageLayout{.block_size = kBlock,
+                                    .fixed_bytes = kFixed,
+                                    .page_bytes = kPage,
+                                    .rows_per_page = kSplit});
+    NullGuard guard;
+    NullStream stream;
+    const auto owned = adapter.CreateSlot(guard);
+    auto& slot = dynamic_cast<LoomSlot&>(*owned);
+    const auto fill = [&](std::uint32_t count, int seed) {
+      std::vector<std::int32_t> tokens(count);
+      for (std::uint32_t i = 0; i < count; ++i)
+        tokens[i] = static_cast<std::int32_t>((i * 5 + seed) % 200);
+      loom_text_embed_row_reset(embed, slot.row());
+      loom_text_embed_row_begin(embed, slot.row(), nullptr, 64, 1);
+      loom_text_embed_row_prefill(embed, slot.row(), tokens.data(), count);
+    };
+    const auto image = [&] {
+      loom_text_embed_checkpoint_info_t info{};
+      loom_text_embed_row_image_info(embed, slot.row(), &info);
+      std::vector<std::uint8_t> bytes(kFixed + (info.position + kBlock - 1) /
+                                                   kBlock * kPage);
+      CHECK(loom_text_embed_row_image_read(embed, slot.row(), 0, bytes.data(),
+                                           bytes.size()) == 0);
+      return std::pair(info, bytes);
+    };
+
+    fill(consumed, 3);
+    slot.position = consumed + (deferred < 0 ? 0 : 1);
+    slot.deferred = deferred;
+    const auto [info, expected] = image();
+    fake::state().largest_image_copy = 0;
+    const auto positions = adapter.Positions(slot);
+    const auto rows = positions[1].valid_rows;
+    CHECK(rows == consumed / kBlock * kSplit, note);
+    std::vector<std::byte> state(kImageHeaderBytes + kFixed + kPage);
+    for (std::size_t at = 0; at < state.size(); at += kPiece)
+      CHECK(adapter.CapturePrivatePiece(
+                       slot, kImageState, at,
+                       std::span(state).subspan(
+                           at, std::min(kPiece, state.size() - at)),
+                       stream)
+                    .Wait() == cache::TransferResult::kSucceeded,
+            note);
+    constexpr std::size_t kRow = kPage / kSplit;
+    std::vector<std::byte> pages(rows * kRow);
+    for (cache::Rows row = 0; row < rows; ++row)
+      CHECK(adapter.CopyRowsOut(slot, kImagePages, row, row + 1,
+                                std::span(pages).subspan(row * kRow, kRow),
+                                stream)
+                    .Wait() == cache::TransferResult::kSucceeded,
+            note);
+
+    // Another conversation fills the pool before this one returns; a restore
+    // that loses a row is refused, and gives its pages back.
+    for (const bool complete : {false, true}) {
+      if (!complete && rows == 0)
+        continue;
+      fill(64, 11);
+      slot.position = 64;
+      slot.deferred = -1;
+      adapter.BeginRestore(slot, positions);
+      // Pieces may arrive in any order.
+      for (cache::Rows row = rows; row-- > (complete ? 0u : 1u);)
+        CHECK(adapter.CopyRowsIn(slot, kImagePages, row, row + 1,
+                                 std::span(pages).subspan(row * kRow, kRow),
+                                 stream)
+                      .Wait() == cache::TransferResult::kSucceeded,
+              note);
+      for (std::size_t end = state.size(); end > 0;) {
+        const std::size_t at = (end - 1) / kPiece * kPiece;
+        CHECK(adapter.LoadPrivatePiece(slot, kImageState, at,
+                                       std::span(state).subspan(at, end - at),
+                                       stream)
+                      .Wait() == cache::TransferResult::kSucceeded,
+              note);
+        end = at;
+      }
+      CHECK(fake::state().images.size() == 1, note);
+      CHECK(adapter.Validate(slot, positions) == complete, note);
+      if (!complete)
+        CHECK(adapter.Invalidate(slot), note);
+      CHECK(fake::state().images.empty(), "no checkpoint is left: " + note);
+    }
+    CHECK(fake::state().largest_image_copy <= kPage,
+          "no call moved a whole image: " + note);
+    const auto [now, restored] = image();
+    CHECK(now.position == consumed && now.token == info.token &&
+              now.has_prediction == info.has_prediction,
+          note);
+    CHECK(restored == expected, "the same bytes: " + note);
+    CHECK(slot.position == consumed + (deferred < 0 ? 0u : 1u) &&
+              slot.deferred == deferred && !slot.stale,
+          note);
+  }
+  fake::reset();
+}
+
 void TestScannedInkling2() {
   std::cerr << "inkling2: native calls stream through the registered dialect\n";
   CHECK(kScannedFormats[1].call_format == "inkling2");
@@ -2752,6 +2881,7 @@ int main() {
   TestUndraftedFallback();
   TestDraftCounts();
   TestDeviceArch();
+  TestCheckpointImages();
   TestExtraStops();
   TestExtraStopInsideDraft();
   TestSamplingDefaults();

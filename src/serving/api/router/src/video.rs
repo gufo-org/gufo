@@ -9,7 +9,7 @@ use crate::reply::Answer;
 use gufo_video_jobs::{
     Content, GufoVideoJobs, Job, Refusal, Refused, Snapshot, is_h3_model, is_turbo_preset,
 };
-use gufo_video_request::{Accepted, Failure, Keyframe, Outcome, decode};
+use gufo_video_request::{Accepted, Attachment, Failure, Outcome, decode};
 use std::borrow::Cow;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -208,22 +208,22 @@ impl Queue<'_> {
     }
 
     /// The bytes of a keyframe that decodes as an image; empty without one.
-    fn keyframe<'b>(&self, field: &str, frame: Keyframe<'b>) -> Result<Cow<'b, [u8]>, Stop> {
+    fn keyframe<'b>(&self, field: &str, frame: Attachment<'b>) -> Result<Cow<'b, [u8]>, Stop> {
         let refuse = |problem: &str| {
             refuse("invalid_frame_image", concat(&[b"'", field.as_bytes(), problem.as_bytes()])?)
         };
         let bytes = match frame {
-            Keyframe::None => return Ok(Cow::Borrowed(&[])),
-            Keyframe::Upload(bytes) => Cow::Borrowed(bytes),
+            Attachment::None => return Ok(Cow::Borrowed(&[])),
+            Attachment::Upload(bytes) => Cow::Borrowed(bytes),
             // Never fetched from elsewhere on the client's behalf.
-            Keyframe::DataUrl(url) => match self.video.provider().read_image_url(url)? {
+            Attachment::DataUrl(url) => match self.video.provider().read_image_url(url)? {
                 Some(bytes) => Cow::Owned(bytes),
                 None => {
                     let problem = "' could not be read; provide an image data URL or file upload";
                     return refuse(problem);
                 }
             },
-            Keyframe::Invalid => {
+            Attachment::Invalid => {
                 return refuse("' must be a base64 image data URL or file upload");
             }
         };
@@ -236,6 +236,31 @@ impl Queue<'_> {
         Ok(bytes)
     }
 
+    /// The bytes of the references. The service has the model check them.
+    fn references<'b>(&self, files: &[Attachment<'b>]) -> Result<Vec<Cow<'b, [u8]>>, Stop> {
+        let mut references = Vec::new();
+        references.try_reserve_exact(files.len()).map_err(|_| memory::no_memory())?;
+        for (index, file) in files.iter().enumerate() {
+            let bytes = match *file {
+                Attachment::Upload(bytes) => Some(Cow::Borrowed(bytes)),
+                Attachment::DataUrl(url) => {
+                    self.video.provider().read_reference_url(url)?.map(Cow::Owned)
+                }
+                Attachment::None | Attachment::Invalid => None,
+            };
+            let Some(bytes) = bytes.filter(|bytes| !bytes.is_empty()) else {
+                let message = memory::text(format_args!(
+                    "reference {} must be a file upload or a base64 data URL of an image, video \
+                     or audio file",
+                    index + 1
+                ))?;
+                return refuse("invalid_references", message);
+            };
+            references.push(bytes);
+        }
+        Ok(references)
+    }
+
     fn create(&self, request: &Accepted<'_>) -> Result<Answer, Stop> {
         let mut parameters = match self.video.provider().preset(request.preset)? {
             Ok(parameters) => parameters,
@@ -245,13 +270,20 @@ impl Queue<'_> {
             let message = b"the turbo presets need a LoRA; start the server with --lora";
             return refuse("invalid_preset", &message[..]);
         }
-        parameters.frames = request.frames.unwrap_or(request.duration_frames);
+        // A length left to the references is the service's to find; until then
+        // the preset's stands in.
+        let frames = request.frames.or(request.duration_frames);
+        parameters.frames = frames.unwrap_or(parameters.frames);
         parameters.evaluations = request.steps.unwrap_or(parameters.evaluations);
+        parameters.aspect_ratio = memory::copy(request.aspect_ratio)?;
         let format = |message: &'static str| refuse("invalid_output_format", message.as_bytes());
         match request.output_format {
             b"ppm" => {
                 if parameters.preset != b"development-256" || request.size != b"256x256" {
                     return format("PPM output requires preset 'dev' and size '256x256'");
+                }
+                if request.duration_frames.is_none() {
+                    return format("PPM output requires 'seconds'");
                 }
                 let middle = parameters.frames / 2;
                 parameters.selected_frames = vec![request.selected_frame.unwrap_or(middle)];
@@ -269,12 +301,13 @@ impl Queue<'_> {
         if let Err(reason) = self.video.provider().validate(&parameters)? {
             return refuse("invalid_frames", reason);
         }
-        if parameters.frames != request.duration_frames {
+        if request.frames.is_some() && request.frames != request.duration_frames {
             let message = b"'gufo.frames' must match the aligned 'seconds' duration";
             return refuse("invalid_frames", &message[..]);
         }
         let first_frame = self.keyframe("first_frame", request.first_frame)?;
         let last_frame = self.keyframe("last_frame", request.last_frame)?;
+        let references = self.references(&request.references)?;
         let job = Job {
             model: request.model,
             size: request.size,
@@ -283,6 +316,7 @@ impl Queue<'_> {
             seed: request.seed,
             first_frame: &first_frame,
             last_frame: &last_frame,
+            references: &references,
         };
         let refused = match self.video.create(&job, request.prompt, &parameters)? {
             Ok(job) => {
@@ -299,6 +333,7 @@ impl Queue<'_> {
                 answer.headers.push(("Retry-After", b"1".to_vec()));
                 answer
             }
+            Refusal::References => error(400, message, "invalid_references")?,
             Refusal::IoError => error(503, message, "video_service_unavailable")?,
             Refusal::Internal => return Err(Raised(refused.message.into_bytes()).into()),
             _ => error(400, message, "invalid_video_request")?,

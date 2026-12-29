@@ -1,4 +1,4 @@
-//! The job directories: atomic metadata writes, staged keyframes, removal,
+//! The job directories: atomic metadata writes, staged uploads, removal,
 //! and the checks that keep content inside the storage root and away from
 //! symlinks.
 
@@ -66,9 +66,9 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Writes uploaded keyframe bytes to `directory/name`, creating the
+/// Writes the bytes of an uploaded keyframe or reference to `directory/name`, creating the
 /// directory, and returns the file and the bytes' SHA-256 in hex.
-pub fn stage_keyframe(directory: &Path, name: &str, bytes: &[u8]) -> Option<(PathBuf, String)> {
+pub fn stage_upload(directory: &Path, name: &str, bytes: &[u8]) -> Option<(PathBuf, String)> {
     crate::os::create_directories(directory).ok()?;
     let file = directory.join(name);
     fs::File::create(&file).and_then(|mut output| output.write_all(bytes)).ok()?;

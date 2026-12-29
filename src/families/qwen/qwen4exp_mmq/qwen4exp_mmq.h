@@ -75,22 +75,29 @@ int qwen4exp_mmq_q6_K_head_rows(void);
 // One caller-quantized row of the Q4_K draft head through its two-bit
 // sketch (mul_mat_vec_q4k_sketch_dispatch): rows within `margin` of the
 // largest sketch logit get the exact qwen4exp_mmq_q4_K_dense_vec_preq logit.
+// With keep_max the largest logit stays in max_word (counters' first word by
+// default), and the next launch on that word, over other rows of the head,
+// measures `margin` from the largest of both.
 int qwen4exp_mmq_q4_K_sketch_vec_preq(const void* codes, const void* scales,
                                  const float* row_scales, const void* W,
                                  const void* X_q8, float* out,
                                  uint32_t* counters, int M, int K, float margin,
-                                 hipStream_t stream);
+                                 hipStream_t stream,
+                                 uint32_t* max_word = nullptr,
+                                 bool keep_max = false);
 
 // qwen4exp_mmq_q4_K_sketch_vec_preq for N (1-8) caller-quantized rows, row
 // t's logits at out + t * out_stride: each row gets its one-row launch's
-// logits. counters holds qwen4exp_mmq_q4_K_sketch_counters() words,
-// zero between launches.
+// logits. counters holds qwen4exp_mmq_q4_K_sketch_counters() words, zero
+// between launches; word 2 + t is row t's max_word, kept if bit t of keep_max
+// is set.
 int qwen4exp_mmq_q4_K_sketch_rows_preq(const void* codes, const void* scales,
                                        const float* row_scales, const void* W,
                                        const void* X_q8, float* out,
                                        uint32_t* counters, int M, int N, int K,
                                        int out_stride, float margin,
-                                       hipStream_t stream);
+                                       hipStream_t stream,
+                                       uint32_t keep_max = 0);
 // Device counter words of the Q4_K draft head sketch.
 int qwen4exp_mmq_q4_K_sketch_counters(void);
 
@@ -116,7 +123,7 @@ int qwen4exp_mmq_q8_0p_dense_vec_preq(const void* W, const void* X_q8,
 // Head row `row` as K / 32 Q8_0 blocks at dst.
 int qwen4exp_mmq_q8_0p_row_to_q8_0(const void* W, int M, int K, int row,
                                    void* dst, hipStream_t stream);
-// The two-bit sketch of a planar head (head_sketch.hpp), which its screen
+// The sketch of a planar head (head_sketch.hpp), which its screen
 // scans instead of the head's upper bits. Returns 0, 1 when the head has none
 // (values that are not finite, or only tiny ones), or < 0; its size is 0 for a
 // shape without one (K other than 2048 and 2560). Synchronizes
@@ -179,6 +186,23 @@ int qwen4exp_mmq_q8_0p_screen_head_preq(
 int qwen4exp_mmq_q8_0p_head_rows_preq(const void* W, const void* X_q8, int M,
                                       int K, const int32_t* rows, int count,
                                       float* logits, hipStream_t stream);
+
+// The screen of a BF16 output head (bf16_head_screen.hip.cpp): an M x 2048
+// head (M >= 256, 16-byte aligned) in the GGUF's rows, scanned through its
+// sketch (required), with exact logits for float inputs: those of the
+// engine's decode GEMV (SmallGemm, SmallGemmC12) bit for bit. Otherwise as
+// qwen4exp_mmq_q8_0p_head_sketch, _screen_head_preq (same scratch and limits)
+// and _head_rows_preq.
+int qwen4exp_mmq_bf16_head_sketch(const void* W, int M, int K, void* sketch,
+                                  hipStream_t stream);
+int qwen4exp_mmq_bf16_screen_head(
+    const void* W, const void* sketch, const float* X, float* bounds,
+    void* scratch, int M, int N, int K,
+    const qwen4exp_mmq_screen_selection* selections, const unsigned* masks,
+    qwen4exp_mmq_screen_entry* kept, hipStream_t stream);
+int qwen4exp_mmq_bf16_head_rows(const void* W, const float* X, int M, int K,
+                                const int32_t* rows, int count, float* logits,
+                                hipStream_t stream);
 
 // The planar Q6_K output head (q6k_planar.hpp, q6k_head_screen.hip.cpp): an
 // M x 2048 Q6_K head (M >= 256 a multiple of 8, 128-byte aligned, gfx1151)
@@ -251,18 +275,28 @@ int qwen4exp_mmq_moe_gated_vec_preq(int weight_type, const void* gate,
                                int tokens, int experts, int experts_used,
                                hipStream_t stream);
 
-// One token's routed gate/up (qwen4exp_mmq_moe_gated_vec_preq, SwiGLU rows in
-// gate_out) and down projection (qwen4exp_mmq_moe_vec's expert-ordered route
-// over those rows, into down_out) in two launches: the gated launch also
-// quantizes the down input. m must have a down view
-// (qwen4exp_mmq_moe_down_view); counters holds experts_used * m / 32 zeroed
-// words and is left zero.
+// Whether qwen4exp_mmq_moe_gated_down_vec computes these rows in one launch:
+// one to eight tokens' eight Q8_0 experts of 512 x 2,048 on gfx1151.
+bool qwen4exp_mmq_moe_one_launch(int gate_type, int down_type, int m, int k,
+                                 int experts_used, int tokens);
+// The word of that launch's counters that rises to `total` as it reads its
+// weights, zero before and after: a share of eight experts per token, those
+// that tokens have in common counted from the start.
+const uint32_t* qwen4exp_mmq_moe_one_launch_taken(const uint32_t* counters,
+                                                  int tokens, uint32_t* total);
+// Routed gate/up (qwen4exp_mmq_moe_gated_vec_preq, SwiGLU rows in gate_out)
+// and down projection (qwen4exp_mmq_moe_vec's expert-ordered route over those
+// rows, into down_out) in one launch, or for one token of the other formats in
+// two, of which the gated one also quantizes the down input. m must have a
+// down view (qwen4exp_mmq_moe_down_view); counters holds
+// experts_used * m / 32 zeroed words and is left zero.
 int qwen4exp_mmq_moe_gated_down_vec(int gate_type, const void* gate,
                                const void* up, const void* x_q8,
                                const int32_t* ids, float* gate_out,
                                int down_type, const void* down,
                                float* down_out, int m, int k, int experts,
-                               int experts_used, uint32_t* counters,
+                               int experts_used, int tokens,
+                               uint32_t* counters,
                                hipStream_t stream);
 
 size_t qwen4exp_mmq_q8_1_bytes(int N, int K);

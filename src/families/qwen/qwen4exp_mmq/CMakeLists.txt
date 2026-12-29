@@ -6,7 +6,9 @@ set(QWEN4EXP_MMQ_SOURCES
   mmid.hip.cpp
   head_screen.hip.cpp
   q6k_head_screen.hip.cpp
+  bf16_head_screen.hip.cpp
   mmvq.hip.cpp
+  moe_fused_q8.hip.cpp
   moe_wave32.hip.cpp
   quantize.hip.cpp)
 

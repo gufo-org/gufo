@@ -697,7 +697,7 @@ static __global__ void group_moe_down_runs(const int32_t* __restrict__ sorted_id
   runs[1 + index] = rank | (length << 16);
 }
 
-static bool is_gfx1151_wave32() {
+bool is_gfx1151_wave32() {
   const auto& device = ggml_hip_info().devices[ggml_hip_get_device()];
   return device.cc == GGML_HIP_CC_OFFSET_AMD + 0x1151 && device.warp_size == 32;
 }
@@ -2296,7 +2296,7 @@ __launch_bounds__(32, 1) static __global__ void mul_mat_vec_q4k_rescore(
     const void* __restrict__ weights, const block_q8_1* __restrict__ input,
     float* __restrict__ output, uint32_t* __restrict__ max_word,
     uint32_t* __restrict__ exited, const uint32_t ncols_x,
-    const uint32_t nrows_x, const float margin) {
+    const uint32_t nrows_x, const float margin, const bool keep_max) {
   constexpr int qi = QI4_K;
   constexpr int vdr = VDR_Q4_K_Q8_1_MMVQ;
   constexpr int blocks_per_iter = vdr * 32 / qi;
@@ -2329,8 +2329,9 @@ __launch_bounds__(32, 1) static __global__ void mul_mat_vec_q4k_rescore(
   if (lane == 0 &&
       __hip_atomic_fetch_add(exited, 1u, __ATOMIC_ACQ_REL,
                              __HIP_MEMORY_SCOPE_AGENT) == gridDim.x - 1) {
-    __hip_atomic_store(max_word, 0u, __ATOMIC_RELAXED,
-                       __HIP_MEMORY_SCOPE_AGENT);
+    if (!keep_max)
+      __hip_atomic_store(max_word, 0u, __ATOMIC_RELAXED,
+                         __HIP_MEMORY_SCOPE_AGENT);
     __hip_atomic_store(exited, 0u, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
   }
 }
@@ -2433,7 +2434,7 @@ __launch_bounds__(32, 1) static __global__ void mul_mat_vec_q4k_rescore_rows(
     float* __restrict__ output, uint32_t* __restrict__ max_words,
     uint32_t* __restrict__ exited, const uint32_t ncols_x,
     const uint32_t nrows_x, const float margin, const int input_stride,
-    const int output_stride) {
+    const int output_stride, const uint32_t keep_max) {
   constexpr int qi = QI4_K;
   constexpr int vdr = VDR_Q4_K_Q8_1_MMVQ;
   constexpr int blocks_per_iter = vdr * 32 / qi;
@@ -2471,8 +2472,9 @@ __launch_bounds__(32, 1) static __global__ void mul_mat_vec_q4k_rescore_rows(
                              __HIP_MEMORY_SCOPE_AGENT) ==
           gridDim.x * gridDim.y - 1) {
     for (unsigned r = 0; r < gridDim.y; ++r)
-      __hip_atomic_store(max_words + r, 0u, __ATOMIC_RELAXED,
-                         __HIP_MEMORY_SCOPE_AGENT);
+      if ((keep_max >> r & 1u) == 0)
+        __hip_atomic_store(max_words + r, 0u, __ATOMIC_RELAXED,
+                           __HIP_MEMORY_SCOPE_AGENT);
     __hip_atomic_store(exited, 0u, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
   }
 }
@@ -2481,7 +2483,7 @@ void mul_mat_vec_q4k_sketch_rows_dispatch(
     const void* codes, const void* scales, const float* row_scales,
     const void* weights, const block_q8_1* input, float* output,
     uint32_t* counters, int k, int rows, int tokens, int input_stride,
-    int output_stride, float margin, hipStream_t stream) {
+    int output_stride, float margin, hipStream_t stream, uint32_t keep_max) {
   const int groups = k / 32;
   GGML_ASSERT(k % QK_K == 0 && groups <= 32 * kSketchGroups && tokens >= 1 &&
               tokens <= kMmvqSketchMaxRows);
@@ -2516,15 +2518,17 @@ void mul_mat_vec_q4k_sketch_rows_dispatch(
   mul_mat_vec_q4k_rescore_rows<<<dim3((rows + 31) / 32, tokens), 32, 0,
                                  stream>>>(weights, input, output, max_words,
                                            counters + 1, k, rows, margin,
-                                           input_stride, output_stride);
+                                           input_stride, output_stride,
+                                           keep_max);
 }
 
 void mul_mat_vec_q4k_sketch_dispatch(const void* codes, const void* scales,
                                      const float* row_scales,
                                      const void* weights,
                                      const block_q8_1* input, float* output,
-                                     uint32_t* counters, int k, int rows,
-                                     float margin, hipStream_t stream) {
+                                     uint32_t* max_word, uint32_t* exited,
+                                     int k, int rows, float margin,
+                                     bool keep_max, hipStream_t stream) {
   const int groups = k / 32;
   GGML_ASSERT(k % QK_K == 0 && groups <= 32 * kSketchGroups);
   const auto* words = static_cast<const uint2*>(codes);
@@ -2535,15 +2539,15 @@ void mul_mat_vec_q4k_sketch_dispatch(const void* codes, const void* scales,
     constexpr int block_rows = kSketchRowsPerWave * waves;
     mul_mat_vec_sketch2<waves, 64><<<(rows + block_rows - 1) / block_rows,
                                       32 * waves, 0, stream>>>(
-        words, bytes, row_scales, input, output, counters, groups, rows);
+        words, bytes, row_scales, input, output, max_word, groups, rows);
   } else {
     constexpr int block_rows = kSketchRowsPerWave * kSketchWaves;
     mul_mat_vec_sketch2<kSketchWaves>
         <<<(rows + block_rows - 1) / block_rows, 32 * kSketchWaves, 0, stream>>>(
-            words, bytes, row_scales, input, output, counters, groups, rows);
+            words, bytes, row_scales, input, output, max_word, groups, rows);
   }
   mul_mat_vec_q4k_rescore<<<(rows + 31) / 32, 32, 0, stream>>>(
-      weights, input, output, counters, counters + 1, k, rows, margin);
+      weights, input, output, max_word, exited, k, rows, margin, keep_max);
 }
 
 void mul_mat_vec_q8_dispatch(const void* weights, const void* gate,

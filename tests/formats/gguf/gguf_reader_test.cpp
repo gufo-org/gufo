@@ -512,6 +512,46 @@ void TestIntegerRoutingTensor() {
          "integer routing extent overflow is rejected");
 }
 
+// Padding past the second dimension is dropped. Every other 1 is a real size.
+void TestTrailingSingletonDimsStripped() {
+  using Dims = std::vector<std::uint64_t>;
+  struct Case {
+    std::string_view name;
+    Dims stored, read;
+  };
+  const std::vector<Case> cases{
+      {"padded_matrix", {8, 4, 1, 1}, {8, 4}},
+      {"padded_experts", {8, 4, 2, 1}, {8, 4, 2}},
+      {"padded_vector", {8, 1, 1, 1}, {8, 1}},
+      {"rank1_lora_a", {8, 1}, {8, 1}},
+      {"rank1_lora_b", {1, 8}, {1, 8}},
+      {"inner_ones", {8, 1, 1, 2}, {8, 1, 1, 2}},
+      {"vector", {8}, {8}},
+      {"scalar", {1}, {1}},
+  };
+  GgufBuilder builder;
+  builder.AddMetadataString("general.architecture", "test");
+  std::uint64_t offset = 0;
+  for (const auto& c : cases) {
+    builder.AddTensor(c.name, c.stored, gufo::core::GgmlType::kF32, offset);
+    offset += 256;
+  }
+  const auto bytes = builder.Build(offset);
+  std::string error;
+  const auto reader =
+      gufo::core::GgufReader::OpenMemory(bytes.data(), bytes.size(), &error);
+  Expect(reader != nullptr, "padded shapes load: " + error);
+  for (const auto& c : cases) {
+    const auto* tensor = reader->FindTensor(c.name);
+    std::uint64_t count = 1;
+    for (const auto d : c.stored)
+      count *= d;
+    Expect(tensor && tensor->dimensions == c.read &&
+               tensor->size_bytes == count * sizeof(float),
+           "shape and size of " + std::string(c.name));
+  }
+}
+
 // A layout core cannot size opens only on request, with each such tensor
 // spanning the bytes the file reserves for it.
 void TestUnsizedTensors() {
@@ -597,6 +637,7 @@ void TestMappedPrefetch() {
 int main() {
   TestMappedPrefetch();
   TestIntegerRoutingTensor();
+  TestTrailingSingletonDimsStripped();
   TestUnsizedTensors();
   TestVisionMetadataArrays();
   TestNarrowIntegerArrays();

@@ -4,7 +4,7 @@
 // runs them. Each graph holds `mixers` consecutive mixers whose weights
 // rotate through `copies` sets (~7 MB each), well past the 32 MiB MALL.
 //
-// hc_mix_bench [mixers] [copies] [replays] [hidden] [moe] [next_bytes]
+// hc_mix_bench [mixers] [copies] [replays] [hidden] [moe] [next_bytes] [c12]
 //
 // A nonzero `moe` runs the fused MoE epilogue first and `next_bytes` loads
 // that much of another weight copy into the cache, as decode steps do.
@@ -74,6 +74,40 @@ void* Q8Weights(std::size_t blocks, std::uint32_t seed) {
   return p;
 }
 
+/// BF16 rows of Gaussian weights as stored, and their 12.25-bit copy with its
+/// escaped blocks.
+struct C12Rows {
+  void* bf16;
+  void* rows;
+  void* side;
+};
+C12Rows C12RowsOf(std::size_t rows, std::size_t cols, std::uint32_t seed) {
+  std::vector<std::uint16_t> host(rows * cols);
+  for (std::uint16_t& w : host) {
+    float v = 0.0F;
+    for (int i = 0; i < 12; ++i)
+      v += static_cast<float>(Next(&seed) & 0xFFFF) / 65536.0F;
+    v = (v - 6.0F) * 0.01F;
+    std::uint32_t bits;
+    std::memcpy(&bits, &v, sizeof(bits));
+    w = static_cast<std::uint16_t>(bits >> 16);
+  }
+  std::vector<std::uint8_t> packed(rows * cols / 32 * q::kC12BlockBytes);
+  std::vector<std::uint16_t> side;
+  if (!q::EncodeC12(host.data(), host.data(), rows, cols, packed.data(), &side,
+                    rows * cols / 32))
+    throw std::runtime_error("EncodeC12");
+  side.resize(side.size() + 32);
+  const auto upload = [](const void* p, std::size_t bytes) {
+    void* d = Device(bytes);
+    CheckHip(hipMemcpy(d, p, bytes, hipMemcpyHostToDevice), "rows");
+    return d;
+  };
+  return {upload(host.data(), host.size() * 2),
+          upload(packed.data(), packed.size()),
+          upload(side.data(), side.size() * 2)};
+}
+
 float* Values(std::size_t count, std::uint32_t seed, float scale,
               float offset = 0.0F) {
   std::vector<float> host(count);
@@ -139,12 +173,20 @@ int main(int argc, char** argv) {
     const bool moe = argc > 5 && std::atoi(argv[5]) != 0;
     const std::size_t next_bytes =
         argc > 6 ? std::size_t(std::atoll(argv[6])) / 16 * 16 : 0;
+    // The projections' format: Q8_0, or BF16 in 12.25 bits.
+    const bool c12 = argc > 7 && std::atoi(argv[7]) != 0;
     constexpr std::uint32_t kSlots = 8;
     const std::uint32_t kDim = kHidden * kStreams;
     hipStream_t stream = nullptr;
     CheckHip(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking), "stream");
     std::vector<void*> down(copies), up(copies);
+    std::vector<C12Rows> down12(copies), up12(copies);
     for (int i = 0; i < copies; ++i) {
+      if (c12) {
+        down12[i] = C12RowsOf(kRank, kDim, 0x1000U + i);
+        up12[i] = C12RowsOf(kDim, kRank, 0x2000U + i);
+        continue;
+      }
       down[i] = Q8Weights(std::size_t{kRank} * kDim / 32, 0x1000U + i);
       up[i] = Q8Weights(std::size_t{kDim} * kRank / 32, 0x2000U + i);
     }
@@ -176,11 +218,25 @@ int main(int argc, char** argv) {
     // block_out stays tiny so the residual stays bounded across replays.
     void* state =
         Device(q::testing::OpsForHidden(kHidden).hc_mix_q8_fused_state_bytes());
-    std::printf("tokens  five-launch_us  fused_us  speedup\n");
+    // cold_us: with the caches evicted between mixers, as in a decode step.
+    constexpr std::size_t kEvictBytes = std::size_t{64} << 20;
+    void* evicting = Device(kEvictBytes);
+    std::printf("tokens  five-launch_us  fused_us  speedup  cold_us\n");
     for (const std::uint32_t n : {1U, 2U, 4U, 8U}) {
       const auto old_exec = Capture(stream, [&] {
         for (int m = 0; m < mixers; ++m) {
           const int c = m % copies;
+          if (c12) {
+            const auto bf16 = q::WeightType::kBF16;
+            q::HcCombine(res, block_out, inject, parts, gamma, xn, n, kHidden,
+                         kStreams, 1e-6F, stream);
+            q::SmallGemm(down12[c].bf16, bf16, xn, lo, n, kRank, kDim, stream);
+            q::SiluScale(lo, 1.0F / kStreams, std::size_t{n} * kRank, stream);
+            q::SmallGemm(up12[c].bf16, bf16, lo, gate, n, kDim, kRank, stream);
+            q::HcMixEpilogue(xn, gate, inject_w, mixed, inject, n, kHidden,
+                             kStreams, stream, mixed_q8);
+            continue;
+          }
           q::HcCombineQ8_1(res, block_out, inject, parts, gamma, xn, xn_q8, n,
                            kHidden, kStreams, 1e-6F, stream);
           qwen4exp_mmq_q8_0_dense_vec_preq(down[c], nullptr, xn_q8, lo, kRank,
@@ -193,8 +249,10 @@ int main(int argc, char** argv) {
                            kStreams, stream, mixed_q8);
         }
       });
-      const auto fused_exec = Capture(stream, [&] {
+      const auto fused = [&](bool evict) {
         for (int m = 0; m < mixers; ++m) {
+          if (evict)
+            q::testing::EvictCaches(evicting, kEvictBytes, stream);
           const int c = m % copies;
           q::HcFusedMix mix{down[c],        up[c],    res,      block_out,
                             inject,         parts,    gamma,    xn,
@@ -202,6 +260,13 @@ int main(int argc, char** argv) {
                             inject_w,       mixed,    mixed_q8, inject,
                             kHidden,        kStreams, kRank,    1e-6F,
                             1.0F / kStreams};
+          if (c12) {
+            mix.weights = q::HcMixWeights::kC12;
+            mix.down = down12[c].rows;
+            mix.down_side = down12[c].side;
+            mix.up = up12[c].rows;
+            mix.up_side = up12[c].side;
+          }
           mix.next = next[(c + 1) % copies];
           mix.next_bytes = next_bytes;
           if (moe) {
@@ -213,22 +278,33 @@ int main(int argc, char** argv) {
             mix.moe_gate_stride = 257;
             mix.moe_k = kSlots;
           }
-          if (!q::testing::OpsForHidden(kHidden).hc_mix_q8_fused(state, mix, n,
-                                                                 stream))
+          if (!q::testing::OpsForHidden(kHidden).hc_mix_q8_fused(
+                  state, mix, n, stream, nullptr))
             throw std::runtime_error("fused mixer rejected");
         }
+      };
+      const auto fused_exec = Capture(stream, [&] { fused(false); });
+      const auto cold_exec = Capture(stream, [&] { fused(true); });
+      const auto evict_exec = Capture(stream, [&] {
+        for (int m = 0; m < mixers; ++m)
+          q::testing::EvictCaches(evicting, kEvictBytes, stream);
       });
       // Alternating rounds share whatever else loads the memory system.
-      std::vector<double> old_rounds, fused_rounds;
+      std::vector<double> old_rounds, fused_rounds, cold_rounds;
       for (int round = 0; round < 7; ++round) {
+        cold_rounds.push_back(
+            MedianMicros(cold_exec, stream, replays, mixers) -
+            MedianMicros(evict_exec, stream, replays, mixers));
         old_rounds.push_back(MedianMicros(old_exec, stream, replays, mixers));
         fused_rounds.push_back(
             MedianMicros(fused_exec, stream, replays, mixers));
       }
       std::sort(old_rounds.begin(), old_rounds.end());
+      std::sort(cold_rounds.begin(), cold_rounds.end());
       std::sort(fused_rounds.begin(), fused_rounds.end());
       const double old_us = old_rounds[old_rounds.size() / 2];
       const double fused_us = fused_rounds[fused_rounds.size() / 2];
+      const double cold_us = cold_rounds[cold_rounds.size() / 2];
       // The fused graph ran last: its mixer outputs, for rewrites that must
       // keep them.
       std::vector<std::uint8_t> out(sizeof(float) * n * kHidden);
@@ -237,11 +313,13 @@ int main(int argc, char** argv) {
       std::uint64_t hash = 1469598103934665603ULL;
       for (std::uint8_t c : out)
         hash = (hash ^ c) * 1099511628211ULL;
-      std::printf("%6u  %14.2f  %8.2f  %7.3f  hash %016llx\n", n, old_us,
-                  fused_us, old_us / fused_us,
+      std::printf("%6u  %14.2f  %8.2f  %7.3f  %7.2f  hash %016llx\n", n, old_us,
+                  fused_us, old_us / fused_us, cold_us,
                   static_cast<unsigned long long>(hash));
       (void)hipGraphExecDestroy(old_exec);
       (void)hipGraphExecDestroy(fused_exec);
+      (void)hipGraphExecDestroy(cold_exec);
+      (void)hipGraphExecDestroy(evict_exec);
     }
     return 0;
   } catch (const std::exception& error) {

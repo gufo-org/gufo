@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -81,6 +82,63 @@ void Compare(std::span<const float> actual, std::span<const float> expected,
   Require(relative <= limit,
           std::string(stage) + " exceeds scalar oracle tolerance");
 }
+// Encode the original GGUF rows without reading the device copy.
+std::vector<std::uint8_t> EncodeQ8Rows(q::TensorRef& tensor) {
+  constexpr std::size_t block_cols = 32;
+  constexpr std::size_t block_bytes = 34;
+  Require(tensor.cols % block_cols == 0, "invalid audit Q8 projection shape");
+  const auto source = tensor;
+  const auto encoded_row_bytes = source.cols / block_cols * block_bytes;
+  const auto rows = source.rows * source.experts;
+  std::vector<std::uint8_t> expected(encoded_row_bytes * rows);
+  std::vector<float> values(source.cols);
+  for (std::size_t r = 0; r < rows; ++r) {
+    q::cpu::DequantizeRow(source, r / source.rows, r % source.rows,
+                          values.data());
+    for (std::size_t col = 0; col < source.cols; col += block_cols) {
+      const auto* block = values.data() + col;
+      float peak = 0.0F;
+      for (std::size_t k = 0; k < block_cols; ++k)
+        peak = std::max(peak, std::abs(block[k]));
+      const float scale = peak / 127.0F;
+      const float inverse = scale != 0.0F ? 1.0F / scale : 0.0F;
+      const auto half_scale = static_cast<_Float16>(scale);
+      auto* encoded = expected.data() + r * encoded_row_bytes +
+                      col / block_cols * block_bytes;
+      std::memcpy(encoded, &half_scale, sizeof(half_scale));
+      for (std::size_t k = 0; k < block_cols; ++k) {
+        const auto code =
+            static_cast<std::int8_t>(std::lround(block[k] * inverse));
+        encoded[sizeof(half_scale) + k] = static_cast<std::uint8_t>(code);
+      }
+    }
+  }
+  tensor.data = expected.data();
+  tensor.type = gufo::core::GgmlType::kQ8_0;
+  return expected;
+}
+// One row through every row of the output head, in the head's own format.
+void ProjectHead(const q::rocm::DeviceTensor& head, const float* x,
+                 void* quantized, float* logits, hipStream_t stream) {
+  using gufo::core::GgmlType;
+  const int rows = static_cast<int>(head.rows);
+  const int cols = static_cast<int>(head.cols);
+  if (head.type == GgmlType::kBF16) {
+    q::rocm::SmallGemm(head.data, q::rocm::WeightType::kBF16, x, logits, 1,
+                       head.rows, head.cols, stream);
+    return;
+  }
+  Require(head.type == GgmlType::kQ8_0 || head.type == GgmlType::kQ6_K,
+          "audit has no projection for this output head format");
+  Require(qwen4exp_mmq_quantize_q8_1(x, quantized, 1, cols, stream) == 0 &&
+              (head.type == GgmlType::kQ6_K
+                   ? qwen4exp_mmq_q6_K_head_wmma_preq(
+                         head.data, quantized, logits, rows, 1, cols, stream)
+                   : qwen4exp_mmq_q8_0_dense_vec_preq(head.data, nullptr,
+                                                      quantized, logits, rows,
+                                                      1, cols, stream)) == 0,
+          "full head oracle projection failed");
+}
 }  // namespace
 
 // Exercise the actual predictor independently of the scalar oracle's weight
@@ -138,22 +196,99 @@ void AuditMtp(q::rocm::Executor& exec, const q::rocm::DeviceModel& device,
   const auto& c = exec.config();
   const auto stream = exec.stream();
   std::string error;
-  // Verify the upload split byte for byte against the ORIGINAL GGUF rows.
+  // Q5_K and Q6_K are re-encoded before splitting. Build the expected
+  // bytes from scalar-dequantized GGUF rows, independently of the uploader.
+  using gufo::core::GgmlType;
   const auto& combined = mtp.block.nextn_eh_proj;
-  const auto half_row = combined.RowBytes() / 2;
+  const bool reencoded =
+      combined.type == GgmlType::kQ5_K || combined.type == GgmlType::kQ6_K;
+  constexpr std::size_t block_cols = 32;
+  constexpr std::size_t block_bytes = 34;
+  const auto half_cols = combined.cols / 2;
+  Require(half_cols > 0 && combined.cols % 2 == 0 &&
+              (!reencoded || half_cols % block_cols == 0),
+          "invalid MTP split projection width");
+  const auto half_row = reencoded ? half_cols / block_cols * block_bytes
+                                  : combined.RowBytes() / 2;
+  const auto row_bytes = 2 * half_row;
+  q::MtpWeights reference_weights = mtp;
+  const auto expected =
+      reencoded ? EncodeQ8Rows(reference_weights.block.nextn_eh_proj)
+                : std::vector<std::uint8_t>{};
+  // Match the encoding of the projections used by the GPU audit. The routed
+  // experts keep Q5_K and Q6_K; only their BF16 rows are re-encoded.
+  // The scalar reference still evaluates them from independently encoded
+  // host rows rather than copying the uploaded weights.
+  auto& block = reference_weights.block;
+  const auto& uploaded = device.mtp();
+  using Projection = std::pair<q::TensorRef*, const q::rocm::DeviceTensor*>;
+  const auto* qkv = &uploaded.attn_qkv;
+  const std::array projections{
+      Projection{&block.hc_attn.down, &uploaded.hc_attn.down},
+      Projection{&block.hc_attn.up, &uploaded.hc_attn.up},
+      Projection{&block.hc_ffn.down, &uploaded.hc_ffn.down},
+      Projection{&block.hc_ffn.up, &uploaded.hc_ffn.up},
+      Projection{&block.nextn_head.down, &uploaded.nextn_head.down},
+      Projection{&block.nextn_head.up, &uploaded.nextn_head.up},
+      Projection{&block.attn_q, qkv->empty() ? &uploaded.attn_q : qkv},
+      Projection{&block.attn_k, qkv->empty() ? &uploaded.attn_k : qkv},
+      Projection{&block.attn_v, qkv->empty() ? &uploaded.attn_v : qkv},
+      Projection{&block.attn_out, &uploaded.attn_out},
+      Projection{&block.indexer_q, &uploaded.indexer_q},
+      Projection{&block.indexer_k, &uploaded.indexer_k},
+      Projection{&block.shexp_gate, &uploaded.shexp_gate},
+      Projection{&block.shexp_up, &uploaded.shexp_up},
+      Projection{&block.shexp_down, &uploaded.shexp_down},
+      Projection{&block.ffn_gate_exps, &uploaded.ffn_gate_exps},
+      Projection{&block.ffn_up_exps, &uploaded.ffn_up_exps},
+      Projection{&block.ffn_down_exps, &uploaded.ffn_down_exps},
+  };
+  std::array<std::vector<std::uint8_t>, projections.size()> projection_storage;
+  for (std::size_t i = 0; i < projections.size(); ++i) {
+    const auto [host, gpu] = projections[i];
+    if (!host->empty() && !gpu->f16_projection &&
+        gpu->type == GgmlType::kQ8_0 && host->type != GgmlType::kQ8_0) {
+      Require(host->type == GgmlType::kQ5_K || host->type == GgmlType::kQ6_K ||
+                  host->type == GgmlType::kBF16,
+              "unexpected source encoding for audit Q8 projection");
+      projection_storage[i] = EncodeQ8Rows(*host);
+    }
+  }
+  const auto* reference_data = static_cast<const std::uint8_t*>(
+      reference_weights.block.nextn_eh_proj.data);
   for (unsigned part = 0; part < 2; ++part) {
     const auto& tensor =
         part ? device.mtp().nextn_fc_hidden : device.mtp().nextn_fc_embedding;
+    Require(tensor.data && tensor.rows == combined.rows &&
+                tensor.cols == half_cols && tensor.experts == 1 &&
+                tensor.type == (reencoded ? GgmlType::kQ8_0 : combined.type),
+            "unexpected MTP split projection layout");
     std::vector<std::uint8_t> bytes(half_row * combined.rows);
     Hip(hipMemcpy(bytes.data(), tensor.data, bytes.size(),
                   hipMemcpyDeviceToHost));
     for (std::size_t r = 0; r < combined.rows; ++r) {
-      const auto* original = static_cast<const std::uint8_t*>(combined.data) +
-                             r * combined.RowBytes() + part * half_row;
-      Require(std::memcmp(bytes.data() + r * half_row, original, half_row) == 0,
-              "split projection changed GGUF weight bytes");
+      const auto* expected_row =
+          reference_data + r * row_bytes + part * half_row;
+      if (std::memcmp(bytes.data() + r * half_row, expected_row, half_row) !=
+          0) {
+        throw std::runtime_error("split projection mismatch at part " +
+                                 std::to_string(part) + ", row " +
+                                 std::to_string(r));
+      }
     }
   }
+  // The candidates below come from the head as the file stores it, never from
+  // the Q8_0 re-encoding that the draft tables read.
+  const auto& head = device.target_head();
+  Require(head.type == weights.output.type && head.rows == c.vocab_size &&
+              head.cols == c.hidden_size,
+          "output head does not keep its GGUF format");
+  std::vector<std::uint8_t> head_bytes(weights.output.SizeBytes());
+  Hip(hipMemcpy(head_bytes.data(), head.data, head_bytes.size(),
+                hipMemcpyDeviceToHost));
+  Require(std::memcmp(head_bytes.data(), weights.output.data,
+                      head_bytes.size()) == 0,
+          "output head changed GGUF weight bytes");
   Arena arena;
   auto* input = arena.Make<float>(c.HcDim());
   auto* head_input = arena.Make<float>(c.hidden_size);
@@ -242,9 +377,10 @@ void AuditMtp(q::rocm::Executor& exec, const q::rocm::DeviceModel& device,
                               &error, step == 0 ? input : nullptr),
               error);
       Require(gpu.hidden == replay.hidden, "MTP head evaluation altered carry");
-      Require(references[sequence]->MtpStep(mtp, token, initial, {}, &cpu.spans,
-                                            &rope, &error, &gpu.spans),
-              error);
+      Require(
+          references[sequence]->MtpStep(reference_weights, token, initial, {},
+                                        &cpu.spans, &rope, &error, &gpu.spans),
+          error);
       initial = gpu.hidden;
       std::printf("MTP oracle sequence=%u step=%u image=%u\n", sequence, step,
                   sequence);
@@ -252,21 +388,20 @@ void AuditMtp(q::rocm::Executor& exec, const q::rocm::DeviceModel& device,
       // differences come from reductions and nonlinear approximations.
       Compare(gpu.norm, cpu.norm, "full-hidden-norm", 2e-6);
       Compare(gpu.fused, cpu.fused, "split-fusion", 0.002);
+      Compare(gpu.ffn_input, cpu.ffn_input, "ffn-input",
+              std::numeric_limits<double>::infinity());
+      Compare(gpu.ffn_output, cpu.ffn_output, "ffn-output",
+              std::numeric_limits<double>::infinity());
       Compare(gpu.attention, cpu.attention, "attention-state", 0.002);
       Compare(gpu.hidden, cpu.hidden, "recursive-carry", 0.00005);
       Compare(gpu.head, cpu.head, "head-mixer", 0.00005);
-      // Full Q8 vocabulary baseline uses the exact production dot arithmetic;
-      // independent host sorting checks candidate selection and vocabulary
-      // tail.
+      // The full vocabulary baseline uses the exact production dot arithmetic
+      // over the stored head rows; independent host sorting checks candidate
+      // selection and vocabulary tail.
       Hip(hipMemcpyAsync(head_input, gpu.head.data(),
                          gpu.head.size() * sizeof(float), hipMemcpyHostToDevice,
                          stream));
-      Require(qwen4exp_mmq_quantize_q8_1(head_input, quantized, 1,
-                                         c.hidden_size, stream) == 0 &&
-                  qwen4exp_mmq_q8_0_dense_vec_preq(
-                      device.output().data, nullptr, quantized, logits,
-                      c.vocab_size, 1, c.hidden_size, stream) == 0,
-              "full Q8 oracle projection failed");
+      ProjectHead(head, head_input, quantized, logits, stream);
       Hip(hipMemcpyAsync(all_logits.data(), logits,
                          all_logits.size() * sizeof(float),
                          hipMemcpyDeviceToHost, stream));
@@ -282,7 +417,7 @@ void AuditMtp(q::rocm::Executor& exec, const q::rocm::DeviceModel& device,
       for (std::size_t i = 0; i < candidates.size; ++i)
         Require(candidates.ids[i] == ids[i] &&
                     candidates.logits[i] == all_logits[ids[i]],
-                "MTP candidates differ from full Q8 head");
+                "MTP candidates differ from the full output head");
       next[sequence] = candidates.ids[0];
     }
   }
@@ -307,7 +442,7 @@ void AuditMtp(q::rocm::Executor& exec, const q::rocm::DeviceModel& device,
                               {.candidates = &scalar}, &error),
               error);
       Require(greedy[i] == static_cast<std::int32_t>(scalar.ids[0]),
-              "batched greedy head differs from full Q8 candidates");
+              "batched greedy head differs from the full head's candidates");
       if (step == 2 || i == 1)
         Require(
             scalar.size == candidates[i].size &&
@@ -505,7 +640,7 @@ void AuditMtp(q::rocm::Executor& exec, const q::rocm::DeviceModel& device,
   }
   std::puts(
       "MTP oracle PASS: full-width norm, byte-exact split, attention, "
-      "recursive carry, full-Q8 head, image IDs and independent batches");
+      "recursive carry, full output head, image IDs and independent batches");
 }
 
 // Model-level cost calibration. Restore identical real states for every

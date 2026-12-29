@@ -5,63 +5,8 @@
 namespace gufo::minimax_h3::video_vae_ops {
 namespace {
 
-using Float4 = __attribute__((ext_vector_type(4))) float;
-using Float8 = __attribute__((ext_vector_type(8))) float;
-using Global = const __attribute__((address_space(1))) char*;
-using GlobalFloat4 = const __attribute__((address_space(1))) Float4*;
-using ConstantFloat8 = const __attribute__((address_space(4))) Float8*;
-
 constexpr unsigned kWaves = 8;
 constexpr unsigned kRopeHalf = 24;
-
-__device__ __forceinline__ void ScheduleBarrier() {
-  __builtin_amdgcn_sched_barrier(0);
-}
-
-// Keeps a per-lane address offset in its register across the loop.
-__device__ __forceinline__ void OpaqueVector(unsigned& value) {
-#if defined(__HIP_DEVICE_COMPILE__)
-  asm("" : "+v"(value));
-#endif
-}
-
-// sums[s] += scalars(i)[s] * vectors(i) over an even number of terms.
-// Two terms stay in flight, so loads overlap the multiplications of the
-// previous pair; the scheduling barriers keep that order.
-template<typename LoadScalars, typename LoadVector>
-__device__ __forceinline__ void Accumulate(Float4 (&sums)[kRowGroup],
-                                           unsigned terms,
-                                           LoadScalars load_scalars,
-                                           LoadVector load_vector) {
-  Float8 scalars[2][2];
-  Float4 vectors[2];
-  const auto load = [&](unsigned slot) {
-    ScheduleBarrier();
-    load_scalars(scalars[slot]);
-    vectors[slot] = load_vector();
-    ScheduleBarrier();
-  };
-  load(0);
-  load(1);
-  const auto step = [&](unsigned slot, bool refill) {
-    const Float8 row[2] = {scalars[slot][0], scalars[slot][1]};
-    const Float4 column = vectors[slot];
-    if (refill)
-      load(slot);
-#pragma unroll
-    for (unsigned s = 0; s < kRowGroup; ++s)
-#pragma unroll
-      for (unsigned c = 0; c < 4; ++c)
-        sums[s][c] = fmaf(row[s / 8][s % 8], column[c], sums[s][c]);
-    ScheduleBarrier();
-  };
-  for (unsigned left = terms / 2; left > 1; --left) {
-    step(0, true);
-    step(1, true);
-  }
-  step(0, false);
-  step(1, false);
-}
 
 struct Panel {
   unsigned lane;
@@ -98,10 +43,6 @@ __device__ __forceinline__ Panel MultiplyPanel(const float* input,
         return column;
       });
   return {lane, group * kRowGroup, true};
-}
-
-__device__ __forceinline__ Float4 Load4(const float* source) {
-  return *reinterpret_cast<const Float4*>(source);
 }
 
 __device__ __forceinline__ Float4 Fma(Float4 a, Float4 b, Float4 c) {

@@ -32,6 +32,7 @@
 #include "src/families/qwen/qwen4exp_engine/rocm/blaslt.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/device_model.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/step_reader.hpp"
 #include "src/families/qwen/qwen4exp_engine/screened_row.hpp"
 #include "src/families/qwen/qwen4exp_engine/stages.hpp"
 #include "src/families/qwen/qwen4exp_kernels/qwen4exp_ops.hpp"
@@ -685,6 +686,7 @@ public:
   }
 
   [[nodiscard]] bool SupportsMixedLora(const ext::TextLoraHandle&) const;
+  [[nodiscard]] bool SupportsMixedSteering(const ext::TextLoraHandle&) const;
   // Check the whole cohort before changing session state. Equivalent plans
   // may use different registrations, but a mixed pass needs one handle.
   struct LoraBatch {
@@ -695,6 +697,7 @@ public:
   private:
     bool empty_{true};
     bool can_mix_{true};
+    bool all_mtp_{true};
   };
 
   /// A whole prompt of a packed pass, in a session at position zero.
@@ -1096,9 +1099,12 @@ private:
     return &w == &model_->output() && model_->head_planar() &&
            model_->output_q6k().empty();
   }
-  /// The planar head's full logits of `rows` quantized rows.
-  bool PlanarHeadRows(const void* x_q8, float* out, std::uint32_t rows,
-                      hipStream_t stream, std::string* error) const;
+  /// The screened head's full logits of a kept input row (ScreenedInput).
+  bool ScreenedHeadRow(const void* input, float* out, hipStream_t stream,
+                       std::string* error) const;
+  /// Bytes of `rows` input rows as the head's screen takes them: floats for a
+  /// BF16 head, else quantized.
+  std::size_t ScreenInputBytes(std::uint32_t rows) const;
   /// The screen's scratch words and one full row of logits (FullHeadRow);
   /// null without a head screen.
   void* screen_scratch_{nullptr};
@@ -1159,7 +1165,7 @@ private:
   mutable std::uint32_t screened_rows_{0};
   /// The use of screen_row_ and screen_list_ outside passes.
   mutable std::mutex screen_row_mutex_;
-  /// The quantized head input of a session's screened row, or null when a
+  /// The head input of a session's screened row, or null when a
   /// later screened pass replaced it.
   const void* ScreenedInput(const Session& session, std::uint64_t pass,
                             std::uint32_t row) const;
@@ -1168,6 +1174,14 @@ private:
   /// any batch width.
   bool HeadQ6K(const float* x, float* out, std::uint32_t n_tokens,
                std::string* error_msg) const;
+  /// The output head over its BF16 rows (DeviceModel::output_bf16) in groups
+  /// of decode rows, so a row's logits do not depend on the batch width.
+  void HeadBF16(const float* x, float* out, std::uint32_t n_tokens,
+                hipStream_t stream) const;
+  /// A projection's 12.25-bit copy in groups of decode rows, whose bytes and
+  /// order every row keeps. False where SmallGemmC12 refuses the shape.
+  bool DenseC12(const DeviceTensor& w, const float* x, float* out,
+                std::uint32_t rows) const;
   /// The shared expert's out = (up . x + du) * silu(gate . x + dg), with
   /// the pass plan's updates; s_.shexp_gate is scratch (the updated up rows).
   /// With `down` (the projection that consumes the result), a wide batch
@@ -1266,6 +1280,9 @@ private:
   bool FusedMixer(const DeviceMixer& m, std::uint32_t n_tokens) const;
   /// Whether a one-token pass quantizes its down input in the gated launch.
   bool FusedDownInput(const DeviceLayer& l) const;
+  /// Whether qwen4exp_mmq_moe_gated_down_vec takes a layer's rows in one
+  /// launch.
+  bool OneExpertLaunch(const DeviceLayer& l, std::uint32_t n_tokens) const;
   /// Hashes the batch's n-gram rows and starts reading them from disk, so
   /// the read overlaps the layers before the PLE one.
   bool PleFetch(Session& s, std::span<const std::int32_t> tokens,
@@ -1330,11 +1347,22 @@ private:
                         std::string* error_msg, bool last_only,
                         bool projections_ready, bool project_output,
                         PassCheckpoints checkpoints) const;
+  /// Blocks per prefetch launch: five or seven are slower for Flash-Next and
+  /// both Qwen4-35B-A3B formats.
+  static constexpr std::uint32_t kPrefetchBlocks = 6;
+  /// Nine for a decode row's BF16 SSM output projection beside the recurrence
+  /// and BF16 shared expert beside the router (Qwen4 UD-Q8).
+  static constexpr std::uint32_t kPrefetchBf16Blocks = 9;
   /// Queues reads of the first `bytes` of each weight on side_stream_
   /// once the main stream reaches this point (decode passes only).
   void Prefetch(std::uint32_t n_tokens, const DeviceTensor* a,
                 std::size_t a_bytes, const DeviceTensor* b = nullptr,
-                std::size_t b_bytes = 0) const;
+                std::size_t b_bytes = 0,
+                std::uint32_t blocks = kPrefetchBlocks) const;
+  /// Queues reads of the draft head's sketch beside the kernels between the
+  /// draft layer's experts and that head.
+  void PrefetchDraftHead() const;
+  void QueuePrefetch(const PrefetchRanges& ranges, std::uint32_t blocks) const;
   /// Whether a pass prefetches a layer's output projection beside its
   /// `input` projection instead of after it: one-token steps with Q8_0
   /// inputs. Beside BF16 ones (Qwen4 UD-Q8) steps were 3-8% slower, and
@@ -1343,6 +1371,15 @@ private:
                                                 std::uint32_t n_tokens);
   /// Orders the main stream after the queued prefetches.
   void JoinPrefetch() const;
+  /// Whether a decode step of `model` runs beside a StepReader instead of
+  /// Prefetch: every projection of the trunk has a compact BF16 copy, and
+  /// its experts are Q8_0 (Qwen4 UD-Q8).
+  [[nodiscard]] static bool StepReaderCovers(const DeviceModel& model);
+  /// Before the capture of the trunk graph `key`, which forbids allocation,
+  /// at its start and after it.
+  bool ReserveStepPlan(std::uint64_t key) const;
+  bool BeginStepReader(std::uint64_t key, std::uint32_t rows) const;
+  bool EndStepReader(std::uint64_t key, std::string* error_msg) const;
   /// Expands a live BF16 residual (`rows` rows of s_) back to s_.res.
   void EnsureRes32(std::uint32_t rows) const;
   /// Forks a side launch, publishes its writes and joins on early exits.
@@ -1398,15 +1435,22 @@ private:
   DeviceTensor DraftTable(const Session& session) const noexcept;
   /// Logits of the session's draft table: its own rows with empty slots at
   /// -infinity, then the rows of the shared DeviceModel::draft_extension()
-  /// groups it holds, in group order; draft_table_rows values in all.
+  /// groups it holds, in group order; draft_table_rows values in all. The
+  /// prefix's launch left its largest sketch logit in `sketch_max` if the
+  /// table is SketchedExtension.
   bool DraftTableLogits(const Session& session, const float* x, float* logits,
+                        std::uint32_t* sketch_max,
                         std::string* error_msg) const;
+  /// Whether the session's table holds extension rows read through a sketch.
+  [[nodiscard]] bool SketchedExtension(const Session& session) const noexcept;
   /// The Q4_K draft prefix's logits of `rows` (1-8) draft rows, rows
   /// draft_output().rows apart, through its two-bit sketch (DraftLogits'
   /// route for each row); *sketched stays false, with nothing launched, for
-  /// a head without one.
+  /// a head without one. Rows set in `keep_max` leave their largest sketch
+  /// logit in word 2 + row of the sketch's counters.
   bool DraftSketchLogits(const float* x, std::uint32_t rows, float* logits,
-                         bool* sketched, std::string* error_msg) const;
+                         std::uint32_t keep_max, bool* sketched,
+                         std::string* error_msg) const;
   /// Small-head draft logits: prefix rows, then the table rows with empty
   /// slots at -infinity. The prefix rows near the largest logit are exact;
   /// the rest come from DeviceModel::draft_sketch() when the head has one.
@@ -1582,22 +1626,25 @@ private:
   /// fused into the combines (FusesSteering).
   struct PassLora {
     PassLora(const Executor& executor, const hip::DeviceLoraPlan* plan,
-             bool fuse = false)
+             bool fuse = false, const float* steer_scales = nullptr)
         : executor(executor),
           saved(executor.pass_lora_),
           saved_lora_runs(executor.lora_runs_),
           saved_fuse(executor.fuse_steer_),
-          saved_steer(executor.steer_) {
+          saved_steer(executor.steer_),
+          saved_steer_scales(executor.steer_scales_) {
       executor.pass_lora_ = plan;
       executor.lora_runs_ = {};
       executor.fuse_steer_ = fuse && executor.FusesSteering(plan);
       executor.steer_ = {};
+      executor.steer_scales_ = executor.fuse_steer_ ? steer_scales : nullptr;
     }
     ~PassLora() {
       executor.pass_lora_ = saved;
       executor.lora_runs_ = saved_lora_runs;
       executor.fuse_steer_ = saved_fuse;
       executor.steer_ = saved_steer;
+      executor.steer_scales_ = saved_steer_scales;
     }
     PassLora(const PassLora&) = delete;
     PassLora& operator=(const PassLora&) = delete;
@@ -1606,6 +1653,7 @@ private:
     std::span<const LoraRun> saved_lora_runs;
     bool saved_fuse;
     hip::SteeringTerm saved_steer;
+    const float* saved_steer_scales;
   };
   /// Whether a pass under `plan` folds its steering into the combines that
   /// read each write, so the deferred epilogues and fused combines stay on:
@@ -1621,6 +1669,9 @@ private:
   /// term of the write in s_.block_out the next combine reads.
   mutable bool fuse_steer_{false};
   mutable hip::SteeringTerm steer_{};
+  /// Per-token steering coefficients [n_tokens] for a mixed steering batch,
+  /// or null when every row shares steer_.coefficient.
+  mutable const float* steer_scales_{nullptr};
   /// The site of trunk layer `l`'s `slot` projection when the pass's plan
   /// updates it (never the draft block's).
   [[nodiscard]] std::optional<std::uint32_t> LoraAt(
@@ -1713,6 +1764,19 @@ private:
   hipEvent_t step_fork_{nullptr};
   mutable bool step_prefetch_{false};
   hipEvent_t prefetch_done_{nullptr};
+  mutable StepReader step_reader_;
+  StepProgress* step_progress_{nullptr};
+  /// StepReaderCovers on Strix Halo, and Prefetch pays off.
+  bool reads_steps_{false};
+  /// One plan per trunk graph shape: its launches are the same for every
+  /// session.
+  struct DevicePlan {
+    StepPlan* device{nullptr};
+    std::unique_ptr<StepPlan> host;
+    std::unique_ptr<StepPlan> copied;  ///< what `device` holds
+  };
+  mutable std::unordered_map<std::uint64_t, DevicePlan> step_plans_;
+  mutable std::uint32_t read_step_{0};  ///< the next Run's rows, a trunk step
   mutable bool prefetch_pending_{false};
   /// MaterializeGdnBeside's stream: work for parked sessions from other
   /// threads, which must never join a decode graph being recorded.
@@ -1937,6 +2001,8 @@ private:
   mutable float* batch_logits_{nullptr};
   mutable Session::Control* batch_controls_{nullptr};
   mutable MtpCandidateLogits* batch_candidates_host_{nullptr};
+  mutable float* batch_steer_scales_host_{nullptr};
+  mutable float* batch_steer_scales_{nullptr};
   // Mapped descriptors, one slice per layer: GPU reads cannot race the host
   // preparing the next layer. ForwardBatch drains before reusing this table.
   mutable GdnBatchItem* batch_gdn_host_{nullptr};
@@ -2172,6 +2238,8 @@ private:
     bool moe{false};
     /// The steering term of block_out's write (steer_).
     hip::SteeringTerm steer{};
+    /// Per-token steering coefficients [n] for a mixed steering batch, or null.
+    const float* steer_scales{nullptr};
   };
   mutable PendingCombine pending_combine_;
   mutable std::vector<std::uint32_t> hook_layers_;
@@ -2184,8 +2252,12 @@ private:
   mutable bool prefetch_deferred_{false};
   [[nodiscard]] std::size_t HookParkBytes() const;
   bool RunLayerHook(Session& session, std::string* error_msg) const;
-  void* hc_fused_state_{nullptr};   ///< HcMixQ8Fused's counters (zeroed)
-  void* gdn_fused_state_{nullptr};  ///< GatedDeltaNet's fused-pass counters
+  void* hc_fused_state_{nullptr};  ///< HcMixQ8Fused's counters (zeroed)
+  /// kFusedMixerRows zero rows: the block output and inject logits of a fused
+  /// mixer that follows no combine (HcMix).
+  float* mix_zeros_{nullptr};
+  void* gdn_fused_state_{nullptr};      ///< GatedDeltaNet's fused-pass counters
+  std::uint32_t* c11_claims_{nullptr};  ///< SmallGemmC11's (zeroed)
   void* gdn_batch_fused_state_{nullptr};  ///< the same, per batched request
   void* router_fused_state_{nullptr};     ///< RouterFused's counters
   void* router_batch_state_{nullptr};     ///< RouterBatch's counters

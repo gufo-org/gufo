@@ -106,6 +106,18 @@ bool ReadExact(platform::PlatformFile descriptor, void* output,
   return true;
 }
 
+// Where a file of the manifest, which lists the FL2VA checkpoint, is for the
+// chosen transformer.
+std::filesystem::path TransformerFile(const std::filesystem::path& file,
+                                      Transformer transformer) {
+  constexpr std::string_view kFl2va = "FL2VA/transformer/";
+  const std::string path = file.generic_string();
+  if (transformer != Transformer::kRef2va || !path.starts_with(kFl2va)) {
+    return file;
+  }
+  return "Ref2VA/transformer/" + path.substr(kFl2va.size());
+}
+
 struct HeaderTensor {
   DType dtype{DType::kBFloat16};
   std::vector<std::uint64_t> shape;
@@ -368,8 +380,9 @@ std::optional<ModelInventory> ModelInventory::Inspect(
 
     std::map<std::filesystem::path, std::uint64_t> expected_file_sizes;
     for (const auto& file : RequireField(manifest, "files").AsArray()) {
-      const auto relative =
-          SafeRelativePath(RequireField(file, "path").AsString());
+      const auto relative = TransformerFile(
+          SafeRelativePath(RequireField(file, "path").AsString()),
+          options.transformer);
       const std::uint64_t size = RequireField(file, "size").AsUint64();
       if (!expected_file_sizes.emplace(relative, size).second) {
         throw json::Error("duplicate file in source manifest");
@@ -390,8 +403,9 @@ std::optional<ModelInventory> ModelInventory::Inspect(
       for (const auto& dimension : RequireField(tensor, "shape").AsArray()) {
         descriptor.shape.push_back(dimension.AsUint64());
       }
-      descriptor.shard =
-          SafeRelativePath(RequireField(tensor, "shard").AsString());
+      descriptor.shard = TransformerFile(
+          SafeRelativePath(RequireField(tensor, "shard").AsString()),
+          options.transformer);
       descriptor.payload_bytes = RequireField(tensor, "byte_count").AsUint64();
       descriptor.phase = TensorPhase(descriptor.component, descriptor.name);
       const auto& offsets = RequireField(tensor, "data_offsets").AsArray();
@@ -410,18 +424,16 @@ std::optional<ModelInventory> ModelInventory::Inspect(
     }
 
     std::map<std::string, std::string, std::less<>> indexed;
-    for (const auto& [component, relative_index] :
-         std::array<std::pair<std::string_view, std::string_view>, 2>{
-             std::pair{"text_encoder",
-                       "FL2VA/text_encoder/model.safetensors.index.json"},
-             std::pair{"transformer",
-                       "FL2VA/transformer/model.safetensors.index.json"}}) {
+    for (const std::string_view component : {"text_encoder", "transformer"}) {
+      const std::filesystem::path relative_index = TransformerFile(
+          "FL2VA/" + std::string(component) + "/model.safetensors.index.json",
+          options.transformer);
       const auto index_path = inventory.model_root_ / relative_index;
       auto weight_map = ParseWeightMap(index_path, &inventory.telemetry_);
       for (auto& [name, shard] : weight_map) {
         const std::string key = std::string(component) + ":" + name;
         const std::filesystem::path full_relative =
-            std::filesystem::path(relative_index).parent_path() / shard;
+            relative_index.parent_path() / shard;
         if (!indexed.emplace(key, full_relative.generic_string()).second) {
           throw json::Error("duplicate indexed tensor " + key);
         }

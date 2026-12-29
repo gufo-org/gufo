@@ -68,11 +68,16 @@ fn describe(p: &Parameters, seed: u64, sha256: &str) -> Result<Vec<u8>, Vec<u8>>
     }
 }
 
+/// No reference gives a length.
+fn no_length(_: &[Bytes]) -> Result<Option<i32>, Vec<u8>> {
+    Ok(None)
+}
+
 /// `gufo video -m m --preset dev --frames-dir f "A fox"`, before `edit`.
 fn resolved(edit: impl FnOnce(&mut Request)) -> Result<Resolved, String> {
     let mut request = parse(&["-m", "m", "--preset", "dev", "--frames-dir", "f", "A fox"]).unwrap();
     edit(&mut request);
-    resolve(preset, describe, request).map_err(|error| String::from_utf8(error).unwrap())
+    resolve(preset, no_length, describe, request).map_err(|error| String::from_utf8(error).unwrap())
 }
 
 fn refused(edit: impl FnOnce(&mut Request)) -> String {
@@ -105,6 +110,7 @@ fn each_override_replaces_its_own_value() {
         request.reuse = Some(8);
         request.kernel = b"scalar".to_vec();
         request.selected_frames = Some(b"last,first,middle,3,first".to_vec());
+        request.aspect_ratio = Some(b"16:9".to_vec());
     })
     .unwrap()
     .generation
@@ -123,6 +129,7 @@ fn each_override_replaces_its_own_value() {
         decode_audio: false,
         mux: false,
         selected_frames: vec![0, 2, 3, 4],
+        aspect_ratio: b"16:9".to_vec(),
     };
     assert_eq!(p, expected);
 }
@@ -146,6 +153,7 @@ fn the_other_values_reach_the_generation() {
             output: b"o".to_vec(),
             first_frame: b"a.png".to_vec(),
             last_frame: b"b.png".to_vec(),
+            references: Vec::new(),
             frames_dir: b"f".to_vec(),
             latents_dir: b"l".to_vec(),
             manifest: Some(Vec::new()),
@@ -159,10 +167,45 @@ fn the_other_values_reach_the_generation() {
 }
 
 #[test]
+fn references_keep_their_order() {
+    let request =
+        parse(&["-m", "m", "--frames-dir", "f", "--reference", "b.mp4", "--reference", "a", "p"]);
+    let generation = resolve(
+        preset,
+        no_length,
+        describe,
+        Request { preset: b"dev".to_vec(), ..request.unwrap() },
+    );
+    assert_eq!(generation.unwrap().generation.references, [&b"b.mp4"[..], b"a"]);
+}
+
+#[test]
+fn a_video_is_as_long_as_the_sound_it_follows() {
+    let frames = |mux: bool, args: &[&str]| {
+        let preset = |_: &[u8]| Ok(Parameters { frames: 22, mux, ..Parameters::default() });
+        let length = |references: &[Bytes]| match &references[0][..] {
+            b"voice" => Ok(Some(56)),
+            b"woman" => Ok(None),
+            _ => Err(b"too short".to_vec()),
+        };
+        let mut all = vec!["-m", "m", "-o", "o", "--frames-dir", "f", "p"];
+        all.extend(args);
+        let resolved = resolve(preset, length, describe, parse(&all).unwrap());
+        resolved.map(|resolved| resolved.generation.parameters.frames)
+    };
+    assert_eq!(frames(true, &["--reference", "voice"]), Ok(56));
+    assert_eq!(frames(true, &["--reference", "woman"]), Ok(22));
+    assert_eq!(frames(true, &["--reference", "hum"]), Err(b"too short".to_vec()));
+    assert_eq!(frames(true, &["--reference", "hum", "--frames", "39"]), Ok(39));
+    assert_eq!(frames(false, &["--reference", "hum"]), Ok(22), "only frames are written");
+    assert_eq!(frames(true, &[]), Ok(22));
+}
+
+#[test]
 fn reports_go_beside_the_muxed_output_or_where_asked() {
     let muxed = |request: Request| {
         let mux = |_: &[u8]| Ok(Parameters { frames: 22, ..Parameters::default() });
-        resolve(mux, describe, request)
+        resolve(mux, no_length, describe, request)
     };
     let request = parse(&["-m", "m", "-o", "out.mp4", "--frames-dir", "f", "p"]).unwrap();
     let resolved = muxed(request.clone()).unwrap();
@@ -195,6 +238,20 @@ fn refusals_come_in_order() {
     assert_eq!(refused(|request| request.kernel = b"fast".to_vec()), kernel);
     assert_eq!(refused(|request| request.words.clear()), needs_model);
     assert_eq!(refused(|request| request.model = None), needs_model);
+    assert_eq!(
+        refused(|request| {
+            request.last_frame = Some(b"a.png".to_vec());
+            request.reference = vec![b"b.png".to_vec()];
+        }),
+        "--reference can't be combined with --first-frame or --last-frame"
+    );
+    assert_eq!(
+        refused(|request| {
+            request.first_frame = Some(b"a.png".to_vec());
+            request.aspect_ratio = Some(b"1:1".to_vec());
+        }),
+        "the keyframes set the aspect ratio; leave --aspect-ratio out"
+    );
     assert_eq!(refused(|request| request.frames_dir = None), "--no-mux requires --frames-dir");
     assert_eq!(refused(|request| request.frames = Some(101)), "too many frames");
     assert_eq!(refused(|request| request.frames = Some(-1)), "");

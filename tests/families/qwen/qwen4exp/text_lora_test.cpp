@@ -55,6 +55,7 @@
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/cpu_ops.hpp"
 #include "src/families/qwen/text/tokenizer.hpp"
+#include "tests/families/qwen/qwen4exp/mixed_steering_checks.hpp"
 #include "tests/support/dense_lora_oracle.hpp"
 #include "tests/support/lora_nonfinite.hpp"
 #include "tests/support/model_path.hpp"
@@ -3250,6 +3251,14 @@ int main(int argc, char** argv) {
                 Register(*model, head_file, std::array{0.75F}));
       auto adapters = Register(*model, files, scales);
       CheckSteeredInputs(*model, zero, sites, dir);
+      q::testing::CheckMixedSteering(
+          model, dir,
+          {&q::LoraTestAccess::State, &q::LoraTestAccess::Executor,
+           &q::rocm::ExecutorTestAccess::PendingRollback,
+           &q::rocm::ExecutorTestAccess::SetLogitCheck,
+           [](auto& s, const auto& m, const auto& sel) {
+             q::rocm::ExecutorTestAccess::SetPlan(s, m, sel);
+           }});
       const bool routed =
           QWEN4EXP_TEST_MODEL_NS::Traits().TextLoraSites().routed_down;
       CheckSiteOracle(*model, sites, adapters);

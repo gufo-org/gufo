@@ -32,6 +32,7 @@ typedef struct GufoVideoParameters {
   bool mux;
   const int32_t* selected_frames;
   size_t selected_frame_count;
+  GufoVideoParametersBytes aspect_ratio;
 } GufoVideoParameters;
 
 #ifdef __cplusplus

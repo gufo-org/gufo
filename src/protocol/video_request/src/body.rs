@@ -2,7 +2,9 @@
 //! provider's preset lookup.
 
 use crate::form::{Fields, Item};
-use crate::{Accepted, Failure, Host, Keyframe, Outcome, bad_request, options, reject};
+use crate::{
+    Accepted, Attachment, Failure, Host, MAX_REFERENCES, Outcome, bad_request, options, reject,
+};
 use gufo_json::{Numbers, Value, dump};
 
 impl<'a> Item<'a> {
@@ -25,13 +27,41 @@ pub fn copy(bytes: &[u8]) -> Outcome<Vec<u8>> {
     Ok(out)
 }
 
-fn keyframe(item: Option<Item<'_>>) -> Keyframe<'_> {
-    match (item, item.and_then(Item::text)) {
-        (None, _) => Keyframe::None,
-        (Some(Item::Upload(bytes)), _) => Keyframe::Upload(bytes),
-        (_, Some(text)) if text.starts_with(b"data:") => Keyframe::DataUrl(text),
-        _ => Keyframe::Invalid,
+fn attachment(item: Item<'_>) -> Attachment<'_> {
+    match (item, item.text()) {
+        (Item::Upload(bytes), _) => Attachment::Upload(bytes),
+        (_, Some(text)) if text.starts_with(b"data:") => Attachment::DataUrl(text),
+        _ => Attachment::Invalid,
     }
+}
+
+fn keyframe(item: Option<Item<'_>>) -> Attachment<'_> {
+    item.map_or(Attachment::None, attachment)
+}
+
+/// The members of a JSON array, or the repeated parts of a form.
+fn references<'a>(fields: Fields<'a>) -> Outcome<Vec<Attachment<'a>>> {
+    let mut found = Vec::new();
+    let mut take = |item: Item<'a>| {
+        if found.len() == MAX_REFERENCES {
+            return bad_request("invalid_references", "'references' can have at most 12 files");
+        }
+        found.try_reserve(1).map_err(|_| Failure::NoMemory)?;
+        found.push(attachment(item));
+        Ok(())
+    };
+    match fields {
+        Fields::Json(object) => match object.get("references") {
+            None => {}
+            Some(Value::Array(values)) => values.iter().map(Item::Json).try_for_each(&mut take)?,
+            Some(_) => {
+                let message = "'references' must be an array of base64 data URLs";
+                return bad_request("invalid_references", message);
+            }
+        },
+        Fields::Form(_) => fields.all("references").try_for_each(&mut take)?,
+    }
+    Ok(found)
 }
 
 const MODEL_PRESETS: [(&[u8], &[u8]); 8] = [
@@ -47,8 +77,9 @@ const MODEL_PRESETS: [(&[u8], &[u8]); 8] = [
 
 pub fn decode(fields: Fields<'_>, host: &mut impl Host) -> Outcome<()> {
     // Unknown members are ignored; known conditioning fields are refused.
-    if fields.find("input_reference").is_some() || fields.find("references").is_some() {
-        let message = "ordered-reference conditioning is not supported";
+    if fields.find("input_reference").is_some() {
+        let message =
+            "use 'first_frame', 'last_frame' or 'references' instead of 'input_reference'";
         return bad_request("unsupported_input_reference", message);
     }
     let text = |name| fields.find(name).map(Item::text);
@@ -69,13 +100,21 @@ pub fn decode(fields: Fields<'_>, host: &mut impl Host) -> Outcome<()> {
         }
         item => item.and_then(Item::text).unwrap_or(b""),
     };
-    if model.is_empty() || prompt.is_empty() || seconds.is_empty() {
+    // The sound of a reference can give the length instead.
+    let omitted = matches!(fields.find("seconds"), None | Some(Item::Json(Value::Null)));
+    if model.is_empty()
+        || prompt.is_empty()
+        || (seconds.is_empty() && (!omitted || references(fields)?.is_empty()))
+    {
         let message = "'model', 'prompt', and 'seconds' are required";
         return bad_request("missing_required_parameter", message);
     }
-    let duration_frames = host
-        .duration_frames(seconds)?
-        .or_else(|message| reject(400, "invalid_seconds", message))?;
+    let duration_frames = if omitted {
+        None
+    } else {
+        let frames = host.duration_frames(seconds)?;
+        Some(frames.or_else(|message| reject(400, "invalid_seconds", message))?)
+    };
     let model_preset = MODEL_PRESETS.iter().find(|p| p.0 == model).map(|p| p.1);
     if model_preset.is_none() && model != root {
         return bad_request("invalid_model", "unsupported video model");
@@ -94,12 +133,24 @@ pub fn decode(fields: Fields<'_>, host: &mut impl Host) -> Outcome<()> {
         output_format: b"mp4",
         first_frame: keyframe(fields.find("first_frame")),
         last_frame: keyframe(fields.find("last_frame")),
+        references: references(fields)?,
         seed: 42,
         duration_frames,
         frames: None,
         selected_frame: None,
         steps: None,
+        aspect_ratio: b"",
     };
     options::read(fields.find("gufo"), &mut accepted, model_preset)?;
+    let has_keyframe =
+        (accepted.first_frame, accepted.last_frame) != (Attachment::None, Attachment::None);
+    if has_keyframe && !accepted.references.is_empty() {
+        let message = "'references' can't be combined with 'first_frame' or 'last_frame'";
+        return bad_request("invalid_references", message);
+    }
+    if has_keyframe && !accepted.aspect_ratio.is_empty() {
+        let message = "the keyframes set the aspect ratio; leave 'gufo.aspect_ratio' out";
+        return bad_request("invalid_aspect_ratio", message);
+    }
     host.accept(&accepted)
 }

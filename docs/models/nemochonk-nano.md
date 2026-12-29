@@ -36,6 +36,18 @@ gives different text with and without MTP. Requests that decode at once draft
 too, and one step checks their guesses together. Pass `--speculative off` to
 generate one token at a time.
 
+## LoRA
+
+To keep the base model as the default, start the server with `--lora style.gguf`
+and `--lora-init-without-apply`. To use the first registered adapter, include
+`"lora": [{"id": 0, "scale": 1}]` in a Chat Completions request.
+Omit `lora` from the next request to return to the base model. You do not need
+to restart the server.
+
+The adapter changes the text model, not the image projector or MTP draft layer.
+Requests with different selections use separate decode passes and caches. See
+[LoRA and steering](../lora.md) for supported tensors and scales.
+
 ## Systems with 64 GB of memory
 
 The 28 MoE layers' routed experts are 48 GB of the model. When the whole

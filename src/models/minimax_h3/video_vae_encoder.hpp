@@ -26,6 +26,16 @@ inline constexpr std::array<int, kH3VaeEncoderLevels>
     kH3VaeEncoderLevelChannels{128, 256, 256, 512, 512, 1024};
 inline constexpr std::array<int, kH3VaeEncoderLevels>
     kH3VaeEncoderSpatialDownsample{2, 2, 2, 2, 1, 1};
+inline constexpr std::array<int, kH3VaeEncoderLevels>
+    kH3VaeEncoderTemporalDownsample{1, 2, 2, 1, 1, 1};
+// A video is encoded 17 frames at a time, each clip on its own, to 5 latent
+// frames; the last 3 latent frames of the whole are dropped.
+inline constexpr int kH3VaeEncoderClipFrames = 17;
+inline constexpr int kH3VaeEncoderClipLatents = 5;
+inline constexpr int kH3VaeEncoderDroppedLatents = 3;
+// ImageNet's, which the encoder's input is normalized with.
+inline constexpr std::array<float, 3> kH3VaePixelMean{0.485F, 0.456F, 0.406F};
+inline constexpr std::array<float, 3> kH3VaePixelStd{0.229F, 0.224F, 0.225F};
 // conv_out emits 2*z_channels (double_z): channels 0..23 are the posterior
 // mean, 24..47 the log variance. quant_conv is 48 -> 48 with a 1x1 kernel.
 inline constexpr int kH3VaeEncoderMomentChannels = 48;
@@ -102,9 +112,24 @@ struct VideoVaeEncoderTrace {
       std::string_view name) const noexcept;
 };
 
-// Single-frame VisualVAE encoder (issue #177 keyframe conditioning). The
-// posterior split, sampling, fp16 rounding and latent normalization live in
-// conditioning.cpp; this class stops at the 48-channel quant_conv moments.
+// RGB24 pictures of one size: a still, or the 17n+5 frames of a video.
+struct VisualPixels {
+  std::span<const std::uint8_t> rgb24;
+  int frames{0};
+  int height{0};
+  int width{0};
+};
+// Latent frames that they encode to; 0 for any other number of frames.
+[[nodiscard]] constexpr int VisualLatentFrames(int frames) noexcept {
+  if (frames == 1) {
+    return 1;
+  }
+  return frames >= 22 && frames % 17 == 5 ? frames / 17 * 5 + 2 : 0;
+}
+
+// VisualVAE encoder. The posterior split, sampling, fp16 rounding and latent
+// normalization live in conditioning.cpp; this class stops at the 48-channel
+// quant_conv moments. A still takes the encoder's spatial path alone.
 class VideoVaeEncoder {
 public:
   ~VideoVaeEncoder();
@@ -114,19 +139,20 @@ public:
   VideoVaeEncoder(VideoVaeEncoder&&) noexcept;
   VideoVaeEncoder& operator=(VideoVaeEncoder&&) noexcept;
 
+  // `clips` also loads what videos need.
   [[nodiscard]] static std::unique_ptr<VideoVaeEncoder> Create(
-      const ModelInventory& inventory, const CancellationToken* cancellation,
-      VideoVaeTelemetry* telemetry, std::string* error = nullptr);
-
-  // `rgb_imagenet_f32` is planar (3, height, width) float32 already mapped
-  // uint8/255 -> ImageNet. `moments` receives (48, height/16, width/16).
-  [[nodiscard]] bool EncodeKeyframeMoments(
-      const float* rgb_imagenet_f32, int height, int width,
-      const CancellationToken* cancellation, std::vector<float>* moments,
+      const ModelInventory& inventory, bool clips,
+      const CancellationToken* cancellation, VideoVaeTelemetry* telemetry,
       std::string* error = nullptr);
 
-  // Same encode with the per-tile progress callback (mirroring
-  // VideoVaeDecoder) and an optional stage trace of the first tile.
+  // `moments` receives (48, latent frames, height/16, width/16).
+  [[nodiscard]] bool EncodeMoments(const VisualPixels& pixels,
+                                   const CancellationToken* cancellation,
+                                   std::vector<float>* moments,
+                                   std::string* error = nullptr);
+
+  // The same for one still that is already normalized, planar (3, height,
+  // width), with an optional stage trace of the first tile.
   [[nodiscard]] bool EncodeKeyframeMoments(
       const float* rgb_imagenet_f32, int height, int width,
       const CancellationToken* cancellation, std::vector<float>* moments,

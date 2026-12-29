@@ -111,7 +111,7 @@ These hold for every change and are rechecked before each commit:
 
 ## Benchmark runs
 
-The Strix Halo tables in [BENCHMARKS.md](BENCHMARKS.md) come from one
+The generated Strix Halo tables in [BENCHMARKS.md](BENCHMARKS.md) come from one
 `tools/bench/bench-model.py` run on December 24, 2026: Gufo `722812fb`
 (binary SHA-256 `2493722d`), Unsloth revision `25d0e957`, `performance`
 platform profile, GPU at 38 to 41 °C at the start of each table. On the mixed
@@ -120,6 +120,37 @@ completion, on both texts, equals its one-user AR reference. At depth 0 and with
 differ (85.1 and 92.4 tok/s, mixed text) because the two prompts are cut
 differently and get different answers: 69 and 74 of the 128 tokens were
 accepted drafts. AR measures 52.4 and 52.5 tok/s there.
+
+## Text LoRA
+
+On December 28, 2026, the [LoRA comparison](BENCHMARKS.md#text-lora-on-strix-halo-december-28-2026)
+used CMake release builds of `761e3558` and `07564bb3` with the same Gufo
+0.45.0 SDK dependencies, ROCm 10.1 and `gfx1151`. One Ryzen AI Max+ 395 ran
+one server at a time in the `quiet` profile. Each table started within 5 °C
+of idle (GPU 39–48 °C, CPU 39–49 °C). These runs do not replace the December
+24 `performance` measurements.
+
+Run `tools/bench/model-bench.py` for `nemochonk-nano` with the Preview
+UD-Q4_K_XL weights at `25d0e957` and Q8_0 MTP. Use `run --target gufo
+--mode ar --mode mtp --depths 0,4096,8192,16384,32768,65536,131072` with
+`--table` set to `single-ar`, `single-drafter`, `multi-ar` and `multi-drafter`
+in turn. Keep the four tables together, with separate results and log
+directories per build. Both stock runs matched on all 21 single-user outputs,
+token counts and draft counts. On mixed text, MTP matched AR at all seven
+depths in each build.
+
+A third run added `--lora NemoChonk-Uncensored.gguf` (OpenUncensored v2,
+rank 3, scale 1) to the LoRA build's server arguments. It covered depth zero
+with MTP and both multi-user tables. The adapter updates attention, shared
+and latent projections, not routed experts.
+
+For routed experts, `nemochonk_nano.stream_kernels` compares every adapted
+slot with a single-token launch before router weighting. At 17, 21, 32 and
+110 rows, all 2,764,800 values matched in the two layouts combined. With
+experts streamed from disk, four pairs of simultaneous requests selected the
+rank-3 adapter and a synthetic expert adapter. All eight matched their own
+solo text, log probabilities and finish reason. Switching back to stock
+matched the base model after every pair.
 
 ## Reproduce
 

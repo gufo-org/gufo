@@ -204,15 +204,16 @@ inline constexpr std::uint32_t kWideSetStep = 1024;
 // and the shared expert's down projection measured no better; its gate and up
 // projections are read beside the router (Moe). Passes of two to eight rows
 // take 8 MiB of the input and, beside the recurrence, 4 MiB of the output
-// projection.
+// projection, or 12 MiB of one with a compact BF16 copy.
 inline constexpr std::size_t kPrefetchOutputBytes = std::size_t{12} << 20;
 inline constexpr std::size_t kPrefetchMixerBytes = std::size_t{4} << 20;
 inline constexpr std::size_t kPrefetchInputBytes = std::size_t{4} << 20;
 inline constexpr std::size_t kPrefetchRowsInputBytes = std::size_t{8} << 20;
 inline constexpr std::size_t kPrefetchRowsOutputBytes = std::size_t{4} << 20;
-/// Blocks per prefetch launch: five or seven are slower for Flash-Next and
-/// both Qwen4-35B-A3B formats.
-inline constexpr std::uint32_t kPrefetchBlocks = 6;
+/// Of a draft's attention input projection, beside its embedding and hidden
+/// projections and first mixer, and of its head's sketch, beside the head's
+/// mixer. 6 and 10 MiB save less, 18 and 24 the same.
+inline constexpr std::size_t kPrefetchDraftBytes = std::size_t{16} << 20;
 inline constexpr std::size_t kStepPrefetchMixerBytes = std::size_t{8} << 20;
 inline constexpr std::size_t kStepPrefetchInputBytes = std::size_t{16} << 20;
 /// Head of the next projection that a fused decode mixer's idle blocks load
@@ -230,6 +231,9 @@ inline constexpr float kDraftSketchMargin = 10.0F;
 inline constexpr std::uint32_t kFusedMoeEpilogueSlots = 16;
 std::size_t WeightBytes(const DeviceTensor& w);
 std::size_t DecodeWeightBytes(const DeviceTensor& w);
+/// The bytes a pass of `n_tokens` decode rows reads of a dense weight.
+std::pair<const void*, std::size_t> DecodeWeights(const DeviceTensor& w,
+                                                  std::uint32_t n_tokens);
 
 /// Memory a wide pass needs beyond its scratch set: its own K/V, indexer
 /// and checkpoint pages.

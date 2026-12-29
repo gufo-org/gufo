@@ -244,18 +244,32 @@ typedef struct loom_text_embed_checkpoint_info_t {
   int has_prediction;
 } loom_text_embed_checkpoint_info_t;
 
-// Writes a resident checkpoint's image (*out_size is set even when capacity
-// is short, which fails).
-int loom_text_embed_checkpoint_export(
-    loom_text_embed_t* embed, const loom_text_embed_checkpoint_t* checkpoint,
-    uint8_t* image, size_t capacity, size_t* out_size,
+// What the image of a row's current state describes; position is zero for an
+// empty row. Its size follows from the position and the layout.
+void loom_text_embed_row_image_info(
+    loom_text_embed_t* embed, uint32_t row,
     loom_text_embed_checkpoint_info_t* out_info);
-// Creates a resident checkpoint from an image (fresh pages, committed backing,
-// contents uploaded). Returns 1 when checkpoint or page capacity is short.
-int loom_text_embed_checkpoint_import(
-    loom_text_embed_t* embed, const loom_text_embed_checkpoint_info_t* info,
-    const uint8_t* image, size_t size,
+// Copies bytes [offset, offset + size) of the image of a nonempty row's
+// current state.
+int loom_text_embed_row_image_read(loom_text_embed_t* embed, uint32_t row,
+                                   uint64_t offset, uint8_t* bytes,
+                                   size_t size);
+// Creates a resident checkpoint to load an image into: fresh pages for
+// `position` tokens with committed backing and undefined contents. Returns 1
+// when checkpoint or page capacity is short.
+int loom_text_embed_checkpoint_create(
+    loom_text_embed_t* embed, uint32_t position,
     loom_text_embed_checkpoint_t** out_checkpoint);
+// Writes bytes [offset, offset + size) of its image, in any order.
+int loom_text_embed_checkpoint_write(loom_text_embed_t* embed,
+                                     loom_text_embed_checkpoint_t* checkpoint,
+                                     uint64_t offset, const uint8_t* bytes,
+                                     size_t size);
+// Completes it once every byte is written: a row can then be restored from it.
+// info's position is at most the created one; pages past it are returned.
+int loom_text_embed_checkpoint_finish(
+    loom_text_embed_t* embed, loom_text_embed_checkpoint_t* checkpoint,
+    const loom_text_embed_checkpoint_info_t* info);
 
 //===----------------------------------------------------------------------===//
 // ABI 2: logits readback (opt-in; ABI 1 callers are unchanged).

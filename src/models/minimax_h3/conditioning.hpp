@@ -53,8 +53,18 @@ struct PreparedKeyframe {
                                    int canvas_height, bool follower,
                                    PreparedKeyframe* out, std::string* error);
 
-// VisualVAE encode, posterior sample with the dedicated fixed-seed stream
-// (fresh per keyframe), fp16 rounding, and per-channel normalization.
+// The normalized latent of a still or a video, F32 [24][latent frames]
+// [height/16][width/16]: VisualVAE encode, posterior sample with the dedicated
+// fixed-seed stream (fresh per condition), fp16 rounding, and per-channel
+// normalization.
+[[nodiscard]] bool EncodeVisualLatent(const ModelInventory& inventory,
+                                      VideoVaeEncoder& encoder,
+                                      const VisualPixels& pixels,
+                                      const CancellationToken* cancellation,
+                                      std::vector<float>* latent,
+                                      std::string* error);
+
+// The same for a keyframe on the canvas.
 [[nodiscard]] bool EncodeKeyframeLatent(const ModelInventory& inventory,
                                         VideoVaeEncoder& encoder,
                                         PreparedKeyframe& keyframe,
@@ -64,10 +74,10 @@ struct PreparedKeyframe {
 // mixed = t * latent + (1 - t) * augmentation evaluated in float32 with the
 // reference's separate multiply/add rounding (no fused contraction) and
 // t = kH3KeyframeConditionTimestep. `augmentation` must cover the latent.
-[[nodiscard]] bool MixKeyframeNoise(const PreparedKeyframe& keyframe,
-                                    std::span<const float> augmentation,
-                                    std::vector<float>* mixed,
-                                    std::string* error);
+[[nodiscard]] bool MixConditionNoise(std::span<const float> latent,
+                                     std::span<const float> augmentation,
+                                     std::vector<float>* mixed,
+                                     std::string* error);
 
 using KeyframeLatentNormalization =
     std::array<float, kH3VideoVaeLatentChannels>;

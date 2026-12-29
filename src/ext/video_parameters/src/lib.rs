@@ -23,6 +23,7 @@ pub struct GufoVideoParameters {
     pub mux: bool,
     pub selected_frames: *const i32,
     pub selected_frame_count: usize,
+    pub aspect_ratio: GufoVideoParametersBytes,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +42,8 @@ pub struct Parameters {
     pub decode_audio: bool,
     pub mux: bool,
     pub selected_frames: Vec<i32>,
+    /// The canvas's shape, "16:9"; empty for the shape of the sizes above.
+    pub aspect_ratio: Vec<u8>,
 }
 
 /// As a default `ext::VideoParameters`: every number 0, every step on.
@@ -60,6 +63,7 @@ impl Default for Parameters {
             decode_audio: true,
             mux: true,
             selected_frames: Vec::new(),
+            aspect_ratio: Vec::new(),
         }
     }
 }
@@ -82,6 +86,7 @@ impl Parameters {
             mux: self.mux,
             selected_frames: self.selected_frames.as_ptr(),
             selected_frame_count: self.selected_frames.len(),
+            aspect_ratio: GufoVideoParametersBytes::new(&self.aspect_ratio),
         }
     }
 
@@ -93,10 +98,11 @@ impl Parameters {
     #[allow(unsafe_code)]
     pub unsafe fn read(parameters: &GufoVideoParameters) -> Option<Self> {
         // SAFETY: as the caller guarantees.
-        let (preset, frames) = unsafe {
+        let (preset, frames, aspect_ratio) = unsafe {
             (
                 parameters.preset.get()?,
                 gufo_ffi::input(parameters.selected_frames, parameters.selected_frame_count)?,
+                parameters.aspect_ratio.get()?,
             )
         };
         Some(Self {
@@ -113,6 +119,7 @@ impl Parameters {
             decode_audio: parameters.decode_audio,
             mux: parameters.mux,
             selected_frames: copy(frames)?,
+            aspect_ratio: copy(aspect_ratio)?,
         })
     }
 }
@@ -150,6 +157,7 @@ mod tests {
             decode_audio: true,
             mux: false,
             selected_frames: vec![0, 11, 21],
+            aspect_ratio: b"16:9".to_vec(),
         };
         for parameters in [parameters, Parameters::default()] {
             // SAFETY: the value lent from is alive.
@@ -174,11 +182,12 @@ mod tests {
         let parameters = Parameters {
             preset: vec![b'p'; 2048],
             selected_frames: vec![1; 1024],
+            aspect_ratio: vec![b'1'; 2048],
             ..Parameters::default()
         };
         let lent = parameters.lend();
-        // Two copies, so a third block is never asked for.
-        for (nth, asked) in [(1, true), (2, true), (3, false)] {
+        // Three copies, so a fourth block is never asked for.
+        for (nth, asked) in [(1, true), (2, true), (3, true), (4, false)] {
             // SAFETY: the value lent from is alive.
             let read = || unsafe { Parameters::read(&lent) };
             let (read, refused) = refuse_nth(nth, read);

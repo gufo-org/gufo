@@ -27,6 +27,10 @@ struct VideoParameters {
   bool decode_audio{true};
   bool mux{true};
   std::vector<int> selected_frames;
+  /// A shape for the canvas, "16:9". The sizes above are then a budget: the
+  /// runner generates at this ratio within it and reports the canvas in its
+  /// telemetry. Empty keeps the sizes.
+  std::string aspect_ratio;
 };
 
 /// A LoRA file and how strongly it changes the model.
@@ -57,6 +61,11 @@ struct VideoRequest {
   /// silently ignore these anchors.
   std::filesystem::path first_frame_path;
   std::filesystem::path last_frame_path;
+  /// Images, videos and audio files the video follows, in the order the prompt
+  /// numbers them; their content says which kind each is. They are staged like
+  /// the anchors above and exclude them. A runner that does not support them
+  /// MUST report an error rather than silently ignore them.
+  std::vector<std::filesystem::path> reference_paths;
   /// LoRAs to apply in this order. A runner that does not support them MUST
   /// report an error rather than silently ignore them.
   std::vector<VideoLora> loras;
@@ -130,6 +139,18 @@ struct VideoProvider {
   /// Null when the provider does not support LoRAs.
   bool (*check_loras)(std::span<const VideoLora> loras,
                       std::string* error) = nullptr;
+  /// Whether the runner can follow the files of `request.reference_paths`,
+  /// checked before a job is queued. Null when the provider does not support
+  /// references.
+  bool (*check_references)(const VideoRequest& request,
+                           std::string* error) = nullptr;
+  /// The length of a video that follows the files at `paths` when its request
+  /// names none, in the form `resolve_duration_frames` takes. Empty when the
+  /// files leave it open; none, with an error, when they cannot be followed.
+  /// Null when every request must name its length.
+  std::optional<std::string> (*reference_seconds)(
+      std::span<const std::filesystem::path> paths,
+      std::string* error) = nullptr;
 };
 
 void RegisterVideoProvider(VideoProvider provider);

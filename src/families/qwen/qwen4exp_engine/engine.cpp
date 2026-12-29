@@ -258,7 +258,9 @@ std::shared_ptr<Model> Model::Load(
   m->device_ = rocm::DeviceModel::Upload(
       *m->weights_, m->mtp_weights_.get(), *m->source_, error_msg,
       partition ? &*partition : nullptr,
-      [&](rocm::DeviceModel& planned) { m->Announce(planned, vocab); });
+      [&](rocm::DeviceModel& planned) { m->Announce(planned, vocab); },
+      m->builtin_traversal_ ? rocm::DeviceModel::RowUse::kBuiltinStages
+                            : rocm::DeviceModel::RowUse::kExtension);
   if (!m->device_) {
     return nullptr;
   }
@@ -290,7 +292,7 @@ std::shared_ptr<Model> Model::Load(
   if (dflash &&
       !m->OpenDflash2(options.dflash_model_path, planar_head, error_msg))
     return nullptr;
-  if (planar_head && !m->device_->MakeHeadPlanar(error_msg))
+  if (m->builtin_traversal_ && !m->device_->PrepareHead(planar_head, error_msg))
     return nullptr;
   auto exec = m->SetUpExecutor().options;
   if (options.tp_communicator != nullptr) {
@@ -352,8 +354,8 @@ void Model::Announce(rocm::DeviceModel& planned,
   if (vocab.used)
     (void)planned.SetDraftVocab(draft_prefix_, vocab.specials, vocab.groups,
                                 nullptr);
-  if (builtin_traversal_ && planned.PlanarHeadEligible(nullptr))
-    (void)planned.MakeHeadPlanar(nullptr);
+  if (builtin_traversal_)
+    (void)planned.PrepareHead(planned.PlanarHeadEligible(nullptr), nullptr);
   auto exec = SetUpExecutor().options;
   hip::CountingSink drafter;
   hip::CountingSink drafter_state;
@@ -2975,8 +2977,9 @@ bool Session::EvaluateBatchImpl(std::span<const AdvanceRequest> requests,
     }
     try {
       const auto screened = exec.ScreenedPass(*session.session_);
-      if (screened == 0 && !exec.SelectBatchLogits(
-                               i, 1, session.MutableLogits(), &outcome.error))
+      if (!exec.SelectBatchLogits(
+              i, 1, screened == 0 ? session.MutableLogits() : nullptr,
+              &outcome.error))
         continue;
       session.KeepScreenedRow(screened, 0, static_cast<std::uint32_t>(i));
       session.D2Commit(false, session.tokens_.size(), 1,

@@ -237,7 +237,7 @@ VideoVaeEncoder& VideoVaeEncoder::operator=(VideoVaeEncoder&&) noexcept =
     default;
 
 std::unique_ptr<VideoVaeEncoder> VideoVaeEncoder::Create(
-    const ModelInventory&, const CancellationToken*, VideoVaeTelemetry*,
+    const ModelInventory&, bool, const CancellationToken*, VideoVaeTelemetry*,
     std::string* error) {
   if (error != nullptr) {
     *error = "MiniMax H3 VisualVAE encoder requires a HIP-enabled build";
@@ -245,10 +245,9 @@ std::unique_ptr<VideoVaeEncoder> VideoVaeEncoder::Create(
   return nullptr;
 }
 
-bool VideoVaeEncoder::EncodeKeyframeMoments(const float*, int, int,
-                                            const CancellationToken*,
-                                            std::vector<float>*,
-                                            std::string* error) {
+bool VideoVaeEncoder::EncodeMoments(const VisualPixels&,
+                                    const CancellationToken*,
+                                    std::vector<float>*, std::string* error) {
   if (error != nullptr) {
     *error = "MiniMax H3 VisualVAE encoder requires a HIP-enabled build";
   }

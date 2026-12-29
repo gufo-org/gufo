@@ -834,8 +834,54 @@ void CheckQ4KSketchRows(std::uint32_t kCols) {
       if (w != 0)
         throw std::runtime_error("batched sketch counters not cleared");
   }
+  // The head in two launches, as a prefix and an extension of its rows: the
+  // second measures its margin from the largest logit of both, so its rows get
+  // what one launch over the whole head gives them.
+  constexpr std::uint32_t kSplit = 1801;
+  constexpr std::uint32_t kKept = 0xA5;
+  if (qwen4exp_mmq_q4_K_sketch_rows_preq(
+          codes.get(), scales.get(), row_scales.get(), device_q4.get(),
+          x_q8.get(), batch.get(), counters.get(), kSplit, kInputs, kCols,
+          kStride, kMargin, nullptr, kKept) != 0)
+    throw std::runtime_error("sketch prefix rows");
+  for (std::uint32_t t = 0; t < kInputs; ++t) {
+    float* out = batch.get() + std::size_t{t} * kStride;
+    std::uint32_t* max_word = counters.get() + 2 + t;
+    if ((kKept >> t & 1U) == 0) {
+      max_word = nullptr;
+      if (qwen4exp_mmq_q4_K_sketch_vec_preq(
+              codes.get(), scales.get(), row_scales.get(), device_q4.get(),
+              x_q8.get() + t * q8_row, out, counters.get(), kSplit, kCols,
+              kMargin, nullptr, nullptr, true) != 0)
+        throw std::runtime_error("sketch prefix row");
+    }
+    if (qwen4exp_mmq_q4_K_sketch_vec_preq(
+            codes.get() + std::size_t{kSplit} * kBlocks,
+            scales.get() + std::size_t{kSplit} * kBlocks,
+            row_scales.get() + kSplit,
+            device_q4.get() + std::size_t{kSplit} * (kCols / 256) * 144,
+            x_q8.get() + t * q8_row, out + kSplit, counters.get(),
+            kRows - kSplit, kCols, kMargin, nullptr, max_word) != 0)
+      throw std::runtime_error("sketch extension rows");
+  }
+  CheckHip(hipMemcpy(got.data(), batch.get(), got.size() * sizeof(float),
+                     hipMemcpyDeviceToHost),
+           "split sketch logits");
+  for (std::uint32_t t = 0; t < kInputs; ++t)
+    if (std::memcmp(got.data() + std::size_t{t} * kStride + kSplit,
+                    want.data() + std::size_t{t} * kRows + kSplit,
+                    (kRows - kSplit) * sizeof(float)) != 0)
+      throw std::runtime_error("sketch extension of row " + std::to_string(t) +
+                               " differs from the whole head's");
+  std::vector<std::uint32_t> left(words);
+  CheckHip(hipMemcpy(left.data(), counters.get(), words * sizeof(std::uint32_t),
+                     hipMemcpyDeviceToHost),
+           "split sketch counters");
+  if (std::ranges::any_of(left, [](auto w) { return w != 0; }))
+    throw std::runtime_error("split sketch counters not cleared");
   std::cout << "Q4_K draft head sketch, K = " << kCols
-            << ": 1..8-row launches equal one-row launches, counters cleared\n";
+            << ": 1..8-row launches equal one-row launches, split heads equal "
+               "whole ones, counters cleared\n";
 }
 
 // The greedy draft head's sketch route: every row within the margin of the

@@ -275,7 +275,7 @@
     },
     "qwen4-35b-a3b": {
       "repo": "unsloth/Qwen4-35B-A3B-GGUF",
-      "revision": "400b9113d44de8dfb8541a690aebbeaf8f597d3b",
+      "revision": "b068eeccbecff93347583944ec4d42bca763b8ce",
       "patterns": [
         "UD-Q4_K_XL/*.gguf",
         "mmproj-BF16.gguf"

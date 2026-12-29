@@ -27,7 +27,7 @@ gufo serve llm --model qwen4-35b-a3b-q4 --served-model-name qwen
 ```
 
 The first start downloads the model, its image projector and its DFlash2
-drafter, about 37 GB, into `~/.local/share/gufo/models` and checks every file.
+drafter, about 38 GB, into `~/.local/share/gufo/models` and checks every file.
 An interrupted download resumes at the next start, and later starts use no
 network. On a machine with less than 64 GiB of memory, pick a model that fits
 from [models](models/README.md#memory) instead.

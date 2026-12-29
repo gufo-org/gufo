@@ -1851,9 +1851,23 @@ LOOM_TEXT_EMBED_EXPORT void loom_text_embed_checkpoint_release(
 // Image layout: the fixed part (recurrent state, then carry) and one page per
 // block of block_size tokens, each page holding that block of every cache
 // plane. Loom's own snapshot order is plane-major; ranges below map between.
+//
+// The state an image describes: a row's own, or a checkpoint's.
+typedef struct loom_text_embed_image_source_t {
+  // Its entry in the carry slab.
+  iree_host_size_t carry_index;
+  // Its recurrent slot, whose view exists once the slot is in use (Loom 0.3.0
+  // creates recurrent views on demand).
+  uint32_t recurrent_slot;
+  // Its pages, in token order.
+  uint32_t block_count;
+  const uint32_t* blocks;
+} loom_text_embed_image_source_t;
+
+// The fixed part and pages [first, first + count) of an image.
 typedef struct loom_text_embed_image_plan_t {
   iree_host_size_t count;
-  // Device ranges in Loom's snapshot order (for this checkpoint's IDs).
+  // Device ranges in Loom's snapshot order (for this state's page IDs).
   loom_runtime_snapshot_range_t* device;
   // The same logical ranges at their image offsets (buffer 0 = host image).
   loom_runtime_snapshot_range_t* image;
@@ -1863,18 +1877,29 @@ static loom_serve_text_state_t* loom_text_embed_state(loom_text_embed_t* embed) 
   return &embed->model->state;
 }
 
-LOOM_TEXT_EMBED_EXPORT void loom_text_embed_image_layout(
-    loom_text_embed_t* embed, loom_text_embed_image_layout_t* out_layout) {
-  loom_serve_text_state_t* state = loom_text_embed_state(embed);
-  const loom_serve_text_storage_t* storage = &state->storage;
+// Bytes of an image's fixed part, and of one page.
+static uint64_t loom_text_embed_image_fixed_bytes(
+    const loom_serve_text_storage_t* storage) {
+  return storage->recurrent.length + storage->carry_stride;
+}
+
+static uint64_t loom_text_embed_image_page_bytes(
+    const loom_serve_text_storage_t* storage) {
   uint64_t page = 0;
   for (iree_host_size_t r = 0; r < storage->region_count; ++r) {
     page += (uint64_t)storage->regions[r].blocks.count *
             storage->regions[r].blocks.block_bytes;
   }
+  return page;
+}
+
+LOOM_TEXT_EMBED_EXPORT void loom_text_embed_image_layout(
+    loom_text_embed_t* embed, loom_text_embed_image_layout_t* out_layout) {
+  loom_serve_text_state_t* state = loom_text_embed_state(embed);
+  const loom_serve_text_storage_t* storage = &state->storage;
   out_layout->block_size = (uint32_t)storage->block_size;
-  out_layout->fixed_bytes = storage->recurrent.length + storage->carry_stride;
-  out_layout->page_bytes = page;
+  out_layout->fixed_bytes = loom_text_embed_image_fixed_bytes(storage);
+  out_layout->page_bytes = loom_text_embed_image_page_bytes(storage);
   out_layout->supported = state->memory.buffers[1] != NULL;
 }
 
@@ -1896,27 +1921,25 @@ LOOM_TEXT_EMBED_EXPORT void loom_text_embed_memory(
   out_memory->state_tokens = usage.capacity;
   out_memory->free_tokens = usage.available;
   out_memory->block_size = (uint32_t)usage.block_size;
-  const loom_serve_text_storage_t* storage = &embed->model->state.storage;
-  for (iree_host_size_t r = 0; r < storage->region_count; ++r) {
-    out_memory->page_bytes += (uint64_t)storage->regions[r].blocks.count *
-                              storage->regions[r].blocks.block_bytes;
-  }
+  out_memory->page_bytes =
+      loom_text_embed_image_page_bytes(&embed->model->state.storage);
 }
 
-// recurrent_slot is the endpoint's retained slot, whose view exists once the
-// slot is in use (Loom 0.3.0 creates recurrent views on demand).
 static iree_status_t loom_text_embed_image_plan(
-    loom_serve_text_state_t* state, iree_host_size_t checkpoint_index,
-    uint32_t recurrent_slot, uint32_t block_count, const uint32_t* blocks,
-    loom_text_embed_image_plan_t* out_plan) {
+    loom_serve_text_state_t* state,
+    const loom_text_embed_image_source_t* source_state, uint32_t first_block,
+    uint32_t block_count, loom_text_embed_image_plan_t* out_plan) {
   memset(out_plan, 0, sizeof(*out_plan));
   const loom_serve_text_storage_t* storage = &state->storage;
   iree_hal_buffer_t* views[5] = {0};
   if (storage->recurrent.length) {
-    iree_hal_buffer_t* view = state->recurrent.buffers[recurrent_slot];
+    iree_hal_buffer_t* view =
+        source_state->recurrent_slot == UINT32_MAX
+            ? NULL
+            : state->recurrent.buffers[source_state->recurrent_slot];
     if (!view) {
       return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
-                              "checkpoint recurrent view is unavailable");
+                              "image recurrent view is unavailable");
     }
     views[TEXT_RECURRENT - TEXT_CONTROL] = view;
   }
@@ -1925,20 +1948,18 @@ static iree_status_t loom_text_embed_image_plan(
   // range per block and plane: the image layout must not depend on page IDs.
   iree_host_size_t merged_count = 0;
   loom_runtime_snapshot_range_t* merged = NULL;
-  const loom_serve_text_storage_blocks_t block_span = {.count = block_count,
-                                                      .values = blocks};
+  const loom_serve_text_storage_blocks_t block_span = {
+      .count = block_count, .values = source_state->blocks + first_block};
   IREE_RETURN_IF_ERROR(loom_serve_text_storage_plan_snapshot(
-      storage, state->row_count + checkpoint_index, views, true,
+      storage, source_state->carry_index, views, true,
       block_count ? 1 : 0, &block_span,
       state->host_allocator, &merged_count, &merged));
   const iree_host_size_t fixed_count =
       (views[TEXT_RECURRENT - TEXT_CONTROL] ? 1 : 0) +
       (storage->carry_stride ? 1 : 0);
-  uint64_t page = 0;
+  const uint64_t page = loom_text_embed_image_page_bytes(storage);
   iree_host_size_t unit_count = 0;
   for (iree_host_size_t r = 0; r < storage->region_count; ++r) {
-    page += (uint64_t)storage->regions[r].blocks.count *
-            storage->regions[r].blocks.block_bytes;
     unit_count += storage->regions[r].blocks.count;
   }
   out_plan->count = fixed_count + unit_count * block_count;
@@ -1985,7 +2006,8 @@ static iree_status_t loom_text_embed_image_plan(
             merged[source].buffer_index, merged[source].offset + consumed,
             region->block_bytes};
         out_plan->image[i] = (loom_runtime_snapshot_range_t){
-            0, fixed + block * page + unit_offset, region->block_bytes};
+            0, fixed + (uint64_t)(first_block + block) * page + unit_offset,
+            region->block_bytes};
         consumed += region->block_bytes;
         if (consumed == merged[source].length) {
           ++source;
@@ -1997,7 +2019,7 @@ static iree_status_t loom_text_embed_image_plan(
   }
   if (iree_status_is_ok(status) && source != merged_count) {
     status = iree_make_status(IREE_STATUS_INTERNAL,
-                              "snapshot ranges exceed the checkpoint's pages");
+                              "snapshot ranges exceed the image's pages");
   }
   iree_allocator_free(state->host_allocator, merged);
   if (!iree_status_is_ok(status)) {
@@ -2012,11 +2034,30 @@ static void loom_text_embed_image_plan_free(loom_serve_text_state_t* state,
   iree_allocator_free(state->host_allocator, plan->device);
 }
 
-// Moves every range between device state and the image, 64 at a time, then
-// waits for the transfers.
+// Moves image bytes [offset, offset + size) between the state and host memory,
+// 64 ranges at a time, then waits for the transfers.
 static iree_status_t loom_text_embed_image_transfer(
-    loom_serve_text_state_t* state, const loom_text_embed_image_plan_t* plan,
-    uint8_t* image, bool upload) {
+    loom_serve_text_state_t* state,
+    const loom_text_embed_image_source_t* source, uint64_t offset,
+    uint8_t* bytes, size_t size, bool upload) {
+  const uint64_t fixed = loom_text_embed_image_fixed_bytes(&state->storage);
+  const uint64_t page = loom_text_embed_image_page_bytes(&state->storage);
+  const uint64_t image = fixed + source->block_count * page;
+  if (offset > image || size > image - offset) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "image bytes [%" PRIu64 ", +%zu) of %" PRIu64,
+                            offset, size, image);
+  }
+  if (!size) return iree_ok_status();
+  const uint64_t end = offset + size;
+  // The pages the bytes touch.
+  const uint32_t first =
+      offset > fixed ? (uint32_t)((offset - fixed) / page) : 0;
+  const uint32_t last =
+      end > fixed ? (uint32_t)((end - fixed + page - 1) / page) : first;
+  loom_text_embed_image_plan_t plan;
+  IREE_RETURN_IF_ERROR(loom_text_embed_image_plan(state, source, first,
+                                                  last - first, &plan));
   iree_hal_buffer_t* buffers[LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT];
   for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(buffers); ++i) {
     buffers[i] = *loom_serve_text_state_allocation(state, i);
@@ -2027,25 +2068,32 @@ static iree_status_t loom_text_embed_image_transfer(
   iree_host_size_t operation_count = 0;
   uint64_t completion = 0;
   iree_status_t status = loom_runtime_execution_drain(state->execution);
-  for (iree_host_size_t i = 0; i < plan->count && iree_status_is_ok(status);
+  for (iree_host_size_t i = 0; i < plan.count && iree_status_is_ok(status);
        ++i) {
-    const loom_runtime_snapshot_range_t* device = &plan->device[i];
-    uint8_t* bytes = image + plan->image[i].offset;
+    // The part of this range the caller asked for.
+    const uint64_t begin = iree_max(plan.image[i].offset, offset);
+    const uint64_t stop =
+        iree_min(plan.image[i].offset + plan.image[i].length, end);
+    if (begin >= stop) continue;
+    iree_hal_buffer_t* buffer = buffers[plan.device[i].buffer_index];
+    const uint64_t device_offset =
+        plan.device[i].offset + (begin - plan.image[i].offset);
+    uint8_t* host = bytes + (begin - offset);
     regions[operation_count] = (iree_hal_transfer_region_t){
-        .row_length = device->length, .row_count = 1, .slice_count = 1};
+        .row_length = stop - begin, .row_count = 1, .slice_count = 1};
     const iree_hal_transfer_region_t* region = &regions[operation_count];
     operations[operation_count++] =
         upload ? (iree_hal_transfer_operation_t){
                      .type = IREE_HAL_TRANSFER_OPERATION_TYPE_UPLOAD,
-                     .upload = {.source = bytes,
-                                .target_buffer = buffers[device->buffer_index],
-                                .target_offset = device->offset,
+                     .upload = {.source = host,
+                                .target_buffer = buffer,
+                                .target_offset = device_offset,
                                 .region = region}}
                : (iree_hal_transfer_operation_t){
                      .type = IREE_HAL_TRANSFER_OPERATION_TYPE_DOWNLOAD,
-                     .download = {.source_buffer = buffers[device->buffer_index],
-                                  .source_offset = device->offset,
-                                  .target = bytes,
+                     .download = {.source_buffer = buffer,
+                                  .source_offset = device_offset,
+                                  .target = host,
                                   .region = region}};
     if (operation_count == IREE_ARRAYSIZE(operations)) {
       status = loom_runtime_execution_transfer(state->execution, operation_count,
@@ -2057,54 +2105,60 @@ static iree_status_t loom_text_embed_image_transfer(
     status = loom_runtime_execution_transfer(state->execution, operation_count,
                                            operations, &completion);
   }
-  return iree_status_join(status, loom_runtime_execution_drain(state->execution));
-}
-
-static iree_device_size_t loom_text_embed_image_size(
-    const loom_text_embed_image_plan_t* plan) {
-  iree_device_size_t size = 0;
-  for (iree_host_size_t i = 0; i < plan->count; ++i) size += plan->image[i].length;
-  return size;
-}
-
-LOOM_TEXT_EMBED_EXPORT int loom_text_embed_checkpoint_export(
-    loom_text_embed_t* embed, const loom_text_embed_checkpoint_t* handle,
-    uint8_t* image, size_t capacity, size_t* out_size,
-    loom_text_embed_checkpoint_info_t* out_info) {
-  const loom_serve_text_checkpoint_t* checkpoint =
-      (const loom_serve_text_checkpoint_t*)handle;
-  loom_serve_text_state_t* state = loom_text_embed_state(embed);
-  loom_serve_text_state_checkpoint_t* endpoint = checkpoint->state;
-  *out_size = 0;
-  out_info->position = endpoint->position;
-  out_info->source_position = endpoint->source_position;
-  out_info->has_prediction = checkpoint->has_prediction;
-  out_info->token = checkpoint->token;
-  if (endpoint->snapshot || endpoint->recurrent_slot == UINT32_MAX) {
-    EMBED_RETURN(embed, iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
-                                         "checkpoint is not resident"));
-  }
-  loom_text_embed_image_plan_t plan;
-  iree_status_t status = loom_text_embed_image_plan(
-      state, (iree_host_size_t)(endpoint - state->checkpoints.values),
-      endpoint->recurrent_slot, endpoint->block_count, endpoint->blocks, &plan);
-  if (!iree_status_is_ok(status)) EMBED_RETURN(embed, status);
-  const iree_device_size_t size = loom_text_embed_image_size(&plan);
-  *out_size = size;
-  if (size > capacity) {
-    status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                              "checkpoint image needs %" PRIu64 " bytes",
-                              (uint64_t)size);
-  } else {
-    status = loom_text_embed_image_transfer(state, &plan, image, false);
-  }
+  status =
+      iree_status_join(status, loom_runtime_execution_drain(state->execution));
   loom_text_embed_image_plan_free(state, &plan);
-  EMBED_RETURN(embed, status);
+  return status;
 }
 
-LOOM_TEXT_EMBED_EXPORT int loom_text_embed_checkpoint_import(
-    loom_text_embed_t* embed, const loom_text_embed_checkpoint_info_t* info,
-    const uint8_t* image, size_t size,
+LOOM_TEXT_EMBED_EXPORT void loom_text_embed_row_image_info(
+    loom_text_embed_t* embed, uint32_t row,
+    loom_text_embed_checkpoint_info_t* out_info) {
+  const loom_serve_text_row_t* handle = loom_text_embed_row(embed, row);
+  *out_info = (loom_text_embed_checkpoint_info_t){
+      .position = handle->state->position,
+      .source_position = handle->state->source_position,
+      .token = handle->transfer.token,
+      .has_prediction = handle->has_prediction};
+}
+
+LOOM_TEXT_EMBED_EXPORT int loom_text_embed_row_image_read(
+    loom_text_embed_t* embed, uint32_t row, uint64_t offset, uint8_t* bytes,
+    size_t size) {
+  loom_serve_text_state_t* state = loom_text_embed_state(embed);
+  const loom_serve_text_state_row_t* source =
+      loom_text_embed_row(embed, row)->state;
+  if (!source->position || source->snapshot) {
+    EMBED_RETURN(embed, iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                                         "the row holds no resident state"));
+  }
+  // The state a pin of the row would share (loom_serve_text_state_row_submit_pin).
+  const loom_text_embed_image_source_t image = {
+      .carry_index = source->index,
+      .recurrent_slot = source->recurrent.anchor != UINT32_MAX
+                            ? source->recurrent.anchor
+                            : source->recurrent.slot,
+      .block_count = (uint32_t)iree_host_size_ceil_div(
+          source->position, state->storage.block_size),
+      .blocks = state->cache.maps +
+                source->index * state->storage.blocks_per_row};
+  EMBED_RETURN(embed, loom_text_embed_image_transfer(state, &image, offset,
+                                                     bytes, size, false));
+}
+
+static loom_text_embed_image_source_t loom_text_embed_checkpoint_source(
+    const loom_serve_text_state_t* state,
+    const loom_serve_text_state_checkpoint_t* endpoint) {
+  return (loom_text_embed_image_source_t){
+      .carry_index = state->row_count +
+                     (iree_host_size_t)(endpoint - state->checkpoints.values),
+      .recurrent_slot = endpoint->recurrent_slot,
+      .block_count = endpoint->block_count,
+      .blocks = endpoint->blocks};
+}
+
+LOOM_TEXT_EMBED_EXPORT int loom_text_embed_checkpoint_create(
+    loom_text_embed_t* embed, uint32_t position,
     loom_text_embed_checkpoint_t** out_checkpoint) {
   *out_checkpoint = NULL;
   loom_serve_text_state_t* state = loom_text_embed_state(embed);
@@ -2113,15 +2167,15 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_checkpoint_import(
                  iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                                   "checkpoint images need elastic pooled state"));
   }
-  if (info->position == 0 || info->position > state->storage.blocks_per_row *
-                                                  state->storage.block_size) {
+  if (position == 0 ||
+      position > state->storage.blocks_per_row * state->storage.block_size) {
     EMBED_RETURN(embed, iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                                          "checkpoint image position %u is out "
                                          "of range",
-                                         info->position));
+                                         position));
   }
   const uint32_t needed = (uint32_t)iree_host_size_ceil_div(
-      info->position, state->storage.block_size);
+      position, state->storage.block_size);
   // Page IDs grow with demand: after a restart the pool is still empty. Grow
   // it as Loom does when it resumes a suspended row, placement facts included.
   loom_runtime_block_pool_t* pages = &state->cache.pool;
@@ -2145,8 +2199,7 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_checkpoint_import(
       needed > pages->available) {
     return 1;
   }
-  // As Loom resumes a suspended endpoint: fresh IDs, committed backing, then
-  // the image's contents in logical order.
+  // As Loom resumes a suspended endpoint: fresh IDs and committed backing.
   // The endpoint owns its page list (released with it, Loom 0.3.0).
   uint32_t* blocks = NULL;
   iree_status_t status = iree_allocator_malloc_array_uninitialized(
@@ -2156,8 +2209,8 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_checkpoint_import(
   loom_runtime_block_pool_acquire(&state->checkpoints.pool, 1, &index);
   loom_serve_text_state_checkpoint_t* endpoint =
       &state->checkpoints.values[index];
-  endpoint->position = info->position;
-  endpoint->source_position = info->source_position;
+  endpoint->position = position;
+  endpoint->source_position = position;
   endpoint->blocks = blocks;
   loom_runtime_block_pool_acquire(&state->cache.pool, needed, endpoint->blocks);
   endpoint->block_count = needed;
@@ -2177,15 +2230,11 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_checkpoint_import(
       EMBED_RETURN(embed, status);
     }
   }
+  const loom_text_embed_image_source_t source =
+      loom_text_embed_checkpoint_source(state, endpoint);
   loom_text_embed_image_plan_t plan;
-  status = loom_text_embed_image_plan(
-      state, index, endpoint->recurrent_slot, needed, endpoint->blocks, &plan);
+  status = loom_text_embed_image_plan(state, &source, 0, needed, &plan);
   bool admitted = false;
-  if (iree_status_is_ok(status) && loom_text_embed_image_size(&plan) != size) {
-    status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "checkpoint image is %zu bytes, expected %" PRIu64,
-                              size, (uint64_t)loom_text_embed_image_size(&plan));
-  }
   loom_runtime_memory_range_t* commitments = NULL;
   if (iree_status_is_ok(status)) {
     status = iree_allocator_malloc_array(state->host_allocator, plan.count + 1,
@@ -2219,9 +2268,6 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_checkpoint_import(
     }
   }
   iree_allocator_free(state->host_allocator, commitments);
-  if (iree_status_is_ok(status) && admitted) {
-    status = loom_text_embed_image_transfer(state, &plan, (uint8_t*)image, true);
-  }
   if (plan.device) loom_text_embed_image_plan_free(state, &plan);
   if (!iree_status_is_ok(status) || !admitted) {
     loom_serve_text_state_checkpoint_release(endpoint);
@@ -2231,12 +2277,51 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_checkpoint_import(
   loom_serve_text_state_backing_checkpoint_changed(endpoint);
   loom_serve_text_checkpoint_t* checkpoint = &embed->model->checkpoints[index];
   *checkpoint = (loom_serve_text_checkpoint_t){
-      .model = embed->model,
-      .references = 1,
-      .state = endpoint,
-      .has_prediction = info->has_prediction != 0,
-      .token = info->token};
+      .model = embed->model, .references = 1, .state = endpoint};
   *out_checkpoint = (loom_text_embed_checkpoint_t*)checkpoint;
+  return 0;
+}
+
+LOOM_TEXT_EMBED_EXPORT int loom_text_embed_checkpoint_write(
+    loom_text_embed_t* embed, loom_text_embed_checkpoint_t* checkpoint,
+    uint64_t offset, const uint8_t* bytes, size_t size) {
+  loom_serve_text_state_t* state = loom_text_embed_state(embed);
+  const loom_text_embed_image_source_t image =
+      loom_text_embed_checkpoint_source(
+          state, ((loom_serve_text_checkpoint_t*)checkpoint)->state);
+  EMBED_RETURN(embed,
+               loom_text_embed_image_transfer(state, &image, offset,
+                                              (uint8_t*)bytes, size, true));
+}
+
+LOOM_TEXT_EMBED_EXPORT int loom_text_embed_checkpoint_finish(
+    loom_text_embed_t* embed, loom_text_embed_checkpoint_t* handle,
+    const loom_text_embed_checkpoint_info_t* info) {
+  loom_serve_text_state_t* state = loom_text_embed_state(embed);
+  loom_serve_text_checkpoint_t* checkpoint =
+      (loom_serve_text_checkpoint_t*)handle;
+  loom_serve_text_state_checkpoint_t* endpoint = checkpoint->state;
+  const uint32_t needed = (uint32_t)iree_host_size_ceil_div(
+      info->position, state->storage.block_size);
+  if (needed == 0 || needed > endpoint->block_count) {
+    EMBED_RETURN(embed, iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                         "checkpoint image position %u needs "
+                                         "%u pages, has %u",
+                                         info->position, needed,
+                                         endpoint->block_count));
+  }
+  // Pages past the position go back to the pool.
+  if (needed < endpoint->block_count) {
+    loom_runtime_block_pool_release(&state->cache.pool,
+                                    endpoint->block_count - needed,
+                                    endpoint->blocks + needed);
+    endpoint->block_count = needed;
+    loom_serve_text_state_backing_checkpoint_changed(endpoint);
+  }
+  endpoint->position = info->position;
+  endpoint->source_position = info->source_position;
+  checkpoint->has_prediction = info->has_prediction != 0;
+  checkpoint->token = info->token;
   return 0;
 }
 

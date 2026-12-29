@@ -315,11 +315,12 @@ std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
       };
   }
   FillAll(host.model.disable_extension_modules, host.model.video_preset,
-          host.model.video_describe, host.model.video_generate,
-          host.model.exit_on_signal, host.model.probe_hip,
-          host.model.probe_speak, host.model.catch_interrupt,
-          host.model.interrupted, host.model.speak_driver,
-          host.model.read_memory, host.model.measure_bandwidth,
-          host.model.measure_allocation, host.model.diagnose_machine);
+          host.model.video_reference_frames, host.model.video_describe,
+          host.model.video_generate, host.model.exit_on_signal,
+          host.model.probe_hip, host.model.probe_speak,
+          host.model.catch_interrupt, host.model.interrupted,
+          host.model.speak_driver, host.model.read_memory,
+          host.model.measure_bandwidth, host.model.measure_allocation,
+          host.model.diagnose_machine);
   return run(context, &host);
 }

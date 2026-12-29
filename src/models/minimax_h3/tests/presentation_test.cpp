@@ -1,5 +1,5 @@
-// FL2VA keyframe presentation invariants (issue #177). Structural checks on
-// BuildKeyframePresentation: ordering, modality tags, image_pad expansion,
+// Presentation invariants of keyframes and references. Structural checks on
+// BuildPresentation: ordering, modality tags, image_pad expansion,
 // and the interleaved-mRoPE cursor advance. The tokenizer file comes from
 // the external checkpoint; the test skips with 77 when it is absent.
 
@@ -33,12 +33,21 @@ constexpr std::uint32_t kVisionStart = 151652U;
 constexpr std::uint32_t kVisionEnd = 151653U;
 constexpr std::uint32_t kImagePad = 151655U;
 
+std::vector<h3::PromptPiece> Keyframes(
+    const std::vector<std::pair<int, int>>& grids) {
+  std::vector<h3::KeyframeVision> visions;
+  for (const auto& [height, width] : grids) {
+    visions.push_back({.pixel_values = {}, .grid_h = height, .grid_w = width});
+  }
+  return h3::KeyframePieces(visions);
+}
+
 void TestPresentation(const h3::Tokenizer& tokenizer) {
-  const std::vector<std::pair<int, int>> grids{{32, 32}, {32, 32}};
-  h3::KeyframePresentation presentation;
+  const std::vector<h3::PromptPiece> grids = Keyframes({{32, 32}, {32, 32}});
+  h3::PromptPresentation presentation;
   std::string error;
-  Check(h3::BuildKeyframePresentation(tokenizer, "a red fox", grids,
-                                      &presentation, &error),
+  Check(h3::BuildPresentation(tokenizer, "a red fox", grids, &presentation,
+                              &error),
         "builder succeeds for two 512-canvas keyframes");
   if (failures != 0) {
     return;
@@ -105,16 +114,16 @@ void TestPresentation(const h3::Tokenizer& tokenizer) {
         "second block temporal cursor advanced");
 
   // Single-keyframe path and odd grids.
-  h3::KeyframePresentation single;
-  Check(h3::BuildKeyframePresentation(tokenizer, "one", {{16, 18}}, &single,
-                                      &error),
+  h3::PromptPresentation single;
+  Check(h3::BuildPresentation(tokenizer, "one", Keyframes({{16, 18}}), &single,
+                              &error),
         "single keyframe accepted");
   Check(single.image_rows.size() == 8U * 9U, "grid 16x18 -> 72 pads");
   std::string rejection;
-  Check(!h3::BuildKeyframePresentation(tokenizer, "x", {{15, 16}}, &single,
-                                       &rejection),
+  Check(!h3::BuildPresentation(tokenizer, "x", Keyframes({{15, 16}}), &single,
+                               &rejection),
         "odd grid rejected");
-  Check(!h3::BuildKeyframePresentation(tokenizer, "x", {}, &single, &rejection),
+  Check(!h3::BuildPresentation(tokenizer, "x", {}, &single, &rejection),
         "empty keyframe list rejected");
 }
 

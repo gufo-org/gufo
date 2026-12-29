@@ -356,21 +356,23 @@ Model & Output:
       --preset <NAME>       exact, exact-1344x768, fast, aggressive or dev (default: exact); with a --lora trained for few steps, turbo, turbo-960x544 or turbo-1344x768
       --first-frame <FILE>  FL2VA first-frame anchor (PNG/JPEG/WebP, display orientation)
       --last-frame <FILE>   FL2VA last-frame anchor; with --first-frame the first stretches to the canvas and the last is cover-cropped
+      --reference <FILE>    Ref2VA image, video or audio file to follow; repeat it for more, in the order the prompt numbers them (<Picture 1>, <Video 1>, <Audio 1>)
 
 LoRA:
       --lora <PATH>               Apply LoRA safetensors files at scale 1, in CSV order
       --lora-scaled <PATH:SCALE>  Apply LoRA safetensors files at their scales, in CSV order
 
 Denoising:
-      --seed <N>           Noise RNG seed (default: 42)
-      --width <N>          Override preset internal canvas width
-      --height <N>         Override preset internal canvas height
-      --output-width <N>   Override preset encoded width
-      --output-height <N>  Override preset encoded height
-      --frames <N>         Override preset frame count (22+17n)
-      --steps <N>          Override preset denoising evaluations
-      --blocks <N>         Override preset active DiT prefix blocks
-      --reuse <N>          Override preset denoiser reuse interval (1 = off)
+      --seed <N>            Noise RNG seed (default: 42)
+      --width <N>           Override preset internal canvas width
+      --height <N>          Override preset internal canvas height
+      --output-width <N>    Override preset encoded width
+      --output-height <N>   Override preset encoded height
+      --aspect-ratio <W:H>  Canvas shape within the preset's size, from 1:4 to 4:1 (such as 16:9, 1:1 or 9:16)
+      --frames <N>          Override preset frame count (22+17n), or the length of the only reference with sound
+      --steps <N>           Override preset denoising evaluations
+      --blocks <N>          Override preset active DiT prefix blocks
+      --reuse <N>           Override preset denoiser reuse interval (1 = off)
 
 Diagnostics:
       --attention-kernel <NAME>  row-parallel or scalar (default: row-parallel)
@@ -734,21 +736,23 @@ Model & Output:
       --preset <NAME>       exact, exact-1344x768, fast, aggressive or dev (default: exact); with a --lora trained for few steps, turbo, turbo-960x544 or turbo-1344x768
       --first-frame <FILE>  FL2VA first-frame anchor (PNG/JPEG/WebP, display orientation)
       --last-frame <FILE>   FL2VA last-frame anchor; with --first-frame the first stretches to the canvas and the last is cover-cropped
+      --reference <FILE>    Ref2VA image, video or audio file to follow; repeat it for more, in the order the prompt numbers them (<Picture 1>, <Video 1>, <Audio 1>)
 
 LoRA:
       --lora <PATH>               Apply LoRA safetensors files at scale 1, in CSV order
       --lora-scaled <PATH:SCALE>  Apply LoRA safetensors files at their scales, in CSV order
 
 Denoising:
-      --seed <N>           Noise RNG seed (default: 42)
-      --width <N>          Override preset internal canvas width
-      --height <N>         Override preset internal canvas height
-      --output-width <N>   Override preset encoded width
-      --output-height <N>  Override preset encoded height
-      --frames <N>         Override preset frame count (22+17n)
-      --steps <N>          Override preset denoising evaluations
-      --blocks <N>         Override preset active DiT prefix blocks
-      --reuse <N>          Override preset denoiser reuse interval (1 = off)
+      --seed <N>            Noise RNG seed (default: 42)
+      --width <N>           Override preset internal canvas width
+      --height <N>          Override preset internal canvas height
+      --output-width <N>    Override preset encoded width
+      --output-height <N>   Override preset encoded height
+      --aspect-ratio <W:H>  Canvas shape within the preset's size, from 1:4 to 4:1 (such as 16:9, 1:1 or 9:16)
+      --frames <N>          Override preset frame count (22+17n), or the length of the only reference with sound
+      --steps <N>           Override preset denoising evaluations
+      --blocks <N>          Override preset active DiT prefix blocks
+      --reuse <N>           Override preset denoiser reuse interval (1 = off)
 
 Diagnostics:
       --attention-kernel <NAME>  row-parallel or scalar (default: row-parallel)
@@ -1378,21 +1382,23 @@ Model & Output:
       --preset <NAME>       exact, exact-1344x768, fast, aggressive or dev (default: exact); with a --lora trained for few steps, turbo, turbo-960x544 or turbo-1344x768
       --first-frame <FILE>  FL2VA first-frame anchor (PNG/JPEG/WebP, display orientation)
       --last-frame <FILE>   FL2VA last-frame anchor; with --first-frame the first stretches to the canvas and the last is cover-cropped
+      --reference <FILE>    Ref2VA image, video or audio file to follow; repeat it for more, in the order the prompt numbers them (<Picture 1>, <Video 1>, <Audio 1>)
 
 LoRA:
       --lora <PATH>               Apply LoRA safetensors files at scale 1, in CSV order
       --lora-scaled <PATH:SCALE>  Apply LoRA safetensors files at their scales, in CSV order
 
 Denoising:
-      --seed <N>           Noise RNG seed (default: 42)
-      --width <N>          Override preset internal canvas width
-      --height <N>         Override preset internal canvas height
-      --output-width <N>   Override preset encoded width
-      --output-height <N>  Override preset encoded height
-      --frames <N>         Override preset frame count (22+17n)
-      --steps <N>          Override preset denoising evaluations
-      --blocks <N>         Override preset active DiT prefix blocks
-      --reuse <N>          Override preset denoiser reuse interval (1 = off)
+      --seed <N>            Noise RNG seed (default: 42)
+      --width <N>           Override preset internal canvas width
+      --height <N>          Override preset internal canvas height
+      --output-width <N>    Override preset encoded width
+      --output-height <N>   Override preset encoded height
+      --aspect-ratio <W:H>  Canvas shape within the preset's size, from 1:4 to 4:1 (such as 16:9, 1:1 or 9:16)
+      --frames <N>          Override preset frame count (22+17n), or the length of the only reference with sound
+      --steps <N>           Override preset denoising evaluations
+      --blocks <N>          Override preset active DiT prefix blocks
+      --reuse <N>           Override preset denoiser reuse interval (1 = off)
 
 Diagnostics:
       --attention-kernel <NAME>  row-parallel or scalar (default: row-parallel)

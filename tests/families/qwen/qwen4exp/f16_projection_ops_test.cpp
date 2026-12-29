@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include "src/families/qwen/qwen4exp_engine/rocm/c11_weights.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
 
 namespace {
@@ -374,7 +375,7 @@ void C12Case(std::uint32_t m, std::uint32_t k, bool bf16, bool ranged = false) {
   }
   // Nine to sixteen rows in one launch (two tokens per wave) against the
   // same rows in launches of eight and the rest.
-  if (k != q::kC12NarrowK) {
+  if (k != q::kC12NarrowK && k != q::kC12MixerK) {
     std::vector<float> wide_x(std::size_t{16} * k);
     for (float& v : wide_x)
       v = dist(rng);
@@ -400,7 +401,7 @@ void C12Case(std::uint32_t m, std::uint32_t k, bool bf16, bool ranged = false) {
       }
     }
   }
-  if (bf16 || k == q::kC12NarrowK)
+  if (bf16 || k == q::kC12NarrowK || k == q::kC12MixerK)
     return;
   // The pair launch (gate and up rows of one width) against two launches.
   Device pa(std::size_t{8} * m * sizeof(float));
@@ -419,6 +420,100 @@ void C12Case(std::uint32_t m, std::uint32_t k, bool bf16, bool ranged = false) {
       ++failures;
     }
   }
+}
+
+/// Every token width over an entropy-coded copy (SmallGemmC11) against
+/// SmallGemm over the F16 rows, bit for bit. Rows of different scale, zeros,
+/// F16 subnormals and lone exponents cover the shifts and the escape code;
+/// launches on one claim counter cover its reset. One host object encodes
+/// every case.
+void C11Case(std::uint32_t m, std::uint32_t k, q::C11Host* host) {
+  const std::string what = "c11 " + std::to_string(m) + "x" + std::to_string(k);
+  std::mt19937 rng(47U + m + k);
+  std::normal_distribution<float> dist(0.0F, 0.02F);
+  std::vector<std::uint16_t> bf(std::size_t{m} * k), half(bf.size());
+  for (std::size_t i = 0; i < bf.size(); ++i) {
+    float v = std::ldexp(dist(rng), static_cast<int>(i / k % 3) - 1);
+    if (i % 4099 == 0)
+      v = i % 2 == 0 ? 0.0F : -0.0F;
+    else if (i % 5003 == 0)
+      v = std::ldexp(v, i % 2 == 0 ? 4 : -12);
+    bf[i] = static_cast<std::uint16_t>(std::bit_cast<std::uint32_t>(v) >> 16);
+    half[i] = std::bit_cast<std::uint16_t>(static_cast<_Float16>(
+        std::bit_cast<float>(static_cast<std::uint32_t>(bf[i]) << 16)));
+  }
+  std::vector<const std::uint16_t*> rows(m);
+  for (std::uint32_t r = 0; r < m; ++r)
+    rows[r] = bf.data() + std::size_t{r} * k;
+  if (!q::EncodeC11(rows, k, host))
+    throw std::runtime_error("EncodeC11 rejected " + what);
+  Device table(host->table.size() * 4), headers(host->header_bytes),
+      data(host->data_words * 4), claims(4), dw(half.size() * 2);
+  table.Upload(host->table);
+  headers.Upload(std::vector<std::uint8_t>(
+      host->headers.begin(),
+      host->headers.begin() + static_cast<std::ptrdiff_t>(host->header_bytes)));
+  data.Upload(std::vector<std::uint32_t>(
+      host->data.begin(),
+      host->data.begin() + static_cast<std::ptrdiff_t>(host->data_words)));
+  claims.Upload(std::vector<std::uint32_t>{0});
+  dw.Upload(half);
+  const q::C11Weights c11{data.as<std::uint32_t>(), headers.as<std::uint8_t>(),
+                          table.as<std::uint32_t>(), host->min_length};
+  std::uniform_real_distribution<float> input(-1.5F, 1.5F);
+  const std::uint32_t widest = q::C11MaxRows(k);
+  if (widest != (k == 2048 ? 8U : 4U))
+    throw std::runtime_error("C11MaxRows changed for " + what);
+  for (std::uint32_t launch = 0; launch < widest + 2; ++launch) {
+    // One token three times, then the wider passes.
+    const std::uint32_t tokens = launch < 3 ? 1 : launch - 1;
+    std::vector<float> x(std::size_t{tokens} * k);
+    for (float& v : x)
+      v = input(rng);
+    const std::size_t out_bytes = std::size_t{tokens} * m * sizeof(float);
+    Device dx(x.size() * sizeof(float)), got(out_bytes), ref(out_bytes);
+    dx.Upload(x);
+    if (!q::SmallGemmC11(c11, dx.as<float>(), got.as<float>(), tokens, m, k,
+                         claims.as<std::uint32_t>(), nullptr))
+      throw std::runtime_error("SmallGemmC11 rejected " + what);
+    q::SmallGemm(dw.get(), q::WeightType::kF16, dx.as<float>(), ref.as<float>(),
+                 tokens, m, k, nullptr);
+    CheckHip(hipDeviceSynchronize(), "c11 gemm");
+    const auto left = claims.Download();
+    if (got.Download() != ref.Download() ||
+        std::any_of(left.begin(), left.end(), [](auto b) { return b != 0; })) {
+      std::fprintf(stderr,
+                   "FAIL %s launch %u, %u tokens: C11 and SmallGemm differ\n",
+                   what.c_str(), launch, tokens);
+      ++failures;
+    }
+  }
+  if (q::SmallGemmC11(c11, dw.as<float>(), dw.as<float>(), widest + 1, m, k,
+                      claims.as<std::uint32_t>(), nullptr))
+    throw std::runtime_error("SmallGemmC11 took too many tokens for " + what);
+}
+
+/// What the format cannot hold is refused, not approximated.
+void C11Refusals(q::C11Host* host) {
+  std::vector<std::uint16_t> row(q::kC11ChunkK, 0x3c00);
+  const std::vector<const std::uint16_t*> two(2, row.data());
+  if (q::EncodeC11({row.data()}, q::kC11ChunkK, host))
+    throw std::runtime_error("EncodeC11 took an odd number of chunks");
+  if (q::EncodeC11(two, 512, host))
+    throw std::runtime_error("EncodeC11 took a 512-wide row");
+  row[7] = 0x4280;  // 64
+  if (q::EncodeC11(two, q::kC11ChunkK, host))
+    throw std::runtime_error("EncodeC11 took a weight of 64");
+  // Uniform exponents need more bits than the copy may take.
+  std::mt19937 rng(5U);
+  std::vector<std::uint16_t> wide(std::size_t{64} * q::kC11ChunkK);
+  for (auto& v : wide)
+    v = static_cast<std::uint16_t>((103U + rng() % 30U) << 7 | (rng() & 0x7fU));
+  std::vector<const std::uint16_t*> rows;
+  for (std::size_t r = 0; r < 64; ++r)
+    rows.push_back(wide.data() + r * q::kC11ChunkK);
+  if (q::EncodeC11(rows, q::kC11ChunkK, host))
+    throw std::runtime_error("EncodeC11 took incompressible exponents");
 }
 
 /// The F16 rows of BF16 weights (as HalfProjection uploads them) and their
@@ -453,6 +548,76 @@ void SameRows(const Device& a, const Device& b, const std::string& what) {
   if (a.Download() != b.Download()) {
     std::fprintf(stderr, "FAIL %s: F16 and C12 rows differ\n", what.c_str());
     ++failures;
+  }
+}
+
+/// The prefill HC mixer over unquantized rows (HcDownF16Gemm, HcMixF16Gemm):
+/// the F16 and the 12.25-bit rows against the separate projections, and the
+/// last row as a batch of its own.
+void HcMixerCase(std::uint32_t tokens) {
+  constexpr std::uint32_t hidden = 2048, rank = 256, dim = 4 * hidden;
+  constexpr std::size_t pad = 128, stride = dim + pad;
+  const C12Rows down = MakeC12Rows(rank, dim, 61U);
+  const C12Rows up = MakeC12Rows(dim, rank, 62U);
+  Device down_f16(down.f16.size() * 2), down_c12(down.c12.size());
+  Device up_f16(up.f16.size() * 2), up_c12(up.c12.size());
+  down_f16.Upload(down.f16);
+  down_c12.Upload(down.c12);
+  up_f16.Upload(up.f16);
+  up_c12.Upload(up.c12);
+  Device xn(std::size_t{tokens} * stride * sizeof(__half));
+  xn.Upload(Activations(std::size_t{tokens} * stride, 63U));
+  const std::size_t lows = std::size_t{tokens} * rank;
+  const std::size_t outs = std::size_t{tokens} * hidden;
+  const std::string what = "HC mixer tokens " + std::to_string(tokens);
+
+  Device low(lows * sizeof(float)), low_ref(lows * sizeof(__half));
+  Device gate(std::size_t{tokens} * dim * sizeof(float));
+  Device mixed_ref(outs * sizeof(float));
+  // UnquantizedF16Gemm's two chains round differently; this one matches.
+  if (!q::DenseF16Gemm(q::DenseWeights::kF16, down_f16.get(), xn.as<__half>(),
+                       low.as<float>(), tokens, rank, dim, nullptr, stride))
+    throw std::runtime_error("HC down reference rejected");
+  q::SiluScale(low.as<float>(), 0.25F, lows, nullptr);
+  q::NarrowActivations(low.as<float>(), low_ref.get(), false, lows, nullptr);
+  if (!q::DenseF16Gemm(q::DenseWeights::kF16, up_f16.get(),
+                       low_ref.as<__half>(), gate.as<float>(), tokens, dim,
+                       rank, nullptr))
+    throw std::runtime_error("HC up reference rejected");
+  q::HcMixEpilogueVec4F16(xn.as<__half>(), gate.as<float>(), nullptr,
+                          mixed_ref.as<float>(), nullptr, nullptr, nullptr,
+                          tokens, hidden, nullptr, 0, pad);
+  for (const bool c12 : {false, true}) {
+    const auto format = c12 ? q::DenseWeights::kC12 : q::DenseWeights::kF16;
+    const void* d = c12 ? down_c12.get() : down_f16.get();
+    const void* u = c12 ? up_c12.get() : up_f16.get();
+    Device low_out(lows * sizeof(__half)), mixed(outs * sizeof(float));
+    if (!q::HcDownF16Gemm(format, d, xn.as<__half>(), stride,
+                          low_out.as<__half>(), tokens, rank, dim, nullptr) ||
+        !q::HcMixF16Gemm(format, u, low_out.as<__half>(), xn.as<__half>(),
+                         nullptr, mixed.as<float>(), nullptr, nullptr, nullptr,
+                         tokens, hidden, rank, nullptr, 0, pad))
+      throw std::runtime_error("HC mixer rejected its rows");
+    CheckHip(hipDeviceSynchronize(), "HC mixer");
+    SameRows(low_ref, low_out, what + (c12 ? " C12" : " F16") + " down");
+    SameRows(mixed_ref, mixed, what + (c12 ? " C12" : " F16") + " mixed");
+    Device low_one(rank * sizeof(__half)), one(hidden * sizeof(float));
+    const auto* last = xn.as<__half>() + std::size_t{tokens - 1} * stride;
+    if (!q::HcDownF16Gemm(format, d, last, stride, low_one.as<__half>(), 1,
+                          rank, dim, nullptr) ||
+        !q::HcMixF16Gemm(format, u, low_one.as<__half>(), last, nullptr,
+                         one.as<float>(), nullptr, nullptr, nullptr, 1, hidden,
+                         rank, nullptr, 0, pad))
+      throw std::runtime_error("HC mixer rejected one row");
+    CheckHip(hipDeviceSynchronize(), "HC mixer row");
+    const auto all = mixed.Download();
+    const auto row = one.Download();
+    if (!std::equal(row.begin(), row.end(),
+                    all.end() - static_cast<std::ptrdiff_t>(row.size()))) {
+      std::fprintf(stderr, "FAIL %s: a row depends on its batch\n",
+                   what.c_str());
+      ++failures;
+    }
   }
 }
 
@@ -964,8 +1129,17 @@ int main() try {
   C12Case(512, 2048, false);         // shared-expert gate and up, pair launch
   C12Case(2048, 512, false);         // shared-expert down, SwiGLU in the load
   C12Case(1024, 2048, true);         // PLE value rows (BF16 products)
+  C12Case(8192, 256, true);          // HC mixer up rows (BF16 products)
+  C12Case(256, 8192, true);          // HC mixer down rows
   C12Case(2048, 4096, false, true);  // every block base, both edges
   C12Case(1024, 2048, true, true);
+  q::C11Host c11;
+  C11Case(12288, 2048, &c11);  // SSM input (1 chunk)
+  C11Case(2048, 4096, &c11);   // SSM and attention output (2 chunks)
+  C11Case(2048, 2048, &c11);
+  C11Case(300, 2048, &c11);  // some waves without a second unit
+  C11Case(6, 2048, &c11);    // fewer units than waves of a block
+  C11Refusals(&c11);
   // The prefill routes over the same copies.
   C12DenseCase(2048, 4096, 1024, 4096 + 32);  // strided SSM output
   C12DenseCase(2048, 4096, 500, 0);           // wide tile, 96-1023 tokens
@@ -976,6 +1150,8 @@ int main() try {
   C12DenseCase(512, 2048, 128 + 52, 0, true);
   C12DenseCase(2048, 4096, 500, 0, true);  // every block base
   C12FusedCase(1024 + 64);
+  for (const std::uint32_t tokens : {1U, 9U, 96U, 128U + 5U, 1024U + 64U})
+    HcMixerCase(tokens);
   if (failures != 0) {
     std::fprintf(stderr, "%d F16 projection route(s) differ\n", failures);
     return 1;

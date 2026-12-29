@@ -30,10 +30,12 @@ namespace gufo::models::qwen4exp::rocm {
 
 struct Qwen4expOps {
   /// HcMixQ8Fused (hc_mix_fused.hip.hpp): false, with nothing launched, for
-  /// operands it does not take. An override applies `mix.steer` or returns
-  /// false for a steered mix.
+  /// operands it does not take. An override applies `mix.steer` (with optional
+  /// per-token `steer_scales`, zero leaving a row unsteered) or returns false
+  /// for a steered mix.
   bool (*hc_mix_q8_fused)(void* state, const HcFusedMix& mix,
-                          std::uint32_t n_tokens, hipStream_t stream);
+                          std::uint32_t n_tokens, hipStream_t stream,
+                          const float* steer_scales);
   /// Device bytes of hc_mix_q8_fused's state, allocated zeroed once.
   std::size_t (*hc_mix_q8_fused_state_bytes)();
 };

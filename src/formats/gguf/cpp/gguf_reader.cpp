@@ -459,10 +459,16 @@ bool GgufReader::ParseHeaders(std::string* error_msg, GgufOpenOptions options) {
         reader.tensor_index_.reserve(context.tensor_count);
       }
       reader.tensor_index_.emplace(View(parsed->name), reader.tensors_.size());
+      // Some converters pad every shape to four dimensions. Strip the padding,
+      // but keep two: the A factor of a rank-1 LoRA is [inputs, 1].
+      std::vector<std::uint64_t> dims{
+          parsed->dimensions, parsed->dimensions + parsed->dimension_count};
+      while (dims.size() > 2 && dims.back() == 1) {
+        dims.pop_back();
+      }
       reader.tensors_.push_back(
           {.name = View(parsed->name),
-           .dimensions = {parsed->dimensions,
-                          parsed->dimensions + parsed->dimension_count},
+           .dimensions = std::move(dims),
            .type = static_cast<GgmlType>(parsed->ggml_type),
            .offset = parsed->offset,
            .data = reader.data_ + parsed->start,
