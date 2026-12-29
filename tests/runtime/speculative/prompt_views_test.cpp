@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <map>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -163,7 +164,7 @@ double Covered(const gs::PromptViews& views,
   std::vector<std::int32_t> hist = head;
   std::size_t right = 0;
   for (std::size_t i = 0; i + 1 < reply.size();) {
-    const auto c = views.Find(hist, reply[i], 4, 16, json);
+    const auto c = views.Find(hist, {&reply[i], 1}, 4, 16, json);
     std::size_t k = 0;
     while (k < c.tokens.size() && i + 1 + k < reply.size() &&
            c.tokens[k] == reply[i + 1 + k])
@@ -220,13 +221,77 @@ void Copies() {
          "copies: most of the JSON rewrite");
   // Inside a line both views hold the same tokens; the reply's kind decides.
   const auto inside = Ids(*tok, " total_37 += weight[1] *");
-  const std::vector<std::int32_t> before(inside.begin(), inside.end() - 1);
-  Expect(views.Find(before, inside.back(), 4, 8, true).json &&
-             !views.Find(before, inside.back(), 4, 8, false).json,
+  Expect(views.Find(inside, {}, 4, 8, true).json &&
+             !views.Find(inside, {}, 4, 8, false).json,
          "copies: at equal length the kind the reply writes");
   Expect(Covered(views, head, Ids(*tok, "The weather is fine today, thanks."),
                  false) == 0.0,
          "copies: none in unrelated text");
+}
+
+// A run of equal lines: the copy comes from where enough of them follow.
+void Repeats() {
+  const auto tok = std::make_shared<Tokenizer>();
+  std::string numbered;
+  for (int i = 1; i <= 40; ++i)
+    numbered += std::to_string(i) + ": x = x + 1;\n";
+  const gs::PromptViews views(tok->Encode(numbered), ForViews(tok));
+  views.Wait();
+  const auto reply = Ids(*tok, "x = x + 1;\nx = x + 1;\n");
+  const auto copy = views.Find(reply, {}, 4, 32, false);
+  Expect(copy.match == reply.size() && copy.tokens.size() == 32,
+         "repeats: a full copy");
+}
+
+// PromptLookup's rules on the views: the context's match, resuming.
+void Lookups() {
+  const auto tok = std::make_shared<Tokenizer>();
+  const auto prompt = tok->Encode(
+      "1: a b c d e f g h\n2: i j k l m n o p\n3: q r s t u v w x\n");
+  gs::ViewLookup views;
+  Expect(!views.built() && views.Find({}, {}, 4, 0, 8, false).match == 0,
+         "lookup: nothing before it is built");
+  views.Build(prompt, ForViews(tok));
+  Expect(views.built(), "lookup: built");
+  const auto reply = Ids(*tok, "a b c d e f g h\ni j k l");
+  gs::ViewCopy copy;
+  for (int i = 0; i < 1000 && copy.match == 0; ++i) {
+    copy = views.Find(reply, {}, 12, 0, 4, false);
+    if (copy.match == 0)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  Expect(copy.match == 13 && copy.tokens == Ids(*tok, " m n o p"),
+         "lookup: what follows the match");
+  Expect(views.Find(reply, {}, 12, 13, 4, false).match == 0 &&
+             views.Find(reply, {}, 12, 12, 4, false).match == 13,
+         "lookup: only a longer match than the context's");
+  Expect(views.Find(reply, copy.tokens, 12, 0, 4, false).tokens ==
+             Ids(*tok, "\nq r s"),
+         "lookup: after uncommitted drafts");
+  // Inside a line the prompt has the same tokens; a reply that writes JSON
+  // goes on as its view does.
+  const auto inside = std::span(reply).subspan(0, 6);
+  Expect(views.Find(inside, {}, 4, 0, 8, false).match == 0,
+         "lookup: none that the prompt has as well");
+  copy = views.Find(inside, {}, 4, 0, 8, true);
+  Expect(copy.json && copy.tokens == Ids(*tok, " g h\\ni j k l m"),
+         "lookup: a JSON reply's first line");
+  const auto escaped = Ids(*tok, "e f g h\\ni j");
+  Expect(views.Find(escaped, {}, 4, 0, 2, false).json,
+         "lookup: an escape tells the JSON view");
+  copy = views.Find(reply, {}, 12, 0, 4, false);
+  // An edited line: five tokens are enough where the copy left off, and only
+  // after a copy that was mostly kept.
+  const auto edited = Ids(*tok, "i j Z l m n o p");
+  const auto rejoined = std::span(edited).last(5);
+  const auto resumed = [&](std::size_t kept) {
+    views.Observe({.json = copy.json, .start = copy.start}, 4, kept);
+    return views.Find(rejoined, {}, 12, 0, 4, false).match;
+  };
+  Expect(resumed(1) == 0 && resumed(2) == 5, "lookup: resumes a kept copy");
+  views.Clear();
+  Expect(!views.built() && views.Find(reply, {}, 12, 0, 4, false).match == 0,
+         "lookup: a new request has none");
 }
 
 void Builds() {
@@ -240,7 +305,7 @@ void Builds() {
   const gs::PromptViews none(prompt, broken);
   none.Wait();
   Expect(!none.ready() && none.tokens() == 0 &&
-             none.Find({}, 1, 4, 8, false).match == 0,
+             none.Find({}, {}, 4, 8, false).match == 0,
          "build: none after an error");
   // Views dropped before their build ends; it holds what it uses.
   std::weak_ptr<Tokenizer> held;
@@ -262,6 +327,8 @@ int main() {
   Views();
   PlainAlone();
   Copies();
+  Repeats();
+  Lookups();
   Builds();
   if (failures == 0)
     std::printf("prompt views: ok\n");

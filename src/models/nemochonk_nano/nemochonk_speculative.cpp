@@ -548,7 +548,7 @@ ContextCopy WithViewCopy(ContextCopy copy, const NemoChonkSlot& slot,
     views->Wait();
   if (!views || !views->ready())
     return copy;
-  auto view = views->Find(history, current, least, depth, json);
+  auto view = views->Find(history, {&current, 1}, least, depth, json);
   if (view.match == 0 || view.match < copy.match ||
       (view.match == copy.match && view.json && !json))
     return copy;

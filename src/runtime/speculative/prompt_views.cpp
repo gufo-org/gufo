@@ -8,10 +8,13 @@
 #include <thread>
 #include <utility>
 
+#include "src/runtime/speculative/prompt_lookup.hpp"
+
 namespace gufo::speculative {
 namespace {
 
 constexpr std::uint32_t kNone = std::numeric_limits<std::uint32_t>::max();
+using Lookup = PromptLookup<std::int32_t>;
 constexpr std::string_view kArrow = "\xE2\x86\x92";  // →
 
 /// One line from `at`, its newline included.
@@ -139,6 +142,12 @@ std::string JsonBody(std::string_view s) {
   return o;
 }
 
+/// Whether a copy from `from` goes on near where the last one left off.
+bool Resumes(std::size_t from, std::size_t last) {
+  return from + Lookup::kResumeBack >= last &&
+         from <= last + Lookup::kResumeWindow;
+}
+
 std::uint64_t Mix(std::uint64_t x) {
   x ^= x >> 30;
   x *= 0xbf58476d1ce4e5b9ULL;
@@ -233,14 +242,15 @@ void PromptViews::Side::Index() {
 }
 
 ViewCopy PromptViews::Side::Find(std::span<const std::int32_t> history,
-                                 std::int32_t current, std::size_t least,
-                                 std::size_t depth) const {
+                                 std::span<const std::int32_t> tail,
+                                 std::size_t least, std::size_t depth,
+                                 std::optional<std::size_t> resume) const {
   ViewCopy out;
-  const std::size_t n = history.size() + 1;
-  if (n < kKey || tok.empty())
+  const std::size_t n = history.size() + tail.size();
+  if (n < kKey || depth == 0 || tok.empty())
     return out;
   const auto at = [&](std::size_t i) {
-    return i + 1 == n ? current : history[i];
+    return i < history.size() ? history[i] : tail[i - history.size()];
   };
   std::uint64_t h = 0;
   for (std::size_t k = 0; k < kKey; ++k)
@@ -248,38 +258,65 @@ ViewCopy PromptViews::Side::Find(std::span<const std::int32_t> history,
   const auto it = last.find(h);
   if (it == last.end())
     return out;
-  std::size_t best = 0;
-  std::size_t from = 0;
+  // Tokens from `i` to its view's end, up to `depth`; every view ends with
+  // kEnd.
+  const auto left = [&](std::size_t i) {
+    std::size_t count = 0;
+    while (count < depth && tok[i + count] != kEnd)
+      ++count;
+    return count;
+  };
+  std::size_t follow = 0;
   std::size_t spent = 0;
   int seen = 0;
   for (std::uint32_t e = it->second;
        e != kNone && seen < kCandidates && spent < kComparisons;
        e = prev[e], ++seen) {
-    // Every view ends with kEnd, so e + 1 is inside; a match at a view's end
-    // has nothing to propose.
-    if (tok[e + 1] == kEnd)
+    const std::size_t from = std::size_t{e} + 1;
+    // A match at a view's end has nothing to propose.
+    if (tok[from] == kEnd)
       continue;
     std::size_t len = 0;
     while (len < kMatchCap && len <= e && len < n &&
            tok[e - len] == at(n - 1 - len))
       ++len;
     spent += len + 1;
-    if (len > best) {
-      best = len;
-      from = e + 1;
-      if (len == kMatchCap)
-        break;
-    }
+    const bool resumes = resume && Resumes(from, *resume);
+    if (len < (resumes ? std::min(least, Lookup::kResumeMinMatch) : least) ||
+        len < kKey || len < out.match || (len == out.match && follow == depth))
+      continue;
+    // Repeated lines match equally well up to the view's last ones, which
+    // little text follows.
+    const std::size_t after = left(from);
+    if (len == out.match && after <= follow)
+      continue;
+    out.match = len;
+    out.start = from;
+    follow = after;
+    if (len == kMatchCap && follow == depth)
+      break;
   }
-  if (best < least || best < kKey)
-    return out;
-  out.match = best;
-  for (std::size_t j = from;
-       j < tok.size() && tok[j] != kEnd && out.tokens.size() < depth; ++j)
-    out.tokens.push_back(tok[j]);
-  if (out.tokens.empty())
-    out.match = 0;
+  const auto copied = std::span(tok).subspan(out.start, follow);
+  out.tokens.assign(copied.begin(), copied.end());
   return out;
+}
+
+bool PromptViews::OnlyInView(std::span<const std::int32_t> history,
+                             std::span<const std::int32_t> tail,
+                             const ViewCopy& copy) const {
+  const char sign = copy.json ? '\\' : '\n';
+  std::string text;
+  // A line's end tells nothing before the token that follows it.
+  for (std::size_t i = copy.json ? 0 : 1; i < copy.match; ++i) {
+    const std::int32_t token =
+        i < tail.size() ? tail[tail.size() - 1 - i]
+                        : history[history.size() + tail.size() - 1 - i];
+    text.clear();
+    state_->tokenizer.append(static_cast<std::uint32_t>(token), text);
+    if (text.find(sign) != std::string::npos)
+      return true;
+  }
+  return false;
 }
 
 PromptViews::PromptViews(std::span<const std::uint32_t> prompt,
@@ -352,18 +389,69 @@ void PromptViews::Build(State& s, const std::vector<std::uint32_t>& prompt) {
 }
 
 ViewCopy PromptViews::Find(std::span<const std::int32_t> history,
-                           std::int32_t current, std::size_t least,
-                           std::size_t depth, bool json) const {
+                           std::span<const std::int32_t> tail,
+                           std::size_t least, std::size_t depth, bool json,
+                           const std::optional<ViewResume>& resume) const {
   if (!ready())
     return {};
-  auto p = state_->plain.Find(history, current, least, depth);
-  auto j = state_->json.Find(history, current, least, depth);
-  j.json = true;
+  const auto find = [&](const Side& side, bool of_json) {
+    auto copy = side.Find(history, tail, least, depth,
+                          resume && resume->json == of_json
+                              ? std::optional(resume->start)
+                              : std::nullopt);
+    copy.json = of_json;
+    return copy;
+  };
+  auto p = find(state_->plain, false);
+  auto j = find(state_->json, true);
   // Inside a line both are the same tokens: the longer match tells which
   // one the reply writes, and at equal length the reply's kind.
   if (j.match == 0 || p.match > j.match || (p.match == j.match && !json))
     return p;
   return j;
+}
+
+void ViewLookup::Clear() {
+  views_.reset();
+  resume_.reset();
+  built_ = false;
+}
+
+void ViewLookup::Build(std::span<const std::uint32_t> prompt,
+                       ViewTokenizer tokenizer) {
+  resume_.reset();
+  built_ = true;
+  if (views_ != nullptr && views_->IsOf(prompt))
+    return;
+  views_.reset();
+  try {
+    views_ = std::make_unique<PromptViews>(prompt, std::move(tokenizer));
+  } catch (const std::exception&) {
+  }
+}
+
+ViewCopy ViewLookup::Find(std::span<const std::int32_t> reply,
+                          std::span<const std::int32_t> tail,
+                          std::size_t minimum, std::size_t context,
+                          std::size_t depth, bool json) const {
+  if (views_ == nullptr || context >= Lookup::kMaxMatch)
+    return {};
+  auto copy = views_->Find(reply, tail, minimum, depth, json, resume_);
+  if (copy.match <= context)
+    return {};
+  const bool resumes = resume_ && resume_->json == copy.json &&
+                       Resumes(copy.start, resume_->start);
+  if (!resumes && !(json && copy.json) &&
+      !views_->OnlyInView(reply, tail, copy))
+    return {};
+  return copy;
+}
+
+void ViewLookup::Observe(ViewResume from, std::size_t proposed,
+                         std::size_t accepted) {
+  resume_.reset();
+  if (2 * accepted >= proposed)
+    resume_ = ViewResume{.json = from.json, .start = from.start + accepted};
 }
 
 }  // namespace gufo::speculative

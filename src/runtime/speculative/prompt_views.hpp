@@ -22,6 +22,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -61,7 +62,15 @@ struct ViewTokenizer {
 struct ViewCopy {
   std::size_t match{0};  // tokens of the suffix; 0: none
   std::vector<std::int32_t> tokens;
-  bool json{false};  // found in a JSON view
+  bool json{false};      // found in a JSON view
+  std::size_t start{0};  // of `tokens` among that kind's views
+};
+
+/// Where a copy that the reply mostly kept left off: a shorter match counts
+/// there (PromptLookup's resume rule).
+struct ViewResume {
+  bool json{false};
+  std::size_t start{0};
 };
 
 class PromptViews {
@@ -91,12 +100,22 @@ public:
   void Wait() const;
 
   /// The longest suffix of at least `least` tokens of `history` and then
-  /// `current` found in a view (the latest of equal ones), and up to `depth`
-  /// tokens that followed it; none before ready(). At equal length a plain
-  /// view's, unless the reply writes JSON (`json`).
-  [[nodiscard]] ViewCopy Find(std::span<const std::int32_t> history,
-                              std::int32_t current, std::size_t least,
-                              std::size_t depth, bool json) const;
+  /// `tail` found in a view, and up to `depth` tokens that followed it; none
+  /// before ready(). Of equal ones the one more tokens followed, then the
+  /// latest. At equal length a plain view's, unless the reply writes JSON
+  /// (`json`).
+  [[nodiscard]] ViewCopy Find(
+      std::span<const std::int32_t> history, std::span<const std::int32_t> tail,
+      std::size_t least, std::size_t depth, bool json,
+      const std::optional<ViewResume>& resume = std::nullopt) const;
+
+  /// Whether the matched tokens of Find's `copy` hold what only its view has:
+  /// an escaped character, or a line that follows another without a number.
+  /// Any other match is in the prompt itself as well and says nothing about
+  /// how the reply goes on at the line's end.
+  [[nodiscard]] bool OnlyInView(std::span<const std::int32_t> history,
+                                std::span<const std::int32_t> tail,
+                                const ViewCopy& copy) const;
 
   /// Tokens of all views (tests, logs); 0 before ready().
   [[nodiscard]] std::size_t tokens() const {
@@ -125,8 +144,9 @@ private:
     void Add(const std::vector<std::uint32_t>& ids);
     void Index();
     [[nodiscard]] ViewCopy Find(std::span<const std::int32_t> history,
-                                std::int32_t current, std::size_t least,
-                                std::size_t depth) const;
+                                std::span<const std::int32_t> tail,
+                                std::size_t least, std::size_t depth,
+                                std::optional<std::size_t> resume) const;
   };
 
   /// What the build thread and the views share; the sides are written only
@@ -145,6 +165,38 @@ private:
   std::size_t size_{0};
   std::uint64_t hash_{0};
   std::shared_ptr<State> state_;
+};
+
+/// The copies a request takes from its prompt's views next to those
+/// PromptLookup takes from its context, by PromptLookup's rules. Only an
+/// optimization: without views the drafting is what it was.
+class ViewLookup {
+public:
+  /// A new request, or a session that continues another one: no views.
+  void Clear();
+  [[nodiscard]] bool built() const { return built_; }
+  /// Starts the views of the request's prompt; the same prompt keeps its own.
+  void Build(std::span<const std::uint32_t> prompt, ViewTokenizer tokenizer);
+
+  /// The copy that continues `reply` (what the request has generated) and
+  /// then `tail` (its uncommitted drafts), up to `depth` tokens. `context` is
+  /// the length of the context's own match, which must be shorter: at equal
+  /// length both hold the same text and the context's is the later one. A
+  /// match needs `minimum` tokens and to be OnlyInView, unless the reply
+  /// writes JSON (`json`) and so does the view; where the last copy left off,
+  /// PromptLookup's kResumeMinMatch is enough.
+  [[nodiscard]] ViewCopy Find(std::span<const std::int32_t> reply,
+                              std::span<const std::int32_t> tail,
+                              std::size_t minimum, std::size_t context,
+                              std::size_t depth, bool json) const;
+  /// Records a verified copy that began at `from`: the reply kept `accepted`
+  /// of its `proposed` tokens.
+  void Observe(ViewResume from, std::size_t proposed, std::size_t accepted);
+
+private:
+  std::unique_ptr<const PromptViews> views_;
+  std::optional<ViewResume> resume_;
+  bool built_{false};
 };
 
 }  // namespace gufo::speculative
