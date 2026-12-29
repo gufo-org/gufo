@@ -203,8 +203,8 @@ int main() {
     std::cerr << "FAIL inventory: " << error << '\n';
     return 1;
   }
-  auto encoder = h3::VideoVaeEncoder::Create(*inventory, nullptr, nullptr,
-                                             &error);
+  auto encoder = h3::VideoVaeEncoder::Create(*inventory, /*clips=*/false,
+                                             nullptr, nullptr, &error);
   if (encoder == nullptr) {
     std::cerr << "FAIL encoder create: " << error << '\n';
     return 1;

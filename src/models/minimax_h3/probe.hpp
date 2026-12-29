@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include "src/ext/video.hpp"
+#include "src/models/minimax_h3/generation.hpp"
 
 namespace gufo::models::minimax_h3 {
 
@@ -24,10 +25,16 @@ namespace gufo::models::minimax_h3 {
     std::string_view name, std::string* error = nullptr);
 [[nodiscard]] std::optional<int> ResolveDuration(std::string_view seconds,
                                                  std::string* error = nullptr);
+[[nodiscard]] gufo::minimax_h3::GenerationParameters GenerationParametersOf(
+    const ext::VideoParameters& parameters);
 [[nodiscard]] bool ValidateParameters(const ext::VideoParameters& parameters,
                                       std::string* error = nullptr);
 [[nodiscard]] bool CheckLoras(std::span<const ext::VideoLora> loras,
                               std::string* error = nullptr);
+// Whether the model can condition on the request's references: the Ref2VA
+// transformer is installed, and every file is one that MiniMax takes.
+[[nodiscard]] bool CheckReferences(const ext::VideoRequest& request,
+                                   std::string* error = nullptr);
 [[nodiscard]] std::string ParametersJson(const ext::VideoParameters& parameters,
                                          std::uint64_t seed,
                                          std::string_view prompt_sha256);

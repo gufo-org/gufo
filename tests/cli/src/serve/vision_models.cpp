@@ -127,6 +127,10 @@ struct Director final : ext::VideoRunner {
          << " first=" << NameOf(request.first_frame_path)
          << " last=" << NameOf(request.last_frame_path)
          << " manifest=" << NameOf(request.source_manifest);
+    if (!made.aspect_ratio.empty())
+      line << " ratio=" << made.aspect_ratio;
+    for (const auto& path : request.reference_paths)
+      line << " reference=" << NameOf(path);
     Tell(line.str());
     progress("prompt", 1, 1, opaque);
     progress("denoiser", 1, 2, opaque);

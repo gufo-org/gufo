@@ -19,6 +19,7 @@ pub(crate) struct Generation {
     pub output: Vec<u8>,
     pub first_frame: Vec<u8>,
     pub last_frame: Vec<u8>,
+    pub references: Vec<Vec<u8>>,
     pub frames_dir: Vec<u8>,
     pub latents_dir: Vec<u8>,
     /// `None` is the pinned source manifest.
@@ -31,15 +32,18 @@ pub(crate) struct Generation {
 }
 
 impl Generation {
-    /// The C form, valid while `self` and the LoRAs beside it are.
-    fn ffi(&self) -> (GufoCliVideoRequest, Vec<GufoCliLoraFile>) {
+    /// The C form, valid while `self` and the lists beside it are.
+    fn ffi(&self) -> (GufoCliVideoRequest, Vec<GufoCliLoraFile>, Vec<GufoCliBytes>) {
         let text = |bytes: &Vec<u8>| GufoCliBytes::new(bytes);
         let loras = self.loras.ffi();
+        let references: Vec<_> = self.references.iter().map(text).collect();
         let request = GufoCliVideoRequest {
             model: text(&self.model),
             output: text(&self.output),
             first_frame: text(&self.first_frame),
             last_frame: text(&self.last_frame),
+            references: references.as_ptr(),
+            reference_count: references.len(),
             frames_dir: text(&self.frames_dir),
             latents_dir: text(&self.latents_dir),
             has_manifest: self.manifest.is_some(),
@@ -51,7 +55,7 @@ impl Generation {
             loras: loras.as_ptr(),
             lora_count: loras.len(),
         };
-        (request, loras)
+        (request, loras, references)
     }
 }
 
@@ -175,8 +179,8 @@ pub(crate) unsafe fn generate(
         failed: Some(receive_failure),
         text: Some(receive_telemetry),
     };
-    let (request, _loras) = generation.ffi();
-    // SAFETY: as the caller guarantees; `generation`, its LoRAs and `finish`
+    let (request, _loras, _references) = generation.ffi();
+    // SAFETY: as the caller guarantees; `generation`, the lists and `finish`
     // outlive the call.
     unsafe { call(&request, out) };
     finish.code.unwrap_or_else(|| (finish.handle)(Err((1, NOT_REGISTERED.to_vec()))))
@@ -224,6 +228,7 @@ mod tests {
             output: Vec::new(),
             first_frame: Vec::new(),
             last_frame: Vec::new(),
+            references: Vec::new(),
             frames_dir: Vec::new(),
             latents_dir: Vec::new(),
             manifest: None,

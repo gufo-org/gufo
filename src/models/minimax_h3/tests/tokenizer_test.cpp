@@ -245,13 +245,15 @@ void CheckPromptTokenLimit() {
 #if defined(ENGINE_ENABLE_HIP)
   // Validation happens before inventory access or GPU allocation.
   gufo::minimax_h3::ModelInventory inventory;
-  const std::vector<std::uint32_t> ids(4097, Tokenizer::kPadTokenId);
+  const std::vector<std::uint32_t> ids(
+      gufo::minimax_h3::kPromptEncoderMaximumTokens + 1U,
+      Tokenizer::kPadTokenId);
   gufo::minimax_h3::PromptEmbedding output;
   gufo::minimax_h3::PromptEncoderTelemetry telemetry;
   std::string error;
   CHECK(!gufo::minimax_h3::EncodePromptLayer50(inventory, ids, {}, nullptr,
                                                &output, &telemetry, &error));
-  CHECK(error == "MiniMax H3 prompt exceeds 4096 tokens");
+  CHECK(error == "MiniMax H3 prompt exceeds 262144 tokens");
   CHECK(output.values.empty() && telemetry.peak_device_bytes == 0);
 #endif
 }

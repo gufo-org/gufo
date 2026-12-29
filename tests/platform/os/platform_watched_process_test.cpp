@@ -273,6 +273,22 @@ void Healthy(const Runner& run, const fs::path& root) {
             outcome.result.error == "media inspection output exceeded 1 MiB",
         "more than 1 MiB");
   std::string error;
+  const std::string much = std::to_string((3U << 20U) + 1);
+  Check(platform::RunCapture(run.self.c_str(), {{"--as", "print", much}},
+                             {.max_bytes = (3U << 20U) + 1, .is_cancelled = {}},
+                             &text, &error) &&
+            text.size() == (3U << 20U) + 1,
+        "a larger limit: " + error);
+  Check(!platform::RunCapture(run.self.c_str(), {{"--as", "print", much}},
+                              {.max_bytes = 3U << 20U, .is_cancelled = {}},
+                              &text, &error) &&
+            error == "media inspection output exceeded 3 MiB",
+        "more than a larger limit: " + error);
+  Check(!platform::RunCapture(run.self.c_str(), {{"--as", "print", much}},
+                              {.is_cancelled = [] { return true; }}, &text,
+                              &error) &&
+            !error.empty(),
+        "a cancelled capture");
   Check(platform::RunCapture(run.self.c_str(), {{"--as", "echo", "a"}}, &text,
                              &error) &&
             text == "[a]",

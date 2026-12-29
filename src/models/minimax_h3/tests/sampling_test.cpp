@@ -21,6 +21,7 @@ using gufo::minimax_h3::BuildEulerPlan;
 using gufo::minimax_h3::BuildInitialNoise;
 using gufo::minimax_h3::BuildKeyframeLayout;
 using gufo::minimax_h3::BuildModulationRowMap;
+using gufo::minimax_h3::BuildReferenceLayout;
 using gufo::minimax_h3::BuildReuseSelection;
 using gufo::minimax_h3::BuildServingSchedule;
 using gufo::minimax_h3::BuildTextOnlyLayout;
@@ -30,10 +31,12 @@ using gufo::minimax_h3::KeyframeAnchorTimes;
 using gufo::minimax_h3::ModulationRowMapSha256;
 using gufo::minimax_h3::NormalRng;
 using gufo::minimax_h3::PackedLayoutSha256;
+using gufo::minimax_h3::ReferenceShape;
 using gufo::minimax_h3::ResolveCanvasSize;
 using gufo::minimax_h3::ResolveGenerationGeometry;
 using gufo::minimax_h3::SegmentKind;
 using gufo::minimax_h3::SigmaSchedule;
+using gufo::minimax_h3::TimeRowValues;
 
 int failures = 0;
 
@@ -98,10 +101,8 @@ void TestGeometry() {
     int audio;
   };
   constexpr Case cases[] = {
-      {22, 22, 7, 37},
-      {39, 39, 12, 65},
-      {56, 56, 17, 93},
-      {345, 345, 102, 575},
+      {22, 22, 7, 37},      {39, 39, 12, 65},     {56, 56, 17, 93},
+      {345, 345, 102, 575}, {346, 362, 107, 603}, {362, 362, 107, 603},
   };
   for (const Case& expected : cases) {
     const GenerationGeometry geometry = Geometry(256, 256, expected.requested);
@@ -117,7 +118,7 @@ void TestGeometry() {
   CHECK(!ResolveGenerationGeometry(255, 256, 22, &error).has_value());
   CHECK(!ResolveGenerationGeometry(1344, 800, 22, &error).has_value());
   CHECK(!ResolveGenerationGeometry(256, 256, 4, &error).has_value());
-  CHECK(!ResolveGenerationGeometry(256, 256, 346, &error).has_value());
+  CHECK(!ResolveGenerationGeometry(256, 256, 363, &error).has_value());
   CHECK(!ResolveGenerationGeometry(256, 256, std::numeric_limits<int>::max(),
                                    &error)
              .has_value());
@@ -604,7 +605,8 @@ void TestKeyframeConditioning() {
     auto schedule = BuildServingSchedule(49, &error);
     CHECK(schedule.has_value());
     auto plain = BuildTimeRowSchedule(*schedule, &error);
-    auto conditioned = BuildConditionedTimeRowSchedule(*schedule, &error);
+    auto conditioned =
+        BuildConditionedTimeRowSchedule(*schedule, true, false, &error);
     CHECK(plain.has_value() && conditioned.has_value());
     CHECK(conditioned->time_rows == plain->time_rows + 1);
     CHECK(conditioned->video_rows == plain->video_rows);
@@ -622,7 +624,7 @@ void TestKeyframeConditioning() {
     const auto anchors = *KeyframeAnchorTimes(4, 7, true, false, &error);
     auto layout = BuildKeyframeLayout(4, geometry, anchors, &error);
     auto schedule = BuildServingSchedule(4, &error);
-    auto rows = BuildConditionedTimeRowSchedule(*schedule, &error);
+    auto rows = BuildConditionedTimeRowSchedule(*schedule, true, false, &error);
     CHECK(layout.has_value() && rows.has_value());
     auto map = BuildModulationRowMap(*rows, 1, *layout, {}, &error);
     CHECK(map.has_value());
@@ -669,6 +671,116 @@ void TestKeyframeConditioning() {
 }
 
 }  // namespace
+
+// The packed Ref2VA sequence. Goldens were captured from the released Diffusers
+// layout step (build_ref2va_packed_sequence, build_row_timesteps).
+void TestReferenceLayout() {
+  std::string error;
+  const GenerationGeometry geometry = Geometry(1344, 768, 107);
+  const std::vector<ReferenceShape> references = {
+      {.video_latent_frames = 1,
+       .latent_height = 128,
+       .latent_width = 96,
+       .still = true},
+      {.video_latent_frames = 17,
+       .latent_height = 48,
+       .latent_width = 84,
+       .audio_latent_frames = 95},
+      {.video_latent_frames = 7, .latent_height = 36, .latent_width = 64},
+      {.audio_latent_frames = 83},
+      {.video_latent_frames = 1,
+       .latent_height = 128,
+       .latent_width = 228,
+       .still = true},
+  };
+  const auto layout = BuildReferenceLayout(37, geometry, references, &error);
+  CHECK(layout.has_value());
+  if (!layout.has_value()) {
+    return;
+  }
+  struct Expected {
+    std::size_t begin;
+    std::size_t end;
+    SegmentKind kind;
+    int time_row;  // of the distinct timesteps {video, audio, 0.999, 1}
+    std::uint32_t modality;
+  };
+  constexpr Expected expected[] = {
+      {0, 37, SegmentKind::kText, 0, 1},
+      {37, 3109, SegmentKind::kVideoCondition, 2, 0},
+      {3109, 3299, SegmentKind::kAudioCondition, 3, 2},
+      {3299, 24467, SegmentKind::kVideoCondition, 2, 0},
+      {24467, 24633, SegmentKind::kAudioCondition, 3, 2},
+      {24633, 31929, SegmentKind::kVideoCondition, 2, 0},
+      {31929, 32285, SegmentKind::kAudioTarget, 1, 2},
+      {32285, 64541, SegmentKind::kVideoTarget, 0, 0},
+  };
+  CHECK(layout->rows() == 64541);
+  CHECK(layout->video_condition_rows == 31536);
+  CHECK(layout->audio_condition_rows == 356);
+  CHECK(layout->prefix_rows() == 31929);
+  CHECK(layout->positions[31929].temporal == 0x1.fb55555555556p+7);
+  CHECK(PackedLayoutSha256(*layout) ==
+        "5be3d7aece840aeee7116b5af858df1c9b058025dc4ff4e23298eadfa2b073b1");
+  CHECK(layout->segments.size() == std::size(expected));
+  if (layout->segments.size() != std::size(expected)) {
+    return;
+  }
+
+  const auto schedule = BuildServingSchedule(49, &error);
+  const auto rows =
+      BuildConditionedTimeRowSchedule(*schedule, true, true, &error);
+  CHECK(rows.has_value());
+  const std::vector<float> times = TimeRowValues(*schedule, *rows);
+  CHECK(times.size() == rows->time_rows);
+  for (const int step : {0, 24, 48}) {
+    const auto map = BuildModulationRowMap(*rows, step, *layout, {}, &error);
+    CHECK(map.has_value());
+    if (!map.has_value()) {
+      continue;
+    }
+    const auto index = static_cast<std::size_t>(step);
+    const float distinct[] = {1.0F - schedule->video[index],
+                              1.0F - schedule->audio[index], 0.999F, 1.0F};
+    for (std::size_t segment = 0; segment < std::size(expected); ++segment) {
+      const Expected& want = expected[segment];
+      CHECK(layout->segments[segment].begin == want.begin);
+      CHECK(layout->segments[segment].end == want.end);
+      CHECK(layout->segments[segment].kind == want.kind);
+      for (const std::size_t row : {want.begin, want.end - 1}) {
+        CHECK((*map)[row] % 3U == want.modality);
+        CHECK(times[(*map)[row] / 3U] == distinct[want.time_row]);
+      }
+    }
+  }
+  // Each kind of condition needs its own schedule rows.
+  for (const bool audio : {false, true}) {
+    const auto partial =
+        BuildConditionedTimeRowSchedule(*schedule, !audio, audio, &error);
+    CHECK(partial.has_value());
+    CHECK(!BuildModulationRowMap(*partial, 0, *layout, {}, &error).has_value());
+  }
+
+  CHECK(!BuildReferenceLayout(37, geometry, {}, &error).has_value());
+  const ReferenceShape invalid[] = {
+      {},
+      {.video_latent_frames = 1, .latent_height = 3, .latent_width = 4},
+      {.video_latent_frames = 2,
+       .latent_height = 4,
+       .latent_width = 4,
+       .still = true},
+      {.video_latent_frames = 1,
+       .latent_height = 4,
+       .latent_width = 4,
+       .audio_latent_frames = 5,
+       .still = true},
+      {.audio_latent_frames = -1},
+  };
+  for (const ReferenceShape& shape : invalid) {
+    CHECK(!BuildReferenceLayout(37, geometry, std::span(&shape, 1), &error)
+               .has_value());
+  }
+}
 
 void TestCanvasRule() {
   // Expected canvases were produced by running the released rule itself
@@ -731,6 +843,7 @@ int main() {
   TestSchedules();
   TestLayouts();
   TestKeyframeConditioning();
+  TestReferenceLayout();
   TestPacking();
   TestNoise();
   TestReuseAndEulerPlan();

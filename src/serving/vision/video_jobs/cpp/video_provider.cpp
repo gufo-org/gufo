@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -94,19 +95,48 @@ int Validate(const GufoVideoParameters* parameters,
   });
 }
 
-int ReadImageUrl(GufoVideoJobsBytes url, GufoVideoJobsBytesFn bytes,
-                 GufoVideoJobsBytesFn error, void* out) noexcept {
+template<class Read>
+int ReadUrl(const Read& read, GufoVideoJobsBytes url,
+            GufoVideoJobsBytesFn bytes, GufoVideoJobsBytesFn error,
+            void* out) noexcept {
   return Ask(error, out, [&] {
-    std::vector<std::uint8_t> image;
+    std::vector<std::uint8_t> file;
     try {
       core::ImageReadBudget budget;
-      image = core::ReadImageUrl(Text(url), budget);
+      file = read(Text(url), budget);
     } catch (const std::exception&) {
       return false;
     }
-    bytes(out, image.data(), image.size());
+    bytes(out, file.data(), file.size());
     return true;
   });
+}
+
+int ReadImageUrl(GufoVideoJobsBytes url, GufoVideoJobsBytesFn bytes,
+                 GufoVideoJobsBytesFn error, void* out) noexcept {
+  return ReadUrl(
+      [](std::string_view text, core::ImageReadBudget& budget) {
+        return core::ReadImageUrl(text, budget);
+      },
+      url, bytes, error, out);
+}
+
+int ReadReferenceUrl(GufoVideoJobsBytes url, GufoVideoJobsBytesFn bytes,
+                     GufoVideoJobsBytesFn error, void* out) noexcept {
+  return ReadUrl(
+      [](std::string_view text, core::ImageReadBudget& budget) {
+        std::string kind(
+            text.substr(0, std::string_view("data:image/").size()));
+        std::transform(kind.begin(), kind.end(), kind.begin(), [](char c) {
+          return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+        });
+        if (kind == "data:video/")
+          return core::ReadVideoUrl(text, budget);
+        if (kind == "data:audio/")
+          return core::ReadAudioUrl(text, budget);
+        return core::ReadImageUrl(text, budget);
+      },
+      url, bytes, error, out);
 }
 
 bool IsImage(GufoVideoJobsBytes bytes) noexcept {
@@ -141,6 +171,7 @@ GufoVideoProvider VideoProviderCalls() {
       .duration_frames = DurationFrames,
       .validate = Validate,
       .read_image_url = ReadImageUrl,
+      .read_reference_url = ReadReferenceUrl,
       .is_image = IsImage,
       .payload = Payload,
   };

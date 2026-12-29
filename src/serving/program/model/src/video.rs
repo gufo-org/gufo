@@ -10,6 +10,9 @@ pub struct GufoCliVideoRequest {
     pub output: GufoCliBytes,
     pub first_frame: GufoCliBytes,
     pub last_frame: GufoCliBytes,
+    /// Images, videos and audio files, in the order the prompt numbers them.
+    pub references: *const GufoCliBytes,
+    pub reference_count: usize,
     pub frames_dir: GufoCliBytes,
     pub latents_dir: GufoCliBytes,
     pub has_manifest: bool,

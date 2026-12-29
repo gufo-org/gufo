@@ -56,7 +56,10 @@ fn finish(host: &mut impl Host, store: &Locked, shown: &[u8], id: &str) -> Resul
     let path = store.directory.join(id);
     print(host, Stream::Out, &[b"Installed ", shown, b" in ", fs::bytes(&path), b"\n"])?;
     let others: Vec<&Component> = match model.source.is_empty() {
-        true => model.components.iter().filter(|c| c.option != "--model").collect(),
+        true => {
+            let named = |c: &&Component| !c.option.is_empty() && c.option != "--model";
+            model.components.iter().filter(named).collect()
+        }
         // A resolved model's runner finds its other files in the model directory.
         false => Vec::new(),
     };
@@ -186,8 +189,9 @@ pub fn ensure(host: &mut impl Host, config: &Config, id: &[u8], draft: &[u8]) ->
                 install_resolved(host, &mut store, id, connections)?;
             }
             Some(model) => {
-                let wanted =
-                    |c: &&Component| c.install != "optional" || c.option.as_bytes() == draft;
+                let wanted = |c: &&Component| {
+                    c.install != "optional" || (!draft.is_empty() && c.option.as_bytes() == draft)
+                };
                 let selected: Vec<&Component> = model.components.iter().filter(wanted).collect();
                 install_declared(host, &mut store, model, &selected, connections)?;
             }

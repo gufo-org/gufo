@@ -33,8 +33,6 @@ namespace {
 constexpr std::size_t kIoChunkBytes = 4U << 20U;
 constexpr int kAudioChunkSamples = 4096;
 constexpr DWORD kPollMilliseconds = 50;
-constexpr std::size_t kMaxCapturedBytes = 1U << 20U;
-constexpr const char* kTooMuchOutput = "media inspection output exceeded 1 MiB";
 
 void SetError(std::string* error, std::string message) {
   if (error != nullptr) {
@@ -254,10 +252,10 @@ ProcessProgress Progress(HANDLE job, const std::filesystem::path& output) {
   return progress;
 }
 
-/// Appends what the pipe holds. Returns false when `output` would grow too
-/// long.
-bool Drain(HANDLE pipe, std::string* output) {
-  std::array<char, 4096> buffer{};
+/// Appends what the pipe holds. Returns false when `output` would grow beyond
+/// `limit`.
+bool Drain(HANDLE pipe, std::string* output, std::size_t limit) {
+  std::array<char, 1U << 16U> buffer{};
   DWORD available = 0;
   while (PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr) &&
          available != 0) {
@@ -267,7 +265,7 @@ bool Drain(HANDLE pipe, std::string* output) {
                   &amount, nullptr) ||
         amount == 0)
       return true;
-    if (output->size() + static_cast<std::size_t>(amount) > kMaxCapturedBytes)
+    if (output->size() + static_cast<std::size_t>(amount) > limit)
       return false;
     output->append(buffer.data(), static_cast<std::size_t>(amount));
   }
@@ -284,7 +282,7 @@ ProcessEnd Watch(HANDLE child, HANDLE job, const ProcessWatch& watch,
     // An anonymous pipe cannot be waited for.
     const DWORD waited =
         WaitForSingleObject(child, stream != nullptr ? 5 : kPollMilliseconds);
-    if (stream != nullptr && !Drain(stream, captured))
+    if (stream != nullptr && !Drain(stream, captured, watch.capture_bytes))
       return ProcessEnd::kFailed;
     if (waited == WAIT_OBJECT_0)
       return ProcessEnd::kExited;
@@ -541,7 +539,7 @@ ProcessResult RunWatched(const char* program,
   if (result.end != ProcessEnd::kExited) {
     const DWORD failure = GetLastError();
     if (result.end == ProcessEnd::kFailed)
-      result.error = captured != nullptr ? std::string(kTooMuchOutput)
+      result.error = captured != nullptr ? TooMuchOutput(watch.capture_bytes)
                                          : "cannot wait for media process: " +
                                                WindowsMessage(failure);
     (void)Stop(child.get(), job.get(), watch.limits);

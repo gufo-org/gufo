@@ -70,6 +70,27 @@ unsafe extern "C" fn parameters_json(
     true
 }
 
+/// Refuses a file that starts with "bad".
+unsafe extern "C" fn check_references(
+    _: *mut c_void,
+    _: *mut c_void,
+    paths: *const GufoVideoJobsBytes,
+    count: usize,
+    message: GufoVideoJobsBytesFn,
+    out: *mut c_void,
+) -> c_int {
+    // SAFETY: the store passes `count` paths.
+    let paths = unsafe { gufo_ffi::input(paths, count) }.unwrap();
+    for path in paths {
+        let path = String::from_utf8(bytes(path).to_vec()).unwrap();
+        if fs::read(path).unwrap().starts_with(b"bad") {
+            say(message, out, b"a bad clip");
+            return 0;
+        }
+    }
+    1
+}
+
 unsafe extern "C" fn generate(
     _: *mut c_void,
     _: *mut c_void,
@@ -260,6 +281,7 @@ const PROVIDER: GufoVideoProvider = GufoVideoProvider {
     duration_frames: Some(duration),
     validate: Some(validate),
     read_image_url: Some(read_image_url),
+    read_reference_url: Some(read_image_url),
     is_image: Some(is_image),
     payload: Some(payload),
 };
@@ -285,6 +307,7 @@ impl Store {
             now: Some(now),
             new_id: Some(new_id),
             parameters_json: Some(parameters_json),
+            check_references: Some(check_references),
             generate: Some(generate),
             device_lost: Some(device_lost),
             release: Some(release),
@@ -394,6 +417,35 @@ fn what_the_model_answers() {
     assert_eq!(with(r#""first_frame":"data:throws""#), raised("the reader threw"));
     assert!(with(r#""last_frame":"data:none""#).1.contains("'last_frame' could not be read"));
     assert_eq!(with(r#""first_frame":"data:big","last_frame":"data:x""#).0, 202);
+
+    // References, from data URLs or a form's files.
+    assert_eq!(with(r#""references":["data:x","data:big"],"gufo":{"aspect_ratio":"9:16"}"#).0, 202);
+    assert_eq!(with(r#""references":["data:throws"]"#), raised("the reader threw"));
+    for members in [r#""references":["data:x","data:none"]"#, r#""references":["data:x","file"]"#] {
+        let (status, text) = with(members);
+        assert_eq!(status, 400);
+        assert!(text.contains("reference 2 must be a file upload or a base64 data URL"), "{text}");
+        assert!(text.contains("invalid_references"), "{text}");
+    }
+    let form = |files: &[&str]| {
+        let mut body = String::new();
+        for (name, value) in [("model", "minimax-h3"), ("prompt", "p"), ("seconds", "5")] {
+            body +=
+                &format!("--x\r\nContent-Disposition: form-data; name={name}\r\n\r\n{value}\r\n");
+        }
+        for file in files {
+            body += &format!(
+                "--x\r\nContent-Disposition: form-data; name=references; filename=f\r\n\r\n\
+                 {file}\r\n"
+            );
+        }
+        let (status, body) = ask(&server, "POST", "/v1/videos", "", &(body + "--x--"));
+        (status, String::from_utf8(body).unwrap())
+    };
+    assert_eq!(form(&["one", "two"]).0, 202);
+    let (status, text) = form(&["one", "bad"]);
+    assert!(status == 400 && text.contains("a bad clip") && text.contains("invalid_references"));
+    assert!(form(&["one", ""]).1.contains("reference 2 must be"));
 
     let body = r#"{"model":"minimax-h3","prompt":"no payload","seconds":5}"#;
     let reply = ask(&server, "POST", "/v1/videos", "", body);

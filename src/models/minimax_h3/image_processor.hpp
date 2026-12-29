@@ -27,6 +27,7 @@
 
 #include <cstdint>
 #include <gufo/ext/image.hpp>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -48,6 +49,13 @@ enum class KeyframeFit {
                                    std::vector<std::uint8_t>* rgb,
                                    std::string* error);
 
+// torch's antialiased bicubic interpolation (a = -0.5) of RGB24, as torchvision
+// resizes the sampled frames of a long video: columns, then rows, each with
+// 16-bit weights and rounded to eight bits.
+[[nodiscard]] std::vector<std::uint8_t> ResizeBicubic(
+    std::span<const std::uint8_t> input, int input_width, int input_height,
+    int width, int height);
+
 // The processor's `size.shortest_edge` (smart_resize min_pixels). Below it the
 // reference upscales the keyframe before patching, which BuildKeyframeVision
 // does not reproduce, so smaller canvases are rejected.
@@ -62,6 +70,13 @@ inline constexpr std::int64_t kVisionMinimumPixels = 65536;
                                        int width, int height,
                                        KeyframeVision* output,
                                        std::string* error);
+
+// The same for a pair of pictures, one in each temporal tap, without a minimum
+// size.
+[[nodiscard]] bool BuildVision(std::span<const std::uint8_t> first,
+                               std::span<const std::uint8_t> second, int width,
+                               int height, KeyframeVision* output,
+                               std::string* error);
 
 }  // namespace gufo::minimax_h3::image_processor
 

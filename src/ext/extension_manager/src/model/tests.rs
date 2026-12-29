@@ -742,6 +742,30 @@ fn ensure_installs_a_missing_model_once() {
 }
 
 #[test]
+fn a_component_without_an_option_is_only_installed_by_role() {
+    let _fixture = Fixture::new("model-optionless");
+    let model = drafting("default", "optional").replacen(r#""option":"--mtp-model","#, "", 1);
+    let config = config(&format!("[{model}]"));
+    let host = &mut Script::default();
+    ensure(host, &config, b"d", b"").unwrap();
+    assert!(host.out_text().contains(": weights, dflash, mmproj ("));
+
+    let host = &mut Script::default();
+    assert_eq!(run_with(host, &config, &["install", "d", "--component", "mtp"]), 0);
+    let out = host.out_text();
+    assert!(out.contains("mtp") && !out.contains("mtp.gguf"), "{out}");
+    let mut options = resolved_options(host, &config, "d");
+    options.sort();
+    assert_eq!(options, ["--dflash-model", "--mmproj"]);
+
+    let directory = model.replacen(r#""role":"mtp","#, r#""role":"mtp","entry":".","#, 1);
+    assert_eq!(
+        message(parse_one(&directory)),
+        "model d: component mtp: without an option, name the entry the model looks for"
+    );
+}
+
+#[test]
 fn ensure_uses_what_another_process_installed_meanwhile() {
     let fixture = Fixture::new("model-meanwhile");
     let config = config(&format!("[{}]", drafting("default", "optional")));

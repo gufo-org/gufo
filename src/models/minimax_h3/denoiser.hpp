@@ -31,9 +31,6 @@ struct DenoiserOptions {
   int active_blocks{50};
   int reuse_interval{1};
   bool row_parallel_attention{true};
-  // FL2VA keyframe anchors ride as extra leading video rows; zero keeps the
-  // text-only packed sequence [text | audio | video].
-  std::size_t condition_video_rows{0};
   // Updates the weights are loaded with; null loads them unchanged. Sessions
   // that share a DenoiserReuse need the same updates.
   const LoraSet* loras{nullptr};
@@ -41,17 +38,24 @@ struct DenoiserOptions {
 
 struct DenoiserConditioning {
   std::span<const std::uint16_t> layer50;
-  std::span<const std::uint8_t> tags;
-  // Patchified anchor rows in packed order (first, then last),
-  // condition_video_rows * kH3VideoPatchWidth F32, frozen for the loop.
-  std::span<const float> condition_rows;
-  // fp64 rotary time per anchor, same packed order; empty for text-only.
-  std::span<const double> anchor_temporal;
+  std::span<const std::uint8_t> tags{};
+  // At most one of the two is set; without either the packed sequence is
+  // [text | audio | video].
+  // FL2VA: the fp64 rotary time of each keyframe anchor (first, then last).
+  std::span<const double> anchor_temporal{};
+  // Ref2VA: the latent shape of each reference, in request order.
+  std::span<const ReferenceShape> references{};
+  // Patchified rows of every anchor or visual reference in packed order,
+  // kH3VideoPatchWidth F32 each, frozen for the loop.
+  std::span<const float> condition_rows{};
+  // The same for audio references and soundtracks, kH3AudioLatentChannels
+  // each.
+  std::span<const float> audio_condition_rows{};
 };
 
-// What a session leaves for the next one of the same model. Each part is used
-// only with the inputs it was computed from, so results do not depend on it;
-// clearing it frees the memory once no session is left.
+// What a session leaves for the next one of the same transformer. Each part is
+// used only with the inputs it was computed from, so results do not depend on
+// it; clearing it frees the memory once no session is left.
 struct DenoiserReuse {
   std::shared_ptr<const DitWeights> weights;
   // AdaLN projections of one schedule. Their weights are half of what a

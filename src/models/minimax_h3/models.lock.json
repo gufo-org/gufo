@@ -372,6 +372,99 @@
             "sha256": "5a587fe13b2371427415ac892463142683aefcd8d322e274a3a095eac37ac7d2"
           }
         ]
+      },
+      "references": {
+        "source": {
+          "hf": "MiniMaxAI/MiniMax-H3",
+          "revision": "42ed227ee7df40d41602854ae760620d6eb651fe"
+        },
+        "include": [
+          "Ref2VA/model_index.json",
+          "Ref2VA/transformer/*"
+        ],
+        "exclude": [],
+        "files": [
+          {
+            "path": "Ref2VA/model_index.json",
+            "size": 707,
+            "sha256": "b160b13700bf08aea7fce1bc3dd0d3a49ea15036298c50082ec107f87843b90c"
+          },
+          {
+            "path": "Ref2VA/transformer/config.json",
+            "size": 604,
+            "sha256": "f619093a231fcfbcc3d035bec26c50ad864e7331a500d5c519f5045dc1e50458"
+          },
+          {
+            "path": "Ref2VA/transformer/model-00001-of-00013.safetensors",
+            "size": 5227812968,
+            "sha256": "902d6ae787f6d394d0104c1ef3ce19528209715fd5b0292f09d4ef7ca19c8504"
+          },
+          {
+            "path": "Ref2VA/transformer/model-00002-of-00013.safetensors",
+            "size": 5164578856,
+            "sha256": "97b907e4d9b3ba533c820827ab4a03ec0d6be2a5cb8925a7e570de849ea8b183"
+          },
+          {
+            "path": "Ref2VA/transformer/model-00003-of-00013.safetensors",
+            "size": 5164578872,
+            "sha256": "fbdf425e351622103419d8f1ddf50f2515917235588849afb365967615141f55"
+          },
+          {
+            "path": "Ref2VA/transformer/model-00004-of-00013.safetensors",
+            "size": 5164578896,
+            "sha256": "3831e9ff2640a93e3601d957c81640cc6ba7aa317dc7eae1d6ac3e2428767db3"
+          },
+          {
+            "path": "Ref2VA/transformer/model-00005-of-00013.safetensors",
+            "size": 5164578896,
+            "sha256": "ec7c6bdd26985a7ac6c83a563d5d4ad6fd961c51a2e5eeabeaaa3b45b6053e1a"
+          },
+          {
+            "path": "Ref2VA/transformer/model-00006-of-00013.safetensors",
+            "size": 5164578896,
+            "sha256": "536c4fe01ffdeaca8f28d8df8c53cd7deb62942ec630aa1f058d0423db4438a7"
+          },
+          {
+            "path": "Ref2VA/transformer/model-00007-of-00013.safetensors",
+            "size": 5164578896,
+            "sha256": "c7b80189722b211af43bf04066ea98ef5ca5bc4f1f13d3b06444d4c30aafead7"
+          },
+          {
+            "path": "Ref2VA/transformer/model-00008-of-00013.safetensors",
+            "size": 5164578896,
+            "sha256": "1a7da8bb7477d27cfcc03bd7ff81b3be015411e74006da6e542ce4ce32f7ecb4"
+          },
+          {
+            "path": "Ref2VA/transformer/model-00009-of-00013.safetensors",
+            "size": 5164578896,
+            "sha256": "33f44f03128b6d47e3c17a12d3d6f9c67a06b2facdb18a7f2b2121312ba43909"
+          },
+          {
+            "path": "Ref2VA/transformer/model-00010-of-00013.safetensors",
+            "size": 5164578896,
+            "sha256": "adb8df74dcffebed919e15ca1e99f6a21f738ac3dbcb111f27168d9b1f03a304"
+          },
+          {
+            "path": "Ref2VA/transformer/model-00011-of-00013.safetensors",
+            "size": 5164578896,
+            "sha256": "7175cdde6953c234ba0f518e81628ae4ed97790e1eaadabaf1783bddba030c90"
+          },
+          {
+            "path": "Ref2VA/transformer/model-00012-of-00013.safetensors",
+            "size": 5164578896,
+            "sha256": "1c5c0bf33ab63e018e5923afaa8ce0dbb0feb07dbda1671605b11b99192450b6"
+          },
+          {
+            "path": "Ref2VA/transformer/model-00013-of-00013.safetensors",
+            "size": 4242305176,
+            "sha256": "572e060b9b727bba6ee6c639e988d74978adfbf94f8bac9aa8e7f5bde88c1ec7"
+          },
+          {
+            "path": "Ref2VA/transformer/model.safetensors.index.json",
+            "size": 38323,
+            "sha256": "fb457a26ffa6294660e249b0ddd03a337f2e5393f770b5c34c8b8f90a29a7efb"
+          }
+        ]
       }
     }
   }

@@ -9,9 +9,13 @@ mod options;
 
 use std::borrow::Cow;
 
-/// An image for the first or last frame.
+/// The most references a request may have, of all kinds together.
+pub const MAX_REFERENCES: usize = 12;
+
+/// A media file of the request: an image for the first or last frame, or a
+/// reference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Keyframe<'a> {
+pub enum Attachment<'a> {
     None,
     Upload(&'a [u8]),
     /// A `data:` URL, not decoded.
@@ -29,8 +33,11 @@ pub struct Accepted<'a> {
     pub seconds: &'a [u8],
     pub preset: &'a [u8],
     pub output_format: &'a [u8],
-    pub first_frame: Keyframe<'a>,
-    pub last_frame: Keyframe<'a>,
+    pub first_frame: Attachment<'a>,
+    pub last_frame: Attachment<'a>,
+    /// Images, videos and audio files in the order the prompt numbers them.
+    /// None of them is `Attachment::None`.
+    pub references: Vec<Attachment<'a>>,
     pub seed: u64,
     /// The frames of `seconds`.
     pub duration_frames: i32,
@@ -38,6 +45,8 @@ pub struct Accepted<'a> {
     pub selected_frame: Option<i32>,
     /// Denoising steps instead of the preset's.
     pub steps: Option<i32>,
+    /// The video's shape, "16:9"; empty for the size's own.
+    pub aspect_ratio: &'a [u8],
 }
 
 /// Why a request was not accepted.

@@ -105,6 +105,7 @@ fn each_override_replaces_its_own_value() {
         request.reuse = Some(8);
         request.kernel = b"scalar".to_vec();
         request.selected_frames = Some(b"last,first,middle,3,first".to_vec());
+        request.aspect_ratio = Some(b"16:9".to_vec());
     })
     .unwrap()
     .generation
@@ -123,6 +124,7 @@ fn each_override_replaces_its_own_value() {
         decode_audio: false,
         mux: false,
         selected_frames: vec![0, 2, 3, 4],
+        aspect_ratio: b"16:9".to_vec(),
     };
     assert_eq!(p, expected);
 }
@@ -146,6 +148,7 @@ fn the_other_values_reach_the_generation() {
             output: b"o".to_vec(),
             first_frame: b"a.png".to_vec(),
             last_frame: b"b.png".to_vec(),
+            references: Vec::new(),
             frames_dir: b"f".to_vec(),
             latents_dir: b"l".to_vec(),
             manifest: Some(Vec::new()),
@@ -156,6 +159,15 @@ fn the_other_values_reach_the_generation() {
             loras: VideoLoras::default(),
         }
     );
+}
+
+#[test]
+fn references_keep_their_order() {
+    let request =
+        parse(&["-m", "m", "--frames-dir", "f", "--reference", "b.mp4", "--reference", "a", "p"]);
+    let generation =
+        resolve(preset, describe, Request { preset: b"dev".to_vec(), ..request.unwrap() });
+    assert_eq!(generation.unwrap().generation.references, [&b"b.mp4"[..], b"a"]);
 }
 
 #[test]
@@ -195,6 +207,20 @@ fn refusals_come_in_order() {
     assert_eq!(refused(|request| request.kernel = b"fast".to_vec()), kernel);
     assert_eq!(refused(|request| request.words.clear()), needs_model);
     assert_eq!(refused(|request| request.model = None), needs_model);
+    assert_eq!(
+        refused(|request| {
+            request.last_frame = Some(b"a.png".to_vec());
+            request.reference = vec![b"b.png".to_vec()];
+        }),
+        "--reference can't be combined with --first-frame or --last-frame"
+    );
+    assert_eq!(
+        refused(|request| {
+            request.first_frame = Some(b"a.png".to_vec());
+            request.aspect_ratio = Some(b"1:1".to_vec());
+        }),
+        "the keyframes set the aspect ratio; leave --aspect-ratio out"
+    );
     assert_eq!(refused(|request| request.frames_dir = None), "--no-mux requires --frames-dir");
     assert_eq!(refused(|request| request.frames = Some(101)), "too many frames");
     assert_eq!(refused(|request| request.frames = Some(-1)), "");

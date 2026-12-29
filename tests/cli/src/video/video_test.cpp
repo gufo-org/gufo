@@ -1,9 +1,11 @@
 #include "src/ext/video.hpp"
 
+#include <array>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <gufo/ext/registry.hpp>
 #include <iostream>
 #include <memory>
@@ -223,6 +225,9 @@ void TestGeneration() {
   request.output = Bytes("out.mp4");
   request.first_frame = Bytes("first.png");
   request.last_frame = Bytes("last.png");
+  const std::array references{Bytes("a.png"), Bytes("b.mp4")};
+  request.references = references.data();
+  request.reference_count = references.size();
   request.frames_dir = Bytes("frames");
   request.latents_dir = Bytes("latents");
   request.prompt = Bytes("a cat");
@@ -240,6 +245,8 @@ void TestGeneration() {
              g_request.output_path == "out.mp4" &&
              g_request.first_frame_path == "first.png" &&
              g_request.last_frame_path == "last.png" &&
+             g_request.reference_paths ==
+                 std::vector<std::filesystem::path>{"a.png", "b.mp4"} &&
              g_request.frames_directory == "frames" &&
              g_request.latents_directory == "latents" &&
              g_request.prompt == "a cat" && g_request.seed == 7 &&

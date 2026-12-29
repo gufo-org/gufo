@@ -37,8 +37,6 @@ namespace {
 
 constexpr std::size_t kIoChunkBytes = 4U << 20U;
 constexpr int kAudioChunkSamples = 4096;
-constexpr std::size_t kMaxCapturedBytes = 1U << 20U;
-constexpr const char* kTooMuchOutput = "media inspection output exceeded 1 MiB";
 
 void SetError(std::string* error, std::string message) {
   if (error != nullptr) {
@@ -221,9 +219,9 @@ ProcessProgress Progress(pid_t child, const std::filesystem::path& output) {
 }
 
 /// Appends what `stream`, which does not block, holds, and closes it at its
-/// end. Returns false when `output` would grow too long.
-bool Drain(int* stream, std::string* output) {
-  std::array<char, 4096> buffer{};
+/// end. Returns false when `output` would grow beyond `limit`.
+bool Drain(int* stream, std::string* output, std::size_t limit) {
+  std::array<char, 1U << 16U> buffer{};
   while (*stream >= 0) {
     const ssize_t amount = read(*stream, buffer.data(), buffer.size());
     if (amount < 0 && errno == EINTR)
@@ -234,7 +232,7 @@ bool Drain(int* stream, std::string* output) {
       CloseFd(stream);
       return true;
     }
-    if (output->size() + static_cast<std::size_t>(amount) > kMaxCapturedBytes)
+    if (output->size() + static_cast<std::size_t>(amount) > limit)
       return false;
     output->append(buffer.data(), static_cast<std::size_t>(amount));
   }
@@ -252,7 +250,8 @@ ProcessEnd Watch(pid_t child, const EndEvent& event, const ProcessWatch& watch,
     const bool ended = HasEnded(child);
     // What it wrote before it ended is in the pipe by now. A child of its own
     // may keep the pipe open, so its end is not waited for.
-    if ((readable || ended) && stream != nullptr && !Drain(stream, captured))
+    if ((readable || ended) && stream != nullptr &&
+        !Drain(stream, captured, watch.capture_bytes))
       return ProcessEnd::kFailed;
     if (ended)
       return ProcessEnd::kExited;
@@ -426,7 +425,7 @@ ProcessResult RunWatched(const char* program,
   if (result.end != ProcessEnd::kExited) {
     (void)Stop(child, event, watch.limits, &status);
     if (result.end == ProcessEnd::kFailed)
-      result.error = kTooMuchOutput;
+      result.error = TooMuchOutput(watch.capture_bytes);
   } else if (!WaitForChild(child, &status, &result.error)) {
     result.end = ProcessEnd::kFailed;
   } else if (!WIFEXITED(status)) {

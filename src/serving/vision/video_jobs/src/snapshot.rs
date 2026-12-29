@@ -50,6 +50,14 @@ pub struct Snapshot {
     /// SHA-256 of the staged keyframe bytes; empty when there is none.
     pub first_frame_sha256: String,
     pub last_frame_sha256: String,
+    /// The same for the references, in order. A job has keyframes or
+    /// references, never both.
+    pub reference_sha256: Vec<String>,
+}
+
+/// The name of the staged reference at `index`.
+pub fn reference_file(index: usize) -> String {
+    format!("reference_{}.media", index + 1)
 }
 
 fn string(text: &str) -> Value {
@@ -70,8 +78,18 @@ fn object(members: Vec<(&str, Value)>) -> Result<Value, TryReserveError> {
 }
 
 impl Snapshot {
-    /// The keyframe provenance member, when the job has keyframes.
-    fn keyframes(&self) -> Result<Option<Value>, TryReserveError> {
+    /// The provenance member of the job's uploads: `keyframes` or
+    /// `references`, when it has some.
+    fn uploads(&self) -> Result<Option<(&'static str, Value)>, TryReserveError> {
+        if !self.reference_sha256.is_empty() {
+            let mut references = Vec::new();
+            references.try_reserve_exact(self.reference_sha256.len())?;
+            for (index, sha256) in self.reference_sha256.iter().enumerate() {
+                let file = string(&reference_file(index));
+                references.push(object(vec![("file", file), ("sha256", string(sha256))])?);
+            }
+            return Ok(Some(("references", Value::Array(references))));
+        }
         let mut frames = Vec::new();
         for (key, file, sha256) in [
             ("first_frame", FIRST_FRAME_FILE, &self.first_frame_sha256),
@@ -82,26 +100,29 @@ impl Snapshot {
                     .push((key, object(vec![("file", string(file)), ("sha256", string(sha256))])?));
             }
         }
-        if frames.is_empty() { Ok(None) } else { object(frames).map(Some) }
+        if frames.is_empty() {
+            return Ok(None);
+        }
+        object(frames).map(|frames| Some(("keyframes", frames)))
     }
 
-    /// The provider's `parameters.json` report with the job's keyframe
-    /// provenance added as its last member, `keyframes`, in `job.json`'s
-    /// shape. The member is spliced in before the closing brace, so the
-    /// provider's bytes stay as written. A job without keyframes, or a report
+    /// The provider's `parameters.json` report with the provenance of the
+    /// job's uploads added as its last member, `keyframes` or `references`, in
+    /// `job.json`'s shape. The member is spliced in before the closing brace,
+    /// so the provider's bytes stay as written. A job without them, or a report
     /// that is not a JSON object, keeps the report unchanged. A provider
     /// member of that name gives way to the job's; the report is then
     /// rewritten, keeping its numbers as written.
     pub fn parameters_report(&self, report: Vec<u8>) -> Result<Vec<u8>, TryReserveError> {
-        let Some(keyframes) = self.keyframes()? else {
+        let Some((name, uploads)) = self.uploads()? else {
             return Ok(report);
         };
         let Ok(Value::Object(mut members)) = parse_value(&report, Limits::NONE) else {
             return Ok(report);
         };
         // The parser rejects duplicate keys: one removal takes the member.
-        if members.remove("keyframes").is_some() {
-            members.push("keyframes".to_owned(), keyframes)?;
+        if members.remove(name).is_some() {
+            members.push(name.to_owned(), uploads)?;
             let mut text = dump(&Value::Object(members), Numbers::AsParsed)?.into_bytes();
             text.try_reserve(1)?;
             text.push(b'\n');
@@ -113,12 +134,14 @@ impl Snapshot {
         };
         let body = report[..brace].trim_ascii_end();
         let separator: &[u8] = if members.is_empty() { b"\n" } else { b",\n" };
-        let member = dump(&keyframes, Numbers::Canonical)?;
+        let member = dump(&uploads, Numbers::Canonical)?;
         let mut text = Vec::new();
-        text.try_reserve(report.len() + member.len() + 20)?;
+        text.try_reserve(report.len() + member.len() + name.len() + 12)?;
         text.extend_from_slice(body);
         text.extend_from_slice(separator);
-        text.extend_from_slice(b"  \"keyframes\": ");
+        text.extend_from_slice(b"  \"");
+        text.extend_from_slice(name.as_bytes());
+        text.extend_from_slice(b"\": ");
         text.extend_from_slice(member.as_bytes());
         text.push(b'\n');
         text.extend_from_slice(&report[brace..]);
@@ -149,9 +172,7 @@ impl Snapshot {
             ("output_format", string(&self.output_format)),
             ("error", error),
         ];
-        if let Some(keyframes) = self.keyframes()? {
-            members.push(("keyframes", keyframes));
-        }
+        members.extend(self.uploads()?);
         let mut text = dump(&object(members)?, Numbers::Canonical)?;
         text.try_reserve(1)?;
         text.push('\n');
@@ -238,6 +259,10 @@ pub fn recover(
         };
         snapshot.first_frame_sha256 = sha256("first_frame");
         snapshot.last_frame_sha256 = sha256("last_frame");
+    }
+    if let Some(references) = value.get("references").and_then(Value::as_array) {
+        let sha256 = |file: &Value| access::member_str(file, "sha256").to_owned();
+        snapshot.reference_sha256 = references.iter().map(sha256).collect();
     }
     Ok(Some(snapshot))
 }

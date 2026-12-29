@@ -312,6 +312,9 @@ typedef struct GufoCliVideoRequest {
   GufoCliBytes output;
   GufoCliBytes first_frame;
   GufoCliBytes last_frame;
+  /* Images, videos and audio files, in the order the prompt numbers them. */
+  const GufoCliBytes* references;
+  size_t reference_count;
   GufoCliBytes frames_dir;
   GufoCliBytes latents_dir;
   bool has_manifest;

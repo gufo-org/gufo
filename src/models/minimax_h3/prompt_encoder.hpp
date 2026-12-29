@@ -6,9 +6,9 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
+#include "src/models/minimax_h3/h3_references.hpp"
 #include "src/models/minimax_h3/runtime.hpp"
 #include "src/models/minimax_h3/tokenizer.hpp"
 #include "src/models/minimax_h3/vision_tower.hpp"
@@ -22,6 +22,8 @@ inline constexpr std::size_t kPromptEncoderQueryHeads = 64;
 inline constexpr std::size_t kPromptEncoderKeyValueHeads = 8;
 inline constexpr std::size_t kPromptEncoderHeadDimension = 128;
 inline constexpr std::size_t kPromptEncoderVocabularySize = 151936;
+// The released text encoder's max_position_embeddings.
+inline constexpr std::size_t kPromptEncoderMaximumTokens = 262144;
 
 struct PromptEncoderOptions {
   std::size_t layer_count{kPromptEncoderLayers};
@@ -58,25 +60,44 @@ struct PromptEmbedding {
   std::vector<std::uint8_t> tags;
 };
 
-// FL2VA keyframe presentation (issue #177), host-side and testable: the
-// token sequence, per-row modality tags, image_pad row indexes, and the
-// interleaved-mRoPE (t,h,w) positions for every row. Contract per diffusers
-// encoders.py:285-289 with the transformers' Qwen3VL position advance
-// (image blocks advance the cursor by max(h, w) merged rows).
-struct KeyframePresentation {
+// What precedes the prompt: labels, and pictures as the vision tower sees them.
+// Every label is tokenized on its own, as in the released pipeline.
+struct PromptPiece {
+  std::string label;
+  // Patches of the picture that follows the label, or 0.
+  int grid_h{0};
+  int grid_w{0};
+  // One moment of a video rather than an image.
+  bool video{false};
+};
+
+// The labels and pictures of ordered references, host-side and testable: the
+// token sequence, per-row modality tags, the rows of the pictures, and the
+// interleaved-mRoPE (t,h,w) positions of every row. A picture advances the
+// positions by max(h, w) merged rows (transformers' Qwen3VL).
+struct PromptPresentation {
   std::vector<std::uint32_t> ids;
   std::vector<std::uint8_t> tags;         // 1 = text (label/prompt), 0 = vision
   std::vector<std::uint32_t> image_rows;  // rows receiving tower embeddings
   std::vector<std::int32_t> rope_positions;  // [rows][3] (t, h, w)
 };
+[[nodiscard]] bool BuildPresentation(const Tokenizer& tokenizer,
+                                     std::string_view prompt,
+                                     std::span<const PromptPiece> pieces,
+                                     PromptPresentation* output,
+                                     std::string* error = nullptr);
 
-// `grids` are the per-keyframe vision patch grids in packed order (the same
-// order as KeyframeVision grid_h/grid_w): rows = grid_h * grid_w, merged
-// half-grids define the marker expansion count (grid_h * grid_w / 4).
-[[nodiscard]] bool BuildKeyframePresentation(
-    const Tokenizer& tokenizer, std::string_view prompt,
-    const std::vector<std::pair<int, int>>& grids, KeyframePresentation* output,
-    std::string* error = nullptr);
+// FL2VA keyframes: "<Picture i>: " and the picture, in packed order.
+[[nodiscard]] std::vector<PromptPiece> KeyframePieces(
+    std::span<const KeyframeVision> keyframes);
+// Ref2VA references in request order, with the visions of each (none for
+// sound, one for an image, one per sampled pair of frames for a video) in the
+// same order.
+[[nodiscard]] bool ReferencePieces(std::span<const Reference> references,
+                                   std::span<const int> video_frames,
+                                   std::span<const KeyframeVision> visions,
+                                   std::vector<PromptPiece>* pieces,
+                                   std::string* error = nullptr);
 
 [[nodiscard]] bool EncodePromptLayer50(const ModelInventory& inventory,
                                        std::span<const std::uint32_t> token_ids,
@@ -86,15 +107,14 @@ struct KeyframePresentation {
                                        PromptEncoderTelemetry* telemetry,
                                        std::string* error = nullptr);
 
-// FL2VA keyframe presentation (issue #177): per keyframe "<Picture {i+1}>: "
-// plus vision_start / image_pad x (H*W/1024) / vision_end, then the raw
-// prompt (no chat template, add_special_tokens=false). Vision rows receive
-// the tower embeddings; deepstack taps add into language layers 0-2; rope
-// uses interleaved mRoPE (identical to the text-only table wherever the
-// three axes agree).
+// The prompt behind its labels and pictures (BuildPresentation), without a
+// chat template. The rows of the pictures, `visions` in the order of the
+// pieces that have one, receive the tower's embeddings; its deepstack taps add
+// into language layers 0-2.
 [[nodiscard]] bool EncodePromptMultimodal(
     const ModelInventory& inventory, const Tokenizer& tokenizer,
-    std::string_view prompt, const std::vector<KeyframeVision>& keyframes,
+    std::string_view prompt, std::span<const PromptPiece> pieces,
+    std::span<const KeyframeVision> visions,
     const CancellationToken* cancellation, PromptEmbedding* output,
     PromptEncoderTelemetry* telemetry, std::string* error = nullptr);
 
