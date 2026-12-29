@@ -70,12 +70,14 @@ unsafe extern "C" fn parameters_json(
     true
 }
 
-/// Refuses a file that starts with "bad".
+/// Refuses a file that starts with "bad"; the others have five seconds of sound.
 unsafe extern "C" fn check_references(
     _: *mut c_void,
     _: *mut c_void,
     paths: *const GufoVideoJobsBytes,
     count: usize,
+    seconds: Option<GufoVideoJobsBytesFn>,
+    seconds_out: *mut c_void,
     message: GufoVideoJobsBytesFn,
     out: *mut c_void,
 ) -> c_int {
@@ -87,6 +89,9 @@ unsafe extern "C" fn check_references(
             say(message, out, b"a bad clip");
             return 0;
         }
+    }
+    if let Some(seconds) = seconds {
+        say(seconds, seconds_out, b"5");
     }
     1
 }
@@ -446,6 +451,12 @@ fn what_the_model_answers() {
     let (status, text) = form(&["one", "bad"]);
     assert!(status == 400 && text.contains("a bad clip") && text.contains("invalid_references"));
     assert!(form(&["one", ""]).1.contains("reference 2 must be"));
+
+    // Without a length, the references give it.
+    let (status, text) = post(&server, r#""references":["data:x"]"#);
+    assert!(status == 202 && text.contains(r#""seconds":"5""#), "{text}");
+    let (status, text) = post(&server, r#""references":["data:x"],"gufo":{"frames":124}"#);
+    assert!(status == 400 && text.contains("must match the aligned 'seconds'"), "{text}");
 
     let body = r#"{"model":"minimax-h3","prompt":"no payload","seconds":5}"#;
     let reply = ask(&server, "POST", "/v1/videos", "", body);

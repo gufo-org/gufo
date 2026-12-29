@@ -30,6 +30,7 @@ pub struct Accepted<'a> {
     pub model: &'a [u8],
     pub prompt: &'a [u8],
     pub size: &'a [u8],
+    /// Empty when the request leaves the length to the sound of its references.
     pub seconds: &'a [u8],
     pub preset: &'a [u8],
     pub output_format: &'a [u8],
@@ -39,8 +40,8 @@ pub struct Accepted<'a> {
     /// None of them is `Attachment::None`.
     pub references: Vec<Attachment<'a>>,
     pub seed: u64,
-    /// The frames of `seconds`.
-    pub duration_frames: i32,
+    /// The frames of `seconds`; `None` when that is empty.
+    pub duration_frames: Option<i32>,
     pub frames: Option<i32>,
     pub selected_frame: Option<i32>,
     /// Denoising steps instead of the preset's.

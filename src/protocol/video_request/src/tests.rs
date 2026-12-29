@@ -49,7 +49,7 @@ impl Host for Fake {
             text(a.preset),
             text(a.output_format),
             a.seed,
-            a.duration_frames,
+            a.duration_frames.map_or("none".to_owned(), |frames| frames.to_string()),
             a.frames,
             a.selected_frame,
             a.first_frame,
@@ -299,6 +299,28 @@ fn references() {
                     'last_frame'";
     assert_eq!(with(r#","last_frame":"data:x","references":["data:x"]"#), keyframe);
     assert_eq!(multipart(&[part, ("first_frame", b"A", true)]), keyframe);
+}
+
+#[test]
+fn references_can_give_the_length() {
+    let ask = |members: &str| json(&format!(r#"{{"model":"minimax-h3","prompt":"p"{members}}}"#));
+    for members in [r#","references":["data:x"]"#, r#","seconds":null,"references":["data:x"]"#] {
+        let accepted = ask(members);
+        assert!(
+            accepted.starts_with("minimax-h3 p 512x512  exact mp4 seed=42 d=none"),
+            "{accepted}"
+        );
+    }
+    let missing = "400 missing_required_parameter 'model', 'prompt', and 'seconds' are required";
+    for members in [
+        "",
+        r#","references":[]"#,
+        r#","seconds":"","references":["data:x"]"#,
+        r#","seconds":true,"references":["data:x"]"#,
+        r#","first_frame":"data:x""#,
+    ] {
+        assert_eq!(ask(members), missing, "{members}");
+    }
 }
 
 #[test]

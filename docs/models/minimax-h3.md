@@ -27,8 +27,7 @@ References need another 66 GB (Ref2VA): add `--component references`. You can al
 
 ## Run
 
-Check a setup with the `dev` preset, `--preset dev --frames-dir /tmp/h3-preview`.
-For a full video:
+Check a setup with `--preset dev --frames-dir /tmp/h3-preview`. For a full video:
 
 ```sh
 gufo video --model /var/llms/huggingface/MiniMax-H3 \
@@ -100,6 +99,7 @@ subject_definitions:
 - Up to 9 images, 3 videos and 3 sound files, 12 in all, without a first or last frame.
   A sound file needs an image or a video beside it.
 - A video or sound lasts 2 to 15 seconds, and all of a kind at most 15 together.
+- With one sound of 4 to 15 seconds, leave `seconds` or `--frames` out to match its length.
 - Each file makes the video slower to generate, and none changes its shape.
 
 ## Limits

@@ -239,6 +239,43 @@ void CheckSequence() {
   CHECK(error.find("262144") != std::string::npos);
 }
 
+void CheckDuration() {
+  const auto length = [](const std::vector<h3::Reference>& references) {
+    std::string error;
+    const auto seconds = h3::ReferenceDuration(references, &error);
+    return seconds.has_value() ? *seconds : error;
+  };
+  const h3::Reference image{.kind = h3::ReferenceKind::kImage};
+  const auto sound = [](double seconds) {
+    return h3::Reference{.kind = h3::ReferenceKind::kSound,
+                         .seconds = seconds,
+                         .sound_seconds = seconds,
+                         .audio_stream = 0};
+  };
+  const h3::Reference silent{
+      .kind = h3::ReferenceKind::kVideo, .seconds = 6.0, .video_stream = 0};
+  // The soundtrack counts, not the pictures beside it.
+  h3::Reference clip = silent;
+  clip.sound_seconds = 5.5;
+  clip.audio_stream = 1;
+  CHECK(length({image, sound(7.291667)}) == "7.291667");
+  CHECK(length({image, sound(4.0)}) == "4");
+  CHECK(length({clip}) == "5.5");
+  CHECK(length({silent, sound(10.0)}) == "10");
+  // As long as the longest video this model makes.
+  CHECK(length({image, sound(362.0 / 24.0)}) == "15");
+  CHECK(length({image}).empty());
+  CHECK(length({silent}).empty());
+  CHECK(length({clip, sound(5.0)}).empty());
+  CHECK(length({image, sound(3.2)})
+            .starts_with("the reference sound lasts 3.2 "));
+  // Every length found is one a request may name.
+  for (const double seconds : {4.0, 4.4583, 7.291667, 14.99, 15.08}) {
+    CHECK(
+        h3::ResolveDurationFrames(length({image, sound(seconds)})).has_value());
+  }
+}
+
 // Returns false without FFmpeg.
 bool CheckFiles(const std::filesystem::path& root) {
   const auto image = root / "still";
@@ -294,8 +331,10 @@ bool CheckFiles(const std::filesystem::path& root) {
   CHECK(references[1].kind == h3::ReferenceKind::kVideo);
   CHECK(references[1].HasSound());
   CHECK(std::abs(references[1].seconds - 2.5) < 0.05);
+  CHECK(std::abs(references[1].sound_seconds - 2.5) < 0.05);
   CHECK(references[2].kind == h3::ReferenceKind::kSound);
   CHECK(references[2].audio_sample_rate == 48000);
+  CHECK(references[2].sound_seconds == 3.0);
   for (const auto& reference : std::span(references).first(2)) {
     CHECK(reference.width % 32 == 0 && reference.height % 32 == 0);
     CHECK(reference.width > reference.height);
@@ -377,6 +416,7 @@ int main() {
   CheckResize();
   CheckRows();
   CheckSequence();
+  CheckDuration();
   const auto root =
       std::filesystem::temp_directory_path() / "gufo-h3-references-test";
   std::filesystem::remove_all(root);

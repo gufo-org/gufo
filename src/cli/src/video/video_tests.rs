@@ -68,11 +68,16 @@ fn describe(p: &Parameters, seed: u64, sha256: &str) -> Result<Vec<u8>, Vec<u8>>
     }
 }
 
+/// No reference gives a length.
+fn no_length(_: &[Bytes]) -> Result<Option<i32>, Vec<u8>> {
+    Ok(None)
+}
+
 /// `gufo video -m m --preset dev --frames-dir f "A fox"`, before `edit`.
 fn resolved(edit: impl FnOnce(&mut Request)) -> Result<Resolved, String> {
     let mut request = parse(&["-m", "m", "--preset", "dev", "--frames-dir", "f", "A fox"]).unwrap();
     edit(&mut request);
-    resolve(preset, describe, request).map_err(|error| String::from_utf8(error).unwrap())
+    resolve(preset, no_length, describe, request).map_err(|error| String::from_utf8(error).unwrap())
 }
 
 fn refused(edit: impl FnOnce(&mut Request)) -> String {
@@ -165,16 +170,42 @@ fn the_other_values_reach_the_generation() {
 fn references_keep_their_order() {
     let request =
         parse(&["-m", "m", "--frames-dir", "f", "--reference", "b.mp4", "--reference", "a", "p"]);
-    let generation =
-        resolve(preset, describe, Request { preset: b"dev".to_vec(), ..request.unwrap() });
+    let generation = resolve(
+        preset,
+        no_length,
+        describe,
+        Request { preset: b"dev".to_vec(), ..request.unwrap() },
+    );
     assert_eq!(generation.unwrap().generation.references, [&b"b.mp4"[..], b"a"]);
+}
+
+#[test]
+fn a_video_is_as_long_as_the_sound_it_follows() {
+    let frames = |mux: bool, args: &[&str]| {
+        let preset = |_: &[u8]| Ok(Parameters { frames: 22, mux, ..Parameters::default() });
+        let length = |references: &[Bytes]| match &references[0][..] {
+            b"voice" => Ok(Some(56)),
+            b"woman" => Ok(None),
+            _ => Err(b"too short".to_vec()),
+        };
+        let mut all = vec!["-m", "m", "-o", "o", "--frames-dir", "f", "p"];
+        all.extend(args);
+        let resolved = resolve(preset, length, describe, parse(&all).unwrap());
+        resolved.map(|resolved| resolved.generation.parameters.frames)
+    };
+    assert_eq!(frames(true, &["--reference", "voice"]), Ok(56));
+    assert_eq!(frames(true, &["--reference", "woman"]), Ok(22));
+    assert_eq!(frames(true, &["--reference", "hum"]), Err(b"too short".to_vec()));
+    assert_eq!(frames(true, &["--reference", "hum", "--frames", "39"]), Ok(39));
+    assert_eq!(frames(false, &["--reference", "hum"]), Ok(22), "only frames are written");
+    assert_eq!(frames(true, &[]), Ok(22));
 }
 
 #[test]
 fn reports_go_beside_the_muxed_output_or_where_asked() {
     let muxed = |request: Request| {
         let mux = |_: &[u8]| Ok(Parameters { frames: 22, ..Parameters::default() });
-        resolve(mux, describe, request)
+        resolve(mux, no_length, describe, request)
     };
     let request = parse(&["-m", "m", "-o", "out.mp4", "--frames-dir", "f", "p"]).unwrap();
     let resolved = muxed(request.clone()).unwrap();

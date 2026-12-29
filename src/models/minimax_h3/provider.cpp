@@ -181,18 +181,8 @@ void minimax_h3_provider_register(gufo::ext::Registry& registry) {
       gufo::ext::generated::extension_minimax_h3::kProvider_minimax_h3);
 #if defined(ENGINE_ENABLE_HIP)
   using namespace gufo::models::minimax_h3;
-  registry.AddVideoProvider({
-      .id = "minimax-h3",
-      .probe = &ProbeMinimaxH3,
-      .resolve = &ResolveMinimaxH3Artifacts,
-      .create = &CreateMinimaxH3Runner,
-      .resolve_preset = &ResolvePreset,
-      .resolve_duration_frames = &ResolveDuration,
-      .validate_parameters = &ValidateParameters,
-      .parameters_json = &ParametersJson,
-      .telemetry_json = &TelemetryJson,
-      .check_loras = &CheckLoras,
-      .check_references = &CheckReferences,
-  });
+  auto provider = Provider();
+  provider.create = &CreateMinimaxH3Runner;
+  registry.AddVideoProvider(std::move(provider));
 #endif
 }

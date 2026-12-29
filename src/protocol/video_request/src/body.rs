@@ -100,13 +100,21 @@ pub fn decode(fields: Fields<'_>, host: &mut impl Host) -> Outcome<()> {
         }
         item => item.and_then(Item::text).unwrap_or(b""),
     };
-    if model.is_empty() || prompt.is_empty() || seconds.is_empty() {
+    // The sound of a reference can give the length instead.
+    let omitted = matches!(fields.find("seconds"), None | Some(Item::Json(Value::Null)));
+    if model.is_empty()
+        || prompt.is_empty()
+        || (seconds.is_empty() && (!omitted || references(fields)?.is_empty()))
+    {
         let message = "'model', 'prompt', and 'seconds' are required";
         return bad_request("missing_required_parameter", message);
     }
-    let duration_frames = host
-        .duration_frames(seconds)?
-        .or_else(|message| reject(400, "invalid_seconds", message))?;
+    let duration_frames = if omitted {
+        None
+    } else {
+        let frames = host.duration_frames(seconds)?;
+        Some(frames.or_else(|message| reject(400, "invalid_seconds", message))?)
+    };
     let model_preset = MODEL_PRESETS.iter().find(|p| p.0 == model).map(|p| p.1);
     if model_preset.is_none() && model != root {
         return bad_request("invalid_model", "unsupported video model");

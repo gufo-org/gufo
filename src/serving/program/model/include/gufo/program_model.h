@@ -292,6 +292,12 @@ typedef void (*GufoCliVideoDescribeFn)(const GufoVideoParameters* parameters,
                                        GufoCliBytes prompt_sha256,
                                        GufoCliOut out);
 
+/* Sets `frames` to the length of a video that follows these files, when their
+   sound gives it, or gives `out` an error. */
+typedef void (*GufoCliVideoReferenceFramesFn)(const GufoCliBytes* references,
+                                              size_t reference_count,
+                                              int32_t* frames, GufoCliOut out);
+
 /* Receives how far a generation is, on any thread. */
 typedef void (*GufoCliVideoProgressFn)(GufoCliBytes phase, int32_t completed,
                                        int32_t total);
@@ -784,6 +790,7 @@ typedef struct GufoProgramModel {
   GufoCliProviderOptionsFn provider_options;
   const GufoCliTranscribeHost* transcribe;
   GufoCliVideoPresetFn video_preset;
+  GufoCliVideoReferenceFramesFn video_reference_frames;
   GufoCliVideoDescribeFn video_describe;
   GufoCliVideoGenerateFn video_generate;
   /* `PrepareServeProcess`, before `gufo serve` reads its command line. */

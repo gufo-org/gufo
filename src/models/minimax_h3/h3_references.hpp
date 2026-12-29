@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -25,6 +26,8 @@ inline constexpr std::size_t kH3MaximumReferenceVideos = 3;
 inline constexpr std::size_t kH3MaximumReferenceSounds = 3;
 inline constexpr double kH3MinimumClipSeconds = 2.0;
 inline constexpr double kH3MaximumClipSeconds = 15.0;
+inline constexpr double kH3MinimumVideoSeconds = 4.0;
+inline constexpr double kH3MaximumVideoSeconds = 15.0;
 
 enum class ReferenceKind : std::uint8_t { kImage, kVideo, kSound };
 
@@ -36,6 +39,8 @@ struct Reference {
   int height{0};
   // Length of the pictures of a video, or of a sound.
   double seconds{0.0};
+  // Length of its sound, which may differ from that of a video's pictures.
+  double sound_seconds{0.0};
   // Streams of a video or sound file; `audio_stream` is -1 without sound.
   int video_stream{-1};
   int audio_stream{-1};
@@ -49,6 +54,13 @@ struct Reference {
 [[nodiscard]] bool InspectReferences(
     std::span<const std::filesystem::path> paths,
     std::vector<Reference>* references, std::string* error = nullptr);
+
+// The length of a video whose request names none, by the released rule: that of
+// the only reference with sound, as `ResolveDurationFrames` reads it. Empty
+// when not exactly one has sound; none, with an error, when no video can last
+// that long.
+[[nodiscard]] std::optional<std::string> ReferenceDuration(
+    std::span<const Reference> references, std::string* error = nullptr);
 
 struct PreparedReference {
   // `frames` RGB24 pictures of the reference's size; one for an image.

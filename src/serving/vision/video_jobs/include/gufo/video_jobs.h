@@ -98,9 +98,12 @@ typedef struct GufoVideoJobsHost {
   bool (*parameters_json)(void* context, void* payload,
                           GufoVideoJobsBytesFn write, void* write_ctx);
   /* Whether the model can follow the job's references: 1, or 0 after passing
-   * the reason to refuse the job to `message`; -1 when the call failed. */
+   * the reason to refuse the job to `message`; -1 when the call failed. A job
+   * that names no length has `seconds`, NULL otherwise: it takes the length of
+   * the references' sound, whose frames the payload then has. */
   int (*check_references)(void* context, void* payload,
                           const GufoVideoJobsBytes* paths, size_t count,
+                          GufoVideoJobsBytesFn seconds, void* seconds_ctx,
                           GufoVideoJobsBytesFn message, void* message_ctx);
   /* Generates the job's output; on success writes its telemetry JSON
    * through `telemetry` (a job whose telemetry does not arrive fails as if

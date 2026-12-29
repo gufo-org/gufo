@@ -56,11 +56,13 @@ pub trait Host: Send + Sync + 'static {
     /// The job's parameters report, `parameters.json`.
     fn parameters_json(&self, payload: &Self::Payload) -> Result<Vec<u8>, HostFailed>;
     /// Why the model cannot follow the references at `paths`; `None` when it
-    /// can.
+    /// can. Empty `seconds` become the length of their sound, whose frames the
+    /// payload's parameters then have.
     fn check_references(
         &self,
-        payload: &Self::Payload,
+        payload: &mut Self::Payload,
         paths: &[PathBuf],
+        seconds: &mut String,
     ) -> Result<Option<String>, HostFailed>;
     /// Generates the job's output, or fails with an error. The prompt is
     /// not needed afterwards.

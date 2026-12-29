@@ -270,7 +270,10 @@ impl Queue<'_> {
             let message = b"the turbo presets need a LoRA; start the server with --lora";
             return refuse("invalid_preset", &message[..]);
         }
-        parameters.frames = request.frames.unwrap_or(request.duration_frames);
+        // A length left to the references is the service's to find; until then
+        // the preset's stands in.
+        let frames = request.frames.or(request.duration_frames);
+        parameters.frames = frames.unwrap_or(parameters.frames);
         parameters.evaluations = request.steps.unwrap_or(parameters.evaluations);
         parameters.aspect_ratio = memory::copy(request.aspect_ratio)?;
         let format = |message: &'static str| refuse("invalid_output_format", message.as_bytes());
@@ -278,6 +281,9 @@ impl Queue<'_> {
             b"ppm" => {
                 if parameters.preset != b"development-256" || request.size != b"256x256" {
                     return format("PPM output requires preset 'dev' and size '256x256'");
+                }
+                if request.duration_frames.is_none() {
+                    return format("PPM output requires 'seconds'");
                 }
                 let middle = parameters.frames / 2;
                 parameters.selected_frames = vec![request.selected_frame.unwrap_or(middle)];
@@ -295,7 +301,7 @@ impl Queue<'_> {
         if let Err(reason) = self.video.provider().validate(&parameters)? {
             return refuse("invalid_frames", reason);
         }
-        if parameters.frames != request.duration_frames {
+        if request.frames.is_some() && request.frames != request.duration_frames {
             let message = b"'gufo.frames' must match the aligned 'seconds' duration";
             return refuse("invalid_frames", &message[..]);
         }

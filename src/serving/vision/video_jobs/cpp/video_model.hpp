@@ -38,6 +38,7 @@ public:
 private:
   static int CheckReferences(void* context, void* payload,
                              const GufoVideoJobsBytes* paths, std::size_t count,
+                             GufoVideoJobsBytesFn seconds, void* seconds_ctx,
                              GufoVideoJobsBytesFn message,
                              void* message_ctx) noexcept;
   static bool Generate(void* context, void* payload,

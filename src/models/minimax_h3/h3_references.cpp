@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <exception>
 #include <fstream>
@@ -86,6 +87,7 @@ bool InspectReference(const std::filesystem::path& path, Reference* reference,
   }
   reference->audio_stream = probe.audio_stream;
   reference->audio_sample_rate = probe.audio_sample_rate;
+  reference->sound_seconds = probe.audio_seconds;
   if (probe.video_stream < 0) {
     reference->kind = ReferenceKind::kSound;
     reference->seconds = probe.audio_seconds;
@@ -151,6 +153,30 @@ bool InspectReferences(std::span<const std::filesystem::path> paths,
                     "a reference sound needs an image or a video beside it");
   }
   return true;
+}
+
+std::optional<std::string> ReferenceDuration(
+    std::span<const Reference> references, std::string* error) {
+  if (std::ranges::count_if(references, &Reference::HasSound) != 1) {
+    return std::string();
+  }
+  const double seconds =
+      std::ranges::find_if(references, &Reference::HasSound)->sound_seconds;
+  const auto text = [](double value) {
+    std::array<char, 32> digits{};
+    const auto end = std::to_chars(digits.data(), digits.data() + digits.size(),
+                                   std::round(value * 1e6) / 1e6)
+                         .ptr;
+    return std::string(digits.data(), end);
+  };
+  if (seconds < kH3MinimumVideoSeconds ||
+      seconds > kH3MaximumVideoSeconds + kClipTolerance) {
+    SetError(error, "the reference sound lasts " + text(seconds) +
+                        " seconds and a video 4 to 15, so the request must "
+                        "give the video's length");
+    return std::nullopt;
+  }
+  return text(std::min(seconds, kH3MaximumVideoSeconds));
 }
 
 bool PrepareReference(const Reference& reference, int target_frames,

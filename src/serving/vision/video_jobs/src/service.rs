@@ -476,8 +476,8 @@ impl<H: Host> Service<H> {
     /// dropped at once.
     pub fn create(&self, request: Request<'_, H::Payload>) -> Result<Snapshot, Refused> {
         let shared = &self.shared;
-        let Request { output, frames: (first_frame, last_frame), references, accepted, payload } =
-            request;
+        let Request { mut output, frames, references, accepted, mut payload } = request;
+        let (first_frame, last_frame) = frames;
         let invalid = || refused(Refusal::Invalid, "invalid MiniMax H3 video job request");
         if !accepted
             || !model::is_h3_model(&output.model)
@@ -485,7 +485,13 @@ impl<H: Host> Service<H> {
         {
             return invalid();
         }
-        let frames = shared.host.duration_frames(&output.seconds).map_err(host_failed)?;
+        // The references may give the length, once they are staged.
+        let follows_sound = output.seconds.is_empty() && !references.is_empty();
+        let frames = if follows_sound {
+            Some(output.parameters.frames)
+        } else {
+            shared.host.duration_frames(&output.seconds).map_err(host_failed)?
+        };
         if !model::matches_output_contract(&output, frames) {
             return invalid();
         }
@@ -503,9 +509,15 @@ impl<H: Host> Service<H> {
             // Before the lock: the model reads the files to check them.
             shared.admissible(&mut shared.lock(), &id, &directory)?;
             let staged = Staged::new(&directory, references)?;
-            let reason = shared.host.check_references(&payload, &staged.paths);
+            let reason =
+                shared.host.check_references(&mut payload, &staged.paths, &mut output.seconds);
             if let Some(message) = reason.map_err(host_failed)? {
                 return Err(Refused { kind: Refusal::References, message });
+            }
+            if follows_sound {
+                let frames = shared.host.duration_frames(&output.seconds).map_err(host_failed)?;
+                let Some(frames) = frames else { return invalid() };
+                output.parameters.frames = frames;
             }
             Some(staged)
         };

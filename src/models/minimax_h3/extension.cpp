@@ -128,6 +128,15 @@ bool CheckLoras(std::span<const ext::VideoLora> loras, std::string* error) {
   return gufo::minimax_h3::LoraSet::Load(files, error).has_value();
 }
 
+std::optional<std::string> ReferenceSeconds(
+    std::span<const std::filesystem::path> paths, std::string* error) {
+  std::vector<gufo::minimax_h3::Reference> references;
+  if (!gufo::minimax_h3::InspectReferences(paths, &references, error)) {
+    return std::nullopt;
+  }
+  return gufo::minimax_h3::ReferenceDuration(references, error);
+}
+
 bool CheckReferences(const ext::VideoRequest& request, std::string* error) {
   std::error_code code;
   if (!std::filesystem::is_regular_file(
@@ -161,15 +170,11 @@ std::string TelemetryJson(const ext::VideoTelemetry& telemetry) {
   return "{}";
 }
 
-}  // namespace gufo::models::minimax_h3
-
-void minimax_h3_register(gufo::ext::Registry& registry) {
-  using namespace gufo::models::minimax_h3;
-  registry.AddVideoProvider({
+ext::VideoProvider Provider() {
+  return {
       .id = "minimax-h3",
       .probe = &ProbeMinimaxH3,
       .resolve = &ResolveMinimaxH3Artifacts,
-      .create = nullptr,
       .resolve_preset = &ResolvePreset,
       .resolve_duration_frames = &ResolveDuration,
       .validate_parameters = &ValidateParameters,
@@ -177,5 +182,13 @@ void minimax_h3_register(gufo::ext::Registry& registry) {
       .telemetry_json = &TelemetryJson,
       .check_loras = &CheckLoras,
       .check_references = &CheckReferences,
-  });
+      .reference_seconds = &ReferenceSeconds,
+  };
+}
+
+}  // namespace gufo::models::minimax_h3
+
+void minimax_h3_register(gufo::ext::Registry& registry) {
+  using namespace gufo::models::minimax_h3;
+  registry.AddVideoProvider(Provider());
 }

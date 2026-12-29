@@ -134,7 +134,9 @@ silently ignoring the anchor.
 
 Requests use 24 frames per second and the released `17n + 5` alignment. Durations
 of 4 to 15 seconds round up to it, so four seconds give 107 frames, five 124 and
-fifteen 362; one second (22 frames) is a diagnostic extension. The prompt encoder
+fifteen 362; one second (22 frames) is a diagnostic extension. A request that
+names no length takes that of the one reference with sound, by the same rule;
+`gufo video` does so for every preset that writes an MP4. The prompt encoder
 takes up to 262,144 tokens, the published maximum of its text model, references
 included. The HTTP byte budget is a separate request-resource limit.
 

@@ -65,7 +65,7 @@ pub(crate) struct Request {
     /// Canvas shape within the preset's size, from 1:4 to 4:1 (such as 16:9, 1:1 or 9:16)
     #[arg(long, value_name = "W:H", value_parser = text(), help_heading = "Denoising")]
     pub aspect_ratio: Option<Bytes>,
-    /// Override preset frame count (22+17n)
+    /// Override preset frame count (22+17n), or the length of the only reference with sound
     #[arg(long, value_name = "N", help_heading = "Denoising")]
     pub frames: Option<i32>,
     /// Override preset denoising evaluations
@@ -137,6 +137,7 @@ pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
     };
     let resolved = resolve(
         |name| host.video_preset(name),
+        |references| host.video_reference_frames(references),
         |parameters, seed, sha256| host.video_describe(parameters, seed, sha256),
         request,
     );
@@ -195,6 +196,7 @@ impl Resolved {
 /// Applies the preset and the overrides and checks the result.
 fn resolve(
     preset: impl Fn(&[u8]) -> Result<Parameters, Vec<u8>>,
+    reference_frames: impl Fn(&[Bytes]) -> Result<Option<i32>, Vec<u8>>,
     describe: impl Fn(&Parameters, u64, &str) -> Result<Vec<u8>, Vec<u8>>,
     request: Request,
 ) -> Result<Resolved, Vec<u8>> {
@@ -224,6 +226,10 @@ fn resolve(
     }
     let prompt = request.prompt();
     check_outputs(&request, &prompt, &p)?;
+    // Not for a preset that only writes frames.
+    if p.mux && request.frames.is_none() && !request.reference.is_empty() {
+        p.frames = reference_frames(&request.reference)?.unwrap_or(p.frames);
+    }
     let sha256 = sha256_hex(&prompt);
     let description = describe(&p, request.seed, &sha256)?;
 

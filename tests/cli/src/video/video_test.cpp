@@ -9,6 +9,8 @@
 #include <gufo/ext/registry.hpp>
 #include <iostream>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -275,6 +277,36 @@ void TestGeneration() {
 #endif
 }
 
+void TestReferenceLength() {
+  auto provider = *gufo::ext::FindVideoProvider("minimax-h3");
+  // The first file's name is the answer.
+  provider.reference_seconds =
+      [](std::span<const std::filesystem::path> paths,
+         std::string* error) -> std::optional<std::string> {
+    const std::string name = paths.front().string();
+    if (name != "bad")
+      return name == "silent" ? "" : name;
+    *error = "a bad file";
+    return std::nullopt;
+  };
+  gufo::ext::RegisterVideoProvider(provider);
+  const auto ask = [](std::string_view name, Description* refused) {
+    const std::array references{Bytes(name), Bytes("b.png")};
+    std::int32_t frames = 0;
+    gufo::cli::VideoReferenceFrames(references.data(), references.size(),
+                                    &frames, refused->Out());
+    return frames;
+  };
+  Description refused;
+  Expect(ask("7.291667", &refused) == 175 && refused.status == -1,
+         "the sound's length in frames");
+  Expect(ask("silent", &refused) == 0 && refused.status == -1,
+         "no sound leaves the length open");
+  Expect(ask("bad", &refused) == 0 && refused.status == 2 &&
+             refused.text == "a bad file",
+         "files that cannot be followed are refused");
+}
+
 }  // namespace
 
 void minimax_h3_register(gufo::ext::Registry&);
@@ -285,6 +317,7 @@ int main() {
   TestPresets();
   TestDescription();
   TestGeneration();
+  TestReferenceLength();
   std::cout << "All MiniMax H3 video CLI tests passed.\n";
   return 0;
 }

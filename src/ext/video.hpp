@@ -144,6 +144,13 @@ struct VideoProvider {
   /// references.
   bool (*check_references)(const VideoRequest& request,
                            std::string* error) = nullptr;
+  /// The length of a video that follows the files at `paths` when its request
+  /// names none, in the form `resolve_duration_frames` takes. Empty when the
+  /// files leave it open; none, with an error, when they cannot be followed.
+  /// Null when every request must name its length.
+  std::optional<std::string> (*reference_seconds)(
+      std::span<const std::filesystem::path> paths,
+      std::string* error) = nullptr;
 };
 
 void RegisterVideoProvider(VideoProvider provider);

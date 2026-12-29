@@ -178,7 +178,11 @@ impl Host for Arc<Fake> {
         if self.duration_fails.load(Ordering::SeqCst) {
             return Err(HostFailed);
         }
-        Ok((seconds == "1").then_some(22))
+        Ok(match seconds {
+            "1" => Some(22),
+            "4.5" => Some(124),
+            _ => None,
+        })
     }
 
     fn parameters_json(&self, _: &Payload) -> Result<Vec<u8>, HostFailed> {
@@ -198,14 +202,19 @@ impl Host for Arc<Fake> {
         Ok(b"{\"parameters\":true}".to_vec())
     }
 
-    /// Files that start with "bad" are refused.
+    /// Files that start with "bad" are refused, and the last one says how long
+    /// its sound is.
     fn check_references(
         &self,
-        _: &Payload,
+        _: &mut Payload,
         paths: &[PathBuf],
+        seconds: &mut String,
     ) -> Result<Option<String>, HostFailed> {
         if self.references_fail.load(Ordering::SeqCst) {
             return Err(HostFailed);
+        }
+        if seconds.is_empty() {
+            *seconds = fs::read_to_string(paths.last().unwrap()).unwrap();
         }
         let bad = paths.iter().position(|path| fs::read(path).unwrap().starts_with(b"bad"));
         Ok(bad.map(|index| format!("reference {} is bad", index + 1)))
@@ -350,10 +359,18 @@ impl Fixture {
     }
 
     fn create_from(&self, references: &[&'static [u8]]) -> Result<Snapshot, Refused> {
+        self.create_like(video(), references)
+    }
+
+    fn create_like(
+        &self,
+        output: Output,
+        references: &[&'static [u8]],
+    ) -> Result<Snapshot, Refused> {
         let payload = Payload { released: Arc::clone(&self.released) };
         let references: Vec<_> = references.iter().map(|&bytes| Cow::Borrowed(bytes)).collect();
         self.service().create(Request {
-            output: video(),
+            output,
             frames: (&[], &[]),
             references: &references,
             accepted: true,
@@ -869,6 +886,27 @@ fn references_are_staged_checked_and_followed() {
     assert!(report.contains("\"references\": [{\"file\":\"reference_1.media\""), "{report}");
     fixture.service().delete(id(3).as_bytes()).unwrap();
     assert!(!directory.exists());
+    fixture.host.release(Outcome::Succeed);
+}
+
+#[test]
+fn a_job_without_seconds_takes_the_length_of_its_references() {
+    let fixture = Fixture::new("length", 2);
+    let open = || Output { seconds: String::new(), ..video() };
+    // The sound names a length no video can have, or there is none to follow.
+    assert_eq!(fixture.create_like(open(), &[b"a", b"9"]).unwrap_err().kind, Refusal::Invalid);
+    assert_eq!(fixture.create_like(open(), &[]).unwrap_err().kind, Refusal::Invalid);
+    assert_eq!(fs::read_dir(&fixture.root).unwrap().count(), 0);
+
+    let job = fixture.create_like(open(), &[b"a", b"4.5"]).unwrap();
+    assert_eq!(job.seconds, "4.5");
+    fixture.host.wait_calls(1);
+    let started = fixture.host.logs.lock().unwrap().iter().any(|line| line.contains("frames=124"));
+    assert!(started, "the worker sees the new length");
+    fixture.host.release(Outcome::Succeed);
+    assert_eq!(fixture.finish(&job.id).seconds, "4.5");
+    // A named length stays.
+    assert_eq!(fixture.create_from(&[b"4.5"]).unwrap().seconds, "1");
     fixture.host.release(Outcome::Succeed);
 }
 

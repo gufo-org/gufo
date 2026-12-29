@@ -868,11 +868,16 @@ Durations from 4 to 15 seconds are converted to 24-fps frames
 and rounded up to the official VAE grid (`17n + 5`), as upstream does: 4 → 107
 frames, 5 → 124, 10 → 243, 15 → 362. An explicit `gufo.frames` must match the
 aligned duration.
+Without `seconds` (or with `null`), the video is as long as the sound of its
+references, as upstream: exactly one of them must have sound, a video's
+soundtrack included, of 4 to 15 seconds. The job then reports that length as
+its `seconds`. Otherwise the request returns 400 `invalid_references`, or
+`missing_required_parameter` when it has no references.
 The one-second/22-frame diagnostic extension remains available.
-The encoder accepts at most 4,096 tokens after tokenization and normalization.
-There is no 4,096-byte prompt limit. HTTP request bodies remain bounded by
-`--max-request-bytes`; token-limit violations fail the asynchronous job before
-prompt-encoder weights or activations are allocated.
+The prompt, its references and the video may take 262,144 rows together. HTTP
+request bodies remain bounded by `--max-request-bytes`; a prompt that exceeds
+the rows fails the asynchronous job before prompt-encoder weights or
+activations are allocated.
 The bounded worker retains prompt text only in volatile queued or active
 request memory, persists only its SHA-256 digest, and wipes both source and
 active string storage after transfer and completion. Completed MP4s are probed

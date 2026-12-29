@@ -8,6 +8,10 @@
 - `VideoProvider::check_references` (default null) says whether the runner can
   follow the files of a request. The host calls it before a job is queued, and
   refuses references for a provider without it.
+- `VideoProvider::reference_seconds` (default null) gives the length of a video
+  whose request names none, from the files it follows. Without it, or when it
+  returns an empty string, the HTTP API refuses such a request and `gufo video`
+  keeps the preset's length.
 - `VideoParameters::aspect_ratio` (default empty) asks for a shape, `"16:9"`,
   within the pixel budget of the sizes.
 - `platform::RunCapture` (`src/platform/os/process.hpp`) has an overload with

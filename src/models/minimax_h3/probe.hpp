@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <span>
@@ -35,9 +36,16 @@ namespace gufo::models::minimax_h3 {
 // transformer is installed, and every file is one that MiniMax takes.
 [[nodiscard]] bool CheckReferences(const ext::VideoRequest& request,
                                    std::string* error = nullptr);
+// The length of a video that follows the files and names none; empty when they
+// leave it open.
+[[nodiscard]] std::optional<std::string> ReferenceSeconds(
+    std::span<const std::filesystem::path> paths, std::string* error = nullptr);
 [[nodiscard]] std::string ParametersJson(const ext::VideoParameters& parameters,
                                          std::uint64_t seed,
                                          std::string_view prompt_sha256);
 [[nodiscard]] std::string TelemetryJson(const ext::VideoTelemetry& telemetry);
+
+/// The provider without its runner, which only a HIP build has.
+[[nodiscard]] ext::VideoProvider Provider();
 
 }  // namespace gufo::models::minimax_h3

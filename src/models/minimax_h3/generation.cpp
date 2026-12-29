@@ -16,6 +16,7 @@
 #include <utility>
 
 #include "src/models/minimax_h3/conditioning.hpp"
+#include "src/models/minimax_h3/h3_references.hpp"
 #include "src/models/minimax_h3/image_processor.hpp"
 #include "src/models/minimax_h3/sampling.hpp"
 #include "src/models/minimax_h3/tokenizer.hpp"
@@ -33,7 +34,8 @@ std::optional<int> ResolveDurationFrames(std::string_view seconds,
       return 22;
     // The released rule: round to whole frames (Python round, ties to even),
     // then up to the VAE grid.
-    if (duration >= 4.0 && duration <= 15.0)
+    if (duration >= kH3MinimumVideoSeconds &&
+        duration <= kH3MaximumVideoSeconds)
       return AlignFrameCount(
           static_cast<int>(std::nearbyint(duration * kH3FramesPerSecond)));
   }

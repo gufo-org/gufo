@@ -2,7 +2,7 @@
 
 use gufo_program_model::{
     DescribeFn, GenerateFn, GufoCliBytes, GufoCliLoraFile, GufoCliOut, GufoCliVideoRequest,
-    PresetFn,
+    PresetFn, ReferenceFramesFn,
 };
 use std::ffi::c_void;
 
@@ -135,6 +135,28 @@ pub(crate) unsafe fn preset(call: PresetFn, name: &[u8]) -> Result<Parameters, V
         (Some(parameters), _) => parameters.ok_or_else(|| NO_MEMORY.to_vec()),
         (None, Some((_, error))) => Err(error),
         (None, None) => Err(NOT_AVAILABLE.to_vec()),
+    }
+}
+
+/// The frames of a video that follows `references`, when their sound gives its
+/// length, or an error.
+///
+/// # Safety
+/// `call` may be called.
+#[allow(unsafe_code)]
+pub(crate) unsafe fn reference_frames(
+    call: ReferenceFramesFn,
+    references: &[Vec<u8>],
+) -> Result<Option<i32>, Vec<u8>> {
+    let mut given = Given::default();
+    let mut frames = 0;
+    let references: Vec<_> = references.iter().map(|path| GufoCliBytes::new(path)).collect();
+    // SAFETY: as the caller guarantees; the list, `frames` and `given` outlive
+    // the call.
+    unsafe { call(references.as_ptr(), references.len(), &raw mut frames, given.out()) };
+    match given.failure {
+        Some((_, error)) => Err(error),
+        None => Ok((frames > 0).then_some(frames)),
     }
 }
 

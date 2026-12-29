@@ -115,6 +115,8 @@ type CheckReferencesFn = unsafe extern "C" fn(
     payload: *mut c_void,
     paths: *const GufoVideoJobsBytes,
     count: usize,
+    seconds: Option<GufoVideoJobsBytesFn>,
+    seconds_ctx: *mut c_void,
     message: GufoVideoJobsBytesFn,
     message_ctx: *mut c_void,
 ) -> c_int;
@@ -382,24 +384,33 @@ impl Host for CHost {
     #[allow(unsafe_code)]
     fn check_references(
         &self,
-        payload: &CPayload,
+        payload: &mut CPayload,
         paths: &[PathBuf],
+        seconds: &mut String,
     ) -> Result<Option<String>, HostFailed> {
         let paths = path_list(paths);
         let mut reason = Collected::default();
-        // SAFETY: as for `parameters_json`; `paths` and `reason` outlive the
-        // call.
+        let mut length = Collected::default();
+        let wanted = seconds.is_empty();
+        // SAFETY: as for `parameters_json`; `paths`, `length` and `reason`
+        // outlive the call.
         let answer = unsafe {
             (self.callbacks.check_references)(
                 self.context,
                 payload.payload,
                 paths.as_ptr(),
                 paths.len(),
+                wanted.then_some(collect as GufoVideoJobsBytesFn),
+                length.context(),
                 collect,
                 reason.context(),
             )
         };
         match answer {
+            1 if wanted => {
+                *seconds = String::from_utf8(length.result(true)?).map_err(|_| HostFailed)?;
+                Ok(None)
+            }
             1 => Ok(None),
             0 => Ok(Some(String::from_utf8_lossy(&reason.bytes).into_owned())),
             _ => Err(HostFailed),

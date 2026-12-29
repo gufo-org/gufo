@@ -117,6 +117,29 @@ void VideoPreset(GufoCliBytes name, void* context,
   parameters(context, &lent);
 }
 
+void VideoReferenceFrames(const GufoCliBytes* references,
+                          std::size_t reference_count, std::int32_t* frames,
+                          GufoCliOut out) noexcept {
+  const auto* provider = Provider();
+  if (!provider || !provider->reference_seconds ||
+      !provider->resolve_duration_frames)
+    return FlushOutput();
+  std::string error;
+  const auto seconds =
+      provider->reference_seconds(PathsOf(references, reference_count), &error);
+  if (seconds && seconds->empty())
+    return FlushOutput();
+  const auto resolved =
+      seconds ? provider->resolve_duration_frames(*seconds, &error)
+              : std::nullopt;
+  if (!resolved) {
+    Fail(out, 2, error);
+    return;
+  }
+  FlushOutput();
+  *frames = *resolved;
+}
+
 void VideoDescribe(const GufoVideoParameters* parameters, std::uint64_t seed,
                    GufoCliBytes prompt_sha256, GufoCliOut out) noexcept {
   const auto* provider = Provider();

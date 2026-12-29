@@ -369,7 +369,7 @@ Denoising:
       --output-width <N>    Override preset encoded width
       --output-height <N>   Override preset encoded height
       --aspect-ratio <W:H>  Canvas shape within the preset's size, from 1:4 to 4:1 (such as 16:9, 1:1 or 9:16)
-      --frames <N>          Override preset frame count (22+17n)
+      --frames <N>          Override preset frame count (22+17n), or the length of the only reference with sound
       --steps <N>           Override preset denoising evaluations
       --blocks <N>          Override preset active DiT prefix blocks
       --reuse <N>           Override preset denoiser reuse interval (1 = off)
@@ -749,7 +749,7 @@ Denoising:
       --output-width <N>    Override preset encoded width
       --output-height <N>   Override preset encoded height
       --aspect-ratio <W:H>  Canvas shape within the preset's size, from 1:4 to 4:1 (such as 16:9, 1:1 or 9:16)
-      --frames <N>          Override preset frame count (22+17n)
+      --frames <N>          Override preset frame count (22+17n), or the length of the only reference with sound
       --steps <N>           Override preset denoising evaluations
       --blocks <N>          Override preset active DiT prefix blocks
       --reuse <N>           Override preset denoiser reuse interval (1 = off)
@@ -1395,7 +1395,7 @@ Denoising:
       --output-width <N>    Override preset encoded width
       --output-height <N>   Override preset encoded height
       --aspect-ratio <W:H>  Canvas shape within the preset's size, from 1:4 to 4:1 (such as 16:9, 1:1 or 9:16)
-      --frames <N>          Override preset frame count (22+17n)
+      --frames <N>          Override preset frame count (22+17n), or the length of the only reference with sound
       --steps <N>           Override preset denoising evaluations
       --blocks <N>          Override preset active DiT prefix blocks
       --reuse <N>           Override preset denoiser reuse interval (1 = off)
