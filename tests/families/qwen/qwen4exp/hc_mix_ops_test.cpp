@@ -674,8 +674,10 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
 // Per-row steering scales (#2458): stock rows (scale 0) and steered rows
 // (distinct nonzero scales) in one fused mixer or HcCombine/HcCombineQ8_1
 // launch must match solo stock and solo LaunchSteer + combine byte for byte.
+// `bf16`: over packed BF16 projections (UD-Q8_K_XL's mixers).
 template<std::uint32_t kHidden = 2048, std::uint32_t kRank = 256>
-void CheckPerRowSteering(std::uint32_t tokens, bool ablate, bool with_moe) {
+void CheckPerRowSteering(std::uint32_t tokens, bool ablate, bool with_moe,
+                         bool bf16 = false) {
   constexpr std::size_t kDim = std::size_t{kStreams} * kHidden;
   constexpr float kEps = 1e-6F;
   constexpr std::uint32_t kSlots = 8, kGateStride = 513;
@@ -685,8 +687,21 @@ void CheckPerRowSteering(std::uint32_t tokens, bool ablate, bool with_moe) {
   const std::size_t rows = std::size_t{tokens} * kDim;
   const std::size_t mixed_count = std::size_t{tokens} * kHidden;
   const std::size_t inject_count = std::size_t{tokens} * kStreams * parts;
-  const auto down = MakeQ8_0(kRank * kDim / 32, 0x5EED1001U + tokens);
-  const auto up = MakeQ8_0(kDim * kRank / 32, 0x5EED1002U + tokens);
+  std::vector<std::uint16_t> down_side, up_side;
+  const auto weights = [&](std::size_t outputs, std::size_t cols,
+                           std::uint32_t seed,
+                           std::vector<std::uint16_t>* side) {
+    if (!bf16)
+      return MakeQ8_0(outputs * cols / 32, seed);
+    const auto rows = MakeBf16(outputs * cols, seed);
+    std::vector<std::uint8_t> packed(rows.size() / 32 * q::kC12BlockBytes);
+    if (!q::EncodeC12(rows.data(), rows.data(), outputs, cols, packed.data(),
+                      side, rows.size() / 32))
+      throw std::runtime_error("packed mixer rows rejected");
+    return packed;
+  };
+  const auto down = weights(kRank, kDim, 0x5EED1001U + tokens, &down_side);
+  const auto up = weights(kDim, kRank, 0x5EED1002U + tokens, &up_side);
   const auto res = MakeValues(rows, 0x1123ABCDU + tokens, 1.0F);
   auto gamma = MakeValues(kDim, 0x7A6A6A6AU, 0.25F);
   for (float& g : gamma)
@@ -711,6 +726,16 @@ void CheckPerRowSteering(std::uint32_t tokens, bool ablate, bool with_moe) {
       "steer down weights");
   CheckHip(hipMemcpy(d_up.get(), up.data(), up.size(), hipMemcpyHostToDevice),
            "steer up weights");
+  HipBuffer<std::uint16_t> d_down_side(down_side.size() + 1),
+      d_up_side(up_side.size() + 1);
+  if (!down_side.empty())
+    CheckHip(hipMemcpy(d_down_side.get(), down_side.data(),
+                       down_side.size() * 2, hipMemcpyHostToDevice),
+             "steer down side rows");
+  if (!up_side.empty())
+    CheckHip(hipMemcpy(d_up_side.get(), up_side.data(), up_side.size() * 2,
+                       hipMemcpyHostToDevice),
+             "steer up side rows");
   HipBuffer<float> d_block_out(mixed_count), d_steered(mixed_count),
       d_inject(inject_count), d_gamma(kDim), d_inject_w(kStreams * kDim),
       d_dir(kHidden), d_scales(tokens), d_moe_rows(mixed_count * kSlots),
@@ -798,6 +823,11 @@ void CheckPerRowSteering(std::uint32_t tokens, bool ablate, bool with_moe) {
       d_inject_w.get(), ref_mixed.get(), ref_mq8.get(),   ref_inj.get(),
       kHidden,          kStreams,        kRank,           kEps,
       1.0F / kStreams};
+  if (bf16) {
+    ref_mix.weights = q::HcMixWeights::kC12;
+    ref_mix.down_side = d_down_side.get();
+    ref_mix.up_side = d_up_side.get();
+  }
   q::HcFusedMix out_mix = ref_mix;
   out_mix.res = out_res.get();
   out_mix.block_out = with_moe ? d_moe_out.get() : d_block_out.get();
@@ -830,7 +860,8 @@ void CheckPerRowSteering(std::uint32_t tokens, bool ablate, bool with_moe) {
     CheckHip(hipDeviceSynchronize(), "per-row HcMixQ8Fused");
     expect_same(ref_res, out_res, "per-row HcMixQ8Fused res");
     expect_same(ref_xn, out_xn, "per-row HcMixQ8Fused xn");
-    expect_same(ref_q8, out_q8, "per-row HcMixQ8Fused q8");
+    if (!bf16)  // kC12 writes no Q8_1 rows of xn
+      expect_same(ref_q8, out_q8, "per-row HcMixQ8Fused q8");
     expect_same(ref_mixed, out_mixed, "per-row HcMixQ8Fused mixed");
     expect_same(ref_mq8, out_mq8, "per-row HcMixQ8Fused mixed_q8");
     expect_same(ref_inj, out_inj, "per-row HcMixQ8Fused inject");
@@ -843,7 +874,8 @@ void CheckPerRowSteering(std::uint32_t tokens, bool ablate, bool with_moe) {
   }
   std::cout << "HC per-row steering exact at " << tokens << " tokens ("
             << (ablate ? "ablation" : "addition")
-            << (with_moe ? ", deferred MoE" : "") << ")\n";
+            << (with_moe ? ", deferred MoE" : "")
+            << (bf16 ? ", BF16 projections" : "") << ")\n";
 }
 
 }  // namespace
@@ -953,11 +985,14 @@ int main() {
           CheckFusedDecodeMixer<2048, 256>(n, (n + kind) % 2 == 1, scale,
                                            MixerReference::Bf16, kind == 1,
                                            kind == 2);
-    // Per-row steering across stock and distinct scales (#2458).
+    // Per-row steering across stock and distinct scales (#2458): every fused
+    // width of each kernel, and one past it.
     for (bool ablate : {true, false}) {
-      for (std::uint32_t n : {2U, 12U, 16U})
-        CheckPerRowSteering<2048, 256>(n, ablate, n <= 8);
-      for (std::uint32_t n : {2U, 8U, 9U})
+      for (std::uint32_t n = 2; n <= 13; ++n)
+        for (bool bf16 : {false, true})
+          CheckPerRowSteering<2048, 256>(n, ablate, n <= 8, bf16);
+      CheckPerRowSteering<2048, 256>(16, ablate, false);
+      for (std::uint32_t n = 2; n <= 9; ++n)
         CheckPerRowSteering<2560, 320>(n, ablate, n <= 8);
     }
     CheckFusedProjection(96);
