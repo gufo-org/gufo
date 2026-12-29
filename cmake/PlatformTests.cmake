@@ -54,7 +54,8 @@ set_tests_properties(platform_utf8_console_test PROPERTIES
 add_executable(platform_pages_test
   tests/platform/os/platform_pages_test.cpp
   "$<$<NOT:$<PLATFORM_ID:Windows>>:src/platform/os/pages_posix.cpp>"
-  "$<$<PLATFORM_ID:Windows>:src/platform/os/pages_windows.cpp>")
+  "$<$<PLATFORM_ID:Windows>:src/platform/os/pages_windows.cpp>"
+  "$<$<PLATFORM_ID:Windows>:src/platform/os/page_pin_windows.cpp>")
 target_link_libraries(platform_pages_test PRIVATE Threads::Threads)
 add_test(NAME platform_pages_test COMMAND platform_pages_test)
 set_tests_properties(platform_pages_test PROPERTIES LABELS "cpu;platform")
