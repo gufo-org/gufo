@@ -1224,7 +1224,9 @@ bool linear_raw(uint32_t type, const void* p, uint32_t rows, uint32_t k,
             return false;
         return true;
       }
-      return ds41_v41_matmul_bf16((const uint16_t*)p, x, out, rows, k, n) == 0;
+      /* Only a chain on the ticket (compress_beside) takes these unordered. */
+      return ds41_v41_matmul_bf16((const uint16_t*)p, x, out, rows, k, n,
+                                  post ? after : nullptr, post) == 0;
     case DS41_TENSOR_F32:
       return ds41_v41_matmul_f32((const float*)p, x, out, rows, k, n) == 0;
     case DS41_TENSOR_F16:
@@ -2026,7 +2028,8 @@ bool output_divided(ds41_decoder* d, const ds41_tensor* wo_a,
 }
 
 /* Whether the chains of layer l's compressor and indexer run on the ticket
- * beside q_b (compress_beside). */
+ * beside q_b (compress_beside). BF16 weights take the kernel that can wait on
+ * it if their columns allow. */
 bool compresses_beside(const ds41_decoder* d, const ds41_layer_weights* l,
                        uint32_t n) {
   if (n > kDecodeRows || !d->route_ticket.done)
@@ -2034,7 +2037,9 @@ bool compresses_beside(const ds41_decoder* d, const ds41_layer_weights* l,
   for (const ds41_tensor* w :
        {l->attn_q_b, l->indexer_attn_q_b, l->indexer_proj,
         l->attn_compressor_kv, l->attn_compressor_gate, l->indexer_attn_k})
-    if (w && !gemv_type(w->type))
+    if (w && !gemv_type(w->type) &&
+        !(w->type == DS41_TENSOR_BF16 && w->dim[0] % 256 == 0 &&
+          w != l->attn_q_b))
       return false;
   return true;
 }

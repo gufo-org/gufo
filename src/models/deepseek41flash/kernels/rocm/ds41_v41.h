@@ -26,9 +26,6 @@ extern "C" {
 #define DS41_V41_BRIDGE_BYTES (14ull << 20)
 void ds41_v41_bridge(uint64_t bytes);
 
-/* out[t, r] = sum_k W[r, k] * x[t, k]; W is row-major BF16 or F32. */
-int ds41_v41_matmul_bf16(const uint16_t* w, const float* x, float* out,
-                         uint32_t rows, uint32_t k, uint32_t n);
 /* Orders launches on the null stream among themselves without its barrier.
  * A launch given a ticket is unordered: it may start before the launches ahead
  * of it end. The last ordinary launch ahead of it must have started with its
@@ -111,6 +108,13 @@ int ds41_v41_guess_routes(const void* sketch, const float* x, uint32_t n,
  */
 int ds41_v41_matmul_f16(const uint16_t* w, const float* x, float* out,
                         uint32_t rows, uint32_t k, uint32_t n);
+/* out[t, r] = sum_k W[r, k] * x[t, k]; W is row-major BF16 or F32. A BF16
+ * product of a few tokens may wait for the ticket `after` and count its steps
+ * in `post` (ds41_v41_gemv); others return 1 when given one. */
+int ds41_v41_matmul_bf16(const uint16_t* w, const float* x, float* out,
+                         uint32_t rows, uint32_t k, uint32_t n,
+                         const ds41_v41_ticket* after = nullptr,
+                         ds41_v41_ticket* post = nullptr);
 int ds41_v41_matmul_f32(const float* w, const float* x, float* out,
                         uint32_t rows, uint32_t k, uint32_t n,
                         ds41_v41_ticket* ticket = nullptr);

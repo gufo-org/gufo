@@ -545,6 +545,60 @@ bool Bf16NarrowCase(uint32_t rows, uint32_t k, uint32_t n, std::mt19937& rng) {
   return ok;
 }
 
+/* Two BF16 products of a few tokens, the second reading the first one's output,
+ * as a chain on a ticket: the same bits as ordinary launches in order, and
+ * every workgroup counted. The first product takes long, so that a second one
+ * that does not wait reads what was there before it. */
+bool Bf16ChainCase(uint32_t n, std::mt19937& rng) {
+  constexpr uint32_t kIn = 5120, kMid = 4096, kOut = 130;
+  std::normal_distribution<float> normal;
+  const auto weights = [&](std::size_t count) {
+    std::vector<uint16_t> w(count);
+    for (auto& v : w)
+      v = (uint16_t)(std::bit_cast<uint32_t>(normal(rng) * 0.05f) >> 16);
+    return w;
+  };
+  std::vector<float> x((std::size_t)n * kIn);
+  for (auto& v : x)
+    v = normal(rng);
+  uint16_t* w1 = Device(weights((std::size_t)kMid * kIn));
+  uint16_t* w2 = Device(weights((std::size_t)kOut * kMid));
+  float* dx = Device(x);
+  ds41_v41_ticket ticket{Device(std::vector<uint32_t>{0}), 0};
+  std::vector<float> got[2];
+  bool ok = w1 && w2 && dx && ticket.done;
+  for (int chained = 0; chained < 2 && ok; chained++) {
+    float* mid = Device(std::vector<float>((std::size_t)n * kMid, NAN));
+    float* out = Device(std::vector<float>((std::size_t)n * kOut, NAN));
+    ds41_v41_ticket* const post = chained ? &ticket : nullptr;
+    ok = mid && out &&
+         ds41_v41_matmul_bf16(w1, dx, mid, kMid, kIn, n, nullptr, post) == 0;
+    const ds41_v41_ticket after = ticket;
+    ok = ok &&
+         ds41_v41_matmul_bf16(w2, mid, out, kOut, kMid, n,
+                              chained ? &after : nullptr, post) == 0 &&
+         hipDeviceSynchronize() == hipSuccess;
+    got[chained].resize((std::size_t)n * kOut);
+    ok = ok && hipMemcpy(got[chained].data(), out,
+                         got[chained].size() * sizeof(float),
+                         hipMemcpyDeviceToHost) == hipSuccess;
+    (void)hipFree(mid);
+    (void)hipFree(out);
+  }
+  uint32_t done = 0;
+  ok = ok &&
+       hipMemcpy(&done, ticket.done, sizeof(done), hipMemcpyDeviceToHost) ==
+           hipSuccess &&
+       done == ticket.count && ticket.count != 0 && std::isfinite(got[0][0]) &&
+       std::memcmp(got[0].data(), got[1].data(),
+                   got[0].size() * sizeof(float)) == 0;
+  (void)hipFree(w1);
+  (void)hipFree(w2);
+  (void)hipFree(dx);
+  (void)hipFree(ticket.done);
+  return ok;
+}
+
 /* ds41_v41_matmul_bf16 (rows x k BF16 weights, n FP32 tokens) against
  * double precision; returns the worst error relative to the largest output
  * magnitude of a token. The batched form splits the activations into three
@@ -1101,6 +1155,11 @@ int main(int argc, char** argv) {
       ok = same && ok;
     }
   std::printf("bf16 narrow kernel checked against the wide kernel\n");
+  for (const uint32_t n : {1u, 6u, 8u}) {
+    const bool same = Bf16ChainCase(n, rng);
+    std::printf("bf16 chain n=%u: %s\n", n, same ? "same bits" : "DIFFERS");
+    ok = same && ok;
+  }
   const uint32_t dspark[][3] = {{1743, 128, 5}, {0, 3, 5}, {60, 61, 2}};
   for (const auto& c : dspark) {
     const double e = DsparkCase(c[0], c[1], c[2], rng);

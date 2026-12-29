@@ -273,8 +273,9 @@ static __device__ __forceinline__ float bf16_dot8_fma(float acc,
   return acc;
 }
 
-__global__ void matmul_bf16_vec8_kernel(const uint16_t* w, const float* x,
-                                        float* out, uint32_t rows, uint32_t k) {
+__device__ __forceinline__ void bf16_vec8_row(const uint16_t* w, const float* x,
+                                              float* out, uint32_t rows,
+                                              uint32_t k) {
   const uint32_t row =
       blockIdx.x * (blockDim.x / warpSize) + threadIdx.x / warpSize;
   if (row >= rows)
@@ -303,6 +304,14 @@ __global__ void matmul_bf16_vec8_kernel(const uint16_t* w, const float* x,
     acc += __shfl_xor(acc, o);
   if (lane == 0)
     out[(uint64_t)t * rows + row] = acc;
+}
+
+__global__ void matmul_bf16_vec8_kernel(const uint16_t* w, const float* x,
+                                        float* out, uint32_t rows, uint32_t k,
+                                        ds41_launch_steps steps) {
+  ds41_steps_wait(steps);
+  bf16_vec8_row(w, x, out, rows, k);
+  ds41_steps_post(steps);
 }
 
 /* Batched BF16 matmul on the matrix cores. Each FP32 activation splits into
@@ -5462,12 +5471,13 @@ extern "C" void ds41_v41_bridge(uint64_t bytes) {
 
 extern "C" int ds41_v41_matmul_bf16(const uint16_t* w, const float* x,
                                     float* out, uint32_t rows, uint32_t k,
-                                    uint32_t n) {
+                                    uint32_t n, const ds41_v41_ticket* after,
+                                    ds41_v41_ticket* post) {
   const uint32_t rows_per_block = kThreads / 32;
   const dim3 grid((rows + rows_per_block - 1) / rows_per_block,
                   (n + kTokenTile - 1) / kTokenTile);
-  if (n >= kBf16Tile / 4 && rows % kBf16Tile == 0 && k % kBf16K == 0 &&
-      (uintptr_t)w % 16 == 0 && (uintptr_t)x % 16 == 0) {
+  if (!after && !post && n >= kBf16Tile / 4 && rows % kBf16Tile == 0 &&
+      k % kBf16K == 0 && (uintptr_t)w % 16 == 0 && (uintptr_t)x % 16 == 0) {
     const dim3 tiles(1, (n + kBf16Tile - 1) / kBf16Tile);
     /* A few tokens fill too few wide blocks to keep the memory busy. */
     if (n <= kBf16Tile && k % (kBf16K * kBf16NarrowSteps) == 0)
@@ -5488,7 +5498,11 @@ extern "C" int ds41_v41_matmul_bf16(const uint16_t* w, const float* x,
     return launch_ok("bf16 matmul");
   }
   if (k % 256 == 0 && (uintptr_t)w % 16 == 0 && (uintptr_t)x % 16 == 0)
-    matmul_bf16_vec8_kernel<<<dim3(grid.x, n), kThreads>>>(w, x, out, rows, k);
+    ds41_launch_steps_between(after, post, matmul_bf16_vec8_kernel,
+                              dim3(grid.x, n), dim3(kThreads), w, x, out, rows,
+                              k);
+  else if (after || post)
+    return 1;
   else
     matmul_kernel<uint16_t><<<grid, kThreads>>>(w, x, out, rows, k, n);
   return launch_ok("bf16 matmul");
