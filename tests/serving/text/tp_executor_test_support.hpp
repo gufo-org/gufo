@@ -872,12 +872,14 @@ public:
     return runner1_->CommittedBacking();
   }
   /// Waits until rank 1's store, with every write and unlink done, is as
-  /// `done` asks: rank 0's notices arrive asynchronously.
+  /// `done` asks: rank 0's notices arrive asynchronously. They follow a
+  /// syncfs, which waits for everything the host has yet to write: over 10 s
+  /// on a CI runner that has just built the tree.
   void WaitForPeerStore(
       const std::function<bool(const gufo::cache::TpPeerStore::Stats&)>& done,
       const std::string& what) {
     const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        std::chrono::steady_clock::now() + std::chrono::seconds(40);
     while (std::chrono::steady_clock::now() < deadline) {
       if (executor_->FlushPeerStore(std::chrono::seconds(1)) &&
           done(PeerStore())) {
