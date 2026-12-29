@@ -27,7 +27,10 @@
 #include <utility>
 #include <vector>
 
+#include "src/platform/os/page_pin.hpp"
+#include "src/platform/os/pages.hpp"
 #include "src/runtime/cache/streaming.hpp"
+#include "src/runtime/hip/committed_backing.hpp"
 #include "src/runtime/hip/component_cache_resources.hpp"
 #include "src/runtime/hip/copy_engine.hpp"
 #include "src/runtime/mem/ledger.hpp"
@@ -35,6 +38,10 @@
 
 namespace {
 std::map<void*, std::size_t> registered;
+std::size_t hip_host_allocations{};
+// The device address of the next registration; its own address when null.
+void* next_device_address{};
+bool fail_device_address{};
 std::atomic<std::size_t> registered_bytes{};
 std::atomic<unsigned> native_creations{}, live_streams{}, live_events{};
 std::atomic<unsigned> system_release_events{}, stream_synchronizations{};
@@ -628,6 +635,49 @@ void ComponentCommitReserve() {
   assert(registered.empty() && registered_bytes == 0);
 }
 
+// HIP takes ordinary memory at the device address of registered pages for
+// those pages, so the pool keeps the process out of that address while it is
+// registered, and uses hipHostMalloc memory when it cannot (#2679).
+void BackingDeviceAddress() {
+  using namespace gufo;
+  constexpr std::size_t kBlock = 64 << 10, kMetadata = 16 << 10;
+  constexpr std::size_t kPool = 2 * kBlock + kMetadata;
+  auto* const pages =
+      static_cast<std::byte*>(platform::CommitZeroedPages(64 * kBlock));
+  assert(pages);
+  // Where the runtime reserves device addresses itself, nothing is held.
+  const bool holds = !platform::HoldAddresses(pages, 64 * kBlock);
+  const auto check = [&](void* device, bool registers) {
+    cache::ResourceLedger ledger({kPool, kPool, 0, kPool});
+    next_device_address = device;
+    {
+      hip::CommittedBackingPool pool(ledger, {kPool, kBlock, kMetadata});
+      assert(pool.CommittedBytes() == 2 * kBlock);
+      assert(registered.size() == (registers ? 1 : 0));
+      assert(hip_host_allocations == (registers ? 0 : 1));
+      auto block = pool.TryAcquire(cache::ResourceCategory::kPrivateState);
+      assert(block);
+      std::ranges::fill(block->Bytes(), std::byte{7});
+      if (device)
+        assert(platform::HoldAddresses(device, kBlock) == !holds);
+    }
+    next_device_address = nullptr;
+    assert(registered.empty() && hip_host_allocations == 0);
+  };
+  check(nullptr, true);
+  fail_device_address = true;
+  check(nullptr, false);
+  fail_device_address = false;
+
+  // The process uses the address, then nothing does. The pool's own pages can
+  // take the start of the freed range, so use its middle.
+  void* const device = pages + 32 * kBlock;
+  check(device, !holds);
+  platform::ReleaseCommittedPages(pages, 64 * kBlock);
+  for (int i = 0; i < 2; ++i)
+    check(device, true);
+}
+
 void SharedTransferFences() {
   using namespace gufo;
   hip::TransferPool pool(3, 1);
@@ -954,10 +1004,18 @@ void SharedBoundCompletionOwnership() {
 
 hipError_t hipHostMalloc(void** pointer, std::size_t bytes, unsigned) {
   *pointer = std::malloc(bytes);
+  hip_host_allocations += *pointer != nullptr;
   return *pointer ? hipSuccess : hipErrorOutOfMemory;
 }
 hipError_t hipHostFree(void* pointer) {
   std::free(pointer);
+  --hip_host_allocations;
+  return hipSuccess;
+}
+hipError_t hipHostGetDevicePointer(void** device, void* host, unsigned) {
+  if (fail_device_address)
+    return hipErrorInvalidValue;
+  *device = next_device_address ? next_device_address : host;
   return hipSuccess;
 }
 hipError_t hipHostRegister(void* pointer, std::size_t bytes, unsigned) {
@@ -1089,6 +1147,7 @@ int main() {
     return 1;
   }
   ComponentCommitReserve();
+  BackingDeviceAddress();
   SharedTransferFences();
   SharedCachedNativeCleanup();
   SharedTransferServingBound();

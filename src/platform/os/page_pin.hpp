@@ -37,6 +37,17 @@ std::optional<HostPinTrial> TryPinHostPages(std::size_t bytes) noexcept;
 void ReportNextPinFailure(
     void (*report)(const HostPinTrial&) noexcept) noexcept;
 
+/// Keeps the addresses [address, address + bytes) of this process unused, so
+/// no later allocation or mapping gets one of them. Needed on Windows, where
+/// the device runtime gives registered host memory device addresses that it
+/// does not reserve for the CPU, but looks up in every pointer it is given.
+/// False when the process already uses one of them. On Linux the runtime
+/// reserves them itself, so this does nothing there and returns true.
+bool HoldAddresses(const void* address, std::size_t bytes) noexcept;
+
+/// Ends a successful HoldAddresses() of `address`.
+void ReleaseHeldAddresses(const void* address) noexcept;
+
 }  // namespace gufo::platform
 
 #endif  // GUFO_CORE_PLATFORM_PAGE_PIN_HPP_
