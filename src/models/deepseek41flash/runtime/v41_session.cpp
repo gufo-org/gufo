@@ -1022,9 +1022,10 @@ int prepare(Cycle& c, char* error, size_t capacity) {
       s->lookup.Extend(s->tokens, false);
     }
     size_t agreed = 0;
-    const auto match = s->lookup.Find(
-        s->tokens, std::span<const int>(&anchor, 1),
-        sampled ? Lookup::kSampledMinMatch : Lookup::kMinMatch, false, &agreed);
+    const auto match =
+        s->lookup.Find(s->tokens, std::span<const int>(&anchor, 1),
+                       sampled ? Lookup::kSampledMinMatch : Lookup::kMinMatch,
+                       false, &agreed, sampled_lookup_source_end(s));
     const uint32_t cap = std::min(c.cap, room);
     if (match.length != 0) {
       c.copy_start = match.start;
