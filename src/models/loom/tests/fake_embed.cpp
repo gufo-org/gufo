@@ -40,6 +40,8 @@ struct loom_text_embed_t {
     bool valid{false};
     std::vector<float> logits;
     bool eos{false};
+    // Its checkpoint image: bytes that follow from the tokens it consumed.
+    std::vector<std::uint8_t> image;
   };
   std::vector<Row> rows;
   bool logits{false};
@@ -54,6 +56,11 @@ struct loom_text_embed_request_t {
   std::size_t released{0};
 };
 struct loom_text_embed_decoder_t {};
+// A checkpoint created to load an image into.
+struct loom_text_embed_checkpoint_t {
+  std::vector<std::uint8_t> image;
+  loom_text_embed_checkpoint_info_t info{};
+};
 
 namespace {
 void Select(loom_text_embed_t* e, std::uint32_t r, int last) {
@@ -71,6 +78,27 @@ void Select(loom_text_embed_t* e, std::uint32_t r, int last) {
   } else {
     row.valid = false;
   }
+}
+std::size_t ImagePages(std::uint64_t position) {
+  const auto block = fake::state().image_block;
+  return block ? (position + block - 1) / block : 0;
+}
+std::size_t ImageBytes(std::uint64_t position) {
+  return fake::state().image_fixed +
+         ImagePages(position) * fake::state().image_page;
+}
+// Copies between an image and the caller's buffer, or refuses bytes past it.
+bool CopyImage(std::vector<std::uint8_t>& image, std::uint64_t offset,
+               std::uint8_t* bytes, std::size_t size, bool write) {
+  if (offset > image.size() || size > image.size() - offset)
+    return false;
+  auto& largest = fake::state().largest_image_copy;
+  largest = std::max(largest, size);
+  if (write)
+    std::memcpy(image.data() + offset, bytes, size);
+  else
+    std::memcpy(bytes, image.data() + offset, size);
+  return true;
 }
 int Fail(loom_text_embed_t* e, const char* text) {
   std::snprintf(e->error, sizeof(e->error), "%s", text);
@@ -367,6 +395,11 @@ int loom_text_embed_row_prefill(loom_text_embed_t* e, uint32_t row,
                                 const int32_t* tokens, size_t count) {
   auto& r = e->rows[row];
   r.position += count;
+  if (fake::state().image_block) {
+    r.image.resize(ImageBytes(r.position));
+    for (std::size_t i = 0; i < r.image.size(); ++i)
+      r.image[i] = static_cast<std::uint8_t>(tokens[i % count] * 7 + i * 31);
+  }
   Select(e, row, tokens[count - 1]);
   fake::Epoch epoch;
   epoch.rows = {row};
@@ -528,28 +561,79 @@ int loom_text_embed_row_pin(loom_text_embed_t*, uint32_t,
       std::uintptr_t{0x10} + fake::state().pins++);
   return 0;
 }
-int loom_text_embed_row_restore(loom_text_embed_t*, uint32_t,
-                                const loom_text_embed_checkpoint_t*, int*) {
-  return 1;
+int loom_text_embed_row_restore(loom_text_embed_t* e, uint32_t row,
+                                const loom_text_embed_checkpoint_t* c,
+                                int* restored) {
+  if (!fake::state().images.contains(c))
+    return 1;
+  auto& r = e->rows[row];
+  if (r.extent != 0)
+    return Fail(e, "FAILED_PRECONDITION; the row is reserved");
+  r = {};
+  r.position = c->info.position;
+  r.pending = c->info.token;
+  r.has_pending = c->info.has_prediction != 0;
+  r.image = c->image;
+  *restored = 1;
+  return 0;
 }
 void loom_text_embed_checkpoint_release(loom_text_embed_t*,
                                         loom_text_embed_checkpoint_t* c) {
   fake::state().released.push_back(c);
+  if (fake::state().images.erase(c) != 0)
+    delete c;
 }
 void loom_text_embed_image_layout(loom_text_embed_t*,
                                   loom_text_embed_image_layout_t* l) {
-  std::memset(l, 0, sizeof(*l));
+  const auto& s = fake::state();
+  *l = {.block_size = s.image_block,
+        .fixed_bytes = s.image_fixed,
+        .page_bytes = s.image_page,
+        .supported = s.image_block != 0};
 }
-int loom_text_embed_checkpoint_export(loom_text_embed_t*,
-                                      const loom_text_embed_checkpoint_t*,
-                                      uint8_t*, size_t, size_t*,
-                                      loom_text_embed_checkpoint_info_t*) {
-  return 1;
+void loom_text_embed_row_image_info(loom_text_embed_t* e, uint32_t row,
+                                    loom_text_embed_checkpoint_info_t* info) {
+  const auto& r = e->rows[row];
+  *info = {.position = static_cast<std::uint32_t>(r.position),
+           .source_position = static_cast<std::uint32_t>(r.position),
+           .token = r.pending,
+           .has_prediction = r.has_pending};
 }
-int loom_text_embed_checkpoint_import(loom_text_embed_t*,
-                                      const loom_text_embed_checkpoint_info_t*,
-                                      const uint8_t*, size_t,
-                                      loom_text_embed_checkpoint_t**) {
-  return 1;
+int loom_text_embed_row_image_read(loom_text_embed_t* e, uint32_t row,
+                                   uint64_t offset, uint8_t* bytes,
+                                   size_t size) {
+  return CopyImage(e->rows[row].image, offset, bytes, size, false)
+             ? 0
+             : Fail(e, "OUT_OF_RANGE; image bytes");
+}
+int loom_text_embed_checkpoint_create(loom_text_embed_t* e, uint32_t position,
+                                      loom_text_embed_checkpoint_t** out) {
+  std::size_t pages = ImagePages(position);
+  for (const auto& row : e->rows)
+    pages += ImagePages(row.position);
+  if (pages > fake::state().pool_pages)
+    return 1;
+  *out = new loom_text_embed_checkpoint_t{
+      .image = std::vector<std::uint8_t>(ImageBytes(position), 0xEE)};
+  fake::state().images.insert(*out);
+  return 0;
+}
+int loom_text_embed_checkpoint_write(loom_text_embed_t* e,
+                                     loom_text_embed_checkpoint_t* c,
+                                     uint64_t offset, const uint8_t* bytes,
+                                     size_t size) {
+  return CopyImage(c->image, offset, const_cast<std::uint8_t*>(bytes), size,
+                   true)
+             ? 0
+             : Fail(e, "OUT_OF_RANGE; image bytes");
+}
+int loom_text_embed_checkpoint_finish(
+    loom_text_embed_t* e, loom_text_embed_checkpoint_t* c,
+    const loom_text_embed_checkpoint_info_t* info) {
+  if (ImageBytes(info->position) > c->image.size())
+    return Fail(e, "INVALID_ARGUMENT; position");
+  c->image.resize(ImageBytes(info->position));
+  c->info = *info;
+  return 0;
 }
 }  // extern "C"
