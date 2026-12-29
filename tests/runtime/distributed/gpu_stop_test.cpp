@@ -187,7 +187,9 @@ public:
     return true;
   }
 
-  void ExpectDrain() { communicator_->ExpectDrain(); }
+  std::unique_ptr<distributed::GpuWait> Wait() {
+    return std::make_unique<distributed::GpuWait>(communicator_.get());
+  }
 
   /// Waits for the stream; every row must hold `value`, and the queues
   /// remapped since Start must be `remapped`.
@@ -358,11 +360,16 @@ bool Run(const Hooks& hooks) {
   // The next stop starts with the queue that helped.
   ok = pair.Start(3) && pair.Sum() && ok;
   pair.Stop();
-  pair.ExpectDrain();
+  auto wait = pair.Wait();
   ok = pair.Finish("stopped behind the last exchange", 6, {2}) && ok;
 
+  wait.reset();
+
+  // The peer is late while this thread waits for the stream.
   ok = pair.Start(4) && pair.Sum(kLate) && ok;
+  wait = pair.Wait();
   ok = pair.Finish("late peer", 8, {}) && ok;
+  wait.reset();
 
   // The caller has work of its own between two exchanges.
   ok = pair.Start(5) && pair.Sum() && ok;
@@ -382,10 +389,11 @@ bool WaitsLongerInAWidePass(const Hooks& hooks) {
   for (const bool behind : {false, true}) {
     ok = pair.Start(1) && ok;
     const auto start = std::chrono::steady_clock::now();
+    std::unique_ptr<distributed::GpuWait> wait;
     if (behind) {
       ok = pair.Sum() && ok;
       pair.Stop();
-      pair.ExpectDrain();
+      wait = pair.Wait();
     } else {
       pair.Stop();
       ok = pair.Sum() && ok;
@@ -407,6 +415,33 @@ bool WaitsLongerInAWidePass(const Hooks& hooks) {
              "a narrow pass waited as long as the wide one before it") &&
        ok;
   return ok;
+}
+
+/// Waits between passes, for work without an exchange.
+bool WatchesWaitsOutsideAPass(const Hooks& hooks) {
+  Pair pair(hooks);
+  // The first exchange starts the thread that watches.
+  if (!pair.Open() || !pair.Start(1) || !pair.Sum() ||
+      !pair.Finish("before the waits", 2, {})) {
+    return false;
+  }
+  bool ok = pair.Start(1);
+  pair.Stop();
+  auto wait = pair.Wait();
+  ok = pair.Finish("stopped between passes", 1, {0, 1, 2}) && ok;
+  wait.reset();
+
+  // Short waits one after the other and at once: none gets the time of the
+  // others.
+  ok = pair.Start(1) && ok;
+  for (int i = 0; i < 6; ++i) {
+    const auto next = pair.Wait();
+    std::this_thread::sleep_for(kStopTime / 2);
+    wait = pair.Wait();
+  }
+  wait.reset();
+  std::this_thread::sleep_for(kLate);
+  return pair.Finish("short waits", 1, {}) && ok;
 }
 
 /// No remap helps: after five rounds of four remaps the exchange's own time
@@ -440,6 +475,7 @@ int main() {
   bool ok = RemapsRunningQueues(stream);
   ok = Run(hooks) && ok;
   ok = WaitsLongerInAWidePass(hooks) && ok;
+  ok = WatchesWaitsOutsideAPass(hooks) && ok;
   ok = GivesUp(hooks) && ok;
   (void)hipStreamDestroy(stream);
   if (ok) {

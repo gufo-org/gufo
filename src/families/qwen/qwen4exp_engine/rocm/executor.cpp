@@ -1912,7 +1912,7 @@ bool Executor::UploadRollbackTable(Session& session,
                               table.size() * sizeof(RollbackRows),
                               hipMemcpyHostToDevice, stream_),
                "rollback table", error_msg) &&
-         Check(hipStreamSynchronize(stream_), "rollback table", error_msg);
+         Check(Synchronize(stream_), "rollback table", error_msg);
 }
 
 std::size_t Executor::WideSegmentFloats() const {

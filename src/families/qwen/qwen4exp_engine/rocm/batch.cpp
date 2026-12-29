@@ -545,7 +545,7 @@ bool Executor::MtpForwardBatch(std::span<const MtpBatchItem> items,
     UseScratch(base);
     throw;
   }
-  const auto status = hipStreamSynchronize(stream_);
+  const auto status = Synchronize(stream_);
   UseScratch(base);
   if (!ok || !Check(status, error) ||
       (options_.reduce_status && !options_.reduce_status(error)))
@@ -756,7 +756,7 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
     UseScratch(base);
     throw;
   }
-  const auto status = hipStreamSynchronize(stream_);
+  const auto status = Synchronize(stream_);
   UseScratch(base);
   if (!ok || !Check(status, error) ||
       (options_.reduce_status && !options_.reduce_status(error)))
@@ -2090,7 +2090,7 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
     UseScratch(base);
     throw;
   }
-  const auto status = hipStreamSynchronize(stream_);
+  const auto status = Synchronize(stream_);
   UseScratch(base);
   if (!ok || !Check(status, error) ||
       (options_.reduce_status && !options_.reduce_status(error))) {
@@ -2200,7 +2200,7 @@ bool Executor::FlushDeferredRows(std::string* error) const {
 }
 
 bool Executor::WaitDeferredRows(std::string* error) const {
-  const bool ok = Check(hipStreamSynchronize(stream_), error);
+  const bool ok = Check(Synchronize(stream_), error);
   const std::size_t vocab = config().vocab_size;
   for (std::size_t i = 0; ok && i < deferred_rows_.size(); ++i)
     std::copy_n(logits_host_ + i * vocab, vocab, deferred_rows_[i]);
@@ -2230,7 +2230,7 @@ bool Executor::BatchGreedyPredictions(std::span<ArgmaxCandidate> predictions,
       hipMemcpyAsync(predictions.data(), s_.mtp_argmax,
                      predictions.size_bytes(), hipMemcpyDeviceToHost, stream_),
       error);
-  const bool completed = Check(hipStreamSynchronize(stream_), error);
+  const bool completed = Check(Synchronize(stream_), error);
   return copied && completed;
 }
 

@@ -16,6 +16,7 @@
 #include "mmq/ds41_mmq.h"
 #include "native_internal.h"
 #include "tensor_types.h"
+#include "tp.h"
 
 namespace {
 
@@ -1344,6 +1345,7 @@ bool ds41_dspark_draft_batch(ds41_dspark_draft_request* requests,
       ok = hipMemcpyAsync(j.req->state->proposals, sc.proposals + j.row0,
                           j.req->count * sizeof(ds41_v41_proposal),
                           hipMemcpyDeviceToDevice, 0) == hipSuccess;
+  const auto wait = ds41_gpu_wait(jobs[0].req->state->engine->tp);
   ok = ok && hipStreamSynchronize(0) == hipSuccess;
   /* A job without finite candidates fails alone, as its own draft would. */
   for (Job& j : jobs) {

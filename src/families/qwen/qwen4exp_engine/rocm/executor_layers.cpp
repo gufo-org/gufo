@@ -3,6 +3,7 @@
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/side_launch.hpp"
+#include "src/runtime/distributed/tp_communicator.hpp"
 
 namespace gufo::models::qwen4exp::rocm {
 
@@ -2554,8 +2555,13 @@ bool Executor::AllReduce(float* data, std::uint32_t rows,
   return true;
 }
 
+hipError_t Executor::Synchronize(hipStream_t stream) const {
+  const gufo::distributed::GpuWait wait(options_.communicator.get());
+  return hipStreamSynchronize(stream);
+}
+
 bool Executor::Drained(const char* what, std::string* error_msg) const {
-  return Check(hipStreamSynchronize(stream_), what, error_msg) &&
+  return Check(Synchronize(stream_), what, error_msg) &&
          (!options_.reduce_status || options_.reduce_status(error_msg));
 }
 

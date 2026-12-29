@@ -4650,6 +4650,7 @@ int ds41_decoder_reset(ds41_decoder* d) {
          hipMemsetAsync(s.pool_score, 0, pool, nullptr) != hipSuccess))
       return 1;
   }
+  const auto wait = ds41_gpu_wait(d->engine->tp);
   if (hipStreamSynchronize(nullptr) != hipSuccess)
     return 1;
   d->pos = 0;
@@ -4777,7 +4778,7 @@ bool whole_logits(ds41_decoder* d) {
   ds41_tp* tp = d->engine->tp;
   if (!tp || n == 0)
     return true;
-  tp->communicator->ExpectDrain();
+  const auto wait = ds41_gpu_wait(tp);
   return hipDeviceSynchronize() == hipSuccess &&
          tp->communicator->CheckQueued(&tp->error);
 }
@@ -5009,8 +5010,7 @@ int eval_rows(ds41_decoder* d, const int* tokens, uint32_t n,
   d->trace_tail = 0;
   d->last_ffn_rows = UINT32_MAX;
   /* From here on this thread only launches and waits for the launches. */
-  if (d->engine->tp)
-    d->engine->tp->communicator->ExpectDrain();
+  const auto wait = ds41_gpu_wait(d->engine->tp);
 
   /* Final mix and norm for the requested rows, then the vocabulary projection
    * in passes. */
@@ -5524,6 +5524,7 @@ bool ds41_decoder_sample(ds41_decoder* d, uint32_t row,
   }
   if (!whole_logits(d))
     return false;
+  const auto wait = ds41_gpu_wait(d->engine->tp);
   const float* logits =
       d->shared->views.logits + (uint64_t)(d->logits_row0 + row) * DS41_N_VOCAB;
   return d->sample_scratch &&
@@ -5542,6 +5543,7 @@ bool ds41_decoder_softmax_totals(ds41_decoder* d, uint32_t row,
         alloc<uint8_t>(d->allocations, DS41_V41_SAMPLE_SCRATCH_BYTES);
   if (!whole_logits(d))
     return false;
+  const auto wait = ds41_gpu_wait(d->engine->tp);
   const float* logits =
       d->shared->views.logits + (uint64_t)(d->logits_row0 + row) * DS41_N_VOCAB;
   return d->sample_scratch &&
@@ -5555,6 +5557,7 @@ bool ds41_decoder_argmax(ds41_decoder* d, uint32_t row, int32_t* token) {
     return false;
   if (!whole_logits(d))
     return false;
+  const auto wait = ds41_gpu_wait(d->engine->tp);
   const float* logits =
       d->shared->views.logits + (uint64_t)(d->logits_row0 + row) * DS41_N_VOCAB;
   return ds41_v41_argmax_rows(logits, DS41_N_VOCAB, 1, d->row_argmax) == 0 &&
@@ -5583,6 +5586,7 @@ bool ds41_decoder_draw(ds41_decoder* d, uint32_t row, const float* host_row,
       return false;
     logits = d->draw_row;
   }
+  const auto wait = ds41_gpu_wait(d->engine->tp);
   return ds41_v41_draw_rows(logits, DS41_N_VOCAB, 1, &draws, d->row_argmax) ==
              0 &&
          hipMemcpy(token, d->row_argmax, sizeof(int32_t),
@@ -5595,6 +5599,7 @@ bool ds41_decoder_copy_logits(ds41_decoder* d, uint32_t row, float* out) {
     return false;
   if (!whole_logits(d))
     return false;
+  const auto wait = ds41_gpu_wait(d->engine->tp);
   const float* logits =
       d->shared->views.logits + (uint64_t)(d->logits_row0 + row) * DS41_N_VOCAB;
   return hipMemcpy(out, logits, DS41_N_VOCAB * sizeof(float),

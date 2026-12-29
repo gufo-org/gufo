@@ -598,19 +598,25 @@ public:
     return true;
   }
 
-  void ExpectDrain() override {
+  void BeginGpuWait() override {
     {
       std::lock_guard jobs(jobs_mutex_);
-      draining_ = true;
+      ++gpu_waits_;
+      ++gpu_wait_changes_;
     }
     jobs_ready_.notify_one();
+  }
+
+  void EndGpuWait() override {
+    std::lock_guard jobs(jobs_mutex_);
+    --gpu_waits_;
+    ++gpu_wait_changes_;
   }
 
   [[nodiscard]] bool CheckQueued(std::string* error) override {
     std::lock_guard lock(mutex_);
     {
       std::lock_guard jobs(jobs_mutex_);
-      draining_ = false;
       pass_bytes_ = 0;
     }
     if (!poisoned_.load(std::memory_order_acquire) &&
@@ -1542,15 +1548,17 @@ private:
     return true;
   }
 
-  /// Watches the GPU run the work behind the last queued exchange to its end,
-  /// which CheckQueued reports, until then or until there is a job. Holds
-  /// `jobs` except while it looks.
+  /// Watches the GPU during a GpuWait, until one begins or ends or there is a
+  /// job. Holds `jobs` except while it looks.
   template<typename Woken>
-  void WatchDrain(std::unique_lock<std::mutex>& jobs, const Woken& woken) {
+  void WatchGpuWait(std::unique_lock<std::mutex>& jobs, const Woken& woken) {
+    const auto changed = [&, changes = gpu_wait_changes_] {
+      return woken() || gpu_wait_changes_ != changes;
+    };
     GpuStopWatch stop(config_.gpu_stop, Clock::now(), pass_bytes_,
                       &stopped_queue_);
-    while (stop.active() && draining_ &&
-           !jobs_ready_.wait_until(jobs, stop.next(), woken) && draining_) {
+    while (stop.active() &&
+           !jobs_ready_.wait_until(jobs, stop.next(), changed)) {
       jobs.unlock();
       stop.Look(Clock::now());
       jobs.lock();
@@ -1559,7 +1567,7 @@ private:
       stop.Progress();
       return;
     }
-    jobs_ready_.wait(jobs, woken);
+    jobs_ready_.wait(jobs, changed);
   }
 
   /// Runs exchanges in order. A started exchange's staging copy runs on a
@@ -1575,9 +1583,9 @@ private:
         const auto woken = [this] {
           return stopping_.load(std::memory_order_relaxed) || !jobs_.empty();
         };
-        jobs_ready_.wait(jobs, [&] { return woken() || draining_; });
+        jobs_ready_.wait(jobs, [&] { return woken() || gpu_waits_ != 0; });
         if (!woken()) {
-          WatchDrain(jobs, woken);
+          WatchGpuWait(jobs, woken);
           continue;
         }
         if (stopping_.load(std::memory_order_relaxed)) {
@@ -1772,9 +1780,10 @@ private:
   std::deque<Job> jobs_;
   std::deque<Finished> finished_;
   std::atomic<bool> stopping_{false};
-  // The caller waits for its stream to drain (ExpectDrain); guarded by
+  // The GpuWaits alive, and how often one began or ended; guarded by
   // jobs_mutex_.
-  bool draining_{false};
+  int gpu_waits_{0};
+  std::uint64_t gpu_wait_changes_{0};
   // The widest exchange queued since CheckQueued; guarded by jobs_mutex_.
   std::size_t pass_bytes_{0};
   // The queue whose remap last brought progress; the exchange thread's.
