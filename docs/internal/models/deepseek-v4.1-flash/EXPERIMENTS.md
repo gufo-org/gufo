@@ -360,6 +360,22 @@ Rejected or not taken:
   ~0, so there is nothing to hide it behind. Sharing the block device to
   device instead of through the host: both ranks need the tokens on the host
   (embedding rows, Engram hashes and reads) before verifying.
+- **Prefill rows divided by the ranks' speed**: with rank 0 taking a forced
+  42, 46, 50, 54 or 58% of the divided rows (scratch build, `UD-Q2_K_XL`, two
+  alternated starts per share and direction, same text and logprobs at every
+  share), equal shares were fastest. Medians in tok/s, first series 50 / 54 /
+  58%: 7,676 tokens 2,607 / 2,574 / 2,531, 25,253 tokens 2,666 / 2,643 /
+  2,579, 99,574 tokens 2,570 / 2,567 / 2,511. Second series 50 / 46 / 42%:
+  2,628 / 2,572 / 2,558, 2,670 / 2,639 / 2,580 and 2,570 / 2,535 / 2,473. The
+  two hosts have the same GPU, and one runs about 5-10% slower per kernel. Shares that
+  follow a measured speed were therefore not built. A pair with different
+  GPUs was not tested and could differ.
+- **Smaller Engram costs in prefill**: FP16 instead of FP32 messages would save
+  about 3 ms at each of two exchanges a pass, 0.2% (0.4% on a link of
+  1.75 GB/s), by the profile. A gap between the projection's input rows makes
+  it 7% faster (39.3 → 36.5 ms at 4,096 tokens, standalone, same bits), 0.2%
+  of prefill, but needs a larger buffer. Neither can be resolved on the pair;
+  neither was built.
 - **Shared gate and up in one launch with SwiGLU inside**: a workgroup takes 128
   rows of each matrix, so a rank's 1,152 + 1,152 rows are nine workgroups a
   token tile instead of ten, and the separate SwiGLU pass goes. Same bits in a
