@@ -31,7 +31,7 @@
       "provider": "minimax-h3",
       "license": "MiniMax H3 Community License Agreement",
       "automatic_download": false,
-      "description": "MiniMax H3 FL2VA, pinned BF16/F32 safetensors with text encoder and audio/video VAEs",
+      "description": "MiniMax H3, pinned BF16/F32 safetensors with text encoder and audio/video VAEs; the optional references component adds Ref2VA",
       "components": [
         {
           "role": "weights",
@@ -104,6 +104,19 @@
             "model_index.json"
           ],
           "entry": "."
+        },
+        {
+          "role": "references",
+          "install": "optional",
+          "source": {
+            "hf": "MiniMaxAI/MiniMax-H3",
+            "revision": "42ed227ee7df40d41602854ae760620d6eb651fe"
+          },
+          "include": [
+            "Ref2VA/model_index.json",
+            "Ref2VA/transformer/*"
+          ],
+          "entry": "Ref2VA/transformer/config.json"
         }
       ]
     }
@@ -159,8 +172,8 @@
     ]
   },
   "docs": {
-    "title": "MiniMax H3 FL2VA",
-    "inputs": "Pinned safetensors; text to audiovisual output",
+    "title": "MiniMax H3",
+    "inputs": "Pinned safetensors; text, keyframes or references to audiovisual output",
     "guide": "docs/models/minimax-h3.md"
   },
   "tests": [

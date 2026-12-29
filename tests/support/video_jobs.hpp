@@ -63,6 +63,15 @@ public:
                 id.size());
         });
       };
+    host.check_references = [](void* context, void* payload,
+                               const GufoVideoJobsBytes* paths,
+                               std::size_t count, GufoVideoJobsBytesFn seconds,
+                               void* seconds_ctx, GufoVideoJobsBytesFn message,
+                               void* message_ctx) noexcept {
+      const auto& calls = Of(context).model_calls_;
+      return calls.check_references(calls.context, payload, paths, count,
+                                    seconds, seconds_ctx, message, message_ctx);
+    };
     host.generate = [](void* context, void* payload,
                        const GufoVideoJobGeneration* generation,
                        GufoVideoJobsBytesFn telemetry, void* telemetry_ctx,

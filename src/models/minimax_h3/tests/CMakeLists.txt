@@ -70,6 +70,12 @@ gufo_add_test(minimax_h3_media_test
   LABELS cpu models minimax-h3 video audio ffmpeg mux quality
   SKIP_RETURN_CODE 77)
 
+gufo_add_test(minimax_h3_references_test
+  SOURCES h3_references_test.cpp
+  LIBS gufo_core ${gufo_minimax_h3_test_libraries}
+  LABELS cpu models minimax-h3 video audio ffmpeg quality
+  SKIP_RETURN_CODE 77)
+
 if(NOT ENGINE_ENABLE_HIP OR NOT TARGET gufo_minimax_h3_hip)
   return()
 endif()
@@ -135,6 +141,13 @@ add_test(NAME minimax_h3_dit_block0_real
   WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
 set_tests_properties(minimax_h3_dit_block0_real PROPERTIES
   LABELS "gpu;hip;rdna35;minimax-h3;dit;external-model;slow"
+  SKIP_RETURN_CODE 77)
+# 142,560 rows, longer than any video without references.
+add_test(NAME minimax_h3_dit_block0_long
+  COMMAND minimax_h3_dit_hip_test --real 270
+  WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
+set_tests_properties(minimax_h3_dit_block0_long PROPERTIES
+  LABELS "gpu;hip;rdna35;minimax-h3;dit;external-model;very-slow"
   SKIP_RETURN_CODE 77)
 
 add_executable(minimax_h3_denoiser_hip_test denoiser_hip_test.hip)
@@ -204,6 +217,19 @@ add_test(NAME minimax_h3_vision_tower_real
   WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
 set_tests_properties(minimax_h3_vision_tower_real PROPERTIES
   LABELS "gpu;hip;rdna35;minimax-h3;vision;tower;quality;external-model;slow"
+  SKIP_RETURN_CODE 77)
+
+# The tensors come from tools/h3/h3_reference_golden.py.
+add_executable(minimax_h3_references_hip_test h3_references_hip_test.cpp)
+target_compile_definitions(minimax_h3_references_hip_test PRIVATE
+  GUFO_H3_SOURCE_MANIFEST="${h3_manifest}")
+target_link_libraries(minimax_h3_references_hip_test PRIVATE
+  gufo_core gufo_minimax_h3 gufo_minimax_h3_hip hip::host)
+add_test(NAME minimax_h3_references_real
+  COMMAND minimax_h3_references_hip_test
+  WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
+set_tests_properties(minimax_h3_references_real PROPERTIES
+  LABELS "gpu;hip;rdna35;minimax-h3;references;quality;external-model;slow"
   SKIP_RETURN_CODE 77)
 
 add_executable(minimax_h3_audio_vae_hip_test audio_vae_hip_test.hip)

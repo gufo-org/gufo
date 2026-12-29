@@ -5,10 +5,12 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 #include "src/models/minimax_h3/generation.hpp"
 #include "src/models/minimax_h3/h3_lora.hpp"
+#include "src/models/minimax_h3/h3_references.hpp"
 #include "src/models/minimax_h3/probe.hpp"
 #include "src/models/minimax_h3/runtime.hpp"
 
@@ -92,8 +94,9 @@ std::optional<int> ResolveDuration(std::string_view seconds,
   return gufo::minimax_h3::ResolveDurationFrames(seconds, error);
 }
 
-bool ValidateParameters(const ext::VideoParameters& p, std::string* error) {
-  gufo::minimax_h3::GenerationParameters internal_p{
+gufo::minimax_h3::GenerationParameters GenerationParametersOf(
+    const ext::VideoParameters& p) {
+  return {
       .preset = p.preset,
       .internal_width = p.internal_width,
       .internal_height = p.internal_height,
@@ -107,8 +110,13 @@ bool ValidateParameters(const ext::VideoParameters& p, std::string* error) {
       .decode_audio = p.decode_audio,
       .mux = p.mux,
       .selected_frames = p.selected_frames,
+      .aspect_ratio = p.aspect_ratio,
   };
-  return gufo::minimax_h3::ValidateGenerationParameters(internal_p, error);
+}
+
+bool ValidateParameters(const ext::VideoParameters& p, std::string* error) {
+  return gufo::minimax_h3::ValidateGenerationParameters(
+      GenerationParametersOf(p), error);
 }
 
 bool CheckLoras(std::span<const ext::VideoLora> loras, std::string* error) {
@@ -120,25 +128,39 @@ bool CheckLoras(std::span<const ext::VideoLora> loras, std::string* error) {
   return gufo::minimax_h3::LoraSet::Load(files, error).has_value();
 }
 
+std::optional<std::string> ReferenceSeconds(
+    std::span<const std::filesystem::path> paths, std::string* error) {
+  std::vector<gufo::minimax_h3::Reference> references;
+  if (!gufo::minimax_h3::InspectReferences(paths, &references, error)) {
+    return std::nullopt;
+  }
+  return gufo::minimax_h3::ReferenceDuration(references, error);
+}
+
+bool CheckReferences(const ext::VideoRequest& request, std::string* error) {
+  std::error_code code;
+  if (!std::filesystem::is_regular_file(
+          request.model_root / "Ref2VA" / "transformer" / "config.json",
+          code)) {
+    if (error != nullptr) {
+      *error =
+          "references need MiniMax H3's Ref2VA transformer; install it with: "
+          "gufo model install minimax-h3 --component references";
+    }
+    return false;
+  }
+  std::vector<gufo::minimax_h3::Reference> references;
+  return gufo::minimax_h3::InspectReferences(request.reference_paths,
+                                             &references, error) &&
+         gufo::minimax_h3::CheckReferencedSequence(
+             GenerationParametersOf(request.parameters), references,
+             /*prompt_tokens=*/0, error);
+}
+
 std::string ParametersJson(const ext::VideoParameters& p, std::uint64_t seed,
                            std::string_view prompt_sha256) {
-  gufo::minimax_h3::GenerationParameters internal_p{
-      .preset = p.preset,
-      .internal_width = p.internal_width,
-      .internal_height = p.internal_height,
-      .output_width = p.output_width,
-      .output_height = p.output_height,
-      .frames = p.frames,
-      .evaluations = p.evaluations,
-      .active_blocks = p.active_blocks,
-      .reuse_interval = p.reuse_interval,
-      .row_parallel_attention = p.row_parallel_attention,
-      .decode_audio = p.decode_audio,
-      .mux = p.mux,
-      .selected_frames = p.selected_frames,
-  };
-  return gufo::minimax_h3::GenerationParametersJson(internal_p, seed,
-                                                    prompt_sha256);
+  return gufo::minimax_h3::GenerationParametersJson(GenerationParametersOf(p),
+                                                    seed, prompt_sha256);
 }
 
 std::string TelemetryJson(const ext::VideoTelemetry& telemetry) {
@@ -148,20 +170,25 @@ std::string TelemetryJson(const ext::VideoTelemetry& telemetry) {
   return "{}";
 }
 
-}  // namespace gufo::models::minimax_h3
-
-void minimax_h3_register(gufo::ext::Registry& registry) {
-  using namespace gufo::models::minimax_h3;
-  registry.AddVideoProvider({
+ext::VideoProvider Provider() {
+  return {
       .id = "minimax-h3",
       .probe = &ProbeMinimaxH3,
       .resolve = &ResolveMinimaxH3Artifacts,
-      .create = nullptr,
       .resolve_preset = &ResolvePreset,
       .resolve_duration_frames = &ResolveDuration,
       .validate_parameters = &ValidateParameters,
       .parameters_json = &ParametersJson,
       .telemetry_json = &TelemetryJson,
       .check_loras = &CheckLoras,
-  });
+      .check_references = &CheckReferences,
+      .reference_seconds = &ReferenceSeconds,
+  };
+}
+
+}  // namespace gufo::models::minimax_h3
+
+void minimax_h3_register(gufo::ext::Registry& registry) {
+  using namespace gufo::models::minimax_h3;
+  registry.AddVideoProvider(Provider());
 }

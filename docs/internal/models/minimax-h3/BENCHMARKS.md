@@ -30,6 +30,31 @@ outside the listed stages, at most 6.2 s, is mostly muxing and denoiser setup.
 
 One worker runs jobs, with one queued job, so a second request waits for the first.
 
+## References
+
+Stages of one Ref2VA request, measured on 2026-12-29 with the test binary
+(`minimax_h3_references_real`) on the same machine. PyTorch runs the released
+Diffusers code there, in FP32 for the VAEs and in BF16 for the rest.
+
+| Stage | PyTorch | Gufo |
+| --- | ---: | ---: |
+| Vision tower, 3584×2048 image | not measured | 10.3 s |
+| Vision tower, two frames at 1568×672 | not measured | 1.0 s |
+| VisualVAE, 3584×2048 image | 15.6 s | 5.8 s |
+| VisualVAE, 22 frames at 1568×672 | 60.6 s | 22.9 s |
+| AudioVAE, 0.9 s of sound | not measured | 0.1 s |
+| Text encoder, 8,257 tokens, GPU time | not measured | 17.2 s |
+| Text refiner, 8,257 tokens | not measured | 0.9 s |
+| Transformer step, 24,642 rows | 880 s | 38.8 s |
+
+PyTorch attends to 1,024 queries at a time to bound its memory, and its 880 s
+include reading the weights of each block, so that row is no fair comparison of
+kernels. No complete video with references was timed. The rows a reference adds
+cost time in every step: 7,168 for the image, 7,203 for the clip.
+
+Peak GPU memory is 5.0 GiB while the references are encoded, 4.3 GiB for the
+prompt and 38.2 GiB for the transformer.
+
 ## Loading time
 
 HTTP readiness with the model files dropped from the page cache, median of three. The

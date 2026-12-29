@@ -10,6 +10,9 @@ pub struct GufoCliVideoRequest {
     pub output: GufoCliBytes,
     pub first_frame: GufoCliBytes,
     pub last_frame: GufoCliBytes,
+    /// Images, videos and audio files, in the order the prompt numbers them.
+    pub references: *const GufoCliBytes,
+    pub reference_count: usize,
     pub frames_dir: GufoCliBytes,
     pub latents_dir: GufoCliBytes,
     pub has_manifest: bool,
@@ -31,6 +34,8 @@ pub type GufoCliVideoParametersFn =
 /// `video_preset`, once it is known to be set.
 pub type PresetFn =
     unsafe extern "C" fn(GufoCliBytes, *mut c_void, GufoCliVideoParametersFn, GufoCliOut);
+/// `video_reference_frames`, once it is known to be set.
+pub type ReferenceFramesFn = unsafe extern "C" fn(*const GufoCliBytes, usize, *mut i32, GufoCliOut);
 /// `video_describe`, once it is known to be set.
 pub type DescribeFn =
     unsafe extern "C" fn(*const GufoVideoParameters, u64, GufoCliBytes, GufoCliOut);
@@ -38,6 +43,8 @@ pub type DescribeFn =
 pub type GenerateFn = unsafe extern "C" fn(*const GufoCliVideoRequest, GufoCliOut);
 
 pub type GufoCliVideoPresetFn = Option<PresetFn>;
+
+pub type GufoCliVideoReferenceFramesFn = Option<ReferenceFramesFn>;
 
 pub type GufoCliVideoDescribeFn = Option<DescribeFn>;
 

@@ -661,6 +661,12 @@ impl Host for CheckedHost<'_> {
         // SAFETY: the host's callback.
         unsafe { video_host::preset(call, name) }
     }
+    fn video_reference_frames(&self, references: &[Vec<u8>]) -> Result<Option<i32>, Vec<u8>> {
+        flush();
+        let call = self.host.model.video_reference_frames.expect("checked by run_command_line");
+        // SAFETY: the host's callback.
+        unsafe { video_host::reference_frames(call, references) }
+    }
     fn video_describe(
         &self,
         parameters: &Parameters,
@@ -756,6 +762,7 @@ unsafe fn complete(host: &GufoCliHost) -> bool {
         && host.model.probe_speak.is_some()
         && host.model.speak_driver.is_some()
         && host.model.video_preset.is_some()
+        && host.model.video_reference_frames.is_some()
         && host.model.video_describe.is_some()
         && host.model.video_generate.is_some()
         && host.model.prepare_serve_process.is_some()
@@ -1045,6 +1052,14 @@ mod tests {
             unsafe { out.failed.unwrap()(out.out, 2, GufoCliBytes::new(error)) };
         }
     }
+    unsafe extern "C" fn video_reference_frames(
+        _: *const GufoCliBytes,
+        _: usize,
+        _: *mut i32,
+        _: GufoCliOut,
+    ) {
+        unreachable!("no test here names a reference");
+    }
     unsafe extern "C" fn video_describe(
         parameters: *const gufo_video_parameters::GufoVideoParameters,
         seed: u64,
@@ -1165,6 +1180,7 @@ mod tests {
                 probe_speak: Some(probe_speak),
                 speak_driver: Some(speak_driver),
                 video_preset: Some(video_preset),
+                video_reference_frames: Some(video_reference_frames),
                 video_describe: Some(video_describe),
                 video_generate: Some(video_generate),
                 prepare_serve_process: Some(print),

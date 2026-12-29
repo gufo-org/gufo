@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -60,9 +61,39 @@ std::filesystem::path PathOf(GufoVideoJobsBytes bytes) {
       reinterpret_cast<const char8_t*>(text.data()), text.size()));
 }
 
+std::vector<std::filesystem::path> PathsOf(const GufoVideoJobsBytes* paths,
+                                           std::size_t count) {
+  std::vector<std::filesystem::path> list;
+  list.reserve(count);
+  for (std::size_t index = 0; index < count; ++index)
+    list.push_back(PathOf(paths[index]));
+  return list;
+}
+
 void Write(GufoVideoJobsBytesFn write, void* context, std::string_view text) {
   write(context, reinterpret_cast<const std::uint8_t*>(text.data()),
         text.size());
+}
+
+/// The length of a job that names none: that of its references' sound.
+bool FollowSound(const ext::VideoProvider& provider,
+                 const std::vector<std::filesystem::path>& references,
+                 std::string* seconds, int* frames, std::string* error) {
+  std::optional<std::string> length = std::string();
+  if (provider.reference_seconds && provider.resolve_duration_frames)
+    length = provider.reference_seconds(references, error);
+  if (!length)
+    return false;
+  if (length->empty()) {
+    *error = "'seconds' is required unless exactly one reference has sound";
+    return false;
+  }
+  const auto resolved = provider.resolve_duration_frames(*length, error);
+  if (!resolved)
+    return false;
+  *seconds = std::move(*length);
+  *frames = *resolved;
+  return true;
 }
 
 bool ParametersJson(void* /*context*/, void* opaque, GufoVideoJobsBytesFn write,
@@ -183,6 +214,7 @@ GufoVideoJobsHost VideoModel::calls() {
       .now = nullptr,
       .new_id = nullptr,
       .parameters_json = ParametersJson,
+      .check_references = CheckReferences,
       .generate = Generate,
       .device_lost = [](void* context) noexcept -> bool {
         try {
@@ -195,6 +227,41 @@ GufoVideoJobsHost VideoModel::calls() {
       .release = Release,
       .log = Log,
   };
+}
+
+int VideoModel::CheckReferences(void* context, void* payload,
+                                const GufoVideoJobsBytes* paths,
+                                std::size_t count, GufoVideoJobsBytesFn seconds,
+                                void* seconds_ctx, GufoVideoJobsBytesFn message,
+                                void* message_ctx) noexcept {
+  try {
+    const auto& self = *static_cast<const VideoModel*>(context);
+    auto& job = *static_cast<VideoPayload*>(payload);
+    const auto* provider = ext::FindVideoProvider("minimax-h3");
+    std::string error = "the video model does not support references";
+    if (provider != nullptr && provider->check_references != nullptr) {
+      ext::VideoRequest request;
+      request.model_root = self.model_root_;
+      request.source_manifest = self.source_manifest_;
+      request.reference_paths = PathsOf(paths, count);
+      error.clear();
+      std::string length;
+      if (seconds == nullptr ||
+          FollowSound(*provider, request.reference_paths, &length,
+                      &job.parameters.frames, &error)) {
+        request.parameters = job.parameters;
+        if (provider->check_references(request, &error)) {
+          if (seconds != nullptr)
+            Write(seconds, seconds_ctx, length);
+          return 1;
+        }
+      }
+    }
+    Write(message, message_ctx, error);
+    return 0;
+  } catch (...) {
+    return -1;
+  }
 }
 
 bool VideoModel::Generate(void* context, void* opaque,
@@ -216,6 +283,8 @@ bool VideoModel::Generate(void* context, void* opaque,
         .parameters = job.parameters,
         .first_frame_path = PathOf(generation->first_frame_path),
         .last_frame_path = PathOf(generation->last_frame_path),
+        .reference_paths =
+            PathsOf(generation->reference_paths, generation->reference_count),
         .loras = self.loras_,
     };
     WipeString(&job.prompt);

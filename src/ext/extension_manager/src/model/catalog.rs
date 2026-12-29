@@ -23,6 +23,7 @@ pub struct File {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Component {
     pub role: String,
+    /// The command-line option its path fills, or empty.
     pub option: String,
     /// "required", "default" or "optional".
     pub install: &'static str,
@@ -163,7 +164,8 @@ fn component(declared: &Value, lock: Option<&Value>) -> Result<Component> {
     }
     let fail = |text: &str| message!("component {role}: {text}");
     component.option = text(declared, "option");
-    if !pattern::option(component.option.as_bytes()) {
+    // Without an option the model finds the files in its own directory.
+    if !component.option.is_empty() && !pattern::option(component.option.as_bytes()) {
         return Err(fail(&format!("invalid option '{}'", component.option)));
     }
     component.install = match member_str(declared, "install") {
@@ -225,6 +227,8 @@ fn component(declared: &Value, lock: Option<&Value>) -> Result<Component> {
         component.entry = component.files[0].path.clone();
     } else if entry != "." && !component.files.iter().any(|f| &f.path == entry) {
         return Err(fail(&format!("entry {entry} is not one of its files")));
+    } else if entry == "." && component.option.is_empty() {
+        return Err(fail("without an option, name the entry the model looks for"));
     } else if entry == "." && component.option != "--model" {
         // A whole repository beside the model's own goes into a directory
         // named by its role, so files such as config.json don't collide.

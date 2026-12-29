@@ -10,7 +10,15 @@ namespace gufo::platform {
 
 bool RunCapture(const char* program, std::span<const std::string> arguments,
                 std::string* output, std::string* error) {
-  const ProcessWatch watch;
+  return RunCapture(program, arguments, CaptureOptions{}, output, error);
+}
+
+bool RunCapture(const char* program, std::span<const std::string> arguments,
+                const CaptureOptions& options, std::string* output,
+                std::string* error) {
+  ProcessWatch watch;
+  watch.is_cancelled = options.is_cancelled;
+  watch.capture_bytes = options.max_bytes;
   ProcessResult result = RunWatched(program, arguments, watch, output);
   if (result.end == ProcessEnd::kExited && result.status == 0)
     return true;
@@ -24,6 +32,8 @@ bool RunCapture(const char* program, std::span<const std::string> arguments,
             std::chrono::duration_cast<std::chrono::seconds>(watch.limits.stall)
                 .count()) +
         " s";
+  } else if (result.end == ProcessEnd::kCancelled) {
+    result.error = std::string(program) + " was cancelled";
   }
   if (error != nullptr)
     *error = std::move(result.error);

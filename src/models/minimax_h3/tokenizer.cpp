@@ -25,6 +25,17 @@ namespace {
 
 constexpr std::size_t kMaximumTokenizerBytes = 32U << 20U;
 constexpr char kPairSeparator = '\0';
+// Tokens that MiniMax adds to Qwen3-VL's, dialogue tags among them. Only
+// tokenizer_config.json lists them, whose contents the source manifest pins;
+// their ids follow those of tokenizer.json in this order.
+constexpr std::uint32_t kFirstMiniMaxTokenId = 151669;
+constexpr std::array<std::string_view, 7> kMiniMaxTokens = {"<d>",
+                                                            "</d>",
+                                                            "<|cutoff|>",
+                                                            "<|lyrics_start|>",
+                                                            "<|lyrics_end|>",
+                                                            "<|caption_start|>",
+                                                            "<|caption_end|>"};
 
 struct Codepoint {
   std::uint32_t value{0};
@@ -430,6 +441,13 @@ bool Tokenizer::Load(const std::filesystem::path& path,
       }
     }
 
+    const auto add_token = [&](std::string content, std::uint32_t id) {
+      if (!tokenizer.added_tokens_.emplace(content, id).second) {
+        throw json::Error("duplicate added-token content");
+      }
+      tokenizer.added_alternatives_.push_back({std::move(content), id});
+      maximum_id = std::max(maximum_id, id);
+    };
     const std::size_t added_len = gufo_tokenizer_json_added_len(parsed.get());
     for (std::size_t i = 0; i < added_len; ++i) {
       GufoTokenizerJsonAddedToken entry{};
@@ -441,15 +459,17 @@ bool Tokenizer::Load(const std::filesystem::path& path,
           entry.rstrip || entry.normalized) {
         throw json::Error("unsupported added-token policy");
       }
-      const std::string content(view(entry.content));
+      std::string content(view(entry.content));
       if (content.empty()) {
         throw json::Error("invalid added token");
       }
-      if (!tokenizer.added_tokens_.emplace(content, entry.id).second) {
-        throw json::Error("duplicate added-token content");
+      add_token(std::move(content), entry.id);
+    }
+    if (options.require_pinned_h3_contract) {
+      std::uint32_t id = kFirstMiniMaxTokenId;
+      for (const std::string_view content : kMiniMaxTokens) {
+        add_token(std::string(content), id++);
       }
-      tokenizer.added_alternatives_.push_back({content, entry.id});
-      maximum_id = std::max(maximum_id, entry.id);
     }
 
     tokenizer.inverse_vocab_.resize(static_cast<std::size_t>(maximum_id) + 1);

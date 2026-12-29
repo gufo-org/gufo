@@ -86,8 +86,8 @@ anything:
   [depend on another extension](#depend-on-another-extension).
 - `options`: command-line options your providers add, with their types.
 - `models`: the weights `gufo model` can install, one entry per model. Each
-  component names its role, the option its path fills (one fills `--model`),
-  whether `install` treats it as `required`, `default` or `optional`, a
+  component names its role, the option its path fills (one fills `--model`; none
+  for files the model finds itself), whether it is `required`, `default` or `optional`, a
   pinned Hugging Face `source` and `include`/`exclude` globs. At most one
   draft model (`--dflash-model`, `--mtp-model` or `--dspark-model`) can be
   `default` or `required`: the one that runs by default. Set

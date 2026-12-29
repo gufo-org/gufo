@@ -21,6 +21,7 @@ struct Started<P> {
     directory: PathBuf,
     first_frame_path: Option<PathBuf>,
     last_frame_path: Option<PathBuf>,
+    reference_paths: Vec<PathBuf>,
     payload: Option<P>,
     flags: Arc<Flags>,
 }
@@ -106,6 +107,7 @@ fn next<H: Host>(shared: &Shared<H>) -> Option<Started<H::Payload>> {
             directory: job.directory.clone(),
             first_frame_path: job.first_frame_path.clone(),
             last_frame_path: job.last_frame_path.clone(),
+            reference_paths: job.reference_paths.clone(),
             payload: job.payload.take(),
             flags: Arc::clone(&job.flags),
         });
@@ -158,6 +160,7 @@ fn process<H: Host>(shared: &Shared<H>, started: Started<H::Payload>) {
         directory,
         first_frame_path,
         last_frame_path,
+        reference_paths,
         payload,
         flags,
     } = started;
@@ -175,7 +178,7 @@ fn process<H: Host>(shared: &Shared<H>, started: Started<H::Payload>) {
         Some(mut payload) => {
             // A report the host could not make is not written, and the job
             // does not run: its provenance would be missing. The report
-            // carries the job's keyframe provenance too.
+            // carries the provenance of the job's uploads too.
             let report = shared.host.parameters_json(&payload).ok();
             let written = report
                 .and_then(|report| snapshot.parameters_report(report).ok())
@@ -199,6 +202,7 @@ fn process<H: Host>(shared: &Shared<H>, started: Started<H::Payload>) {
                 frames_directory: (output.output_format == "ppm").then_some(&*frames_directory),
                 first_frame_path: first_frame_path.as_deref(),
                 last_frame_path: last_frame_path.as_deref(),
+                reference_paths: &reference_paths,
             };
             let signals = JobSignals { shared, id: &id, flags: &flags };
             shared.host.generate(&mut payload, &generation, &signals)

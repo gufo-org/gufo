@@ -20,6 +20,7 @@ use crate::transcribe::GufoCliTranscribeHost;
 use crate::video::GufoCliVideoDescribeFn;
 use crate::video::GufoCliVideoGenerateFn;
 use crate::video::GufoCliVideoPresetFn;
+use crate::video::GufoCliVideoReferenceFramesFn;
 
 /// The table of `gufo/program_model.h`.
 #[repr(C)]
@@ -31,6 +32,7 @@ pub struct GufoProgramModel {
     pub provider_options: GufoCliProviderOptionsFn,
     pub transcribe: *const GufoCliTranscribeHost,
     pub video_preset: GufoCliVideoPresetFn,
+    pub video_reference_frames: GufoCliVideoReferenceFramesFn,
     pub video_describe: GufoCliVideoDescribeFn,
     pub video_generate: GufoCliVideoGenerateFn,
     pub prepare_serve_process: GufoCliPrintFn,

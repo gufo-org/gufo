@@ -7,6 +7,7 @@ use crate::host::{Host, HostFailed, LogLevel};
 use crate::model::{self, Output};
 use crate::snapshot::{self, FIRST_FRAME_FILE, LAST_FRAME_FILE, Snapshot, Status};
 use crate::storage;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -27,6 +28,8 @@ pub enum Refusal {
     QueueFull,
     NotFound,
     NotReady,
+    /// The model cannot follow the references.
+    References,
     IoError,
     /// The host failed (its clock); nothing changed.
     Internal,
@@ -51,9 +54,11 @@ fn host_failed(_: HostFailed) -> Refused {
 /// A job to admit.
 pub struct Request<'a, P> {
     pub output: Output,
-    /// Uploaded keyframe bytes; empty when there is none.
-    pub first_frame: &'a [u8],
-    pub last_frame: &'a [u8],
+    /// The bytes of the uploaded first and last frames; empty when there is
+    /// none.
+    pub frames: (&'a [u8], &'a [u8]),
+    /// The bytes of the uploaded references, in order.
+    pub references: &'a [Cow<'a, [u8]>],
     /// The host's own checks passed: a prompt without NUL bytes, parameters
     /// the provider accepts.
     pub accepted: bool,
@@ -82,6 +87,8 @@ pub(crate) struct Job<P> {
     /// Staged keyframes inside `directory`, removed with it.
     pub first_frame_path: Option<PathBuf>,
     pub last_frame_path: Option<PathBuf>,
+    /// Staged references, in order, beside the keyframes.
+    pub reference_paths: Vec<PathBuf>,
     pub content_path: PathBuf,
     pub media_type: &'static str,
     /// The prompt and parameters until the worker takes them.
@@ -134,7 +141,72 @@ impl<H: Host> Drop for Ending<'_, H> {
     }
 }
 
+/// References in the directory of a job that is not admitted yet, which goes
+/// with this value unless `keep` ends it.
+struct Staged {
+    directory: PathBuf,
+    paths: Vec<PathBuf>,
+    sha256: Vec<String>,
+}
+
+impl Staged {
+    fn new(directory: &Path, references: &[Cow<'_, [u8]>]) -> Result<Self, Refused> {
+        let mut staged =
+            Self { directory: directory.to_owned(), paths: Vec::new(), sha256: Vec::new() };
+        for (index, bytes) in references.iter().enumerate() {
+            let name = snapshot::reference_file(index);
+            let Some((path, sha256)) = storage::stage_upload(directory, &name, bytes) else {
+                return refused(Refusal::IoError, "cannot stage the references");
+            };
+            staged.paths.push(path);
+            staged.sha256.push(sha256);
+        }
+        Ok(staged)
+    }
+
+    /// Leaves the files to the job.
+    fn keep(mut self) -> Vec<PathBuf> {
+        self.directory = PathBuf::new();
+        std::mem::take(&mut self.paths)
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if !self.directory.as_os_str().is_empty() {
+            crate::os::remove_all(&self.directory);
+        }
+    }
+}
+
 impl<H: Host> Shared<H> {
+    /// Whether the queue has room for the new job `id`.
+    fn admits(&self, state: &State<H::Payload>, id: &str) -> Result<(), Refused> {
+        if state.queue.len() >= self.queue_capacity {
+            return refused(Refusal::QueueFull, "MiniMax H3 video queue is full");
+        }
+        if state.jobs.contains_key(id) {
+            return refused(Refusal::Invalid, "duplicate video job ID");
+        }
+        Ok(())
+    }
+
+    /// The same after a sweep, with nothing at the job's `directory` yet.
+    fn admissible(
+        &self,
+        state: &mut MutexGuard<'_, State<H::Payload>>,
+        id: &str,
+        directory: &Path,
+    ) -> Result<(), Refused> {
+        self.sweep(state)?;
+        self.admits(state, id)?;
+        match crate::os::exists(directory) {
+            Err(_) => refused(Refusal::IoError, "cannot inspect video job destination"),
+            Ok(true) => refused(Refusal::Invalid, "video job destination already exists"),
+            Ok(false) => Ok(()),
+        }
+    }
+
     pub fn lock(&self) -> MutexGuard<'_, State<H::Payload>> {
         // A panic while holding it leaves the state as consistent as the
         // C++ service left it after an exception.
@@ -306,6 +378,7 @@ impl<H: Host> Shared<H> {
             directory: directory.to_path_buf(),
             first_frame_path: None,
             last_frame_path: None,
+            reference_paths: Vec::new(),
             content_path,
             media_type,
             payload: None,
@@ -403,7 +476,8 @@ impl<H: Host> Service<H> {
     /// dropped at once.
     pub fn create(&self, request: Request<'_, H::Payload>) -> Result<Snapshot, Refused> {
         let shared = &self.shared;
-        let Request { output, first_frame, last_frame, accepted, payload } = request;
+        let Request { mut output, frames, references, accepted, mut payload } = request;
+        let (first_frame, last_frame) = frames;
         let invalid = || refused(Refusal::Invalid, "invalid MiniMax H3 video job request");
         if !accepted
             || !model::is_h3_model(&output.model)
@@ -411,7 +485,13 @@ impl<H: Host> Service<H> {
         {
             return invalid();
         }
-        let frames = shared.host.duration_frames(&output.seconds).map_err(host_failed)?;
+        // The references may give the length, once they are staged.
+        let follows_sound = output.seconds.is_empty() && !references.is_empty();
+        let frames = if follows_sound {
+            Some(output.parameters.frames)
+        } else {
+            shared.host.duration_frames(&output.seconds).map_err(host_failed)?
+        };
         if !model::matches_output_contract(&output, frames) {
             return invalid();
         }
@@ -423,23 +503,31 @@ impl<H: Host> Service<H> {
         let id = String::from_utf8_lossy(&id).into_owned();
         let directory = shared.storage_root.join(&id);
         let preset = output.parameters.preset.clone();
+        let mut references = if references.is_empty() {
+            None
+        } else {
+            // Before the lock: the model reads the files to check them.
+            shared.admissible(&mut shared.lock(), &id, &directory)?;
+            let staged = Staged::new(&directory, references)?;
+            let reason =
+                shared.host.check_references(&mut payload, &staged.paths, &mut output.seconds);
+            if let Some(message) = reason.map_err(host_failed)? {
+                return Err(Refused { kind: Refusal::References, message });
+            }
+            if follows_sound {
+                let frames = shared.host.duration_frames(&output.seconds).map_err(host_failed)?;
+                let Some(frames) = frames else { return invalid() };
+                output.parameters.frames = frames;
+            }
+            Some(staged)
+        };
         let admitted = {
             let mut state = shared.lock();
-            shared.sweep(&mut state)?;
-            if state.queue.len() >= shared.queue_capacity {
-                return refused(Refusal::QueueFull, "MiniMax H3 video queue is full");
-            }
-            if state.jobs.contains_key(&id) {
-                return refused(Refusal::Invalid, "duplicate video job ID");
-            }
-            match crate::os::exists(&directory) {
-                Err(_) => {
-                    return refused(Refusal::IoError, "cannot inspect video job destination");
-                }
-                Ok(true) => {
-                    return refused(Refusal::Invalid, "video job destination already exists");
-                }
-                Ok(false) => {}
+            if references.is_some() {
+                shared.sweep(&mut state)?;
+                shared.admits(&state, &id)?;
+            } else {
+                shared.admissible(&mut state, &id, &directory)?;
             }
             let mut snapshot = Snapshot {
                 id: id.clone(),
@@ -455,7 +543,7 @@ impl<H: Host> Service<H> {
                 if bytes.is_empty() {
                     return Some(None);
                 }
-                let (file, hash) = storage::stage_keyframe(&directory, name, bytes)?;
+                let (file, hash) = storage::stage_upload(&directory, name, bytes)?;
                 *sha256 = hash;
                 Some(Some(file))
             };
@@ -467,10 +555,14 @@ impl<H: Host> Service<H> {
                 crate::os::remove_all(&directory);
                 return refused(Refusal::IoError, "cannot stage keyframe anchors");
             };
+            if let Some(staged) = &mut references {
+                snapshot.reference_sha256 = std::mem::take(&mut staged.sha256);
+            }
             if let Err(message) = shared.persist(&snapshot) {
                 crate::os::remove_all(&directory);
                 return Err(Refused { kind: Refusal::IoError, message });
             }
+            let reference_paths = references.take().map(Staged::keep).unwrap_or_default();
             let (content_path, media_type) = content_of(&directory, &output.output_format);
             state.jobs.insert(
                 id.clone(),
@@ -480,6 +572,7 @@ impl<H: Host> Service<H> {
                     directory,
                     first_frame_path,
                     last_frame_path,
+                    reference_paths,
                     content_path,
                     media_type,
                     payload: Some(payload),

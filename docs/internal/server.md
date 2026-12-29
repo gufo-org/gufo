@@ -46,8 +46,9 @@ a `name` per part; part header lines ending in CRLF, at most 16 KiB and 16
 fields per part; the first boundary at the start of the body, a delimiter only
 where optional spaces and tabs and CRLF follow it (or `--` followed by
 padding and CRLF or EOF for the close delimiter). An epilogue after the final
-CRLF is ignored. Each API sets its field limit (ASR 12, video 16, image 32)
-and whether names must be unique (ASR and video). Chat Completions, Responses and Messages stream with Server-Sent
+CRLF is ignored. Each API sets its field limit (ASR 12, image 32, video 16
+beside up to 12 `references`) and whether names must be unique (ASR and video,
+except `references`). Chat Completions, Responses and Messages stream with Server-Sent
 Events; closing the socket cancels the request in the scheduler. JSON parsing
 rejects duplicate keys, invalid numbers and nesting beyond 128 containers.
 Python may serve development tools and conformance tests, never requests.
@@ -832,11 +833,11 @@ shape and is versioned independently as `gufo.video-api.v1`. Its frozen
 presets and numerical qualification are documented in the
 [H3 upstream contract](models/minimax-h3/QUALITY.md).
 Create requests accept both `application/json` and OpenAI-client-compatible
-`multipart/form-data`; duplicate form fields, malformed boundaries, unsupported
-media types, and reference-image parts fail explicitly.
+`multipart/form-data`; duplicate form fields other than `references`, malformed
+boundaries and unsupported media types fail explicitly.
 `src/protocol/video_request` decodes the body and the video route in
 `src/serving/api/router` checks the output format; it asks the C++ provider
-about the preset, its parameters and the keyframes.
+about the preset, its parameters, the keyframes and the references.
 Optional `first_frame` and `last_frame` anchors condition generation on a
 keyframe, alone or together: a base64 PNG, JPEG or WebP data URL in JSON, or a
 file part in multipart. Remote URLs are not fetched. With an anchor, `size`
@@ -845,23 +846,38 @@ aspect ratio, so the video follows the keyframe's shape instead of being
 squeezed into `size`; the job telemetry reports the generated canvas. A
 keyframe outside 1:4 to 4:1 fails the job. An anchor that is not a
 data URL or upload, is empty, exceeds 20 MiB, or does not decode returns 400
-`invalid_frame_image`. `input_reference` and `references` remain unsupported
-and return 400 `unsupported_input_reference`. See
+`invalid_frame_image`. `input_reference` is not supported and returns 400
+`unsupported_input_reference`. See
 [keyframe conditioning](models/minimax-h3/README.md#cli-and-server).
+`references` is an ordered list of up to 12 images, videos and sounds: an array
+of base64 data URLs in JSON, or repeated file parts in multipart. The content,
+not the name or the media type, decides what a file is. Each may have 20 MiB,
+and all together must fit in `--max-request-bytes`. The model checks the files
+before the job is queued: a count, length or combination outside its limits, a
+file that does not decode, a keyframe beside them, or a server without the
+Ref2VA transformer returns 400 `invalid_references`. See
+[reference conditioning](models/minimax-h3/README.md#reference-conditioning).
+`gufo.aspect_ratio` (`"9:16"`, from 1:4 to 4:1) reshapes the canvas of `size`
+within its pixel budget; beside a keyframe it returns 400
+`invalid_aspect_ratio`.
 H3 accepts `seconds` as a JSON number or string (including multipart), at
 `512x512`, `1344x768` or `960x544`; the last one selects `turbo-960x544`, and
 every Turbo preset answers 400 `invalid_preset` on a server without a LoRA.
 `gufo.steps` (2 to 100) replaces the preset's number of denoising steps.
-Durations from 5 seconds are converted to 24-fps frames
-and rounded up to the official VAE grid (`17n + 5`), within upstream's
-15-second ceiling: 5 → 124 frames, 10 → 243, 14 → 345. The maximum is
-`14.375` seconds (345 frames); `15` would round to 362 frames and is rejected,
-as upstream does. An explicit `gufo.frames` must match the aligned duration.
+Durations from 4 to 15 seconds are converted to 24-fps frames
+and rounded up to the official VAE grid (`17n + 5`), as upstream does: 4 → 107
+frames, 5 → 124, 10 → 243, 15 → 362. An explicit `gufo.frames` must match the
+aligned duration.
+Without `seconds` (or with `null`), the video is as long as the sound of its
+references, as upstream: exactly one of them must have sound, a video's
+soundtrack included, of 4 to 15 seconds. The job then reports that length as
+its `seconds`. Otherwise the request returns 400 `invalid_references`, or
+`missing_required_parameter` when it has no references.
 The one-second/22-frame diagnostic extension remains available.
-The encoder accepts at most 4,096 tokens after tokenization and normalization.
-There is no 4,096-byte prompt limit. HTTP request bodies remain bounded by
-`--max-request-bytes`; token-limit violations fail the asynchronous job before
-prompt-encoder weights or activations are allocated.
+The prompt, its references and the video may take 262,144 rows together. HTTP
+request bodies remain bounded by `--max-request-bytes`; a prompt that exceeds
+the rows fails the asynchronous job before prompt-encoder weights or
+activations are allocated.
 The bounded worker retains prompt text only in volatile queued or active
 request memory, persists only its SHA-256 digest, and wipes both source and
 active string storage after transfer and completion. Completed MP4s are probed

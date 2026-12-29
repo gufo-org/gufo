@@ -144,6 +144,7 @@ std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
               .provider_options = gufo::cli::ListProviderOptions,
               .transcribe = &gufo::cli::kTranscribeHost,
               .video_preset = gufo::cli::VideoPreset,
+              .video_reference_frames = gufo::cli::VideoReferenceFrames,
               .video_describe = gufo::cli::VideoDescribe,
               .video_generate = gufo::cli::VideoGenerate,
               .prepare_serve_process = PrepareServe,

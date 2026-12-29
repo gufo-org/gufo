@@ -2,7 +2,7 @@
 
 use gufo_program_model::{
     DescribeFn, GenerateFn, GufoCliBytes, GufoCliLoraFile, GufoCliOut, GufoCliVideoRequest,
-    PresetFn,
+    PresetFn, ReferenceFramesFn,
 };
 use std::ffi::c_void;
 
@@ -19,6 +19,7 @@ pub(crate) struct Generation {
     pub output: Vec<u8>,
     pub first_frame: Vec<u8>,
     pub last_frame: Vec<u8>,
+    pub references: Vec<Vec<u8>>,
     pub frames_dir: Vec<u8>,
     pub latents_dir: Vec<u8>,
     /// `None` is the pinned source manifest.
@@ -31,15 +32,18 @@ pub(crate) struct Generation {
 }
 
 impl Generation {
-    /// The C form, valid while `self` and the LoRAs beside it are.
-    fn ffi(&self) -> (GufoCliVideoRequest, Vec<GufoCliLoraFile>) {
+    /// The C form, valid while `self` and the lists beside it are.
+    fn ffi(&self) -> (GufoCliVideoRequest, Vec<GufoCliLoraFile>, Vec<GufoCliBytes>) {
         let text = |bytes: &Vec<u8>| GufoCliBytes::new(bytes);
         let loras = self.loras.ffi();
+        let references: Vec<_> = self.references.iter().map(text).collect();
         let request = GufoCliVideoRequest {
             model: text(&self.model),
             output: text(&self.output),
             first_frame: text(&self.first_frame),
             last_frame: text(&self.last_frame),
+            references: references.as_ptr(),
+            reference_count: references.len(),
             frames_dir: text(&self.frames_dir),
             latents_dir: text(&self.latents_dir),
             has_manifest: self.manifest.is_some(),
@@ -51,7 +55,7 @@ impl Generation {
             loras: loras.as_ptr(),
             lora_count: loras.len(),
         };
-        (request, loras)
+        (request, loras, references)
     }
 }
 
@@ -134,6 +138,28 @@ pub(crate) unsafe fn preset(call: PresetFn, name: &[u8]) -> Result<Parameters, V
     }
 }
 
+/// The frames of a video that follows `references`, when their sound gives its
+/// length, or an error.
+///
+/// # Safety
+/// `call` may be called.
+#[allow(unsafe_code)]
+pub(crate) unsafe fn reference_frames(
+    call: ReferenceFramesFn,
+    references: &[Vec<u8>],
+) -> Result<Option<i32>, Vec<u8>> {
+    let mut given = Given::default();
+    let mut frames = 0;
+    let references: Vec<_> = references.iter().map(|path| GufoCliBytes::new(path)).collect();
+    // SAFETY: as the caller guarantees; the list, `frames` and `given` outlive
+    // the call.
+    unsafe { call(references.as_ptr(), references.len(), &raw mut frames, given.out()) };
+    match given.failure {
+        Some((_, error)) => Err(error),
+        None => Ok((frames > 0).then_some(frames)),
+    }
+}
+
 /// The report of valid parameters, or an error, which may be empty.
 ///
 /// # Safety
@@ -175,8 +201,8 @@ pub(crate) unsafe fn generate(
         failed: Some(receive_failure),
         text: Some(receive_telemetry),
     };
-    let (request, _loras) = generation.ffi();
-    // SAFETY: as the caller guarantees; `generation`, its LoRAs and `finish`
+    let (request, _loras, _references) = generation.ffi();
+    // SAFETY: as the caller guarantees; `generation`, the lists and `finish`
     // outlive the call.
     unsafe { call(&request, out) };
     finish.code.unwrap_or_else(|| (finish.handle)(Err((1, NOT_REGISTERED.to_vec()))))
@@ -224,6 +250,7 @@ mod tests {
             output: Vec::new(),
             first_frame: Vec::new(),
             last_frame: Vec::new(),
+            references: Vec::new(),
             frames_dir: Vec::new(),
             latents_dir: Vec::new(),
             manifest: None,

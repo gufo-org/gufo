@@ -5,6 +5,8 @@
 
 #include <cstdint>
 
+#include "src/models/minimax_h3/video_vae_panel.hip.hpp"
+
 // Native FP32 projections and attention of the VisualVAE transformer blocks.
 //
 // Activations are packed in groups of sixteen rows, [row/16][channel][row%16],
@@ -14,8 +16,6 @@
 // last group are zero.
 namespace gufo::minimax_h3::video_vae_ops {
 
-constexpr std::uint32_t kRowGroup = 16;
-constexpr std::uint32_t kColumnGroup = 128;
 constexpr std::uint32_t kVaeHeadDimension = 64;
 
 constexpr std::uint32_t PackedRows(std::uint32_t rows) {

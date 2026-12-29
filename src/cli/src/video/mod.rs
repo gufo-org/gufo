@@ -41,6 +41,10 @@ pub(crate) struct Request {
     /// is cover-cropped
     #[arg(long, value_name = "FILE", value_parser = path(), help_heading = "Model & Output")]
     pub last_frame: Option<Bytes>,
+    /// Ref2VA image, video or audio file to follow; repeat it for more, in the order the prompt
+    /// numbers them (<Picture 1>, <Video 1>, <Audio 1>)
+    #[arg(long, value_name = "FILE", value_parser = path(), help_heading = "Model & Output")]
+    pub reference: Vec<Bytes>,
     #[command(flatten)]
     pub loras: VideoLoras,
     /// Noise RNG seed (default: 42)
@@ -58,7 +62,10 @@ pub(crate) struct Request {
     /// Override preset encoded height
     #[arg(long, value_name = "N", help_heading = "Denoising")]
     pub output_height: Option<i32>,
-    /// Override preset frame count (22+17n)
+    /// Canvas shape within the preset's size, from 1:4 to 4:1 (such as 16:9, 1:1 or 9:16)
+    #[arg(long, value_name = "W:H", value_parser = text(), help_heading = "Denoising")]
+    pub aspect_ratio: Option<Bytes>,
+    /// Override preset frame count (22+17n), or the length of the only reference with sound
     #[arg(long, value_name = "N", help_heading = "Denoising")]
     pub frames: Option<i32>,
     /// Override preset denoising evaluations
@@ -130,6 +137,7 @@ pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
     };
     let resolved = resolve(
         |name| host.video_preset(name),
+        |references| host.video_reference_frames(references),
         |parameters, seed, sha256| host.video_describe(parameters, seed, sha256),
         request,
     );
@@ -188,6 +196,7 @@ impl Resolved {
 /// Applies the preset and the overrides and checks the result.
 fn resolve(
     preset: impl Fn(&[u8]) -> Result<Parameters, Vec<u8>>,
+    reference_frames: impl Fn(&[Bytes]) -> Result<Option<i32>, Vec<u8>>,
     describe: impl Fn(&Parameters, u64, &str) -> Result<Vec<u8>, Vec<u8>>,
     request: Request,
 ) -> Result<Resolved, Vec<u8>> {
@@ -211,11 +220,16 @@ fn resolve(
     };
     p.decode_audio &= !request.no_audio;
     p.mux &= !request.no_mux;
+    p.aspect_ratio = request.aspect_ratio.clone().unwrap_or_default();
     if let Some(list) = &request.selected_frames {
         p.selected_frames = selected_frames(list, p.frames)?;
     }
     let prompt = request.prompt();
     check_outputs(&request, &prompt, &p)?;
+    // Not for a preset that only writes frames.
+    if p.mux && request.frames.is_none() && !request.reference.is_empty() {
+        p.frames = reference_frames(&request.reference)?.unwrap_or(p.frames);
+    }
     let sha256 = sha256_hex(&prompt);
     let description = describe(&p, request.seed, &sha256)?;
 
@@ -232,6 +246,7 @@ fn resolve(
             output: request.output.unwrap_or_default(),
             first_frame: request.first_frame.unwrap_or_default(),
             last_frame: request.last_frame.unwrap_or_default(),
+            references: request.reference,
             frames_dir: request.frames_dir.unwrap_or_default(),
             latents_dir: request.latents_dir.unwrap_or_default(),
             manifest: request.manifest,
@@ -248,6 +263,13 @@ fn resolve(
 fn check_outputs(request: &Request, prompt: &[u8], p: &Parameters) -> Result<(), &'static [u8]> {
     if request.model.is_none() || prompt.is_empty() {
         return Err(b"MiniMax H3 video requires --model and a prompt");
+    }
+    let keyframes = request.first_frame.is_some() || request.last_frame.is_some();
+    if keyframes && !request.reference.is_empty() {
+        return Err(b"--reference can't be combined with --first-frame or --last-frame");
+    }
+    if keyframes && request.aspect_ratio.is_some() {
+        return Err(b"the keyframes set the aspect ratio; leave --aspect-ratio out");
     }
     if !p.mux && request.frames_dir.is_none() {
         return Err(b"--no-mux requires --frames-dir");

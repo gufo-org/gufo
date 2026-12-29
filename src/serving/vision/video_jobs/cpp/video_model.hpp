@@ -7,6 +7,7 @@
 #include <gufo/video_jobs.h>
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -35,6 +36,11 @@ public:
   [[nodiscard]] GufoVideoJobsHost calls();
 
 private:
+  static int CheckReferences(void* context, void* payload,
+                             const GufoVideoJobsBytes* paths, std::size_t count,
+                             GufoVideoJobsBytesFn seconds, void* seconds_ctx,
+                             GufoVideoJobsBytesFn message,
+                             void* message_ctx) noexcept;
   static bool Generate(void* context, void* payload,
                        const GufoVideoJobGeneration* generation,
                        GufoVideoJobsBytesFn telemetry, void* telemetry_ctx,
