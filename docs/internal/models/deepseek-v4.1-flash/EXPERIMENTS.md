@@ -404,6 +404,13 @@ Rejected or not taken:
   three alternated starts per build): -0.5% over eleven requests, nine of them
   slower (-1.4 to +0.9%), same text. The change is also part of a patch by
   spragnode ([discussion 2643](https://github.com/gufo-org/gufo/discussions/2643)).
+- **Even message sizes on a pair, and the split kernel for the shared gate and
+  up from three tokens on**, two patches by spragnode ([discussion
+  2643](https://github.com/gufo-org/gufo/discussions/2643)), each alone on this
+  branch (December 29, pair, DSpark, three alternated starts per build, same
+  text): six short prompts +0.3% and -0.3%. One 23,492-token prompt and four
+  seeded samples came out 1-5% and 1-4% slower, but the base's starts were the
+  cooler ones there, so that loss is not established. No gain either way.
 - **Copies from the prompt only from three tokens on** when a drafter is there
   (December 29, pair, DSpark): +0.5% over twelve requests, single ones -2.4 to
   +3.4%, within the noise. It would also change which seeded text a request
