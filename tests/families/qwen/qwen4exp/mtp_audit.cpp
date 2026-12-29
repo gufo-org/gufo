@@ -86,14 +86,15 @@ void Compare(std::span<const float> actual, std::span<const float> expected,
 std::vector<std::uint8_t> EncodeQ8Rows(q::TensorRef& tensor) {
   constexpr std::size_t block_cols = 32;
   constexpr std::size_t block_bytes = 34;
-  Require(tensor.cols % block_cols == 0 && tensor.experts == 1,
-          "invalid audit Q8 projection shape");
+  Require(tensor.cols % block_cols == 0, "invalid audit Q8 projection shape");
   const auto source = tensor;
   const auto encoded_row_bytes = source.cols / block_cols * block_bytes;
-  std::vector<std::uint8_t> expected(encoded_row_bytes * source.rows);
+  const auto rows = source.rows * source.experts;
+  std::vector<std::uint8_t> expected(encoded_row_bytes * rows);
   std::vector<float> values(source.cols);
-  for (std::size_t r = 0; r < source.rows; ++r) {
-    q::cpu::DequantizeRow(source, 0, r, values.data());
+  for (std::size_t r = 0; r < rows; ++r) {
+    q::cpu::DequantizeRow(source, r / source.rows, r % source.rows,
+                          values.data());
     for (std::size_t col = 0; col < source.cols; col += block_cols) {
       const auto* block = values.data() + col;
       float peak = 0.0F;
@@ -115,6 +116,28 @@ std::vector<std::uint8_t> EncodeQ8Rows(q::TensorRef& tensor) {
   tensor.data = expected.data();
   tensor.type = gufo::core::GgmlType::kQ8_0;
   return expected;
+}
+// One row through every row of the output head, in the head's own format.
+void ProjectHead(const q::rocm::DeviceTensor& head, const float* x,
+                 void* quantized, float* logits, hipStream_t stream) {
+  using gufo::core::GgmlType;
+  const int rows = static_cast<int>(head.rows);
+  const int cols = static_cast<int>(head.cols);
+  if (head.type == GgmlType::kBF16) {
+    q::rocm::SmallGemm(head.data, q::rocm::WeightType::kBF16, x, logits, 1,
+                       head.rows, head.cols, stream);
+    return;
+  }
+  Require(head.type == GgmlType::kQ8_0 || head.type == GgmlType::kQ6_K,
+          "audit has no projection for this output head format");
+  Require(qwen4exp_mmq_quantize_q8_1(x, quantized, 1, cols, stream) == 0 &&
+              (head.type == GgmlType::kQ6_K
+                   ? qwen4exp_mmq_q6_K_head_wmma_preq(
+                         head.data, quantized, logits, rows, 1, cols, stream)
+                   : qwen4exp_mmq_q8_0_dense_vec_preq(head.data, nullptr,
+                                                      quantized, logits, rows,
+                                                      1, cols, stream)) == 0,
+          "full head oracle projection failed");
 }
 }  // namespace
 
@@ -192,7 +215,8 @@ void AuditMtp(q::rocm::Executor& exec, const q::rocm::DeviceModel& device,
   const auto expected =
       reencoded ? EncodeQ8Rows(reference_weights.block.nextn_eh_proj)
                 : std::vector<std::uint8_t>{};
-  // Match the encoding of the dense projections used by the GPU audit.
+  // Match the encoding of the projections used by the GPU audit. The routed
+  // experts keep Q5_K and Q6_K; only their BF16 rows are re-encoded.
   // The scalar reference still evaluates them from independently encoded
   // host rows rather than copying the uploaded weights.
   auto& block = reference_weights.block;
@@ -215,6 +239,9 @@ void AuditMtp(q::rocm::Executor& exec, const q::rocm::DeviceModel& device,
       Projection{&block.shexp_gate, &uploaded.shexp_gate},
       Projection{&block.shexp_up, &uploaded.shexp_up},
       Projection{&block.shexp_down, &uploaded.shexp_down},
+      Projection{&block.ffn_gate_exps, &uploaded.ffn_gate_exps},
+      Projection{&block.ffn_up_exps, &uploaded.ffn_up_exps},
+      Projection{&block.ffn_down_exps, &uploaded.ffn_down_exps},
   };
   std::array<std::vector<std::uint8_t>, projections.size()> projection_storage;
   for (std::size_t i = 0; i < projections.size(); ++i) {
@@ -250,6 +277,18 @@ void AuditMtp(q::rocm::Executor& exec, const q::rocm::DeviceModel& device,
       }
     }
   }
+  // The candidates below come from the head as the file stores it, never from
+  // the Q8_0 re-encoding that the draft tables read.
+  const auto& head = device.target_head();
+  Require(head.type == weights.output.type && head.rows == c.vocab_size &&
+              head.cols == c.hidden_size,
+          "output head does not keep its GGUF format");
+  std::vector<std::uint8_t> head_bytes(weights.output.SizeBytes());
+  Hip(hipMemcpy(head_bytes.data(), head.data, head_bytes.size(),
+                hipMemcpyDeviceToHost));
+  Require(std::memcmp(head_bytes.data(), weights.output.data,
+                      head_bytes.size()) == 0,
+          "output head changed GGUF weight bytes");
   Arena arena;
   auto* input = arena.Make<float>(c.HcDim());
   auto* head_input = arena.Make<float>(c.hidden_size);
@@ -356,18 +395,13 @@ void AuditMtp(q::rocm::Executor& exec, const q::rocm::DeviceModel& device,
       Compare(gpu.attention, cpu.attention, "attention-state", 0.002);
       Compare(gpu.hidden, cpu.hidden, "recursive-carry", 0.00005);
       Compare(gpu.head, cpu.head, "head-mixer", 0.00005);
-      // Full Q8 vocabulary baseline uses the exact production dot arithmetic;
-      // independent host sorting checks candidate selection and vocabulary
-      // tail.
+      // The full vocabulary baseline uses the exact production dot arithmetic
+      // over the stored head rows; independent host sorting checks candidate
+      // selection and vocabulary tail.
       Hip(hipMemcpyAsync(head_input, gpu.head.data(),
                          gpu.head.size() * sizeof(float), hipMemcpyHostToDevice,
                          stream));
-      Require(qwen4exp_mmq_quantize_q8_1(head_input, quantized, 1,
-                                         c.hidden_size, stream) == 0 &&
-                  qwen4exp_mmq_q8_0_dense_vec_preq(
-                      device.output().data, nullptr, quantized, logits,
-                      c.vocab_size, 1, c.hidden_size, stream) == 0,
-              "full Q8 oracle projection failed");
+      ProjectHead(head, head_input, quantized, logits, stream);
       Hip(hipMemcpyAsync(all_logits.data(), logits,
                          all_logits.size() * sizeof(float),
                          hipMemcpyDeviceToHost, stream));
@@ -383,7 +417,7 @@ void AuditMtp(q::rocm::Executor& exec, const q::rocm::DeviceModel& device,
       for (std::size_t i = 0; i < candidates.size; ++i)
         Require(candidates.ids[i] == ids[i] &&
                     candidates.logits[i] == all_logits[ids[i]],
-                "MTP candidates differ from full Q8 head");
+                "MTP candidates differ from the full output head");
       next[sequence] = candidates.ids[0];
     }
   }
@@ -408,7 +442,7 @@ void AuditMtp(q::rocm::Executor& exec, const q::rocm::DeviceModel& device,
                               {.candidates = &scalar}, &error),
               error);
       Require(greedy[i] == static_cast<std::int32_t>(scalar.ids[0]),
-              "batched greedy head differs from full Q8 candidates");
+              "batched greedy head differs from the full head's candidates");
       if (step == 2 || i == 1)
         Require(
             scalar.size == candidates[i].size &&
@@ -606,7 +640,7 @@ void AuditMtp(q::rocm::Executor& exec, const q::rocm::DeviceModel& device,
   }
   std::puts(
       "MTP oracle PASS: full-width norm, byte-exact split, attention, "
-      "recursive carry, full-Q8 head, image IDs and independent batches");
+      "recursive carry, full output head, image IDs and independent batches");
 }
 
 // Model-level cost calibration. Restore identical real states for every

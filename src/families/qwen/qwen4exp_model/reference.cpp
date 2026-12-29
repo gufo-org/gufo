@@ -53,9 +53,13 @@ void ReferenceModel::MatVec(const TensorRef& weight, std::uint64_t expert,
     cpu::MatVec(weight, expert, x, out);
     return;
   }
-  const auto quantized = weight.type == core::GgmlType::kQ8_0
-                             ? QuantizedInput(x)
-                             : std::vector<float>{};
+  // The decode kernels take Q8_1 activation rows for every block format, the
+  // routed experts' Q5_K and Q6_K included. BF16, F16 and F32 weights take the
+  // activations as they are.
+  const bool dense = weight.type == core::GgmlType::kF32 ||
+                     weight.type == core::GgmlType::kF16 ||
+                     weight.type == core::GgmlType::kBF16;
+  const auto quantized = dense ? std::vector<float>{} : QuantizedInput(x);
   if (!quantized.empty())
     x = quantized;
   std::vector<float> row(weight.cols);
