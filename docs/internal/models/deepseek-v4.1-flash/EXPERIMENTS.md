@@ -359,6 +359,22 @@ Rejected or not taken:
   ~0, so there is nothing to hide it behind. Sharing the block device to
   device instead of through the host: both ranks need the tokens on the host
   (embedding rows, Engram hashes and reads) before verifying.
+- **DSpark drafter on both ranks**: one rank idles while the other drafts, on
+  December 29 (`UD-Q2_K_XL`, 722 profiled cycles) 4.4 ms of a 47.5 ms cycle.
+  Three ways to use it, none built then:
+  - Split the drafter's matrices. Its routed experts take 1.3 ms, the one-bit
+    head 0.4 and the dense matrices about 1.4; the rest has to run whole.
+    Halving experts and head saves 0.9 ms less about seven exchanges of 40 us,
+    so 0.6 ms (1.2%) at best, and the dense matrices add at most 0.4 ms. A
+    full split except the head was built and measured on December 18, when the
+    drafter took 5.0 ms: 1.5-2% expected, +0.2 / +0.4 / +0.9% measured over
+    three alternated pairs, same text. There is less to halve today.
+  - A whole drafter on each rank, both drafting the same tokens: saves only
+    the transfer of the draft, part of the 0.1 ms between drafter and
+    verification, for a second copy of its weights.
+  - Compute the anchor's row ahead on the idle rank: every layer needs the
+    other rank's half, whose GPU is drafting, and verification time is mostly
+    weight reads that the anchor shares with the drafts.
 
 ### Slowdowns after long prompts and after decode requests
 
