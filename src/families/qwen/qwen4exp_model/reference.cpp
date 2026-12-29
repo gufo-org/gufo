@@ -131,7 +131,10 @@ void ReferenceModel::HcMix(const HcMixer& m, std::span<const float> res,
     v /= static_cast<float>(c_.hc_count);
   }
   if (!inject.empty()) {
-    MatVec(m.inject, 0, xn, inject);
+    // The device expands injection weights to F32 at upload, so even a
+    // Q8_0 GGUF tensor takes an F32 activation rather than a Q8_1 row.
+    for (std::size_t row = 0; row < inject.size(); ++row)
+      inject[row] = cpu::DotRow(m.inject, 0, row, xn);
   }
 }
 

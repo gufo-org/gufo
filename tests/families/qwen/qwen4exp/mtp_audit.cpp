@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -80,6 +81,40 @@ void Compare(std::span<const float> actual, std::span<const float> expected,
               maximum);
   Require(relative <= limit,
           std::string(stage) + " exceeds scalar oracle tolerance");
+}
+// Encode the original GGUF rows without reading the device copy.
+std::vector<std::uint8_t> EncodeQ8Rows(q::TensorRef& tensor) {
+  constexpr std::size_t block_cols = 32;
+  constexpr std::size_t block_bytes = 34;
+  Require(tensor.cols % block_cols == 0 && tensor.experts == 1,
+          "invalid audit Q8 projection shape");
+  const auto source = tensor;
+  const auto encoded_row_bytes = source.cols / block_cols * block_bytes;
+  std::vector<std::uint8_t> expected(encoded_row_bytes * source.rows);
+  std::vector<float> values(source.cols);
+  for (std::size_t r = 0; r < source.rows; ++r) {
+    q::cpu::DequantizeRow(source, 0, r, values.data());
+    for (std::size_t col = 0; col < source.cols; col += block_cols) {
+      const auto* block = values.data() + col;
+      float peak = 0.0F;
+      for (std::size_t k = 0; k < block_cols; ++k)
+        peak = std::max(peak, std::abs(block[k]));
+      const float scale = peak / 127.0F;
+      const float inverse = scale != 0.0F ? 1.0F / scale : 0.0F;
+      const auto half_scale = static_cast<_Float16>(scale);
+      auto* encoded = expected.data() + r * encoded_row_bytes +
+                      col / block_cols * block_bytes;
+      std::memcpy(encoded, &half_scale, sizeof(half_scale));
+      for (std::size_t k = 0; k < block_cols; ++k) {
+        const auto code =
+            static_cast<std::int8_t>(std::lround(block[k] * inverse));
+        encoded[sizeof(half_scale) + k] = static_cast<std::uint8_t>(code);
+      }
+    }
+  }
+  tensor.data = expected.data();
+  tensor.type = gufo::core::GgmlType::kQ8_0;
+  return expected;
 }
 }  // namespace
 
@@ -152,8 +187,48 @@ void AuditMtp(q::rocm::Executor& exec, const q::rocm::DeviceModel& device,
           "invalid MTP split projection width");
   const auto half_row = reencoded ? half_cols / block_cols * block_bytes
                                   : combined.RowBytes() / 2;
-  std::vector<float> values(reencoded ? combined.cols : 0);
-  std::vector<std::uint8_t> expected(half_row);
+  const auto row_bytes = 2 * half_row;
+  q::MtpWeights reference_weights = mtp;
+  const auto expected =
+      reencoded ? EncodeQ8Rows(reference_weights.block.nextn_eh_proj)
+                : std::vector<std::uint8_t>{};
+  // Match the encoding of the dense projections used by the GPU audit.
+  // The scalar reference still evaluates them from independently encoded
+  // host rows rather than copying the uploaded weights.
+  auto& block = reference_weights.block;
+  const auto& uploaded = device.mtp();
+  using Projection = std::pair<q::TensorRef*, const q::rocm::DeviceTensor*>;
+  const auto* qkv = &uploaded.attn_qkv;
+  const std::array projections{
+      Projection{&block.hc_attn.down, &uploaded.hc_attn.down},
+      Projection{&block.hc_attn.up, &uploaded.hc_attn.up},
+      Projection{&block.hc_ffn.down, &uploaded.hc_ffn.down},
+      Projection{&block.hc_ffn.up, &uploaded.hc_ffn.up},
+      Projection{&block.nextn_head.down, &uploaded.nextn_head.down},
+      Projection{&block.nextn_head.up, &uploaded.nextn_head.up},
+      Projection{&block.attn_q, qkv->empty() ? &uploaded.attn_q : qkv},
+      Projection{&block.attn_k, qkv->empty() ? &uploaded.attn_k : qkv},
+      Projection{&block.attn_v, qkv->empty() ? &uploaded.attn_v : qkv},
+      Projection{&block.attn_out, &uploaded.attn_out},
+      Projection{&block.indexer_q, &uploaded.indexer_q},
+      Projection{&block.indexer_k, &uploaded.indexer_k},
+      Projection{&block.shexp_gate, &uploaded.shexp_gate},
+      Projection{&block.shexp_up, &uploaded.shexp_up},
+      Projection{&block.shexp_down, &uploaded.shexp_down},
+  };
+  std::array<std::vector<std::uint8_t>, projections.size()> projection_storage;
+  for (std::size_t i = 0; i < projections.size(); ++i) {
+    const auto [host, gpu] = projections[i];
+    if (!host->empty() && !gpu->f16_projection &&
+        gpu->type == GgmlType::kQ8_0 && host->type != GgmlType::kQ8_0) {
+      Require(host->type == GgmlType::kQ5_K || host->type == GgmlType::kQ6_K ||
+                  host->type == GgmlType::kBF16,
+              "unexpected source encoding for audit Q8 projection");
+      projection_storage[i] = EncodeQ8Rows(*host);
+    }
+  }
+  const auto* reference_data = static_cast<const std::uint8_t*>(
+      reference_weights.block.nextn_eh_proj.data);
   for (unsigned part = 0; part < 2; ++part) {
     const auto& tensor =
         part ? device.mtp().nextn_fc_hidden : device.mtp().nextn_fc_embedding;
@@ -165,29 +240,8 @@ void AuditMtp(q::rocm::Executor& exec, const q::rocm::DeviceModel& device,
     Hip(hipMemcpy(bytes.data(), tensor.data, bytes.size(),
                   hipMemcpyDeviceToHost));
     for (std::size_t r = 0; r < combined.rows; ++r) {
-      const std::uint8_t* expected_row = expected.data();
-      if (reencoded) {
-        q::cpu::DequantizeRow(combined, 0, r, values.data());
-        for (std::size_t col = 0; col < half_cols; col += block_cols) {
-          const auto* block = values.data() + part * half_cols + col;
-          float peak = 0.0F;
-          for (std::size_t k = 0; k < block_cols; ++k)
-            peak = std::max(peak, std::abs(block[k]));
-          const float scale = peak / 127.0F;
-          const float inverse = scale != 0.0F ? 1.0F / scale : 0.0F;
-          const auto half_scale = static_cast<_Float16>(scale);
-          auto* encoded = expected.data() + col / block_cols * block_bytes;
-          std::memcpy(encoded, &half_scale, sizeof(half_scale));
-          for (std::size_t k = 0; k < block_cols; ++k) {
-            const auto code =
-                static_cast<std::int8_t>(std::lround(block[k] * inverse));
-            encoded[sizeof(half_scale) + k] = static_cast<std::uint8_t>(code);
-          }
-        }
-      } else {
-        expected_row = static_cast<const std::uint8_t*>(combined.data) +
-                       r * combined.RowBytes() + part * half_row;
-      }
+      const auto* expected_row =
+          reference_data + r * row_bytes + part * half_row;
       if (std::memcmp(bytes.data() + r * half_row, expected_row, half_row) !=
           0) {
         throw std::runtime_error("split projection mismatch at part " +
@@ -284,9 +338,10 @@ void AuditMtp(q::rocm::Executor& exec, const q::rocm::DeviceModel& device,
                               &error, step == 0 ? input : nullptr),
               error);
       Require(gpu.hidden == replay.hidden, "MTP head evaluation altered carry");
-      Require(references[sequence]->MtpStep(mtp, token, initial, {}, &cpu.spans,
-                                            &rope, &error, &gpu.spans),
-              error);
+      Require(
+          references[sequence]->MtpStep(reference_weights, token, initial, {},
+                                        &cpu.spans, &rope, &error, &gpu.spans),
+          error);
       initial = gpu.hidden;
       std::printf("MTP oracle sequence=%u step=%u image=%u\n", sequence, step,
                   sequence);
@@ -294,6 +349,10 @@ void AuditMtp(q::rocm::Executor& exec, const q::rocm::DeviceModel& device,
       // differences come from reductions and nonlinear approximations.
       Compare(gpu.norm, cpu.norm, "full-hidden-norm", 2e-6);
       Compare(gpu.fused, cpu.fused, "split-fusion", 0.002);
+      Compare(gpu.ffn_input, cpu.ffn_input, "ffn-input",
+              std::numeric_limits<double>::infinity());
+      Compare(gpu.ffn_output, cpu.ffn_output, "ffn-output",
+              std::numeric_limits<double>::infinity());
       Compare(gpu.attention, cpu.attention, "attention-state", 0.002);
       Compare(gpu.hidden, cpu.hidden, "recursive-carry", 0.00005);
       Compare(gpu.head, cpu.head, "head-mixer", 0.00005);
