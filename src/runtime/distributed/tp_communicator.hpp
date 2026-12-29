@@ -108,6 +108,10 @@ public:
   [[nodiscard]] virtual bool QueuePartial(std::size_t bytes,
                                           QueuedPartial* partial,
                                           std::string* error) = 0;
+  /// The caller has queued the stream's work up to the next CheckQueued and
+  /// goes on to wait for it. Until then a GPU that stops behind the last
+  /// queued exchange is restarted, as one that stops before an exchange is.
+  virtual void ExpectDrain() {}
   /// After the stream has drained: false with the first failure of a queued
   /// exchange.
   [[nodiscard]] virtual bool CheckQueued(std::string* error) = 0;

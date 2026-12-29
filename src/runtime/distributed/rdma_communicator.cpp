@@ -14,6 +14,7 @@
 
 #include "src/platform/os/cpu_topology.hpp"
 #include "src/platform/os/rdma.hpp"
+#include "src/runtime/distributed/gpu_stop_watch.hpp"
 #include "src/runtime/distributed/rdma_cable.hpp"
 #include "src/runtime/distributed/rdma_gid.hpp"
 #include "src/runtime/distributed/tp_exchange_kernels.hpp"
@@ -595,8 +596,20 @@ public:
     return true;
   }
 
+  void ExpectDrain() override {
+    {
+      std::lock_guard jobs(jobs_mutex_);
+      draining_ = true;
+    }
+    jobs_ready_.notify_one();
+  }
+
   [[nodiscard]] bool CheckQueued(std::string* error) override {
     std::lock_guard lock(mutex_);
+    {
+      std::lock_guard jobs(jobs_mutex_);
+      draining_ = false;
+    }
     if (!poisoned_.load(std::memory_order_acquire) &&
         Flag<std::uint32_t>(kTimedOutOffset).load(std::memory_order_acquire) !=
             0) {
@@ -1449,6 +1462,7 @@ private:
     const auto spin_deadline = start + kSpinWindow;
     const auto deadline = start + config_.exchange_timeout;
     auto touch = start + kTouchInterval;
+    GpuStopWatch stop(config_.gpu_stop, start, &stopped_queue_);
     std::uint32_t spins = 0;
     while (Flag<std::uint64_t>(kReadyOffset).load(std::memory_order_acquire) <
            value) {
@@ -1462,6 +1476,7 @@ private:
         SetError(error, "TP exchange timed out waiting for the GPU");
         return false;
       }
+      stop.Look(now);
       if (now >= spin_deadline) {
         std::this_thread::sleep_for(std::chrono::microseconds(20));
       } else if (now >= touch) {
@@ -1471,6 +1486,7 @@ private:
         SpinPause(&spins);
       }
     }
+    stop.Progress();
     return true;
   }
 
@@ -1519,6 +1535,25 @@ private:
     return true;
   }
 
+  /// Watches the GPU run the work behind the last queued exchange to its end,
+  /// which CheckQueued reports, until then or until there is a job. Holds
+  /// `jobs` except while it looks.
+  template<typename Woken>
+  void WatchDrain(std::unique_lock<std::mutex>& jobs, const Woken& woken) {
+    GpuStopWatch stop(config_.gpu_stop, Clock::now(), &stopped_queue_);
+    while (stop.active() && draining_ &&
+           !jobs_ready_.wait_until(jobs, stop.next(), woken) && draining_) {
+      jobs.unlock();
+      stop.Look(Clock::now());
+      jobs.lock();
+    }
+    if (stop.active()) {
+      stop.Progress();
+      return;
+    }
+    jobs_ready_.wait(jobs, woken);
+  }
+
   /// Runs exchanges in order. A started exchange's staging copy runs on a
   /// stream of its own, which waits for the partial without waiting for the
   /// work queued behind it; a queued exchange's GPU stages it and publishes
@@ -1529,9 +1564,14 @@ private:
       Job job;
       {
         std::unique_lock jobs(jobs_mutex_);
-        jobs_ready_.wait(jobs, [this] {
+        const auto woken = [this] {
           return stopping_.load(std::memory_order_relaxed) || !jobs_.empty();
-        });
+        };
+        jobs_ready_.wait(jobs, [&] { return woken() || draining_; });
+        if (!woken()) {
+          WatchDrain(jobs, woken);
+          continue;
+        }
         if (stopping_.load(std::memory_order_relaxed)) {
           return;
         }
@@ -1724,6 +1764,11 @@ private:
   std::deque<Job> jobs_;
   std::deque<Finished> finished_;
   std::atomic<bool> stopping_{false};
+  // The caller waits for its stream to drain (ExpectDrain); guarded by
+  // jobs_mutex_.
+  bool draining_{false};
+  // The queue whose remap last brought progress; the exchange thread's.
+  int stopped_queue_{0};
   std::mutex jobs_mutex_;
   std::condition_variable jobs_ready_;
   std::condition_variable finished_ready_;

@@ -4777,6 +4777,7 @@ bool whole_logits(ds41_decoder* d) {
   ds41_tp* tp = d->engine->tp;
   if (!tp || n == 0)
     return true;
+  tp->communicator->ExpectDrain();
   return hipDeviceSynchronize() == hipSuccess &&
          tp->communicator->CheckQueued(&tp->error);
 }
@@ -5007,6 +5008,9 @@ int eval_rows(ds41_decoder* d, const int* tokens, uint32_t n,
   d->pass_end = DS41_N_LAYER;
   d->trace_tail = 0;
   d->last_ffn_rows = UINT32_MAX;
+  /* From here on this thread only launches and waits for the launches. */
+  if (d->engine->tp)
+    d->engine->tp->communicator->ExpectDrain();
 
   /* Final mix and norm for the requested rows, then the vocabulary projection
    * in passes. */

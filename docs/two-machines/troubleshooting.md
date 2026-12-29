@@ -27,6 +27,11 @@ Fix a USB4 link that stops, slows down or fails to pair.
 - **The pair fails with `give both ranks the same one`.** The ranks were
   given different `--tp-transport` values. Give both the same one, or give it
   to one rank only.
+- **A reply pauses and the log says `event=gpu_queue_restarted`.** The GPU's
+  driver or firmware stopped a queue with work pending, and Gufo restarted it.
+  The reply is not affected. Please report how often the line appears. After
+  `event=gpu_queue_stopped` the restarts didn't help: the pair ends when the
+  3-minute exchange limit passes; start both ranks again.
 - **Rank 1 refuses the prompt cache size.** Rank 0 has a `--cache-ram-bytes`
   larger than rank 1 can hold: lower it, or remove it from both (see
   [Memory](README.md#memory)).
