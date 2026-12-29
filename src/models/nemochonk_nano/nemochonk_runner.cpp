@@ -747,7 +747,7 @@ public:
     st.decode_screen.reset();
     if (st.verifier)
       st.verifier->BeginRequest();
-    StartCopyViews(st, prefix);
+    StartPromptViews(st, prefix);
   }
 
   /// Reclaim wide scratch left by a prompt that stopped between passes.
@@ -1208,19 +1208,32 @@ private:
   /// Views of `prompt` for the session's context copies (MTP drafting), built
   /// in the background; the slot keeps those of its latest prompt. Only an
   /// optimization: without them the drafting is what it was.
-  void StartCopyViews(NemoChonkState& st,
-                      std::span<const g::TextRunnerToken> prompt) const {
+  void StartPromptViews(NemoChonkState& st,
+                        std::span<const g::TextRunnerToken> prompt) const {
     if (!spec_ || prompt.empty())
       return;
     auto& slot = st.slot();
-    if (const auto views = slot.copy_views(); views && views->IsOf(prompt))
+    if (const auto views = slot.prompt_views(); views && views->IsOf(prompt))
       return;
-    std::shared_ptr<const nt::CopyViews> views;
+    speculative::ViewTokenizer tokenizer;
+    tokenizer.append = [tok = tok_](std::uint32_t id, std::string& text) {
+      // Images' tokens lie past the vocabulary.
+      if (id >= tok->VocabSize() || tok->IsSpecial(id))
+        return false;
+      text += tok->TokenBytes(id);
+      return true;
+    };
+    tokenizer.encode = [tok = tok_](std::string_view text,
+                                    std::vector<std::uint32_t>& ids) {
+      tok->EncodeOrdinary(text, &ids);
+    };
+    std::shared_ptr<const speculative::PromptViews> views;
     try {
-      views = std::make_shared<nt::CopyViews>(prompt, tok_);
+      views = std::make_shared<speculative::PromptViews>(prompt,
+                                                         std::move(tokenizer));
     } catch (const std::exception&) {
     }
-    slot.SetCopyViews(std::move(views));
+    slot.SetPromptViews(std::move(views));
   }
 
   /// One engine pass from the session's position. Logits only for the
@@ -1234,7 +1247,7 @@ private:
       const InPassConsumer& consume) const {
     auto& st = Require(state);
     auto& session = st.session();
-    StartCopyViews(st, prompt);
+    StartPromptViews(st, prompt);
     if (offset != session.position())
       throw std::logic_error(
           "NemoChonk prefill offset does not match the session position");
@@ -1563,7 +1576,7 @@ private:
 
   std::shared_ptr<EngineAccess> access_;
   mutable hip::ResidentLoraFactors factors_;
-  /// Shared with the threads that build prompt views (CopyViews).
+  /// Shared with the threads that build prompt views (PromptViews).
   std::shared_ptr<const nt::Tokenizer> tok_;
   std::uint32_t max_context_;
   cache::Identity identity_;

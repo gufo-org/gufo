@@ -5,6 +5,7 @@
 #include <atomic>
 #include <functional>
 #include <gufo/ext/adapter.hpp>
+#include <gufo/ext/experimental/prompt_views.hpp>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -12,7 +13,6 @@
 
 #include "src/models/nemochonk_nano/nemochonk_engine.hpp"
 #include "src/models/nemochonk_nano/nemochonk_state_layout.hpp"
-#include "src/models/nemochonk_nano/text/nemochonk_copy_views.hpp"
 
 namespace gufo::models::nemochonk {
 
@@ -49,11 +49,11 @@ public:
   bool has_logits{false};
 
   /// The prompt views of the slot's request (context copies; null: none).
-  void SetCopyViews(std::shared_ptr<const ::nemochonk::text::CopyViews> v) {
+  void SetPromptViews(std::shared_ptr<const speculative::PromptViews> v) {
     const std::lock_guard lock(views_mutex_);
     views_ = std::move(v);
   }
-  [[nodiscard]] std::shared_ptr<const ::nemochonk::text::CopyViews> copy_views()
+  [[nodiscard]] std::shared_ptr<const speculative::PromptViews> prompt_views()
       const {
     const std::lock_guard lock(views_mutex_);
     return views_;
@@ -77,7 +77,7 @@ private:
   std::vector<std::vector<std::pair<std::size_t, std::size_t>>> coverage;
   StateMeta meta{};
   mutable std::mutex views_mutex_;
-  std::shared_ptr<const ::nemochonk::text::CopyViews> views_;
+  std::shared_ptr<const speculative::PromptViews> views_;
 };
 
 class NemoChonkCacheAdapter final : public cache::Adapter {

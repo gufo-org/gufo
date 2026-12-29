@@ -1,16 +1,17 @@
 // A prompt's text as a reply may copy it. A coding agent reads a file with a
 // number before every line and writes it back without them, often inside a
-// JSON string: the same text, other tokens, so the context copy that drafts a
-// step (FindCopy) does not find it. A view is a stretch of the prompt
-// rewritten that way and tokenized again:
+// JSON string: the same text, other tokens, so a context copy (prompt lookup)
+// does not find it. A view is a stretch of the prompt rewritten that way and
+// tokenized again:
 //
-//   - a run of numbered lines without its numbers, as text and as the body of
-//     a JSON string;
+//   - a run of numbered lines (three or more, their numbers rising: a log's
+//     timestamps do not) without its numbers, as text and as the body of a
+//     JSON string;
 //   - any other run of more than one line as the body of a JSON string.
 //
-// The views are built on a thread of their own, since tokenizing a long prompt
-// again takes longer than a step may; until they are ready the drafting is
-// what it was. A view's continuation is a draft like any other: the verify
+// PromptViews builds them on a thread of its own, since tokenizing a long
+// prompt again takes longer than a step may; until they are ready the drafting
+// is what it was. A view's continuation is a draft like any other: the verify
 // pass emits the target's own tokens.
 #pragma once
 
@@ -18,6 +19,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -26,12 +28,10 @@
 #include <unordered_map>
 #include <vector>
 
-namespace nemochonk::text {
+namespace gufo::speculative {
 
-class Tokenizer;
-
-/// Bytes of `line` that are a line number and its mark ("12|", "12: ",
-/// "12\t"); 0 for none.
+/// Bytes of `line` that are a line number and its mark ("12|", "12:", "12\t",
+/// "12→"); 0 for none.
 [[nodiscard]] std::size_t LineNumberLength(std::string_view line);
 
 /// The views of `source`, a stretch of the prompt between two control tokens.
@@ -41,6 +41,20 @@ struct ViewTexts {
   std::vector<std::string> json;
 };
 [[nodiscard]] ViewTexts ViewsOf(std::string_view source);
+/// ViewsOf's plain views alone.
+[[nodiscard]] std::vector<std::string> WithoutLineNumbers(
+    std::string_view source);
+
+/// The tokenizer the views are made with. The build thread calls both, next to
+/// whatever else uses the tokenizer, and keeps what they hold alive.
+struct ViewTokenizer {
+  /// Appends a token's text; false for a token that ends a stretch of text (a
+  /// control token, a media placeholder).
+  std::function<bool(std::uint32_t token, std::string& text)> append;
+  /// Appends the tokens of `text`; spellings of control tokens are text.
+  std::function<void(std::string_view text, std::vector<std::uint32_t>& ids)>
+      encode;
+};
 
 /// A match of a context's suffix in a view and what followed it there, up to
 /// the view's end.
@@ -50,7 +64,7 @@ struct ViewCopy {
   bool json{false};  // found in a JSON view
 };
 
-class CopyViews {
+class PromptViews {
 public:
   /// The prompt's last tokens that get views: bounds a request's work and
   /// memory.
@@ -61,13 +75,12 @@ public:
 
   /// Starts building the views of `prompt`'s last kPromptMax tokens on a
   /// thread of its own.
-  CopyViews(std::span<const std::uint32_t> prompt,
-            std::shared_ptr<const Tokenizer> tok);
+  PromptViews(std::span<const std::uint32_t> prompt, ViewTokenizer tokenizer);
   /// Gives up an unfinished build without waiting for it: the thread owns
   /// what it works on and ends at its next check.
-  ~CopyViews();
-  CopyViews(const CopyViews&) = delete;
-  CopyViews& operator=(const CopyViews&) = delete;
+  ~PromptViews();
+  PromptViews(const PromptViews&) = delete;
+  PromptViews& operator=(const PromptViews&) = delete;
 
   /// The prompt the views were made of (its length and a hash of its tokens).
   [[nodiscard]] bool IsOf(std::span<const std::uint32_t> prompt) const;
@@ -119,7 +132,7 @@ private:
   /// What the build thread and the views share; the sides are written only
   /// before `ready`.
   struct State {
-    std::shared_ptr<const Tokenizer> tok;
+    ViewTokenizer tokenizer;
     Side plain, json;
     std::atomic<bool> ready{false};
     std::atomic<bool> stop{false};
@@ -134,4 +147,4 @@ private:
   std::shared_ptr<State> state_;
 };
 
-}  // namespace nemochonk::text
+}  // namespace gufo::speculative

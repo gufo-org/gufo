@@ -1,6 +1,6 @@
-// A prompt's text as a reply may copy it; see nemochonk_copy_views.hpp. The
-// idea is Basalt's (index_prompt_views, MIT).
-#include "src/models/nemochonk_nano/text/nemochonk_copy_views.hpp"
+// A prompt's text as a reply may copy it; see prompt_views.hpp. The idea is
+// Basalt's (index_prompt_views, MIT).
+#include "src/runtime/speculative/prompt_views.hpp"
 
 #include <algorithm>
 #include <exception>
@@ -8,18 +8,94 @@
 #include <thread>
 #include <utility>
 
-#include "src/models/nemochonk_nano/text/nemochonk_tokenizer.hpp"
-
-namespace nemochonk::text {
+namespace gufo::speculative {
 namespace {
 
 constexpr std::uint32_t kNone = std::numeric_limits<std::uint32_t>::max();
+constexpr std::string_view kArrow = "\xE2\x86\x92";  // →
 
 /// One line from `at`, its newline included.
 std::string_view LineAt(std::string_view s, std::size_t at) {
   const std::size_t nl = s.find('\n', at);
   return s.substr(
       at, nl == std::string_view::npos ? std::string_view::npos : nl + 1 - at);
+}
+
+/// `source` with "\n" for "\r\n": replies end their lines so, also when they
+/// copy a "\r\n" file.
+std::string ReplyLines(std::string_view source) {
+  std::string text;
+  text.reserve(source.size());
+  for (std::size_t i = 0; i < source.size(); ++i)
+    if (!source.substr(i).starts_with("\r\n"))
+      text += source[i];
+  return text;
+}
+
+/// Bytes of the numbered run that starts at `at`: at least three lines whose
+/// numbers rise. 0 for none.
+std::size_t NumberedRun(std::string_view text, std::size_t at) {
+  std::size_t end = at;
+  std::size_t lines = 0;
+  for (std::int32_t last = -1; end < text.size(); ++lines) {
+    const std::string_view l = LineAt(text, end);
+    if (LineNumberLength(l) == 0)
+      break;
+    std::int32_t number = 0;
+    for (std::size_t p = l.find_first_not_of(" \t"); l[p] >= '0' && l[p] <= '9';
+         ++p)
+      number = number * 10 + (l[p] - '0');
+    if (number <= last)
+      break;
+    last = number;
+    end += l.size();
+  }
+  return lines < 3 ? 0 : end - at;
+}
+
+/// Calls `take(run, numbered)` for every numbered run of `text` and for every
+/// other stretch of more than one line.
+template<typename Take>
+void ForEachRun(std::string_view text, const Take& take) {
+  for (std::size_t at = 0; at < text.size();) {
+    if (const std::size_t run = NumberedRun(text, at); run > 0) {
+      take(text.substr(at, run), true);
+      at += run;
+      continue;
+    }
+    std::size_t end = at;
+    std::size_t lines = 0;
+    for (; end < text.size() && NumberedRun(text, end) == 0; ++lines)
+      end += LineAt(text, end).size();
+    if (lines > 1)
+      take(text.substr(at, end - at), false);
+    at = end;
+  }
+}
+
+/// A numbered run without its numbers.
+std::string Bare(std::string_view run) {
+  // One space after every ':' or '|' is the mark's own; after a tab or an
+  // arrow it would be the indentation's.
+  bool spaced = true;
+  for (std::size_t p = 0; p < run.size() && spaced;) {
+    const std::string_view l = LineAt(run, p);
+    const std::size_t n = LineNumberLength(l);
+    spaced = (l[n - 1] == ':' || l[n - 1] == '|') &&
+             (n == l.size() || l[n] == ' ' || l[n] == '\n' || l[n] == '\r');
+    p += l.size();
+  }
+  std::string bare;
+  bare.reserve(run.size());
+  for (std::size_t p = 0; p < run.size();) {
+    const std::string_view l = LineAt(run, p);
+    std::size_t n = LineNumberLength(l);
+    if (spaced && n < l.size() && l[n] == ' ')
+      ++n;
+    bare.append(l.substr(n));
+    p += l.size();
+  }
+  return bare;
 }
 
 /// `s` as the body of a JSON string.
@@ -95,62 +171,36 @@ std::size_t LineNumberLength(std::string_view line) {
     return 0;
   if (line[p] == '|' || line[p] == '\t')
     return p + 1;
+  if (line.substr(p).starts_with(kArrow))
+    return p + kArrow.size();
   if (line[p] == ':' && line[p - 1] != ' ')
     return p + 1;
   return 0;
 }
 
 ViewTexts ViewsOf(std::string_view source) {
-  // Replies end their lines with "\n", also when they copy a "\r\n" file.
-  std::string text;
-  text.reserve(source.size());
-  for (std::size_t i = 0; i < source.size(); ++i)
-    if (!source.substr(i).starts_with("\r\n"))
-      text += source[i];
   ViewTexts out;
-  for (std::size_t at = 0; at < text.size();) {
-    // A run of lines that all carry a number, or that all carry none.
-    const bool numbered = LineNumberLength(LineAt(text, at)) > 0;
-    std::size_t end = at;
-    std::size_t lines = 0;
-    // One space after every ':' or '|', which is then the mark's own; never
-    // after a tab, which would take the indentation.
-    bool spaced = true;
-    for (; end < text.size(); ++lines) {
-      const std::string_view l = LineAt(text, end);
-      const std::size_t n = LineNumberLength(l);
-      if ((n > 0) != numbered)
-        break;
-      if (n > 0 && (l[n - 1] == '\t' || (n < l.size() && l[n] != ' ' &&
-                                         l[n] != '\n' && l[n] != '\r')))
-        spaced = false;
-      end += l.size();
-    }
-    const auto run = std::string_view(text).substr(at, end - at);
-    at = end;
-    if (lines < 2)
-      continue;
+  ForEachRun(ReplyLines(source), [&](std::string_view run, bool numbered) {
     if (!numbered) {
       out.json.push_back(JsonBody(run));
-      continue;
+      return;
     }
-    std::string bare;
-    bare.reserve(run.size());
-    for (std::size_t p = 0; p < run.size();) {
-      const std::string_view l = LineAt(run, p);
-      std::size_t n = LineNumberLength(l);
-      if (spaced && n < l.size() && l[n] == ' ')
-        ++n;
-      bare.append(l.substr(n));
-      p += l.size();
-    }
-    out.json.push_back(JsonBody(bare));
-    out.plain.push_back(std::move(bare));
-  }
+    out.plain.push_back(Bare(run));
+    out.json.push_back(JsonBody(out.plain.back()));
+  });
   return out;
 }
 
-void CopyViews::Side::Add(const std::vector<std::uint32_t>& ids) {
+std::vector<std::string> WithoutLineNumbers(std::string_view source) {
+  std::vector<std::string> out;
+  ForEachRun(ReplyLines(source), [&](std::string_view run, bool numbered) {
+    if (numbered)
+      out.push_back(Bare(run));
+  });
+  return out;
+}
+
+void PromptViews::Side::Add(const std::vector<std::uint32_t>& ids) {
   if (ids.size() <= kKey)
     return;
   for (const std::uint32_t id : ids)
@@ -158,7 +208,7 @@ void CopyViews::Side::Add(const std::vector<std::uint32_t>& ids) {
   tok.push_back(kEnd);
 }
 
-void CopyViews::Side::Index() {
+void PromptViews::Side::Index() {
   prev.assign(tok.size(), kNone);
   last.reserve(tok.size());
   for (std::size_t i = kKey - 1; i < tok.size(); ++i) {
@@ -182,9 +232,9 @@ void CopyViews::Side::Index() {
   }
 }
 
-ViewCopy CopyViews::Side::Find(std::span<const std::int32_t> history,
-                               std::int32_t current, std::size_t least,
-                               std::size_t depth) const {
+ViewCopy PromptViews::Side::Find(std::span<const std::int32_t> history,
+                                 std::int32_t current, std::size_t least,
+                                 std::size_t depth) const {
   ViewCopy out;
   const std::size_t n = history.size() + 1;
   if (n < kKey || tok.empty())
@@ -232,12 +282,12 @@ ViewCopy CopyViews::Side::Find(std::span<const std::int32_t> history,
   return out;
 }
 
-CopyViews::CopyViews(std::span<const std::uint32_t> prompt,
-                     std::shared_ptr<const Tokenizer> tok)
+PromptViews::PromptViews(std::span<const std::uint32_t> prompt,
+                         ViewTokenizer tokenizer)
     : size_(prompt.size()),
       hash_(PromptHash(prompt)),
       state_(std::make_shared<State>()) {
-  state_->tok = std::move(tok);
+  state_->tokenizer = std::move(tokenizer);
   const auto keep = std::min(prompt.size(), kPromptMax);
   std::vector<std::uint32_t> tail(
       prompt.end() - static_cast<std::ptrdiff_t>(keep), prompt.end());
@@ -255,30 +305,29 @@ CopyViews::CopyViews(std::span<const std::uint32_t> prompt,
   }).detach();
 }
 
-CopyViews::~CopyViews() {
+PromptViews::~PromptViews() {
   state_->stop.store(true, std::memory_order_relaxed);
 }
 
-void CopyViews::Wait() const {
+void PromptViews::Wait() const {
   std::unique_lock lock(state_->mutex);
   state_->ended_cv.wait(lock, [&] { return state_->ended; });
 }
 
-bool CopyViews::IsOf(std::span<const std::uint32_t> prompt) const {
+bool PromptViews::IsOf(std::span<const std::uint32_t> prompt) const {
   return prompt.size() == size_ && PromptHash(prompt) == hash_;
 }
 
-void CopyViews::Build(State& s, const std::vector<std::uint32_t>& prompt) {
+void PromptViews::Build(State& s, const std::vector<std::uint32_t>& prompt) {
   const auto stopped = [&] { return s.stop.load(std::memory_order_relaxed); };
-  const Tokenizer& tok = *s.tok;
   std::string text;
-  std::vector<TokenId> ids;
+  std::vector<std::uint32_t> ids;
   const auto add = [&](Side& side, const std::vector<std::string>& views) {
     for (const std::string& v : views) {
       if (stopped())
         return;
       ids.clear();
-      tok.EncodeOrdinary(v, &ids);
+      s.tokenizer.encode(v, ids);
       side.Add(ids);
     }
   };
@@ -288,16 +337,11 @@ void CopyViews::Build(State& s, const std::vector<std::uint32_t>& prompt) {
     add(s.json, v.json);
     text.clear();
   };
-  const auto vocab = tok.VocabSize();
   for (const std::uint32_t id : prompt) {
     if (stopped())
       return;
-    // Control tokens (and images) end a stretch of text.
-    if (id >= vocab || tok.IsSpecial(id)) {
+    if (!s.tokenizer.append(id, text))
       flush();
-      continue;
-    }
-    text += tok.TokenBytes(id);
   }
   flush();
   if (stopped())
@@ -307,9 +351,9 @@ void CopyViews::Build(State& s, const std::vector<std::uint32_t>& prompt) {
   s.ready.store(true, std::memory_order_release);
 }
 
-ViewCopy CopyViews::Find(std::span<const std::int32_t> history,
-                         std::int32_t current, std::size_t least,
-                         std::size_t depth, bool json) const {
+ViewCopy PromptViews::Find(std::span<const std::int32_t> history,
+                           std::int32_t current, std::size_t least,
+                           std::size_t depth, bool json) const {
   if (!ready())
     return {};
   auto p = state_->plain.Find(history, current, least, depth);
@@ -322,4 +366,4 @@ ViewCopy CopyViews::Find(std::span<const std::int32_t> history,
   return j;
 }
 
-}  // namespace nemochonk::text
+}  // namespace gufo::speculative
