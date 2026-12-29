@@ -360,6 +360,14 @@ Rejected or not taken:
   ~0, so there is nothing to hide it behind. Sharing the block device to
   device instead of through the host: both ranks need the tokens on the host
   (embedding rows, Engram hashes and reads) before verifying.
+- **Shared gate and up in one launch with SwiGLU inside**: a workgroup takes 128
+  rows of each matrix, so a rank's 1,152 + 1,152 rows are nine workgroups a
+  token tile instead of ten, and the separate SwiGLU pass goes. Same bits in a
+  standalone test. `Q8_0`, FP16 rows in and out, old → new: 1,152 rows each at
+  4,096 tokens 2.94 → 2.72 ms, at 8,192 tokens 5.95 → 5.30; one host's 2,304
+  rows 5.62 → 5.34 and 11.08 → 10.60. That is 0.3-0.4% of a pair's prefill by
+  its profile, less than a series on the pair resolves, for a second dense
+  kernel. Not run in the engine.
 - **DSpark drafter on both ranks**: one rank idles while the other drafts, on
   December 29 (`UD-Q2_K_XL`, 722 profiled cycles) 4.4 ms of a 47.5 ms cycle.
   Three ways to use it, none built then:
