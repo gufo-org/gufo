@@ -8,6 +8,7 @@
 #include <mutex>
 #include <vector>
 
+#include "src/platform/os/page_pin.hpp"
 #include "src/platform/os/pages.hpp"
 
 #if !defined(_WIN32)
@@ -21,6 +22,22 @@ int main() {
   // Windows keeps a visited mapping in the working set, so callers take the
   // file pipeline instead.
   assert(!gufo::platform::CanVisitMappedChunks());
+
+  // Held addresses are given to nothing else until they are released; ones in
+  // use cannot be held. A device address need not start on a 64 KiB boundary.
+  constexpr std::size_t bytes = 1ULL << 20;
+  auto* const pages =
+      static_cast<std::byte*>(gufo::platform::CommitZeroedPages(bytes));
+  assert(pages != nullptr);
+  assert(!gufo::platform::HoldAddresses(pages, bytes));
+  assert(!gufo::platform::HoldAddresses(pages + bytes / 2, 4096));
+  gufo::platform::ReleaseCommittedPages(pages, bytes);
+  std::byte* const device = pages + 4096;
+  for (int i = 0; i < 2; ++i) {
+    assert(gufo::platform::HoldAddresses(device, bytes - 4096));
+    assert(!gufo::platform::HoldAddresses(pages + bytes - 4096, 4096));
+    gufo::platform::ReleaseHeldAddresses(device);
+  }
 #else
   assert(gufo::platform::CanVisitMappedChunks());
 

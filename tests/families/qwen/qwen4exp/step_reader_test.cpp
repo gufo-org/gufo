@@ -86,6 +86,26 @@ struct Fixture {
         hipMemcpy(device, host.get(), sizeof(*device), hipMemcpyHostToDevice),
         "plan upload");
   }
+  /// One launch over 40 MiB that counts its 640 blocks.
+  std::uint32_t* RecordCounted() {
+    q::StepReader reader;
+    Expect(reader.Begin(host.get(), device, progress, fork, main, side, 1),
+           "Begin failed");
+    (void)reader.Stage();
+    std::uint32_t* const done = reader.Done();
+    reader.Reads(weights, 40 * kMib);
+    reader.Counts(done, 640, 40 * kMib, true);
+    (void)reader.Stage();
+    Expect(reader.Done() == done + 1, "launches share a word");
+    reader.End();
+    Expect(reader.Done() == nullptr, "an ended recording still counts");
+    CheckHip(hipStreamSynchronize(main), "main");
+    CheckHip(hipStreamSynchronize(side), "side");
+    CheckHip(
+        hipMemcpy(device, host.get(), sizeof(*device), hipMemcpyHostToDevice),
+        "plan upload");
+    return done;
+  }
   void Start(std::uint32_t stage) {
     *progress = {};
     progress->stage = stage;
@@ -153,6 +173,23 @@ void Reads(Fixture& f) {
   Expect(f.AllRead(), "weights left unread by the second part");
 }
 
+void Counted(Fixture& f) {
+  std::uint32_t* const done = f.RecordCounted();
+  f.Start(1);
+  q::StepRead(f.device, f.progress, 0, f.side);
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  Expect(hipStreamQuery(f.side) == hipErrorNotReady,
+         "the reader left the launch behind");
+  // The launch moves on without another stage: all but its last blocks.
+  __atomic_store_n(done, 600U, __ATOMIC_RELEASE);
+  CheckHip(hipStreamSynchronize(f.side), "counted launch");
+  Expect(f.AllRead() && f.progress->off == 0,
+         "a launch's blocks do not move the reader");
+  q::StepReset(f.progress, f.main);
+  CheckHip(hipStreamSynchronize(f.main), "reset");
+  Expect(*done == 0, "the reset keeps a launch's blocks");
+}
+
 void GivesUp(Fixture& f) {
   f.Record(1);
   for (const std::uint32_t stage : {0U, 1U}) {
@@ -185,6 +222,7 @@ int main() {
     Fixture fixture;
     Plan(fixture);
     Reads(fixture);
+    Counted(fixture);
     GivesUp(fixture);
   } catch (const std::exception& error) {
     std::cerr << "FAIL: " << error.what() << "\n";

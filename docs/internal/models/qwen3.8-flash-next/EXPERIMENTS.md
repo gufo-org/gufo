@@ -1,5 +1,43 @@
 # Qwen3.8 Flash-Next experiments
 
+## Sampled prose with DFlash2 (December 29, 2026)
+
+UD-Q4_K_XL with incoai's Q4_K_M drafter, ROCm 10.1, gfx1151 (Gorgon Halo),
+against `main` at `218963939`. The goal is prose at the server's default
+sampling. Greedy texts are byte-identical to `main` in every mode (none, MTP,
+DFlash2; thinking on and off; a long prompt; one, two and eight requests), and
+so are seeded samples without DFlash2. Seeded samples with DFlash2 differ,
+because other drafts use the draws differently; they still follow the target's
+distribution.
+
+Twelve prose prompts of 256 tokens at two seeds, `gufo serve`, one request at a
+time, the builds in the order main, new, new, main. The n-gram table was in the
+page cache.
+
+| Sampling | `main` | New | | Drafts kept |
+| --- | ---: | ---: | --- | --- |
+| Default, thinking off | 52.91 tok/s | 55.14 | +4.2%; paired +4.1% ± 0.9 (standard error), 20 of 24 faster | 45.7% → 54.1% |
+| Default, thinking on | 57.13 | 59.31 | +3.8%; paired +3.8% ± 1.4, 15 of 24 faster | 52.0% → 53.4% |
+| Greedy, nine mixed requests | 69.9 | 71.2 | +1.9% | |
+| Greedy, nine mixed requests, no drafter | 37.99 | 38.53 | +1.4% | |
+
+| Experiment | Outcome |
+| --- | --- |
+| The step's reader ([`step_reader.hpp`](../../../../src/families/qwen/qwen4exp_engine/rocm/step_reader.hpp)) for weights that run as stored: each long launch stores its stage and counts its blocks, so the reader knows where in a launch the step is | **Retained** (`ModelTraits::reads_stored_steps`): 37.99 → 38.53 tok/s without a drafter, passes of one to four rows 1.5–3% shorter. Qwen4 UD-Q4 keeps its own read-ahead. |
+| The count as an argument every launch tests | Rejected: launches without a reader paid for it too, 0.45% of a Qwen4 UD-Q4 step. The argument's type now selects the kernel, and those launches run `main`'s. |
+| The drafter's shortlist from the target head's sketch instead of a Q2_K copy of the head | **Retained**: shortlist and rescoring of seven rows 628 → 446 µs, 208 MB less GPU memory. Over 977 recorded proposals the exact best row is in the 16 candidates 99.9% of the time (Q2_K 99.8%), and they miss 0.66% of the probability (0.55%). |
+| The sketch's input for those estimates | **Retained**: rounded to the nearest of 15 levels, clipped at 2.75 deviations. The screen's input without its lowest bit takes as long and misses 1.02%; with that bit it misses 0.69% and takes 29 µs more, as its bit planes leave the scalar cache. Clips from 2.25 to 3.25 miss 0.64–0.68%. |
+| Width of sampled drafts from a fitted function of the drafter's top probability and of how concentrated the proposal is after the sampling controls | **Retained** (`sampled_fit`). Replays of recorded prose: +1.7% with thinking off, +0.6% on, +0.5% on other content, each text left out of its fit. Calibrating it online as well adds nothing. |
+| Drafter layers rounded to 3 bits, or their gate and up projections to 2 | Rejected: 3.0% (± 0.45) and 2.4% (± 0.46) fewer tokens per round on the same text, for 0.6% of a round. The Q6_K drafter gives 1.0% (± 0.28) more for about 1.3%. |
+| N-gram rows in memory instead of on the SSD | No change on a rested drive: the same 12 prompts within 0.1% with thinking off, 1.1% faster with it on. A throttled drive (4 ms per read instead of 0.2) costs up to 10%, so check its latency before timing. |
+| Not waiting for the drafter's feature projection after a partial acceptance | Rejected: 0.035 ms of a 37 ms round. |
+| CPU threads reading beside the GPU | Rejected: together they read 234–236 GB/s, the GPU alone 236. A one-row pass reads about 5.7 GB in 26.0 ms, 93% of that. |
+| Dropping rows whose draft is likely wrong part-way through the pass; token trees; two candidates for the first draft; mixing in the MTP head; re-ranking candidates by context | Rejected in replays: an extra row costs about 4 ms, nearly all of it new expert weights, and none returns that in tokens. |
+
+`draft_rounds` counts only rounds with drafts. With thinking off the fitted
+width plays one round in eight without any, so compare tokens per second, not
+time per `draft_rounds`.
+
 ## One-bit head sketch and HC mixer loads (December 28, 2026)
 
 UD-Q4_K_XL, ROCm 10.1, gfx1151, against `main` at `86d565c98`. Served decode

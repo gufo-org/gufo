@@ -419,6 +419,8 @@ public:
     /// Wide prefill passes keep the residual as BF16 between their combines
     /// (ModelTraits::bf16_prefill_residual).
     bool bf16_prefill_residual{false};
+    /// ModelTraits::reads_stored_steps.
+    bool reads_stored_steps{false};
     /// Reserve a rank vector per verification row in adapter-capable slots.
     bool text_lora{false};
     bool mixed_lora{false};
@@ -1257,10 +1259,12 @@ private:
   bool GatedExperts(const DeviceTensor& a, const DeviceTensor& b,
                     const float* x, const std::int32_t* ids, float* out,
                     std::uint32_t n_tokens, std::uint32_t n_used,
-                    std::string* error_msg) const;
+                    std::string* error_msg,
+                    qwen4exp_mmq_progress* launch = nullptr) const;
   bool Experts(const DeviceTensor& w, const float* x, const std::int32_t* ids,
                float* out, std::uint32_t n_rows, std::uint32_t n_used,
-               std::uint32_t n_tokens, std::string* error_msg) const;
+               std::uint32_t n_tokens, std::string* error_msg,
+               qwen4exp_mmq_progress* launch = nullptr) const;
   /// `normed` says the previous Combine already produced m's grouped norm
   /// of res (F32 in s_.xn, or F16 plus tiled Q8 on the wide route).
   /// `half_only` leaves only the F16 copy of `mixed`; `no_f32` keeps its
@@ -1380,12 +1384,20 @@ private:
   void JoinPrefetch() const;
   /// Whether a decode step of `model` runs beside a StepReader instead of
   /// Prefetch: every projection of the trunk has a compact BF16 copy, and
-  /// its experts are Q8_0 (Qwen4 UD-Q8).
-  [[nodiscard]] static bool StepReaderCovers(const DeviceModel& model);
+  /// its experts are Q8_0 (Qwen4 UD-Q8); or, with `stored`
+  /// (Options::reads_stored_steps), its Q8_0 projections run as stored.
+  [[nodiscard]] static bool StepReaderCovers(const DeviceModel& model,
+                                             bool stored);
   /// Before the capture of the trunk graph `key`, which forbids allocation,
   /// at its start and after it.
   bool ReserveStepPlan(std::uint64_t key) const;
   bool BeginStepReader(std::uint64_t key, std::uint32_t rows) const;
+  /// The main stream's next vector launch, which says where it is to the
+  /// step's reader; null without one. After it, TrackedReads lists the
+  /// weights it took: `bytes` at `data`, or of routed experts (null).
+  [[nodiscard]] qwen4exp_mmq_progress* TrackLaunch() const;
+  void TrackedReads(const qwen4exp_mmq_progress* launch, const void* data,
+                    std::size_t bytes) const;
   bool EndStepReader(std::uint64_t key, std::string* error_msg) const;
   /// Expands a live BF16 residual (`rows` rows of s_) back to s_.res.
   void EnsureRes32(std::uint32_t rows) const;
@@ -1774,6 +1786,7 @@ private:
   mutable bool step_prefetch_{false};
   hipEvent_t prefetch_done_{nullptr};
   mutable StepReader step_reader_;
+  mutable qwen4exp_mmq_progress launch_progress_{};
   StepProgress* step_progress_{nullptr};
   /// StepReaderCovers on Strix Halo, and Prefetch pays off.
   bool reads_steps_{false};

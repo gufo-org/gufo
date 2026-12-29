@@ -120,11 +120,32 @@ void Executor::PrefetchStep() const {
   PrefetchRangesKernelLaunch(ranges, kPrefetchBlocks, side_stream_);
 }
 
-bool Executor::StepReaderCovers(const DeviceModel& model) {
+bool Executor::StepReaderCovers(const DeviceModel& model, bool stored_too) {
   const auto counted = [](const DeviceTensor& w) {
     return w.c11.data != nullptr;
   };
   const auto copied = [](const DeviceTensor& w) { return w.c12 != nullptr; };
+  // As stored: Q8_0 projections and mixers, whose vector launches count their
+  // blocks, and experts of the vector routes.
+  const auto stored = [](const DeviceTensor& w) {
+    return w.type == GgmlType::kQ8_0 && w.data != nullptr &&
+           w.format_state == nullptr && w.c12 == nullptr;
+  };
+  const auto expert = [](const DeviceTensor& w) {
+    return w.format_state == nullptr &&
+           (w.type == GgmlType::kQ4_K || w.type == GgmlType::kQ5_K ||
+            w.type == GgmlType::kQ5_1 || w.type == GgmlType::kQ8_0);
+  };
+  if (stored_too && !model.layers().empty() &&
+      std::ranges::all_of(model.layers(), [&](const DeviceLayer& l) {
+        return stored(l.linear ? l.ssm_in : l.attn_qkv) &&
+               stored(l.linear ? l.ssm_out : l.attn_out) &&
+               stored(l.hc_attn.down) && stored(l.hc_attn.up) &&
+               stored(l.hc_ffn.down) && stored(l.hc_ffn.up) &&
+               expert(l.ffn_gate_exps) && expert(l.ffn_up_exps) &&
+               expert(l.ffn_down_exps);
+      }))
+    return true;
   return !model.layers().empty() &&
          std::ranges::all_of(model.layers(), [&](const DeviceLayer& l) {
            return counted(l.linear ? l.ssm_in : l.attn_qkv) &&
@@ -138,6 +159,27 @@ bool Executor::StepReaderCovers(const DeviceModel& model) {
                       static_cast<int>(l.ffn_gate_exps.rows),
                       static_cast<int>(l.ffn_gate_exps.cols), 8, 1);
          });
+}
+
+qwen4exp_mmq_progress* Executor::TrackLaunch() const {
+  // What runs beside the main stream does not say where the step is.
+  if (!step_reader_.active() || stream_ == side_stream_)
+    return nullptr;
+  const StepMark mark = step_reader_.Stage();
+  launch_progress_ = {mark.at, mark.value, step_reader_.Done(), 0};
+  return &launch_progress_;
+}
+
+void Executor::TrackedReads(const qwen4exp_mmq_progress* launch,
+                            const void* data, std::size_t bytes) const {
+  if (launch == nullptr)
+    return;
+  if (launch->blocks == 0) {
+    step_reader_.Unmarked();
+    return;
+  }
+  step_reader_.Reads(data, bytes);
+  step_reader_.Counts(launch->done, launch->blocks, bytes, data != nullptr);
 }
 
 bool Executor::ReserveStepPlan(std::uint64_t key) const {

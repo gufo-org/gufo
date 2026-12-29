@@ -89,4 +89,10 @@ void ReportNextPinFailure(
   next_failure = report;
 }
 
+bool HoldAddresses(const void*, std::size_t) noexcept {
+  return true;
+}
+
+void ReleaseHeldAddresses(const void*) noexcept {}
+
 }  // namespace gufo::platform
