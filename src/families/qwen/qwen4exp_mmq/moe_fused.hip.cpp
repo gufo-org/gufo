@@ -10,6 +10,10 @@
 // down rows follow in the same waves, expert by expert, long after most
 // experts' inputs are complete. Rows that share an expert read its weights
 // once.
+//
+// Beside another process some blocks may only find room once others have ended.
+// So blocks that are done with their gate/up rows also do those of the blocks
+// that have not started, and then wait for running ones only.
 #include "qwen4exp_mmq_prelude.h"
 namespace qwen4exp_mmq {
 #include "mmvq.hpp"
@@ -77,6 +81,7 @@ struct SharedOf {
 constexpr int kSharedBlocks = 16;
 
 struct State {
+  uint64_t started;  ///< a bit per block: it, or another one, does its groups
   uint32_t done[kMaxTokens * FlashNext::kSlots];  ///< rows' groups quantized
   uint32_t claims;  ///< down units; wraps to zero
   uint32_t exited;
@@ -215,6 +220,9 @@ __launch_bounds__(kThreads) __global__
   // SwiGLU of the block's group; the next group's rows take the other half
   // while some waves still quantize these.
   __shared__ float glu[2][kTokens][kGroupRows];
+  // The block whose groups are next, -1 if every one is taken. Two in turn, so
+  // that thread 0 writes one while others still read the last.
+  __shared__ int turn[2];
   const int tid = threadIdx.x;
   const int lane = tid % 32;
   const int wave = tid / 32;
@@ -234,22 +242,40 @@ __launch_bounds__(kThreads) __global__
     take((kTokens * M::kSlots - experts.count) * kExpertBytes<M, kGate, kDown>);
 
   GateRow w[2];
-  const auto group_of = [&](int n) {
-    return block + n / kWaveRows * blocks;
-  };
-  // The wave's n-th gate/up row.
-  const auto load_gate = [&](int n) {
-    const int group = group_of(n);
+  // The wave's row r of a group.
+  const auto load_gate = [&](int group, int r) {
     const size_t row = experts.Read(group / kExpertGroups) * M::kFf +
                        group % kExpertGroups * kGroupRows + wave * kWaveRows +
-                       n % kWaveRows;
+                       r;
     w[0].Load(gate, row, lane);
     w[1].Load(up, row, lane);
   };
-  load_gate(0);
+  // Thread 0's: the blocks that had started when it last looked. A bit stays
+  // set, so once all are, no group is left.
+  uint64_t started = 0;
+  const auto start = [&](int b) {
+    started = __hip_atomic_fetch_or(&st->started, uint64_t{1} << b,
+                                    __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+  };
+  const auto take_over = [&] {
+    while (true) {
+      const uint64_t waiting = ~started & ((uint64_t{1} << blocks) - 1);
+      if (waiting == 0)
+        return -1;
+      const int b = __builtin_ctzll(waiting);
+      start(b);
+      if ((started >> b & 1) == 0)
+        return b;
+    }
+  };
+  load_gate(block, 0);
+  if (tid == 0)
+    start(block);
 #pragma unroll
   for (int i = tid; i < kTokens * kInputBlocks; i += kThreads)
     x[i] = input[i];
+  if (tid == 0)
+    turn[0] = (started >> block & 1) == 0 ? block : take_over();
   __syncthreads();
 
   // Down units: a wave owns two from the start and claims each further one.
@@ -279,11 +305,14 @@ __launch_bounds__(kThreads) __global__
     for (int r = 0; r < kUnitRows; ++r)
       v[r].Load(down, row + r, lane);
   };
+  const auto is_ready = [&](int u) {
+    const uint32_t complete =
+        Uses::Count(experts.Users(u / kExpertUnits)) * kExpertGroups;
+    return __builtin_amdgcn_readfirstlane(ready) >= complete;
+  };
   const auto load_input = [&](int u) {
-    const int e = u / kExpertUnits;
-    users = experts.Users(e);
-    const uint32_t complete = Uses::Count(users) * kExpertGroups;
-    while (__builtin_amdgcn_readfirstlane(ready) < complete) {
+    users = experts.Users(u / kExpertUnits);
+    while (!is_ready(u)) {
       __builtin_amdgcn_s_sleep(4);
       ask(u);
     }
@@ -300,10 +329,10 @@ __launch_bounds__(kThreads) __global__
     load_rows(u);
   };
 
-  const int gate_steps = (groups - block + blocks - 1) / blocks * kWaveRows;
-  // The last step loads down rows instead.
-  const auto gate_step = [&](int n, auto last) {
-    const int group = group_of(n);
+  // Row r of a group, the k-th the block does. `next` starts the loads for what
+  // follows. The last group of a block's ends with the next turn.
+  int turns = 0;
+  const auto gate_row = [&](int group, int r, int k, auto next) {
     const uint32_t slots = experts.Users(group / kExpertGroups);
     float sum[kTokens][2];
 #pragma unroll
@@ -322,21 +351,12 @@ __launch_bounds__(kThreads) __global__
         sum[t][1] = w[1].part[s].Add(sum[t][1], in, lane);
       }
     }
-    if (last && !M::kRouted) {
-      // Every group is some block's last: its input waits until after them.
-      load_rows(unit);
-      claim();
-    } else if (last) {
-      load_down(unit);
-      ask(after);
-      claim();
-    } else {
-      if (n == gate_steps - 2)
-        ask(unit);
-      load_gate(n + 1);
-    }
+    // Before the next loads, or the wait for `started` would include them.
+    if (r == kWaveRows - 1 && group + blocks >= groups && tid == 0)
+      turn[(turns + 1) % 2] = take_over();
+    next();
     const bool used = experts.Id(group / kExpertGroups) >= 0;
-    const int half = n / kWaveRows % 2;
+    const int half = k % 2;
 #pragma unroll
     for (int t = 0; t < kTokens; ++t) {
       if (Uses::SlotOf(slots, t) < 0)
@@ -344,16 +364,15 @@ __launch_bounds__(kThreads) __global__
       const float gs = warp_reduce_sum<32>(sum[t][0]);
       const float us = warp_reduce_sum<32>(sum[t][1]);
       if (!M::kRouted && lane == 0)
-        glu[half][t][wave * kWaveRows + n % kWaveRows] =
-            us * ggml_hip_op_silu_single(gs);
+        glu[half][t][wave * kWaveRows + r] = us * ggml_hip_op_silu_single(gs);
       if (M::kRouted && lane == 0) {
         const float g = isfinite(gs) ? gs : 0.0f;
         const float u = isfinite(us) ? us : 0.0f;
-        glu[half][t][wave * kWaveRows + n % kWaveRows] =
+        glu[half][t][wave * kWaveRows + r] =
             used ? (g * (1.0f / (1.0f + __expf(-g)))) * u : 0.0f;
       }
     }
-    if (n % kWaveRows != kWaveRows - 1)
+    if (r != kWaveRows - 1)
       return;
     __syncthreads();
     if (tid == 0)
@@ -379,22 +398,85 @@ __launch_bounds__(kThreads) __global__
       __hip_atomic_fetch_add(&st->done[group / kExpertGroups], 1u,
                              __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
   };
-  if constexpr (kGate == GGML_TYPE_Q8_0 && M::kHidden <= 2048) {
-#pragma unroll 1
-    for (int n = 0; n < gate_steps; ++n)
-      gate_step(n, n == gate_steps - 1);
-  } else {
-    // In a copy of its own, or the registers of both kinds of weights would
-    // be live through the loop: too many for the other experts.
-#pragma unroll 1
-    for (int n = 0; n < gate_steps - 1; ++n)
-      gate_step(n, std::false_type{});
-    gate_step(gate_steps - 1, std::true_type{});
-  }
-  if constexpr (!M::kRouted) {
+  const auto whose_turn = [&] {
+    return static_cast<int>(__builtin_amdgcn_readfirstlane(turn[turns % 2]));
+  };
+
+  const int own_groups = (groups - block + blocks - 1) / blocks;
+  const int gate_steps = own_groups * kWaveRows;
+  bool have_input = false;
+  // The last step loads down rows instead of gate/up rows. Their input is long
+  // complete, unless some blocks have not started.
+  const auto gate_step = [&](int n, auto last) {
+    gate_row(block + n / kWaveRows * blocks, n % kWaveRows, n / kWaveRows, [&] {
+      if (last) {
+        if (M::kRouted && is_ready(unit)) {
+          load_input(unit);
+          have_input = true;
+        }
+        load_rows(unit);
+        if (have_input)
+          ask(after);
+        claim();
+        return;
+      }
+      if (n == gate_steps - 2) {
+        ask(unit);
+        if (tid == 0)
+          started = __hip_atomic_load(&st->started, __ATOMIC_RELAXED,
+                                      __HIP_MEMORY_SCOPE_AGENT);
+      }
+      load_gate(block + (n + 1) / kWaveRows * blocks, (n + 1) % kWaveRows);
+    });
+  };
+  const auto wait_for_input = [&] {
     ask(unit);
     load_input(unit);
     ask(after);
+  };
+  int whose = whose_turn();
+  const bool own = whose == block;
+  if (__builtin_expect(own, 1)) {
+    if constexpr (kGate == GGML_TYPE_Q8_0 && M::kHidden <= 2048) {
+#pragma unroll 1
+      for (int n = 0; n < gate_steps; ++n)
+        gate_step(n, n == gate_steps - 1);
+    } else {
+      // In a copy of its own, or the registers of both kinds of weights would
+      // be live through the loop: too many for the other experts.
+#pragma unroll 1
+      for (int n = 0; n < gate_steps - 1; ++n)
+        gate_step(n, std::false_type{});
+      gate_step(gate_steps - 1, std::true_type{});
+    }
+    ++turns;
+    whose = whose_turn();
+  } else {
+    claim();
+  }
+  if (__builtin_expect(!own || whose >= 0, 0)) {
+    started = 0;
+    int k = own_groups;
+#pragma unroll 1
+    while (whose >= 0) {
+#pragma unroll 1
+      for (int group = whose; group < groups; group += blocks, ++k) {
+        load_gate(group, 0);
+#pragma unroll 1
+        for (int r = 0; r < kWaveRows; ++r)
+          gate_row(group, r, k, [&] {
+            if (r + 1 < kWaveRows)
+              load_gate(group, r + 1);
+          });
+      }
+      ++turns;
+      whose = whose_turn();
+    }
+    // Loaded here, down rows and their input need no registers until now.
+    load_rows(unit);
+    wait_for_input();
+  } else if (!have_input) {
+    wait_for_input();
   }
 
 #pragma unroll 1
@@ -447,6 +529,8 @@ __launch_bounds__(kThreads) __global__
     for (int e = 0; e < experts.count; ++e)
       __hip_atomic_store(&st->done[e], 0u, __ATOMIC_RELAXED,
                          __HIP_MEMORY_SCOPE_AGENT);
+    __hip_atomic_store(&st->started, uint64_t{0}, __ATOMIC_RELAXED,
+                       __HIP_MEMORY_SCOPE_AGENT);
     __hip_atomic_store(&st->taken, 0u, __ATOMIC_RELAXED,
                        __HIP_MEMORY_SCOPE_AGENT);
     __hip_atomic_store(&st->exited, 0u, __ATOMIC_RELAXED,
@@ -458,11 +542,10 @@ using LaunchFn = void (*)(const void*, const void*, const void*,
                           const block_q8_1*, const int32_t*, float*, float*,
                           block_q8_1*, State*, hipStream_t);
 
-/// Down waves wait for the gate/up rows of every block, so all blocks must run
-/// at once, also beside a step reader, which stays until the step moves on. A
-/// WGP holds two (a SIMD's 1,536 registers five waves of 256), and a reader's
-/// block, wherever its waves lie between them, takes the place of one at most:
-/// 40 blocks on 20 WGPs hung until the reader gave up.
+/// The blocks that find room at once beside a step reader, which stays until
+/// the step moves on: more would only start when others end. A WGP holds two (a
+/// SIMD's 1,536 registers five waves of 256), and a reader's block, wherever
+/// its waves lie between them, takes the place of one at most.
 int MostBlocks() {
   static const int wgps = [] {
     int n = 0;

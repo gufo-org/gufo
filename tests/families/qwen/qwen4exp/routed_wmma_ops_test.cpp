@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +18,7 @@
 
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
 #include "src/runtime/hip/arch.hpp"
+#include "tests/families/qwen/qwen4exp/qwen4exp_test_ops.hpp"
 #include "tests/support/parallel_for.hpp"
 
 namespace q = gufo::models::qwen4exp::rocm;
@@ -2415,6 +2417,111 @@ bool CheckSharedExpert(int hidden, int ff) {
   return ok;
 }
 
+/// The one-launch experts while another launch holds most of the GPU, as a
+/// second process does. Most of their workgroups can only start once others
+/// have ended, so none may wait for one that has not started.
+bool CheckExpertsBesideWork(q::WeightType gate_type, q::WeightType down_type,
+                            int used, int hidden, int ff, int tokens) {
+  constexpr int experts = 96;
+  const int type = static_cast<int>(gate_type);
+  const int down = static_cast<int>(down_type);
+  const bool shared = used == 1;
+  if (!(shared ? qwen4exp_mmq_shared_one_launch(ff, hidden)
+               : qwen4exp_mmq_moe_one_launch(type, down, ff, hidden, used,
+                                             tokens)))
+    return true;  // not Strix Halo
+  auto* dg = Upload(MakePacked(gate_type, experts, ff, hidden, 0x6A7F));
+  auto* du = Upload(MakePacked(gate_type, experts, ff, hidden, 0x0B0C));
+  auto* dd = Upload(MakePacked(down_type, experts, hidden, ff, 0xD0E2));
+  std::uint32_t state = 0xF05EEU;
+  std::vector<float> x(tokens * hidden);
+  for (float& v : x)
+    v = Uniform(&state, 2.0F);
+  auto* dx = Upload(x);
+  const int slots = tokens * used;
+  std::vector<std::int32_t> ids(slots);
+  for (int s = 0; s < slots; ++s)
+    ids[s] = shared ? 0 : (5 * s + 3) % experts;
+  auto* di = Upload(ids);
+  auto* counters =
+      Upload(std::vector<std::uint32_t>(std::max(512, used * ff / 32), 0));
+  void* xq = nullptr;
+  CheckHip(hipMalloc(&xq, qwen4exp_mmq_q8_1_bytes(tokens, hidden)), "input");
+  if (qwen4exp_mmq_quantize_q8_1(dx, xq, tokens, hidden, nullptr) != 0)
+    throw std::runtime_error("activation quantization failed");
+  auto* g = Upload(std::vector<float>(slots * ff, -3.0F));
+  auto* alone = Upload(std::vector<float>(slots * hidden, -3.0F));
+  auto* beside = Upload(std::vector<float>(slots * hidden, -5.0F));
+  hipStream_t main = nullptr, other = nullptr;
+  CheckHip(hipStreamCreate(&main), "stream");
+  CheckHip(hipStreamCreate(&other), "stream");
+  const auto launch = [&](float* out) {
+    if ((shared ? qwen4exp_mmq_shared_expert_vec(dg, du, dd, xq, g, out, ff,
+                                                 hidden, counters, main)
+                : qwen4exp_mmq_moe_gated_down_vec(
+                      type, dg, du, xq, di, g, down, dd, out, ff, hidden,
+                      experts, used, tokens, counters, main)) != 0)
+      throw std::runtime_error("one-launch experts failed");
+  };
+  launch(alone);
+  CheckHip(hipDeviceSynchronize(), "one-launch experts");
+  std::uint32_t* words = nullptr;
+  CheckHip(hipHostMalloc(&words, 2 * sizeof(*words), hipHostMallocCoherent),
+           "words");
+  words[0] = 1;
+  words[1] = 0;
+  // Two of these fill a workgroup processor: two of 20 stay free.
+  constexpr std::uint32_t kBlocks = 36;
+  q::testing::OccupyGpu(kBlocks, &words[0], &words[1], 200'000'000, other);
+  const auto now = [] { return std::chrono::steady_clock::now(); };
+  const auto begin = now();
+  while (__atomic_load_n(&words[1], __ATOMIC_ACQUIRE) < kBlocks &&
+         now() - begin < std::chrono::seconds(1)) {
+  }
+  const bool occupied = __atomic_load_n(&words[1], __ATOMIC_ACQUIRE) == kBlocks;
+  launch(beside);
+  const auto queued = now();
+  while (hipStreamQuery(main) == hipErrorNotReady &&
+         now() - queued < std::chrono::milliseconds(500)) {
+  }
+  const bool ended = hipStreamQuery(main) == hipSuccess;
+  __atomic_store_n(&words[0], 0U, __ATOMIC_RELEASE);
+  CheckHip(hipDeviceSynchronize(), "experts beside other work");
+  const auto l = Download(alone, slots * hidden),
+             r = Download(beside, slots * hidden);
+  const bool same =
+      std::memcmp(l.data(), r.data(), l.size() * sizeof(float)) == 0;
+  if (!occupied || !ended || !same)
+    std::cerr << TypeName(gate_type) << "/" << TypeName(down_type) << ", "
+              << used << " experts of " << tokens << " tokens beside other work"
+              << (occupied ? "" : ": the GPU was not occupied")
+              << (ended ? "" : ": waits for workgroups that cannot start")
+              << (same ? "" : ": the outputs differ") << '\n';
+  CheckHip(hipStreamDestroy(main), "stream");
+  CheckHip(hipStreamDestroy(other), "stream");
+  CheckHip(hipHostFree(words), "words");
+  for (void* p :
+       {static_cast<void*>(dg), static_cast<void*>(du), static_cast<void*>(dd),
+        static_cast<void*>(dx), static_cast<void*>(di),
+        static_cast<void*>(counters), xq, static_cast<void*>(g),
+        static_cast<void*>(alone), static_cast<void*>(beside)})
+    CheckHip(hipFree(p), "free");
+  return occupied && ended && same;
+}
+
+bool CheckExpertsBesideWork() {
+  using enum q::WeightType;
+  bool ok = true;
+  for (const int tokens : {1, 5}) {
+    ok = CheckExpertsBesideWork(kQ4_K, kQ5_K, 8, 2048, 512, tokens) && ok;
+    ok = CheckExpertsBesideWork(kQ8_0, kQ8_0, 8, 2048, 512, tokens) && ok;
+    ok = CheckExpertsBesideWork(kQ4_K, kQ5_1, 10, 2560, 640, tokens) && ok;
+    ok = CheckExpertsBesideWork(kQ4_K, kQ8_0, 10, 2560, 640, tokens) && ok;
+  }
+  ok = CheckExpertsBesideWork(kQ8_0, kQ8_0, 1, 2048, 512, 1) && ok;
+  return CheckExpertsBesideWork(kQ8_0, kQ8_0, 1, 2560, 640, 1) && ok;
+}
+
 /// Whole Q8_0 projections of one to eight token rows, whose waves stay for the
 /// launch where that is faster, against slices of 128 rows, which take a wave
 /// per row: every row's bits, with and without a progress counter.
@@ -2526,6 +2633,8 @@ int main() {
       throw std::runtime_error("whole Q8_0 projections differ from slices");
     if (!CheckSharedExpert(2048, 512) || !CheckSharedExpert(2560, 640))
       throw std::runtime_error("the one-launch shared expert differs");
+    if (!CheckExpertsBesideWork())
+      throw std::runtime_error("one-launch experts beside other work");
     ReportVectorAccuracy();
     CheckVectorGrouping(VectorShape::kGate);
     CheckVectorGrouping(VectorShape::kNarrowGate);
