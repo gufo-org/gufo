@@ -1,11 +1,20 @@
 # Qwen3-ASR benchmarks
 
-All tables but the [NPU](#npu)'s are from 2026-12-24, Windows 11 on gfx1151
-(Strix Halo), ROCm 10.1, 128 GiB of which 96 for the GPU, BF16, the
-`windows-release` build of this version, measured over HTTP with
-`tools/bench/model-bench.py --model qwen3-asr`
-(see [benchmark methodology](../../benchmarks.md#model-benchmark-driver)); the
-memory table was added with its `record` command.
+**The GPU rows for Strix Halo are the Gorgon Halo values, copied.** They were
+measured on Gorgon Halo only (Ryzen AI Max+ PRO 495, Radeon 8065S, about
+187 GiB of unified memory, Linux 7.3.9, ROCm 10.1, `performance` power profile)
+on December 30, 2026, with the Nix release build of main `a925c950`, BF16, over
+HTTP with `tools/bench/bench-model.py qwen3-asr`
+(see [benchmark methodology](../../benchmarks.md#model-benchmark-driver)). The
+next Strix Halo run replaces them. The [NPU](#npu) table is measured on Strix
+Halo.
+
+The last Strix Halo run (December 24, 2026, Windows 11, `70474eaf`) took 205 ms
+instead of 193 ms for the 10 s clip and 795 instead of 779 ms for eight at once,
+with the first text after 49 ms in both. It was ready after 2.2 s instead of
+2.4 s and held 7.1 GiB instead of 7.0 GiB. The hosts, operating systems and
+versions all differ, so this is no measurement of the platforms alone.
+
 The same run wrote the [live-caption sample](samples/samples.json). RTF =
 request time / input duration, lower is better; real-time speed is its
 inverse.
@@ -13,8 +22,8 @@ inverse.
 The decoder excludes the audio tower's weights, saving **606 MiB** of device
 storage; the complete transcript still passes.
 
-On the same machine, medians of repeated requests before and after
-[drafting and the decode program](EXPERIMENTS.md). First text is that of a
+On one Windows machine (Strix Halo, December 24, 2026), medians of repeated
+requests before and after [drafting and the decode program](EXPERIMENTS.md). First text is that of a
 streamed request; every transcript is the same as before:
 
 | Request | First text before | First text after | Total before | Total after |
@@ -45,7 +54,7 @@ Model loading is excluded.
 <!-- bench:single-request -->
 | Audio length (s) | Median request (ms) | Real-time factor (x) | Real-time speed (x) | First text (ms) | Audio encoder (ms) | Text prefill and generation (ms) |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 10.00 | 205.21 | 0.0205 | 48.7 | 49.33 | 12.75 | 188.57 |
+| 10.00 | 192.85 | 0.0193 | 51.9 | 49.20 | 13.35 | 178.43 |
 <!-- /bench -->
 
 Stage medians are measured separately; do not sum them into another headline.
@@ -62,15 +71,16 @@ the same clip, C identical streamed requests per burst: one warm-up burst and
 three timed bursts per C, medians over every request. First text is each
 request's first `transcript.text.delta`; real-time speed per request is the
 clip's length over the median request, and together it is C clips over the
-burst's wall time.
+burst's wall time. GTT is the GPU memory in use over that of the warm server, at
+its peak and after the burst.
 
 <!-- bench:multi-request -->
-| Concurrent requests | Median request (ms) | First text (ms) | Real-time speed per request (x) | Real-time speed (x) |
-| ---: | ---: | ---: | ---: | ---: |
-| 1 | 202.85 | 50.15 | 49.3 | 49.1 |
-| 2 | 296.44 | 93.60 | 33.7 | 63.8 |
-| 4 | 486.45 | 172.02 | 20.6 | 76.8 |
-| 8 | 795.16 | 299.96 | 12.6 | 94.1 |
+| Concurrent requests | Median request (ms) | First text (ms) | Real-time speed per request (x) | Real-time speed (x) | Extra GTT peak (MiB) | Extra GTT idle (MiB) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 193.04 | 49.03 | 51.8 | 51.6 | 66 | 60 |
+| 2 | 282.11 | 90.09 | 35.4 | 66.9 | 122 | 60 |
+| 4 | 469.06 | 169.26 | 21.3 | 80.0 | 234 | 60 |
+| 8 | 779.44 | 300.72 | 12.8 | 95.6 | 458 | 60 |
 <!-- /bench -->
 
 Up to eight pieces decode together in batched steps, also those of one long
@@ -91,20 +101,56 @@ German translation of the English test clip). The NPU batches requests the same 
 ## Loading and memory
 
 Loading is HTTP readiness of `gufo serve asr` with the model's files dropped
-from the page cache. Memory is the peak of the server's dedicated and shared
-usage in Windows' GPU Process Memory counters, every 100 ms over three requests
-of the clip.
+from the page cache. Memory is the peak device memory in use, less that in use
+before the server started, every 100 ms over three requests of the clip.
 
 <!-- bench:loading -->
 | Variant | Ready (s) |
 | --- | ---: |
-| 1.7B BF16 | 2.22 |
+| 1.7B BF16 | 2.43 |
 <!-- /bench -->
 
 <!-- bench:memory -->
 | Workload | Peak device memory (GiB) |
 | --- | ---: |
-| 10 s clip | 7.12 |
+| 10 s clip | 7.03 |
+<!-- /bench -->
+
+## Gorgon Halo
+
+The measured values that the tables above copy (Radeon 8065S).
+
+### Single request
+
+<!-- bench:single-request@gorgon-halo -->
+| Audio length (s) | Median request (ms) | Real-time factor (x) | Real-time speed (x) | First text (ms) | Audio encoder (ms) | Text prefill and generation (ms) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10.00 | 192.85 | 0.0193 | 51.9 | 49.20 | 13.35 | 178.43 |
+<!-- /bench -->
+
+### Concurrent requests
+
+<!-- bench:multi-request@gorgon-halo -->
+| Concurrent requests | Median request (ms) | First text (ms) | Real-time speed per request (x) | Real-time speed (x) | Extra GTT peak (MiB) | Extra GTT idle (MiB) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 193.04 | 49.03 | 51.8 | 51.6 | 66 | 60 |
+| 2 | 282.11 | 90.09 | 35.4 | 66.9 | 122 | 60 |
+| 4 | 469.06 | 169.26 | 21.3 | 80.0 | 234 | 60 |
+| 8 | 779.44 | 300.72 | 12.8 | 95.6 | 458 | 60 |
+<!-- /bench -->
+
+### Loading and memory
+
+<!-- bench:loading@gorgon-halo -->
+| Variant | Ready (s) |
+| --- | ---: |
+| 1.7B BF16 | 2.43 |
+<!-- /bench -->
+
+<!-- bench:memory@gorgon-halo -->
+| Workload | Peak device memory (GiB) |
+| --- | ---: |
+| 10 s clip | 7.03 |
 <!-- /bench -->
 
 ## Reproduction
