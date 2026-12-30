@@ -5,6 +5,7 @@
 #include <hipblas/hipblas.h>
 
 #include <array>
+#include <future>
 #include <map>
 #include <memory>
 #include <span>
@@ -58,7 +59,7 @@ constexpr std::size_t ImageBlockValues(int height, int width, int channels) {
          ((channels + 15) / 16 * 16);
 }
 // `gamma` applies the RMS norm and SiLU as well.
-void PackImage(const std::uint16_t* input, const std::uint16_t* gamma,
+bool PackImage(const std::uint16_t* input, const std::uint16_t* gamma,
                std::uint16_t* output, int height, int width, int channels,
                hipStream_t stream);
 /// Rows that 1x1 kernels read at least; smaller images need spare rows.
@@ -74,6 +75,9 @@ using qwen::eager::Gemm;
 // row-major.
 void LoraLowRank(hipblasHandle_t blas, float* weight, const float* up,
                  const float* down, int rows, int cols, int rank, float scale);
+// weight += scale * diff for `count` FP32 values.
+void LoraDiff(float* weight, const float* diff, std::size_t count, float scale,
+              hipStream_t stream);
 // ComfyUI DoRA on the output axis; norms are of `weight` before this update.
 void LoraDora(float* weight, const float* delta, const float* magnitude,
               int rows, int cols, float strength, hipStream_t stream);
@@ -123,10 +127,10 @@ public:
   ~Runtime();
   Runtime(const Runtime&) = delete;
   Runtime& operator=(const Runtime&) = delete;
-  Matrix New(int rows, int cols);
+  Matrix New(int rows, int cols, bool weight = false);
   /// PackDense16 layout, or head blocks in the layout of attention.hpp; keys
   /// count the columns of their values too.
-  Matrix NewPacked(int rows, int cols);
+  Matrix NewPacked(int rows, int cols, bool weight = false);
   Matrix Upload(std::span<const float> values, int rows, int cols);
   /// FP32 rotary tables; logical storage uses two BF16-sized slots per float.
   Matrix UploadFloat(std::span<const float> values, int rows, int cols);
@@ -139,10 +143,13 @@ public:
   /// that is not resident, and the dropped weights that lost their terms.
   std::vector<std::string> SetLoras(
       std::map<std::string, std::vector<LoraTerm>, std::less<>> terms);
-  /// Upload every weight under `prefix` that is not resident through the
-  /// bounded file-streaming path, merging adapter terms as on first load.
-  /// False when the files cannot be streamed; Weight() then reads the mapping.
-  bool UploadMissing(std::string_view prefix) { return UploadGroup(prefix); }
+  /// Start to read every missing weight of these groups, in the order in which
+  /// a request uses them. Weight() then waits for the ones it needs, so the
+  /// model runs while its later weights still arrive. False when the files
+  /// cannot be streamed; Weight() then reads the mapping.
+  bool Stream(std::span<const std::string_view> prefixes);
+  /// Whether weights of Stream are still on their way.
+  bool Streaming() const;
   Matrix Linear(const Matrix& x, const std::string& name);
   Matrix Normalize(const Matrix& x, Norm kind, const std::string& weight = {},
                    float epsilon = 1e-6F);
@@ -151,11 +158,15 @@ public:
                      const std::string& up);
   Matrix Add(const Matrix& a, const Matrix& b);
   Matrix ModulationFactors(const Matrix& mod, bool gates);
-  /// residual + x * mod for one row of modulation factors.
-  Matrix Modulate(const Matrix& x, const Matrix& mod, int part,
-                  const Matrix& residual);
-  /// Packed LayerNorm(x) * mod.
+  /// Packed LayerNorm(x) * mod for one row of modulation factors.
   Matrix NormalizeModulate(const Matrix& x, const Matrix& mod, int part);
+  /// Activations and what the next projections read of them.
+  struct Hidden {
+    Matrix values, input;
+  };
+  /// residual + x * gates, and NormalizeModulate of that.
+  Hidden AddModulated(const Matrix& x, const Matrix& gates, int gate,
+                      const Matrix& residual, const Matrix& mod, int part);
   /// One head as wide as its rows.
   Matrix Attention(const Matrix& q, const Matrix& k, const Matrix& v);
   Matrix Concat(std::span<const Matrix> matrices);
@@ -185,7 +196,8 @@ public:
   /// Bytes of a weight group that are not resident yet.
   std::size_t MissingBytes(std::string_view prefix) const;
   Matrix Columns(const Matrix& x, int start, int count);
-  Matrix Embed(const Matrix& weights, std::span<const std::uint32_t> ids);
+  /// Rows of a weight that stays in its file: a prompt needs few of them.
+  Matrix Embed(std::string_view name, std::span<const std::uint32_t> ids);
   Matrix ReplaceRows(const Matrix& x, const Matrix& values,
                      std::span<const int> positions, bool add);
   Matrix Conv(const Matrix& x, int height, int width, const std::string& name,
@@ -214,10 +226,13 @@ public:
   /// Drop a resident weight component (e.g. the text encoder after the
   /// prompts are encoded); it reloads on next use. Also trims the pool.
   void Evict(std::string_view prefix);
-  /// Release the upload threads and buffers kept between weight groups.
+  /// Wait for every weight of Stream.
+  void FinishUploads();
+  /// Release the upload threads and buffers, and drop what is still on its way.
   void EndUploads();
   /// Return cached pool blocks to HIP. Freed tensors otherwise stay cached
-  /// (up to 8 GB) and push the next phase into shared (host) memory.
+  /// (up to 8 GB) and push the next phase into shared (host) memory. Weights on
+  /// their way keep arriving.
   void Trim();
   /// Bounds the freed blocks kept for reuse (default 8 GB). Shrinking it
   /// needs an idle stream.
@@ -227,16 +242,18 @@ public:
 
 private:
   struct Pool;
+  struct WeightStream;
   std::shared_ptr<Pool> pool_;
   const Weights& weights_;
   hipStream_t stream_{nullptr};
   hipblasHandle_t blas_{nullptr};
   Gemm gemm_;
+  std::future<void> gemm_loaded_;
   std::map<std::string, Matrix, std::less<>> device_weights_;
   std::map<std::string, std::vector<LoraTerm>, std::less<>> loras_;
   std::vector<std::string_view> prefetched_groups_;
   // Kept between consecutive groups, until EndUploads or Trim.
-  std::unique_ptr<gufo::hip::WeightUpload> uploader_;
+  std::unique_ptr<WeightStream> loading_;
   Matrix packed_source_, packed_input_;
   std::size_t weight_bytes_{0};
   // Pinned buffers for weight uploads; see Runtime::UploadMapped.
@@ -246,12 +263,15 @@ private:
   struct StagedWeight {
     Matrix m, raw;
   };
-  Matrix Raw(std::size_t bytes);
+  Matrix Raw(std::size_t bytes, bool weight = false);
+  Gemm& LoadedGemm();
   Matrix PackedInput(const Matrix& x);
   void CopyToDevice(void* device, const void* host, std::size_t bytes);
   void UploadMapped(void* device, const void* host, std::size_t bytes);
   StagedWeight Stage(const qwen_image_21::Weight& w);
-  bool UploadGroup(std::string_view prefix);
+  void StageBatches();
+  void StoreBatch();
+  bool UploadMissing(std::string_view prefix);
   Matrix Store(std::string_view name, const qwen_image_21::Weight& w,
                StagedWeight target);
   void MergeLoras(Matrix& weight, std::span<const LoraTerm> terms);

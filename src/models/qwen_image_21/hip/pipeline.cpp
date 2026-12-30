@@ -4,6 +4,8 @@
 #include <bit>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <gufo/ext/device_probe.hpp>
 #include <gufo/ext/experimental/buffer_sink.hpp>
 #include <gufo/ext/families/qwen/control_tokens/control_tokens.hpp>
 #include <gufo/ext/host.hpp>
@@ -14,7 +16,9 @@
 #include <optional>
 #include <random>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
+#include <thread>
 #include <utility>
 
 #include "src/models/qwen_image_21/hip/memory.hpp"
@@ -271,7 +275,7 @@ EncodedPrompt EncodePrompt(Runtime& rt, const Tokenizer& tokenizer,
       cache.keys[0].rows < rows ? 0 : std::min(common, rows - 1) / 16 * 16;
   const int count = rows - first;
   const std::string prefix = "text_encoder.model.language_model.";
-  auto x = rt.Embed(rt.Weight(prefix + "embed_tokens.weight"),
+  auto x = rt.Embed(prefix + "embed_tokens.weight",
                     std::span(output.ids).subspan(first));
   std::erase_if(image_positions, [&](int row) { return row < first; });
   for (int& row : image_positions)
@@ -670,10 +674,11 @@ std::uint64_t LargeRequestBytes(const Runtime& rt, const EncodedPrompt& prompt,
 constexpr std::size_t kDefaultCacheBytes = 8ULL << 30;
 constexpr std::size_t kLargeRequestCacheBytes = 2ULL << 30;
 
-/// Whether the conditioning can stay beside the temporaries of a request.
+/// Whether the conditioning can stay beside the temporaries of a request and
+/// the transformer weights that a change of adapters dropped.
 bool RoomForConditioning(const Runtime& rt) {
   return hip::QueryDeviceMemory().Spare(kHostReserveBytes) + rt.CachedBytes() >=
-         2 * kDefaultCacheBytes;
+         2 * kDefaultCacheBytes + rt.MissingBytes("transformer.");
 }
 
 /// Modulation of one step: row 0 for the timestep, which the target uses, and
@@ -718,108 +723,142 @@ Runtime::HeadNames BlockHeads(const std::string& block) {
           name + "norm_k"};
 }
 
-/// The rest of a transformer block after its attention.
-Matrix FinishBlock(Runtime& rt, const std::string& block, const Matrix& x,
-                   const Matrix& attention, const Matrix& factors) {
-  const auto hidden = rt.Modulate(
-      rt.Linear(attention, block + ".attn.to_out.0"), factors, 1, x);
-  const auto mlp = rt.Linear(
-      rt.GatedLinear(rt.NormalizeModulate(hidden, factors, 2),
-                     block + ".img_mlp.gate_layer", block + ".img_mlp.proj"),
-      block + ".img_mlp.out");
-  return rt.Modulate(mlp, factors, 3, hidden);
+/// The rest of a transformer block after its attention. `next` modulates the
+/// input of what follows the block.
+Runtime::Hidden FinishBlock(Runtime& rt, const std::string& block,
+                            const Matrix& x, const Matrix& attention,
+                            const Matrix& factors, const Matrix& next) {
+  const auto hidden =
+      rt.AddModulated(rt.Linear(attention, block + ".attn.to_out.0"), factors,
+                      1, x, factors, 2);
+  const auto mlp =
+      rt.Linear(rt.GatedLinear(hidden.input, block + ".img_mlp.gate_layer",
+                               block + ".img_mlp.proj"),
+                block + ".img_mlp.out");
+  return rt.AddModulated(mlp, factors, 3, hidden.values, next, 0);
 }
 
-/// Fill the condition K/V caches before the first step, except the rows of an
-/// earlier request. Chunks bound the temporaries of multi-reference prompts.
-void Prefill(Runtime& rt, DiffusionContext& context,
-             const StepModulation& modulation,
-             const CancellationCheck& cancelled, const Observer& observer) {
-  constexpr int kChunk = 4096, kRemainder = 512;
-  const int rows = context.rows;
-  if (rows < 1 || !context.prefix.data ||
-      (context.shared_rows && !context.base->keys.back().data))
-    throw std::logic_error("invalid condition prefill");
-  rt.Observe(observer, "condition.input", context.prefix);
-  if (context.filled_rows == rows)
-    return;
-  const int first = context.filled_rows / 16 * 16;
-  std::vector<Matrix> chunks;
-  // Every chunk reads all weights, so a short remainder joins the last one.
-  for (int start = first; start < rows; start += chunks.back().rows)
-    chunks.push_back(context.prefix.Slice(
-        start, rows - start <= kChunk + kRemainder ? rows - start : kChunk));
-  if (first == 0)
-    for (auto& keys : context.keys)
-      keys = rt.NewPacked(
-          rows +
-              (context.base || context.prompt.images.empty() ? 0 : kSpareRows),
-          8192);
-  const auto factors = modulation.factors.Slice(1, 1);
-  const auto limits = rt.UploadLimits(context.limits);
-  const auto queries = rt.NewPacked(context.keys[0].rows, 4096);
-  for (int layer = 0; layer < 32; ++layer) {
-    Cancel(cancelled);
+/// Fills the condition K/V caches, except the rows of an earlier request.
+/// Chunks bound the temporaries of multi-reference prompts.
+class Prefill {
+public:
+  Prefill(Runtime& rt, DiffusionContext& context,
+          const StepModulation& modulation, const Observer& observer)
+      : rt_(rt),
+        context_(context),
+        observer_(observer),
+        first_(context.filled_rows / 16 * 16) {
+    constexpr int kRemainder = 512;
+    const int rows = context.rows;
+    if (rows < 1 || !context.prefix.data ||
+        (context.shared_rows && !context.base->keys.back().data))
+      throw std::logic_error("invalid condition prefill");
+    rt.Observe(observer, "condition.input", context.prefix);
+    if (context.filled_rows == rows)
+      return;
+    // Every chunk reads all weights, so a short remainder joins the last one.
+    factors_ = modulation.factors.Slice(1, 1);
+    for (int start = first_; start < rows;
+         start += chunks_.back().values.rows) {
+      const auto chunk = context.prefix.Slice(
+          start, rows - start <= kChunk + kRemainder ? rows - start : kChunk);
+      chunks_.push_back({chunk, rt.NormalizeModulate(chunk, factors_, 0)});
+    }
+    if (first_ == 0)
+      for (auto& keys : context.keys)
+        keys = rt.NewPacked(
+            rows + (context.base || context.prompt.images.empty() ? 0
+                                                                  : kSpareRows),
+            8192);
+    limits_ = rt.UploadLimits(context.limits);
+    queries_ = rt.NewPacked(context.keys[0].rows, 4096);
+  }
+
+  /// The caches of one transformer block, in order from the first.
+  void Block(int layer) {
+    if (chunks_.empty())
+      return;
     const auto block = BlockName(layer);
-    const auto& keys = context.keys[layer];
+    const auto& keys = context_.keys[layer];
     // Image rows attend to their whole image block, which can extend past a
     // chunk: first project every chunk, then attend.
-    for (std::size_t i = 0; i < chunks.size(); ++i) {
-      const int start = first + static_cast<int>(i) * kChunk;
-      rt.ProjectHeads(rt.NormalizeModulate(chunks[i], factors, 0),
-                      BlockHeads(block),
-                      context.rope.Slice(start, chunks[i].rows),
-                      RotaryPairs::kAdjacent, queries, keys, start);
+    for (std::size_t i = 0; i < chunks_.size(); ++i) {
+      const int start = first_ + static_cast<int>(i) * kChunk;
+      const auto input = std::exchange(chunks_[i].input, {});
+      rt_.ProjectHeads(input, BlockHeads(block),
+                       context_.rope.Slice(start, input.rows),
+                       RotaryPairs::kAdjacent, queries_, keys, start);
     }
     // The last layer's condition outputs are never read.
     if (layer == 31)
-      break;
+      return;
     std::vector<Runtime::KeyRows> spans;
-    if (context.shared_rows)
-      spans.push_back({context.base->keys[layer], context.shared_rows});
-    spans.push_back({keys, rows});
-    for (std::size_t i = 0; i < chunks.size(); ++i)
-      chunks[i] = FinishBlock(
-          rt, block, chunks[i],
-          rt.HeadAttention(queries, first + static_cast<int>(i) * kChunk,
-                           chunks[i].rows, spans, limits),
-          factors);
+    if (context_.shared_rows)
+      spans.push_back({context_.base->keys[layer], context_.shared_rows});
+    spans.push_back({keys, context_.rows});
+    for (std::size_t i = 0; i < chunks_.size(); ++i) {
+      const auto& x = chunks_[i].values;
+      chunks_[i] = FinishBlock(
+          rt_, block, x,
+          rt_.HeadAttention(queries_, first_ + static_cast<int>(i) * kChunk,
+                            x.rows, spans, limits_),
+          factors_, factors_);
+    }
     if (const auto name = "condition.block." + std::to_string(layer);
-        observer.Wants(name))
-      rt.Observe(observer, name, rt.Concat(chunks));
+        observer_.Wants(name)) {
+      std::vector<Matrix> rows;
+      for (const auto& chunk : chunks_)
+        rows.push_back(chunk.values);
+      rt_.Observe(observer_, name, rt_.Concat(rows));
+    }
   }
-}
 
+private:
+  static constexpr int kChunk = 4096;
+  Runtime& rt_;
+  DiffusionContext& context_;
+  const Observer& observer_;
+  int first_;
+  std::vector<Runtime::Hidden> chunks_;
+  Matrix factors_, limits_, queries_;
+};
+
+/// `prefill` fills the condition caches of every block right before their use.
 Matrix Denoise(Runtime& rt, const DiffusionContext& context,
                const Matrix& latent, const StepModulation& modulation, int step,
-               const CancellationCheck& cancelled, const Observer& observer) {
+               const CancellationCheck& cancelled, const Observer& observer,
+               Prefill* prefill) {
   const auto name = "dit." + std::to_string(step);
-  auto x = rt.Linear(latent, "transformer.img_in");
-  rt.Observe(observer, name + ".input", x);
+  const auto factors = modulation.factors.Slice(0, 1);
+  const auto output = modulation.output.Slice(0, 1);
+  Runtime::Hidden x{rt.Linear(latent, "transformer.img_in"), {}};
+  x.input = rt.NormalizeModulate(x.values, factors, 0);
+  rt.Observe(observer, name + ".input", x.values);
   rt.Observe(observer, name + ".modulation", modulation.linear);
   const auto rope = context.rope.Slice(context.rows, latent.rows);
-  const auto factors = modulation.factors.Slice(0, 1);
   const auto queries = rt.NewPacked(latent.rows, 4096);
   const auto keys = rt.NewPacked(latent.rows, 8192);
   for (int layer = 0; layer < 32; ++layer) {
     Cancel(cancelled);
+    if (prefill)
+      prefill->Block(layer);
     const auto block = BlockName(layer);
-    rt.ProjectHeads(rt.NormalizeModulate(x, factors, 0), BlockHeads(block),
-                    rope, RotaryPairs::kAdjacent, queries, keys, 0);
+    rt.ProjectHeads(std::exchange(x.input, {}), BlockHeads(block), rope,
+                    RotaryPairs::kAdjacent, queries, keys, 0);
     // Shared reference rows, own condition rows, then the target rows.
     std::vector<Runtime::KeyRows> spans;
     if (context.shared_rows)
       spans.push_back({context.base->keys[layer], context.shared_rows});
     spans.push_back({context.keys[layer], context.rows});
     spans.push_back({keys, latent.rows});
-    x = FinishBlock(rt, block, x,
-                    rt.HeadAttention(queries, 0, latent.rows, spans), factors);
-    rt.Observe(observer, name + ".block." + std::to_string(layer), x);
+    x = FinishBlock(rt, block, x.values,
+                    rt.HeadAttention(queries, 0, latent.rows, spans), factors,
+                    layer == 31 ? output : factors);
+    rt.Observe(observer, name + ".block." + std::to_string(layer), x.values);
   }
-  x = rt.Linear(rt.NormalizeModulate(x, modulation.output.Slice(0, 1), 0),
-                "transformer.proj_out");
-  rt.Observe(observer, name + ".output", x);
-  return x;
+  const auto velocity = rt.Linear(x.input, "transformer.proj_out");
+  rt.Observe(observer, name + ".output", velocity);
+  return velocity;
 }
 
 /// GPU memory the process holds at ready: the runtime's queues, kernel code
@@ -840,7 +879,8 @@ constexpr std::uint64_t kDefaultRequestBytes = std::uint64_t{4623} << 20;
 const Weights& AnnounceNeed(const Weights& weights) {
   gufo::hip::CountingSink count;
   for (const std::string_view prefix :
-       {"transformer.", "text_encoder.model.language_model.", "vae.decoder."})
+       {"transformer.", "text_encoder.model.language_model.layers.",
+        "vae.decoder."})
     for (const auto& [name, weight] : weights.Group(prefix)) {
       void* none = nullptr;
       (void)count.Loose(&none, weight->DeviceBytes(), "weight");
@@ -876,20 +916,46 @@ struct Model::Impl {
   std::map<std::string, LoraSchedule, std::less<>> schedules;
   Runtime runtime;
   std::mutex mutex;
-  // Under `mutex`: the set whose weights the runtime has built; reset while
-  // a switch is unfinished so the next request completes it.
+  // Under `mutex`: the set whose terms the runtime has; reset while a switch
+  // is unfinished so the next request completes it.
   std::optional<std::vector<Lora>> installed{std::in_place};
   // Published by a completed switch.
   std::vector<Lora> active;
   mutable std::mutex active_mutex;
   Conditioning conditioning;  // Of the last request, under `mutex`.
   std::atomic<bool> lost{false};
+#if defined(_WIN32)
+  // The driver puts a Radeon 8060S into a deep sleep 0.2 to 1 s after its last
+  // work, and a request that arrives then waits up to 0.5 s for its first
+  // kernel. Small copies keep it awake until this time, for no measurable
+  // power.
+  Clock::time_point awake_until;  // Under `mutex`.
+  std::condition_variable_any awake;
+  ext::DeviceProbe probe;
+  std::jthread keeper{[this](const std::stop_token& stop) { KeepAwake(stop); }};
+  void KeepAwake(const std::stop_token& stop);
+#endif
   explicit Impl(const std::filesystem::path& root)
       : weights(root), tokenizer(root), runtime(AnnounceNeed(weights)) {}
-  double SelectLoras(const std::vector<Lora>& requested,
-                     const CancellationCheck& cancelled);
+  double SelectLoras(const std::vector<Lora>& requested);
   SamplingConfig Sampling(const std::vector<Lora>& requested) const;
 };
+
+#if defined(_WIN32)
+void Model::Impl::KeepAwake(const std::stop_token& stop) {
+  // A request holds the mutex, so this waits for its end.
+  std::unique_lock lock(mutex);
+  while (awake.wait(lock, stop, [&] {
+    return !lost && Clock::now() < awake_until;
+  }) && !stop.stop_requested()) {
+    if (probe.Poll() == ext::DeviceProbeStatus::kLost)
+      lost.store(true, std::memory_order_release);
+    // Every second poll submits a copy; 200 ms between copies are enough.
+    awake.wait_for(lock, stop, std::chrono::milliseconds(75),
+                   [] { return false; });
+  }
+}
+#endif
 
 // The checkpoint's schedule, or that of the applied adapters.
 SamplingConfig Model::Impl::Sampling(const std::vector<Lora>& requested) const {
@@ -911,12 +977,9 @@ SamplingConfig Model::Impl::Sampling(const std::vector<Lora>& requested) const {
 }
 
 // Called under `mutex`. Switched weights rebuild from the checkpoint originals,
-// so returning to an earlier set reproduces its weights exactly. Every
-// target whose terms change is built here, so the merge cost is in
-// `lora_ms` and not in denoising. Weights left unbuilt by a failed switch
-// rebuild with the current terms on next use.
-double Model::Impl::SelectLoras(const std::vector<Lora>& requested,
-                                const CancellationCheck& cancelled) {
+// so returning to an earlier set reproduces its weights exactly. They stream
+// in like those of the first request, while the model already runs.
+double Model::Impl::SelectLoras(const std::vector<Lora>& requested) {
   std::vector<Lora> selected;
   for (const auto& lora : requested)
     if (lora.scale != 0)
@@ -937,28 +1000,9 @@ double Model::Impl::SelectLoras(const std::vector<Lora>& requested,
     active.clear();
   }
   installed.reset();
-  conditioning = {};
-  try {
-    const auto rebuild = runtime.SetLoras(std::move(terms));
-    // Stream the dropped weights from the files in bounded batches, as on
-    // first load (#830): rebuilding them through the mapping would leave the
-    // touched pages in the process working set on Windows. Every adapter
-    // target is a transformer weight; the loop below then finds them resident
-    // and only falls back to the mapping when the files cannot be streamed.
-    if (!rebuild.empty()) {
-      Cancel(cancelled);
-      runtime.UploadMissing("transformer.");
-    }
-    for (const auto& name : rebuild) {
-      Cancel(cancelled);
-      runtime.Weight(name);
-    }
-    runtime.Synchronize();
-  } catch (...) {
-    (void)hipStreamSynchronize(runtime.stream());
-    runtime.EndUploads();
-    throw;
-  }
+  // Adapters leave the text encoder as it is.
+  conditioning.context = {};
+  runtime.SetLoras(std::move(terms));
   installed = selected;
   std::lock_guard active_lock(active_mutex);
   active = std::move(selected);
@@ -1019,11 +1063,15 @@ Result Model::Generate(const Request& request,
   std::unique_lock lock(impl_->mutex);
   if (DeviceLost())
     throw std::runtime_error("Qwen-Image GPU context lost; restart the server");
+#if defined(_WIN32)
+  impl_->awake_until = Clock::now() + std::chrono::minutes(10);
+  impl_->awake.notify_one();
+#endif
   Cancel(cancelled);
   const auto total_start = Clock::now();
   auto& rt = impl_->runtime;
   rt.SetCacheLimit(kDefaultCacheBytes);
-  const double lora_ms = impl_->SelectLoras(request.loras, cancelled);
+  const double lora_ms = impl_->SelectLoras(request.loras);
   const auto start = Clock::now();
   Result result;
   result.metrics.lora_ms = lora_ms;
@@ -1057,6 +1105,15 @@ Result Model::Generate(const Request& request,
   if (observer.write || !RoomForConditioning(rt))
     conditioning = {};
   try {
+    // After the start, the files are the slowest part of a request.
+    std::vector<std::string_view> groups;
+    if (!request.images.empty())
+      groups.push_back("text_encoder.model.visual.");
+    groups.push_back("text_encoder.model.language_model.layers.");
+    if (!request.images.empty() || request.init_image)
+      groups.push_back("vae.encoder.");
+    groups.insert(groups.end(), {"transformer.", "vae.decoder."});
+    rt.Stream(groups);
     const auto prompt = EncodePrompt(rt, impl_->tokenizer, request,
                                      conditioning.encoder, cancelled, observer);
     const int height = request.height / 16, width = request.width / 16;
@@ -1089,7 +1146,7 @@ Result Model::Generate(const Request& request,
       auto available = memory.Available(kHostReserveBytes);
       if (memory.Spare(kHostReserveBytes) < need + kDefaultCacheBytes) {
         conditioning = {};
-        rt.Evict("text_encoder.model.language_model.");
+        rt.Evict("text_encoder.model.language_model.layers.");
         rt.Evict("text_encoder.model.visual.");
         // Freed temporaries stay cached up to this bound (8 GB otherwise).
         rt.SetCacheLimit(kLargeRequestCacheBytes);
@@ -1132,8 +1189,6 @@ Result Model::Generate(const Request& request,
       init_latent = EncodeVae(rt, impl_->weights, *init_image, cancelled,
                               Prefixed(observer, "init."));
     }
-    // The first request streams the decoder right after the transformer.
-    rt.UploadMissing("vae.decoder.");
     // Drop cached encoder and VAE-encoder temporaries before the caches fill.
     rt.Trim();
     result.metrics.prompt_ms = Milliseconds(start);
@@ -1173,20 +1228,36 @@ Result Model::Generate(const Request& request,
       rt.Observe(observer, "init.latent", latent);
     }
     auto modulation = Modulation(rt, sigmas[0]);
-    Prefill(rt, *context, modulation, cancelled, observer);
+    std::optional<Prefill> prefill, negative_prefill;
+    prefill.emplace(rt, *context, modulation, observer);
     if (negative_context)
-      Prefill(rt, *negative_context, modulation, cancelled, negative_observer);
-    report("prefilled");
+      negative_prefill.emplace(rt, *negative_context, modulation,
+                               negative_observer);
+    // While the weights still arrive, the first step fills the caches block by
+    // block and needs no second pass over all of them.
+    if (large || !rt.Streaming()) {
+      for (auto* pass : {&prefill, &negative_prefill}) {
+        for (int layer = 0; *pass && layer < 32; ++layer) {
+          Cancel(cancelled);
+          (*pass)->Block(layer);
+        }
+        pass->reset();
+      }
+      report("prefilled");
+    }
     for (int step = 0; step < run_steps; ++step) {
       if (large)
         GuardMemory(step);
       if (step)
         modulation = Modulation(rt, sigmas[step]);
-      auto velocity =
-          Denoise(rt, *context, latent, modulation, step, cancelled, observer);
+      auto velocity = Denoise(rt, *context, latent, modulation, step, cancelled,
+                              observer, prefill ? &*prefill : nullptr);
+      prefill.reset();
       if (guided) {
-        const auto negative = Denoise(rt, *negative_context, latent, modulation,
-                                      step, cancelled, negative_observer);
+        const auto negative = Denoise(
+            rt, *negative_context, latent, modulation, step, cancelled,
+            negative_observer, negative_prefill ? &*negative_prefill : nullptr);
+        negative_prefill.reset();
         velocity = rt.Guidance(velocity, negative, guidance);
         rt.Observe(observer, "dit." + std::to_string(step) + ".guided",
                    velocity);
@@ -1201,6 +1272,11 @@ Result Model::Generate(const Request& request,
       rt.Observe(observer, "latent." + std::to_string(step), latent);
       if (step == 0)
         report("step0");
+      // The VAE decoder follows the transformer.
+      if (step == std::min(1, run_steps - 1)) {
+        rt.FinishUploads();
+        rt.EndUploads();
+      }
     }
     rt.Synchronize();
     result.metrics.denoise_ms = Milliseconds(denoise_start);
