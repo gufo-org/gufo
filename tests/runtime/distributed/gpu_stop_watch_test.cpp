@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -99,6 +100,44 @@ void ItGivesUpAfterItsRounds() {
   Require(!watch.active(), "the watch did not end");
 }
 
+/// One line per watch that remapped a queue, however it ends; none otherwise.
+void EveryRemapIsLogged() {
+  const std::string path = "gpu_stop_watch_test.log";
+  if (std::freopen(path.c_str(), "w", stderr) == nullptr) {
+    std::puts("FAIL: the log could not be redirected");
+    std::exit(1);
+  }
+  const auto watch_for = [](milliseconds time, bool progress) {
+    Fixture f;
+    GpuStopWatch watch(f.config, f.now, kNarrow, &f.last);
+    f.Wait(watch, time);
+    if (progress) {
+      watch.Progress();
+    }
+  };
+  watch_for(milliseconds(250), false);
+  watch_for(milliseconds(250), true);
+  watch_for(milliseconds(260), true);
+  watch_for(milliseconds(260), false);
+  watch_for(milliseconds(10'000), false);
+  watch_for(milliseconds(10'000), true);
+  std::fflush(stderr);
+  std::string events;
+  std::ifstream log(path);
+  for (std::string line; std::getline(log, line);) {
+    const auto at = line.find("event=");
+    if (at != std::string::npos) {
+      events += line.substr(at + 6, line.find(' ', at) - at - 6) + ";";
+    }
+  }
+  if (events !=
+      "gpu_queue_restarted;gpu_queue_remapped;gpu_queue_stopped;gpu_queue_"
+      "stopped;") {
+    std::printf("FAIL: logged %s\n", events.c_str());
+    std::exit(1);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -106,5 +145,6 @@ int main() {
   AWidePassWaitsLonger();
   QueuesAreRemappedOneAtATime();
   ItGivesUpAfterItsRounds();
+  EveryRemapIsLogged();
   std::puts("distributed_gpu_stop_watch_test: ok");
 }

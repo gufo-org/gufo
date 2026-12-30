@@ -126,7 +126,7 @@ struct Executor::PinnedInputGuard {
     if (!completed) {
       if (executor->ple_pending_)
         (void)executor->WaitPle(nullptr);
-      (void)hipStreamSynchronize(stream);
+      (void)executor->Synchronize(stream);
       // The next forward must not reuse this pass's deferred scratch.
       executor->defer_residual_ = false;
       executor->res_deferred_ = false;
@@ -1207,7 +1207,7 @@ bool Executor::MaterializeGdnOn(const Session& session, std::string* error_msg,
       }
     }
     if (!Check(hipGetLastError(), "recurrent chain", error_msg) ||
-        !Check(hipStreamSynchronize(stream), "recurrent chain", error_msg))
+        !Check(Synchronize(stream), "recurrent chain", error_msg))
       return false;
   }
   const std::uint32_t keep = session.gdn_pending_.exchange(0);
@@ -1246,7 +1246,7 @@ bool Executor::MaterializeGdnOn(const Session& session, std::string* error_msg,
       return false;
   }
   return Check(hipGetLastError(), "state rollback", error_msg) &&
-         Check(hipStreamSynchronize(stream), "state rollback", error_msg);
+         Check(Synchronize(stream), "state rollback", error_msg);
 }
 
 bool Executor::Rollback(Session& session, std::uint32_t keep,
@@ -1415,7 +1415,7 @@ bool Executor::Rollback(Session& session, std::uint32_t keep,
   // Start it only once the remaining operation is the stream drain.
   if (direct && !download(logits))
     return false;
-  if (!Check(hipStreamSynchronize(stream_), "rollback", error_msg)) {
+  if (!Check(Synchronize(stream_), "rollback", error_msg)) {
     return false;
   }
   if (logits != nullptr && !direct) {
@@ -1901,7 +1901,7 @@ bool Executor::RestoreSnapshot(Session& session,
   if (layout.images.empty())
     session.ConfigureVision(nullptr, nullptr, stream_);
   // The session's queued work targets buffers the copies overwrite.
-  if (!Check(hipStreamSynchronize(stream_), "restore drain", error_msg)) {
+  if (!Check(Synchronize(stream_), "restore drain", error_msg)) {
     return false;
   }
   const bool borrowed = deferred && deferred->registry_ == session.snapshots_;

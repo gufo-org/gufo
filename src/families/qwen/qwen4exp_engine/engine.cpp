@@ -303,6 +303,7 @@ std::shared_ptr<Model> Model::Load(
     exec.start_reduce = std::move(reduce.start);
     exec.finish_reduce = std::move(reduce.finish);
     exec.reduce_status = std::move(reduce.status);
+    exec.communicator = options.tp_communicator;
   }
   m->executor_ =
       rocm::Executor::Create(*m->device_, m->ngram_.get(), exec, error_msg);
