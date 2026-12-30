@@ -86,18 +86,20 @@ constexpr int kSignGroups = kSignDims / 4;  // 4-input groups of the table
 /// in group order, kept in registers: the lead's groups of every row, the
 /// rest's of the rows SignThreshold keeps.
 /// kPair (n even): thread t of a chunk takes its rows 2t and 2t + 1, one
-/// 8-byte load a word (else rows t and t + 1024). The picks are the same:
-/// each round takes the chunk's largest (value, lowest row) wherever its
-/// rows sit.
+/// 8-byte load a word (else rows t and t + 1024). The picks are the same: the
+/// chunk's largest by (value, lowest row), wherever its rows sit.
 template<bool kPair>
 __global__ __launch_bounds__(kSignThreads, 1) void SignScoresChunkTopKernel(
     const std::uint32_t* __restrict__ bits, const float* __restrict__ scale,
     const std::int32_t* __restrict__ dims, const float* __restrict__ spread,
     int n, const float* __restrict__ x, int k, std::int32_t* __restrict__ ids) {
   __shared__ float lut[kSignGroups * 16];
-  __shared__ float s_v[kSignThreads / kWave];
-  __shared__ int s_i[kSignThreads / kWave];
-  __shared__ int s_pick;
+  // Each wave's best kept rows in order (see below).
+  constexpr int kListed = 4;
+  __shared__ float s_v[kListed][kWave];
+  __shared__ int s_i[kListed][kWave];
+  __shared__ int s_used[kWave];
+  __shared__ int s_taken;
   __shared__ float s_sums[2][kSignChunk / 64];
   for (int e = threadIdx.x; e < kSignGroups * 16; e += kSignThreads) {
     const int g = e / 16, v = e % 16;
@@ -143,15 +145,21 @@ __global__ __launch_bounds__(kSignThreads, 1) void SignScoresChunkTopKernel(
     float v0 = scale0 * acc0, v1 = scale1 * acc1;
     const float least = SignThreshold(v0, v1, s_sums);
     const bool keep0 = valid0 && v0 >= least, keep1 = valid1 && v1 >= least;
-    const auto rest = [&](int slot, float acc) {
+    // The thread's kept row, then its second one where both are.
+#pragma unroll 1
+    for (int pass = 0; pass < 2; ++pass) {
+      if (!(pass == 0 ? keep0 || keep1 : keep0 && keep1))
+        break;
+      const bool first = pass == 0 && keep0;
       const uint4* p = reinterpret_cast<const uint4*>(
           bits + static_cast<std::size_t>(kSignLeadWords) * n +
-          static_cast<std::size_t>(slot) * kSignRestWords);
+          static_cast<std::size_t>(first ? r0 : r1) * kSignRestWords);
       uint4 q[kSignRestWords / 4];
 #pragma unroll
       for (int i = 0; i < kSignRestWords / 4; ++i)
         q[i] = p[i];
       const float* l = lut + kSignLeadWords * 8 * 16;
+      float acc = first ? acc0 : acc1;
 #pragma unroll
       for (int i = 0; i < kSignRestWords / 4; ++i) {
         const std::uint32_t word[4] = {q[i].x, q[i].y, q[i].z, q[i].w};
@@ -159,66 +167,82 @@ __global__ __launch_bounds__(kSignThreads, 1) void SignScoresChunkTopKernel(
         for (int j = 0; j < 32; ++j)
           acc += l[(i * 32 + j) * 16 + ((word[j / 8] >> (4 * (j % 8))) & 15u)];
       }
-      return acc;
-    };
-    // The thread's kept slot, and its second one where both are.
-    if (keep0 || keep1) {
-      const float acc = rest(keep0 ? r0 : r1, keep0 ? acc0 : acc1);
-      (keep0 ? acc0 : acc1) = acc;
+      (first ? acc0 : acc1) = acc;
     }
-    if (keep0 && keep1)
-      acc1 = rest(r1, acc1);
     v0 = keep0 ? scale0 * acc0 : -INFINITY;
     v1 = keep1 ? scale1 * acc1 : -INFINITY;
     if (v0 != v0)
       v0 = -INFINITY;
     if (v1 != v1)
       v1 = -INFINITY;
-    for (int r = 0; r < k; ++r) {
-      float bv = v0;
-      int bi = r0;
-      if (v1 > bv || (v1 == bv && r1 < bi)) {
-        bv = v1;
-        bi = r1;
-      }
+    // Every wave lists its best kListed rows, then wave 0 merges the lists: k
+    // times the largest head by (value, lowest row). Two barriers in all, not
+    // two a pick. When a list runs dry before that (rare), its rest may hold
+    // the next pick: the waves take back what was not picked and list again.
+    const auto best = [](float& v, int& i) __attribute__((always_inline)) {
 #pragma unroll
       for (int off = kWave / 2; off > 0; off /= 2) {
-        const float ov = __shfl_xor(bv, off, kWave);
-        const int oi = __shfl_xor(bi, off, kWave);
-        if (ov > bv || (ov == bv && oi < bi)) {
-          bv = ov;
-          bi = oi;
+        const float ov = __shfl_xor(v, off, kWave);
+        const int oi = __shfl_xor(i, off, kWave);
+        if (ov > v || (ov == v && oi < i)) {
+          v = ov;
+          i = oi;
         }
       }
-      if (lane == 0) {
-        s_v[wave] = bv;
-        s_i[wave] = bi;
-      }
-      __syncthreads();
-      if (wave == 0) {
-        bv = s_v[lane];
-        bi = s_i[lane];
-#pragma unroll
-        for (int off = kWave / 2; off > 0; off /= 2) {
-          const float ov = __shfl_xor(bv, off, kWave);
-          const int oi = __shfl_xor(bi, off, kWave);
-          if (ov > bv || (ov == bv && oi < bi)) {
-            bv = ov;
-            bi = oi;
-          }
+    };
+    for (int taken = 0;;) {
+#pragma unroll 1
+      for (int j = 0; j < kListed; ++j) {
+        float bv = v0;
+        int bi = r0;
+        if (v1 > bv) {
+          bv = v1;
+          bi = r1;
         }
+        best(bv, bi);
         if (lane == 0) {
-          const int pick = bi < n ? bi : base;
-          ids[chunk * k + r] = SignRow(pick, n);
-          s_pick = pick;
+          s_v[j][wave] = bv;
+          s_i[j][wave] = bi;
         }
+        if (r0 == bi)
+          v0 = -INFINITY;
+        if (r1 == bi)
+          v1 = -INFINITY;
       }
       __syncthreads();
-      const int pick = s_pick;
-      if (r0 == pick)
-        v0 = -INFINITY;
-      if (r1 == pick)
-        v1 = -INFINITY;
+      if (wave == 0) {  // lane w holds the head of wave w's list
+        int used = 0;
+        float hv = s_v[0][lane];
+        int hi = s_i[0][lane];
+        for (bool dry = false; taken < k && !dry; ++taken) {
+          float bv = hv;
+          int bi = hi;
+          best(bv, bi);
+          if (lane == 0)
+            ids[chunk * k + taken] = SignRow(bi < n ? bi : base, n);
+          if (hi == bi && ++used < kListed) {
+            hv = s_v[used][lane];
+            hi = s_i[used][lane];
+          }
+          dry = __ballot(used == kListed) != 0;
+        }
+        s_used[lane] = used;
+        if (lane == 0)
+          s_taken = taken;
+      }
+      __syncthreads();
+      taken = s_taken;
+      if (taken >= k)
+        break;
+      for (int j = s_used[wave]; j < kListed; ++j) {
+        const float v = s_v[j][wave];
+        const int i = s_i[j][wave];
+        if (v > -INFINITY && i == r0)
+          v0 = v;
+        if (v > -INFINITY && i == r1)
+          v1 = v;
+      }
+      __syncthreads();
     }
   }
 }
