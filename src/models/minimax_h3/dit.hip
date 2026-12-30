@@ -91,8 +91,9 @@ bool ValidateTarget(int* device, std::string* error) {
         gufo::hip::IsRdna3(properties.gcnArchName)) ||
       properties.integrated == 0) {
     SetError(error,
-             "MiniMax H3 DiT supports only integrated RDNA 3.5 APUs (gfx1151 "
-             "Strix Halo, gfx1150 Strix Point); detected " +
+             "MiniMax H3 DiT supports only integrated RDNA 3/3.5 APUs "
+             "(gfx1151 Strix Halo, gfx1150 Strix Point, gfx1103 "
+             "Phoenix/Hawk Point); detected " +
                  std::string(properties.gcnArchName));
     return false;
   }

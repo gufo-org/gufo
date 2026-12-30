@@ -316,8 +316,9 @@ fn gpu_check(machine: &Machine<'_>, errors: &mut Vec<Vec<u8>>) -> Check {
         (
             Status::Fail,
             [
-                &b"Unsupported GPU architecture: expected gfx1151 (Strix Halo or Gorgon Halo) or \
-                   gfx1150 (Strix Point or Gorgon Point), detected "[..],
+                &b"Unsupported GPU architecture: expected gfx1151 (Strix Halo or Gorgon Halo), \
+                   gfx1150 (Strix Point or Gorgon Point) or gfx1103 (Phoenix or Hawk Point), \
+                   detected "[..],
                 machine.gpu_architecture,
             ]
             .concat(),

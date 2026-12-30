@@ -30,7 +30,7 @@ pub(crate) fn command(program: &[u8]) -> Command {
     );
     let mut command = Command::new("gufo")
         .bin_name(program)
-        .about("Fast LLM & DiT video inference engine for AMD RDNA 3.5 APUs (gfx1151 Strix Halo, gfx1150 Strix Point).")
+        .about("Fast LLM & DiT video inference engine for AMD RDNA 3/3.5 APUs (gfx1151 Strix Halo, gfx1150 Strix Point, gfx1103 Phoenix/Hawk Point).")
         .after_help(after)
         .no_binary_name(true)
         .disable_help_flag(true)

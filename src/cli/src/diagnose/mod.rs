@@ -15,7 +15,7 @@ use crate::options::command::{self, Bytes, path, text};
 #[derive(Debug, Clone, PartialEq, Eq, clap::Parser)]
 #[command(
     name = "gufo diagnose",
-    about = "Run non-interactive system, hardware, and benchmark diagnostics for AMD RDNA 3.5 APUs."
+    about = "Run non-interactive system, hardware, and benchmark diagnostics for AMD RDNA 3/3.5 APUs."
 )]
 pub(crate) struct Request {
     /// Emit structured JSON output conforming to diagnostics schema v1.0.0

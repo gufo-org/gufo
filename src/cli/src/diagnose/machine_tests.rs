@@ -285,8 +285,8 @@ fn the_gpu_check_names_another_hip_device() {
     assert_eq!(check.status, Status::Fail);
     assert_eq!(
         text(&check.message),
-        "Unsupported GPU architecture: expected gfx1151 (Strix Halo or Gorgon Halo) or gfx1150 \
-         (Strix Point or Gorgon Point), detected gfx1102"
+        "Unsupported GPU architecture: expected gfx1151 (Strix Halo or Gorgon Halo), gfx1150 \
+         (Strix Point or Gorgon Point) or gfx1103 (Phoenix or Hawk Point), detected gfx1102"
     );
     assert_eq!(errors, [b"Unsupported GPU architecture: gfx1102"]);
 }
