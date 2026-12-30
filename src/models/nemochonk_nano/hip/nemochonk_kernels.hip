@@ -2372,7 +2372,7 @@ __device__ inline float MoeRowDot(const std::uint8_t* __restrict__ qs,
   uint2 pk{};
   unsigned base_e = 0;
   if constexpr (kE2) {
-    pk = e2[static_cast<std::size_t>(e) * kRows + row];
+    pk = LoadOnce(e2 + static_cast<std::size_t>(e) * kRows + row);
     base_e = pk.x & 0xFFu;
   }
   const std::uint8_t* raw = nullptr;
@@ -2397,13 +2397,14 @@ __device__ inline float MoeRowDot(const std::uint8_t* __restrict__ qs,
           (c < 3) ? (pk.x >> (8 + 8 * c)) : (pk.y >> (8 * (c - 3)));
 #pragma unroll
       for (int j = 0; j < 4; ++j)
-        acc += Mxfp4Dot(q[j], base_e + ((cd >> (2 * j)) & 3u),
+        acc += Mxfp4Dot(LoadOnce(q + j), base_e + ((cd >> (2 * j)) & 3u),
                         x + (4 * c + j) * 32);
     } else {
       const unsigned eb = *reinterpret_cast<const unsigned*>(ex + i);
 #pragma unroll
       for (int j = 0; j < 4; ++j)
-        acc += Mxfp4Dot(q[j], (eb >> (8 * j)) & 0xFFu, x + (4 * c + j) * 32);
+        acc += Mxfp4Dot(LoadOnce(q + j), (eb >> (8 * j)) & 0xFFu,
+                        x + (4 * c + j) * 32);
     }
   }
   part[wave][lane] = acc;
@@ -2512,7 +2513,7 @@ __device__ inline void MoeRowDotGroup(
   uint2 pk{};
   unsigned base_e = 0;
   if constexpr (kE2) {
-    pk = e2[static_cast<std::size_t>(e) * kRows + row];
+    pk = LoadOnce(e2 + static_cast<std::size_t>(e) * kRows + row);
     base_e = pk.x & 0xFFu;
   }
   // Chunk c of the row: its 4 blocks' bytes and (unless kE2) exponents.
@@ -2708,8 +2709,8 @@ __device__ inline void MoeDownPairsDot(const std::uint8_t* __restrict__ qs,
   float acc[M][4] = {};
   for (int c = wave; c < nc; c += kW) {
     // Rows r .. r + 3, the chunk's 4 exponents each.
-    const uint4 sc4 = *reinterpret_cast<const uint4*>(
-        ex + Mxfp4PairScale(e, r, 4 * c, kN, kb));
+    const uint4 sc4 = LoadOnce(reinterpret_cast<const uint4*>(
+        ex + Mxfp4PairScale(e, r, 4 * c, kN, kb)));
     const unsigned scw[4] = {sc4.x, sc4.y, sc4.z, sc4.w};
 #pragma unroll
     for (int jb = 0; jb < 4; ++jb) {
