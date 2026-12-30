@@ -13,6 +13,7 @@
 #include <type_traits>
 
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_load_once.hpp"
 
 namespace gufo::models::nemochonk::hipk {
 
@@ -80,8 +81,11 @@ constexpr int kGemvTokensWide = 8;
 /// scale 0.
 constexpr std::uint32_t kQ8TailExponent = 108;
 
+template<bool kOnce = false>
 __device__ __forceinline__ uint2 Q8TailWords(const std::int8_t* row, int lane) {
-  return *reinterpret_cast<const uint2*>(row + kQ8TailCols + lane / 2 * 8);
+  const auto* p =
+      reinterpret_cast<const uint2*>(row + kQ8TailCols + lane / 2 * 8);
+  return kOnce ? LoadOnce(p) : *p;
 }
 /// The row's exponent in place, as float bits.
 __device__ __forceinline__ std::uint32_t Q8TailBase(uint2 words) {
@@ -138,12 +142,15 @@ __device__ __forceinline__ void GemvQ8Rows(
   };
   const int k = kK > 0 ? kK : k_arg;
   const int kb = k / 32;
+  // The launches of more rows than a block takes are the not exact ones of 8:
+  // their blocks share the weights.
+  constexpr bool kOnce = kTokens != 8 || kExact;
   float acc[kRows][kTokens] = {};
   uint2 tail[kRows];
   if constexpr (kTail) {
 #pragma unroll
     for (int r = 0; r < kRows; ++r)
-      tail[r] = Q8TailWords(
+      tail[r] = Q8TailWords<kOnce>(
           qs + static_cast<std::size_t>(min(row0 + r, n - 1)) * ldq, lane);
   }
   // kPaired: rows and tokens in pairs (a, b) and (t, u). RDNA 3.5 issues two
@@ -193,8 +200,9 @@ __device__ __forceinline__ void GemvQ8Rows(
 #pragma unroll
       for (int r = 0; r < kRows; ++r) {
         const int row = min(row0 + r, n - 1);
-        q[r] = *reinterpret_cast<const int4*>(
+        const auto* p = reinterpret_cast<const int4*>(
             qs + static_cast<std::size_t>(row) * ldq + off);
+        q[r] = kOnce ? LoadOnce(p) : *p;
         if constexpr (kTail)
           sc[r] = Q8TailScale(tail[r], Q8TailBase(tail[r]), off0 / 512);
         else

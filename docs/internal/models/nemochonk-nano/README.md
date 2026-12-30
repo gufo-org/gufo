@@ -95,6 +95,10 @@ stay F32. Checkpoints inside a pass are captured in place.
   of its own for the side stream. The engine checks that once at load, logs
   `event=side_stream concurrent=true` or `false`, and with `false` decodes
   without the read-ahead (`nemochonk_nano.stream_queues_*`).
+- Decode reads each weight once a pass, so its launches load them past the
+  last-level cache (`LoadOnce`): there the pass keeps its activations, row
+  logs and the weights read ahead. Launches whose blocks share weights (more
+  rows than a block takes) load them plainly.
 - Every per-session kernel sees the rows of its own session only, so batched
   results equal serial ones byte for byte (`nemochonk_nano_batch_check`).
 - A verification leaves the recurrent state as before its rows and logs each

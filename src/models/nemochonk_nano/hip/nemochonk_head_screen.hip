@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "src/models/nemochonk_nano/hip/nemochonk_head_screen.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_load_once.hpp"
 
 namespace gufo::models::nemochonk::hipk {
 
@@ -489,7 +490,7 @@ __global__ __launch_bounds__(kThreads) void ScreenKernel(
     uint4 c[kChunk];
 #pragma unroll
     for (int j = 0; j < kChunk; ++j)
-      c[j] = at[(from + j) * kThreads];
+      c[j] = LoadOnce(at + (from + j) * kThreads);
 #pragma unroll
     for (int j = 0; j < kChunk; ++j) {
       const std::uint32_t bits[4] = {c[j].x, c[j].y, c[j].z, c[j].w};

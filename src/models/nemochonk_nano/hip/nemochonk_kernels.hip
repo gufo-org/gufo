@@ -9,6 +9,7 @@
 
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels_common.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_load_once.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_mega_misc.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_mxfp4_raw.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_waits.hpp"
@@ -76,13 +77,15 @@ enum class Dense : std::uint8_t { kF32, kBf16, k12 };
 
 /// Lane `lane`'s 8 values of a 256-value stripe `p` of 12-bit values, divided
 /// by the row's scale.
+template<bool kOnce>
 __device__ __forceinline__ void Dense12Values(const std::uint32_t* p,
                                               const float* far_values,
                                               int lane, float (&out)[8]) {
   struct Words {
     std::uint32_t w[3];
   };
-  const Words u = reinterpret_cast<const Words*>(p)[lane];
+  const auto* at = reinterpret_cast<const Words*>(p) + lane;
+  const Words u = kOnce ? LoadOnce(at) : *at;
   std::uint32_t v[8], least = ~0u;
 #pragma unroll
   for (int i = 0; i < 8; ++i) {
@@ -134,7 +137,8 @@ __global__ __launch_bounds__(256) void GemvDenseKernel(
       float wv[8];
       if constexpr (kStore == Dense::k12) {
         const auto* p = static_cast<const std::uint32_t*>(w);
-        Dense12Values(p + static_cast<std::size_t>(rr) * (k / 8 * 3) +
+        // Blocks of 8 tokens may share the rows with others.
+        Dense12Values<(kTokens < 8)>(p + static_cast<std::size_t>(rr) * (k / 8 * 3) +
                           off0 / 8 * 3,
                       reinterpret_cast<const float*>(p) +
                           static_cast<std::size_t>(n) * (k / 8 * 3) +
@@ -2527,7 +2531,7 @@ __device__ inline void MoeRowDotGroup(
       const uint4* q = reinterpret_cast<const uint4*>(qs + i * 16);
 #pragma unroll
       for (int j = 0; j < 4; ++j)
-        qv[j] = q[j];
+        qv[j] = LoadOnce(q + j);
       return kE2 ? 0u : *reinterpret_cast<const unsigned*>(ex + i);
     }
   };
@@ -2734,7 +2738,7 @@ __device__ inline void MoeDownPairsDot(const std::uint8_t* __restrict__ qs,
 #pragma unroll
       for (int j = 0; j < 16; ++j)
         w[j] = (pm >> j) & 1u
-                   ? *reinterpret_cast<const unsigned*>(base + j * kN)
+                   ? LoadOnce(reinterpret_cast<const unsigned*>(base + j * kN))
                    : 0u;
       if constexpr (kSparse) {
         // Only the FMAs whose input is not zero: each one left out would
