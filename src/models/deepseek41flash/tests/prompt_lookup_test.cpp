@@ -1,6 +1,6 @@
 // Copies from the answer being written need a longer match than copies from
 // the prompt (PromptLookup::Find's `own`), unless the answer is in a loop
-// (Find's `period`).
+// (`Match::period`).
 #include "prompt_lookup.hpp"
 
 #include <algorithm>
@@ -43,9 +43,10 @@ struct History {
     anchor = 1005 + static_cast<std::int32_t>(repeated) - 1;
     lookup.Extend(committed);
   }
-  Lookup::Match Find(std::size_t own) {
+  Lookup::Match Find(std::size_t own, bool loops = false) {
     return lookup.Find(committed, std::span<const std::int32_t>(&anchor, 1),
-                       Lookup::kMinMatch, false, nullptr, own);
+                       Lookup::kMinMatch, false, nullptr,
+                       {.start = own, .loops = loops});
   }
   Tokens committed;
   std::int32_t anchor = 0;
@@ -81,8 +82,8 @@ void CheckPromptBehindAnswer() {
   const auto any = lookup.Find(committed, tail);
   Require(any.start == own + 17 && any.length == 17,
           "setup: the answer's occurrence does not match further");
-  const auto match =
-      lookup.Find(committed, tail, Lookup::kMinMatch, false, nullptr, own);
+  const auto match = lookup.Find(committed, tail, Lookup::kMinMatch, false,
+                                 nullptr, {.start = own});
   Require(match.start == 14 && match.length == 14,
           "the prompt's occurrence was not taken");
 }
@@ -114,7 +115,8 @@ struct Loop {
     lookup.Extend(committed);
     std::size_t agreed = 0;
     match = lookup.Find(committed, all.last(1), Lookup::kMinMatch, false,
-                        &agreed, own, loops ? &found : nullptr);
+                        &agreed, {.start = own, .loops = loops});
+    found = match.period;
     Tokens copy;
     for (std::size_t k = 0; match.length != 0 && k < agreed && k < 15; ++k) {
       copy.push_back(context.at(match.start + (found != 0 ? k % found : k)));
@@ -158,7 +160,7 @@ void CheckLoops() {
   }
 }
 
-// Without `period` (sampled requests) nothing changes: the long match, and a
+// Without `loops` (sampled requests) nothing changes: the long match, and a
 // copy that ends with the known text.
 void CheckLoopsOff() {
   Require(Loop(2, 25).Copy(false).empty(),
@@ -186,21 +188,10 @@ void CheckLoopThatEnded() {
 // A phrase that returns once, further back than it is long, is not a loop.
 void CheckAccidentalRepeat() {
   History h(Lookup::kSampledMinMatch - 1);
-  std::size_t period = 1;
-  const auto find = [&](std::size_t own) {
-    return h.lookup.Find(h.committed,
-                         std::span<const std::int32_t>(&h.anchor, 1),
-                         Lookup::kMinMatch, false, nullptr, own, &period);
-  };
-  Require(find(0).length == 0 && period == 0, "a short repeat was copied");
-  Require(find(Lookup::kNoResume).length != 0 && period == 0,
+  Require(h.Find(0, true).length == 0, "a short repeat was copied");
+  const auto prompt = h.Find(Lookup::kNoResume, true);
+  Require(prompt.length != 0 && prompt.period == 0,
           "a phrase of the prompt was taken for a loop");
-  // Too little context for a match, or nothing to resume: also no loop.
-  period = 1;
-  const auto none = h.lookup.Find(
-      {}, std::span<const std::int32_t>(&h.anchor, 1), Lookup::kMinMatch, false,
-      nullptr, Lookup::kNoResume, &period);
-  Require(none.length == 0 && period == 0, "an early return left a period");
 }
 
 }  // namespace
