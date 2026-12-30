@@ -23,6 +23,13 @@ struct TextSite {
   TextLayout layout;
   std::uint64_t inputs, outputs;
   std::uint64_t experts{1};
+  // When output_sliced is true (a TP2 rank's contiguous slice of a split
+  // output projection), ReadTextAdapter validates the adapter against the full
+  // `outputs`, while UploadDeviceLora keeps only rows
+  // [output_first, output_first + output_count) of each B factor after
+  // checking half-precision fit on the full tensor.
+  bool output_sliced{false};
+  std::uint64_t output_first{0}, output_count{0};
 };
 
 struct TextPair {

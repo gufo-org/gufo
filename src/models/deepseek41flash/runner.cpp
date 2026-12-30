@@ -1151,7 +1151,7 @@ public:
     // token to it.
     if (tp() && !step.stop && max_tokens - emitted.size() == 1) {
       if (!deepseek.session().EvaluatePending(&error))
-        throw std::runtime_error("DeepSeek DSpark decode failed: " + error);
+        ThrowEvaluationError(deepseek.session(), "DSpark decode", error);
       deepseek.set_position(deepseek.session().Position());
     }
     const auto stats_after = deepseek.session().DsparkStatistics();

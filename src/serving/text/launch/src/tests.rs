@@ -239,12 +239,12 @@ fn a_rank_pairs_before_it_loads() {
 #[test]
 fn a_build_without_pairs_leaves_the_address_unread() {
     let tp = TpOptions { supported: false, bind: b"no port", ..pair(0) };
-    assert_eq!(tp.check(false, b"", 29600), Ok(()));
+    assert_eq!(tp.check(b"", 29600), Ok(()));
 }
 
 #[test]
 fn a_pair_keeps_its_ports_from_the_http_server() {
-    let check = |tp: &TpOptions<'_>, host: &[u8], port| tp.check(false, host, port);
+    let check = |tp: &TpOptions<'_>, host: &[u8], port| tp.check(host, port);
     for host in [&b"a"[..], b"", b"*", b"::", b"0.0.0.0"] {
         for port in 29600..=29602 {
             assert!(check(&pair(0), host, port).is_err_and(|error| error.contains("pair's ports")));

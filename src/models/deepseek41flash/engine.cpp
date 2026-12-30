@@ -341,11 +341,6 @@ bool Model::EnableImageRouting(std::string* error_msg) {
 }
 
 ext::TextLoraRegistration Model::RegisterLora(const std::string& path) {
-  // Serving refuses TP2 adapters too; a rank holds slices of these
-  // projections and its FFN down paths skip the updates.
-  if (options_.tp)
-    throw std::invalid_argument(path +
-                                ": text LoRA is not supported under TP2");
   const ds41_weights& weights = *engine_->weights;
   std::vector<lora::TextSite> sites;
   for (std::uint32_t il = 0; il < DS41_N_LAYER; ++il) {
@@ -354,12 +349,14 @@ ext::TextLoraRegistration Model::RegisterLora(const std::string& path) {
                              std::uint64_t experts) {
       if (w == nullptr)
         return;
+      const bool sliced = ds41_tensor_is_slice(w);
       sites.push_back(
           {std::string(w->name.ptr, w->name.len),
            il * DS41_N_LORA_SITES + static_cast<std::uint32_t>(site),
            experts > 1 ? lora::TextLayout::ExpertStack
                        : lora::TextLayout::Dense,
-           w->dim[0], w->dim[1], experts});
+           w->dim[0], ds41_tensor_full_rows(w), experts, sliced,
+           sliced ? std::uint64_t{w->first_row} : 0, sliced ? w->dim[1] : 0});
     };
     declare(DS41_LORA_ATTN_OUTPUT_B, layer.attn_output_b, 1);
     declare(DS41_LORA_FFN_DOWN_SHEXP, layer.ffn_down_shexp, 1);

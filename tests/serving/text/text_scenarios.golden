@@ -520,12 +520,10 @@ gid 256:
   exit=2 usage=0
   reserve=4294967296 trace=0 events=0 backend=0
 lora:
-  | Error: TP=2 does not serve LoRA adapters yet
-  exit=2 usage=0
+  exit=0 usage=0
   reserve=4294967296 trace=0 events=0 backend=0
 lora off:
-  | Error: TP=2 does not serve LoRA adapters yet
-  exit=2 usage=0
+  exit=0 usage=0
   reserve=4294967296 trace=0 events=0 backend=0
 from fault 0:
   | Error: TP=2 requires --tp-token-file
@@ -541,10 +539,6 @@ from fault 2:
   reserve=4294967296 trace=0 events=0 backend=0
 from fault 3:
   | Error: --tp-gid-index must be at most 255
-  exit=2 usage=0
-  reserve=4294967296 trace=0 events=0 backend=0
-from fault 4:
-  | Error: TP=2 does not serve LoRA adapters yet
   exit=2 usage=0
   reserve=4294967296 trace=0 events=0 backend=0
 === text tp addresses ===

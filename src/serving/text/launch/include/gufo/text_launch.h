@@ -90,9 +90,6 @@ typedef struct GufoTextLaunch {
   bool min_draft_tokens_given;
   bool draft_policy_given;
 
-  /* Any LoRA option. */
-  bool lora_given;
-
   /* TP=2. */
   bool tp_supported;
   uint32_t tp_world_size;

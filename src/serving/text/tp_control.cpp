@@ -7,6 +7,7 @@
 #include <chrono>
 #include <exception>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <new>
 #include <stdexcept>
@@ -42,6 +43,7 @@ std::string String(GufoTpText text) {
 /// points into and must outlive it.
 struct CommandView {
   GufoTpCommand command{};
+  std::vector<GufoTpLora> lora;
   std::vector<GufoTpTool> tools;
   std::vector<GufoTpPosition> positions;
   std::vector<GufoTpBatchMember> batch;
@@ -57,6 +59,18 @@ void Describe(const TpControlCommand& from, CommandView* view) {
   out.cache_prefix_tokens = from.cache_prefix_tokens;
   out.prompt_tokens = from.prompt_tokens.data();
   out.prompt_token_count = from.prompt_tokens.size();
+  view->lora.clear();
+  view->lora.reserve(from.lora.size());
+  for (const auto& entry : from.lora) {
+    if (entry.id > std::numeric_limits<std::uint32_t>::max()) {
+      throw std::overflow_error(
+          "TP control request LoRA adapter id exceeds the protocol range");
+    }
+    view->lora.push_back(
+        {.id = static_cast<std::uint32_t>(entry.id), .scale = entry.scale});
+  }
+  out.lora = view->lora.data();
+  out.lora_count = view->lora.size();
   out.client_id = Text(from.client_id);
   out.prompt_context = Text(std::span<const std::uint8_t>(from.prompt_context));
   const auto& sampling = from.sampling;
@@ -162,6 +176,10 @@ TpControlCommand Command(const GufoTpCommand& from) {
   out.cache_prefix_tokens = from.cache_prefix_tokens;
   out.prompt_tokens.assign(from.prompt_tokens,
                            from.prompt_tokens + from.prompt_token_count);
+  out.lora.reserve(from.lora_count);
+  for (std::size_t at = 0; at < from.lora_count; ++at) {
+    out.lora.push_back({.id = from.lora[at].id, .scale = from.lora[at].scale});
+  }
   out.client_id = String(from.client_id);
   out.prompt_context.assign(from.prompt_context.data,
                             from.prompt_context.data + from.prompt_context.len);
@@ -354,6 +372,9 @@ bool ValidateTpControlCommand(const TpControlCommand& command,
   } catch (const std::bad_alloc&) {
     SetError(error, "TP control command does not fit in memory");
     return false;
+  } catch (const std::overflow_error& exception) {
+    SetError(error, exception.what());
+    return false;
   }
   std::string message;
   const auto status =
@@ -437,12 +458,16 @@ bool TpControlChannel::Handshake(const TpControlConfig& config,
       .prefill_chunk_tokens = config.prefill_chunk_tokens,
       .max_draft_tokens = config.max_draft_tokens,
       .sessions = config.sessions,
+      .model_identity = {},
       .use_mtp = static_cast<std::uint8_t>(config.use_mtp),
       .vision = static_cast<std::uint8_t>(config.vision),
       .yarn = static_cast<std::uint8_t>(config.yarn),
       .decode_rows = config.decode_rows,
+      .lora_count = config.lora_count,
+      .lora_identity = {},
   };
   std::ranges::copy(config.model_identity, mine.model_identity);
+  std::ranges::copy(config.lora_identity, mine.lora_identity);
   std::uint32_t decode_rows = 0;
   if (!TpSucceeds(error, [&](GufoTpSink sink) {
         return gufo_tp_control_handshake(handle_, &mine, timeout.count(),
@@ -472,6 +497,9 @@ bool TpControlChannel::SendCommand(const TpControlCommand& command,
     Describe(command, &view);
   } catch (const std::bad_alloc&) {
     SetError(error, "TP control command does not fit in memory");
+    return false;
+  } catch (const std::overflow_error& exception) {
+    SetError(error, exception.what());
     return false;
   }
   return TpSucceeds(error, [&](GufoTpSink sink) {

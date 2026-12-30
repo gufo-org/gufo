@@ -32,7 +32,6 @@ pub struct Options<'a> {
     pub draft_tokens_given: bool,
     pub min_draft_tokens_given: bool,
     pub draft_policy_given: bool,
-    pub lora_given: bool,
     pub tp: TpOptions<'a>,
 }
 

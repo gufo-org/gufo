@@ -855,7 +855,7 @@ void LaunchEmbeddingLowRankAdd(const int* ids, LowRankFactor a, LowRankFactor b,
                                std::uint32_t out, std::uint32_t rank,
                                hipStream_t stream) {
   WithFactors(a, b, [&](const auto* fa, const auto* fb) {
-    if (rows)
+    if (rows && out)
       EmbedUpdate<<<dim3(1 + (out - 1) / 256, rows), 256, 0, stream>>>(
           ids, fa, fb, multiplier, y, out, rank);
   });

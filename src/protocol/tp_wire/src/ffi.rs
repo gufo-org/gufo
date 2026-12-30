@@ -326,6 +326,8 @@ pub unsafe fn command_from_c(c: &GufoTpCommand) -> Option<Command<'_>> {
         cache_prefix_tokens: c.cache_prefix_tokens,
         // SAFETY: the caller guarantees the token array.
         prompt_tokens: Cow::Borrowed(unsafe { input(c.prompt_tokens, c.prompt_token_count) }?),
+        // SAFETY: the caller guarantees the lora array.
+        lora: Cow::Borrowed(unsafe { input(c.lora, c.lora_count) }?),
         client_id: text(c.client_id)?,
         prompt_context: text(c.prompt_context)?,
         sampling: c.sampling,
@@ -383,6 +385,8 @@ pub fn command_to_c(command: &Command, tools: &mut Vec<GufoTpTool>) -> GufoTpCom
         reasoning_budget: command.reasoning_budget.unwrap_or(0),
         prompt_tokens: slice_pointer(&command.prompt_tokens),
         prompt_token_count: command.prompt_tokens.len(),
+        lora: slice_pointer(&command.lora),
+        lora_count: command.lora.len(),
         client_id: GufoTpText::new(command.client_id),
         prompt_context: GufoTpText::new(command.prompt_context),
         sampling: command.sampling,

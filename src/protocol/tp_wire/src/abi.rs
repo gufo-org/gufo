@@ -66,6 +66,13 @@ impl Default for GufoTpBatchMember {
 }
 
 #[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GufoTpLora {
+    pub id: u32,
+    pub scale: f32,
+}
+
+#[repr(C)]
 pub struct GufoTpTool {
     pub name: GufoTpText,
     pub description: GufoTpText,
@@ -124,6 +131,8 @@ pub struct GufoTpCommand {
     pub reasoning_budget: u64,
     pub prompt_tokens: *const i32,
     pub prompt_token_count: usize,
+    pub lora: *const GufoTpLora,
+    pub lora_count: usize,
     pub client_id: GufoTpText,
     pub prompt_context: GufoTpText,
     pub sampling: GufoTpSampling,
@@ -178,6 +187,10 @@ pub struct GufoTpConfig {
     /// The widest decode step the rank's memory fits, 0 for no limit. The
     /// only field that may differ: both ranks then use the narrower one.
     pub decode_rows: u32,
+    /// Registered LoRA adapters, and a digest of their files, order, kinds and
+    /// initial scales (zero when `lora_count` is zero).
+    pub lora_count: u32,
+    pub lora_identity: [u8; 32],
 }
 
 /// `TpBulkHeader`.
