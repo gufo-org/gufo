@@ -755,9 +755,24 @@ TEST_CASE("DiskMetadataAllowanceRetiresOlderConversations") {
   {
     auto runner = std::make_shared<Runner>();
     TextRunnerPool pool(runner, 1, disk);
-    auto retained = pool.Acquire(second);
-    assert(retained.cache_disk_hit());
-    retained.Invalidate();
+    const auto restored = CaptureCacheLog([&] {
+      auto retained = pool.Acquire(second);
+      assert(retained.cache_disk_hit());
+      retained.Invalidate();
+    });
+    const auto restores = LogLines(restored, "event=disk_restore tokens=9 ");
+    assert(restores.size() == 1);
+    const auto checkpoint_field = [&](const std::string& line) {
+      const auto at = line.find(" checkpoint_id=");
+      return at == std::string::npos
+                 ? std::string()
+                 : line.substr(at, line.find(' ', at + 1) - at);
+    };
+    const auto publications = LogLines(published, "event=published tokens=9 ");
+    assert(publications.size() == 2);
+    assert(!checkpoint_field(restores.front()).empty());
+    assert(checkpoint_field(restores.front()) ==
+           checkpoint_field(publications.back()));
     auto evicted = pool.Acquire(first);
     assert(!evicted.cache_hit());
     evicted.Invalidate();
