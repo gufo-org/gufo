@@ -7,6 +7,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "src/models/nemochonk_nano/hip/nemochonk_sign_keep.hpp"
+
 namespace gufo::models::nemochonk::hipk {
 
 namespace {
@@ -44,7 +46,8 @@ __global__ __launch_bounds__(256) void ColumnEnergyKernel(
 __global__ __launch_bounds__(256) void BuildSignKernel(
     const std::int8_t* __restrict__ qs, const __half* __restrict__ d, int n,
     int k, int ldq, const std::int32_t* __restrict__ dims,
-    std::uint32_t* __restrict__ bits, float* __restrict__ scale) {
+    const float* __restrict__ spread, std::uint32_t* __restrict__ bits,
+    float* __restrict__ scale) {
   const int lane = threadIdx.x % kWave;
   const int slot = blockIdx.x * (blockDim.x / kWave) + threadIdx.x / kWave;
   if (slot >= n)
@@ -60,9 +63,13 @@ __global__ __launch_bounds__(256) void BuildSignKernel(
       const int c = dims[w * 32 + i];
       const float v = static_cast<float>(q[c]) * __half2float(dr[c / 32]);
       word |= (v >= 0.0f ? 1u : 0u) << i;
-      a += fabsf(v);
+      a += fabsf(v) / spread[w * 32 + i];
     }
-    bits[static_cast<std::size_t>(w) * n + slot] = word;
+    const auto rest = static_cast<std::size_t>(kSignLeadWords) * n;
+    bits[w < kSignLeadWords
+             ? static_cast<std::size_t>(w) * n + slot
+             : rest + static_cast<std::size_t>(slot) * kSignRestWords + w -
+                   kSignLeadWords] = word;
     sum += a;
   }
   sum = WaveSum(sum);
@@ -76,7 +83,8 @@ constexpr int kSignGroups = kSignDims / 4;  // 4-input groups of the table
 /// Persistent sign scores and per-chunk selection (chunk size 2048). The
 /// block first tabulates, for every group of 4 kept inputs, the signed sum of
 /// each of the 16 sign patterns; a row is then the sum of its groups' entries
-/// in group order, kept in registers.
+/// in group order, kept in registers: the lead's groups of every row, the
+/// rest's of the rows SignThreshold keeps.
 /// kPair (n even): thread t of a chunk takes its rows 2t and 2t + 1, one
 /// 8-byte load a word (else rows t and t + 1024). The picks are the same:
 /// each round takes the chunk's largest (value, lowest row) wherever its
@@ -84,20 +92,17 @@ constexpr int kSignGroups = kSignDims / 4;  // 4-input groups of the table
 template<bool kPair>
 __global__ __launch_bounds__(kSignThreads, 1) void SignScoresChunkTopKernel(
     const std::uint32_t* __restrict__ bits, const float* __restrict__ scale,
-    const std::int32_t* __restrict__ dims, int n, const float* __restrict__ x,
-    int k, std::int32_t* __restrict__ ids) {
+    const std::int32_t* __restrict__ dims, const float* __restrict__ spread,
+    int n, const float* __restrict__ x, int k, std::int32_t* __restrict__ ids) {
   __shared__ float lut[kSignGroups * 16];
   __shared__ float s_v[kSignThreads / kWave];
   __shared__ int s_i[kSignThreads / kWave];
   __shared__ int s_pick;
+  __shared__ float s_sums[2][kSignChunk / 64];
   for (int e = threadIdx.x; e < kSignGroups * 16; e += kSignThreads) {
     const int g = e / 16, v = e % 16;
     const int4 c = reinterpret_cast<const int4*>(dims)[g];
-    float t = (v & 1) ? x[c.x] : -x[c.x];
-    t += (v & 2) ? x[c.y] : -x[c.y];
-    t += (v & 4) ? x[c.z] : -x[c.z];
-    t += (v & 8) ? x[c.w] : -x[c.w];
-    lut[e] = t;
+    lut[e] = SignEntry(x, c, reinterpret_cast<const float4*>(spread)[g], v);
   }
   __syncthreads();
   const int tid = threadIdx.x;
@@ -112,7 +117,7 @@ __global__ __launch_bounds__(kSignThreads, 1) void SignScoresChunkTopKernel(
     float acc0 = 0.0f;
     float acc1 = 0.0f;
 #pragma unroll 4
-    for (int w = 0; w < kSignGroups / 8; ++w) {
+    for (int w = 0; w < kSignLeadWords; ++w) {
       const std::size_t woff = static_cast<std::size_t>(w) * n;
       std::uint32_t word0, word1;
       if constexpr (kPair) {
@@ -133,8 +138,38 @@ __global__ __launch_bounds__(kSignThreads, 1) void SignScoresChunkTopKernel(
       for (int j = 0; j < 8; ++j)
         acc1 += l[j * 16 + ((word1 >> (4 * j)) & 15u)];
     }
-    float v0 = valid0 ? scale[r0] * acc0 : -INFINITY;
-    float v1 = valid1 ? scale[r1] * acc1 : -INFINITY;
+    const float scale0 = valid0 ? scale[r0] : 0.0f;
+    const float scale1 = valid1 ? scale[r1] : 0.0f;
+    float v0 = scale0 * acc0, v1 = scale1 * acc1;
+    const float least = SignThreshold(v0, v1, s_sums);
+    const bool keep0 = valid0 && v0 >= least, keep1 = valid1 && v1 >= least;
+    const auto rest = [&](int slot, float acc) {
+      const uint4* p = reinterpret_cast<const uint4*>(
+          bits + static_cast<std::size_t>(kSignLeadWords) * n +
+          static_cast<std::size_t>(slot) * kSignRestWords);
+      uint4 q[kSignRestWords / 4];
+#pragma unroll
+      for (int i = 0; i < kSignRestWords / 4; ++i)
+        q[i] = p[i];
+      const float* l = lut + kSignLeadWords * 8 * 16;
+#pragma unroll
+      for (int i = 0; i < kSignRestWords / 4; ++i) {
+        const std::uint32_t word[4] = {q[i].x, q[i].y, q[i].z, q[i].w};
+#pragma unroll
+        for (int j = 0; j < 32; ++j)
+          acc += l[(i * 32 + j) * 16 + ((word[j / 8] >> (4 * (j % 8))) & 15u)];
+      }
+      return acc;
+    };
+    // The thread's kept slot, and its second one where both are.
+    if (keep0 || keep1) {
+      const float acc = rest(keep0 ? r0 : r1, keep0 ? acc0 : acc1);
+      (keep0 ? acc0 : acc1) = acc;
+    }
+    if (keep0 && keep1)
+      acc1 = rest(r1, acc1);
+    v0 = keep0 ? scale0 * acc0 : -INFINITY;
+    v1 = keep1 ? scale1 * acc1 : -INFINITY;
     if (v0 != v0)
       v0 = -INFINITY;
     if (v1 != v1)
@@ -314,10 +349,10 @@ void ColumnEnergy(hipStream_t s, const Q8Matrix& src, float* energy,
 }
 
 void BuildSignMatrix(hipStream_t s, const Q8Matrix& src,
-                     const std::int32_t* dims, std::uint32_t* bits,
-                     float* scale) {
+                     const std::int32_t* dims, const float* spread,
+                     std::uint32_t* bits, float* scale) {
   BuildSignKernel<<<Blocks(src.n, 256 / kWave), 256, 0, s>>>(
-      src.qs, src.d, src.n, src.k, src.ldq, dims, bits, scale);
+      src.qs, src.d, src.n, src.k, src.ldq, dims, spread, bits, scale);
 }
 
 int ChunkCount(int n) {
@@ -338,10 +373,10 @@ void SignScoresChunkTop(hipStream_t s, const SignMatrix& w, const float* x,
   // Row pairs: 442 -> 421 us at 262,144 rows (fewer, wider loads).
   if (w.n % 2 == 0)
     SignScoresChunkTopKernel<true><<<grid, kSignThreads, 0, s>>>(
-        w.bits, w.scale, w.dims, w.n, x, k, ids);
+        w.bits, w.scale, w.dims, w.spread, w.n, x, k, ids);
   else
     SignScoresChunkTopKernel<false><<<grid, kSignThreads, 0, s>>>(
-        w.bits, w.scale, w.dims, w.n, x, k, ids);
+        w.bits, w.scale, w.dims, w.spread, w.n, x, k, ids);
 }
 
 void GatherGemvQ8(hipStream_t s, const Q8Matrix& w, const std::int32_t* rows,

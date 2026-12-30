@@ -19,6 +19,14 @@ namespace gufo::models::nemochonk::hipk {
 /// for 99.7% of 1,520 drafts of chat replies (1,280 columns: 98.5%, 1,024:
 /// 97.3%).
 inline constexpr int kSignDims = 1536;
+/// The strongest of them, which rank every row first. Only rows whose score
+/// from these is kSignKeep standard deviations above their chunk's mean (19%
+/// of them) read the rest: 23 MB a draft instead of 50. The shortlist misses
+/// the head's argmax in 0.4% of 1,400 drafts, all rows read in full in 0.3%.
+inline constexpr int kSignLead = 512;
+inline constexpr float kSignKeep = 0.75f;
+inline constexpr int kSignLeadWords = kSignLead / 32;
+inline constexpr int kSignRestWords = (kSignDims - kSignLead) / 32;
 
 /// Rows of a chunk of SignScoresChunkTop.
 inline constexpr int kSignChunk = 2048;
@@ -33,13 +41,20 @@ __host__ __device__ constexpr int SignRow(int slot, int n) {
                              : slot % kSignChunk * chunks + slot / kSignChunk;
 }
 
-/// Signs of the kept columns of a Q8 matrix, word-major (bits[w][n]: bit i
-/// of word w of slot s is weight dims[32 w + i] of row SignRow(s, n), set
-/// when it is >= 0), and each slot's mean absolute kept weight.
+/// Signs of the kept columns of a Q8 matrix (bit i of word w of slot s is
+/// weight dims[32 w + i] of row SignRow(s, n), set when it is >= 0), and each
+/// slot's mean absolute kept weight in units of its columns' spreads. The
+/// lead's words lie word by word, the rest slot by slot: 128 bytes that only a
+/// kept slot reads.
 struct SignMatrix {
-  const std::uint32_t* bits{nullptr};  // [kSignDims / 32][n slots]
-  const float* scale{nullptr};         // [n slots]
-  const std::int32_t* dims{nullptr};   // [kSignDims], ascending
+  // [kSignLeadWords][n slots], then [n slots][kSignRestWords]
+  const std::uint32_t* bits{nullptr};
+  const float* scale{nullptr};        // [n slots]
+  const std::int32_t* dims{nullptr};  // [kSignDims], the lead's first
+  // [kSignDims]: the standard deviation of each kept column's weights. A
+  // column whose weights share a sign says little about the rows, however
+  // large they are.
+  const float* spread{nullptr};
   int n{0};
 };
 
@@ -48,18 +63,20 @@ struct SignMatrix {
 void ColumnEnergy(hipStream_t s, const Q8Matrix& src, float* energy,
                   float* sum = nullptr);
 
-/// The sign copy of `src`'s columns `dims` into bits and scale.
+/// The sign copy of `src`'s columns `dims` of spreads `spread` into bits and
+/// scale.
 void BuildSignMatrix(hipStream_t s, const Q8Matrix& src,
-                     const std::int32_t* dims, std::uint32_t* bits,
-                     float* scale);
+                     const std::int32_t* dims, const float* spread,
+                     std::uint32_t* bits, float* scale);
 
 /// Chunks of SignScoresChunkTop over n rows (kSignChunk each).
 int ChunkCount(int n);
 
-/// score[s] = scale[s] * sum_i (bit i of s ? x[dims[i]] : -x[dims[i]]), and
-/// the rows of the `k` best slots of each chunk (larger score, then lower
-/// slot), best first: ids[chunk][k], ChunkCount(n) * k in all. x is one full
-/// input row.
+/// score[s] = scale[s] * sum_i (bit i of s ? y[i] : -y[i]) with y[i] =
+/// x[dims[i]] * spread[i], and
+/// the rows of the `k` best kept slots of each chunk (SignThreshold; larger
+/// score, then lower slot), best first: ids[chunk][k], ChunkCount(n) * k in
+/// all. x is one full input row.
 void SignScoresChunkTop(hipStream_t s, const SignMatrix& w, const float* x,
                         int k, std::int32_t* ids);
 

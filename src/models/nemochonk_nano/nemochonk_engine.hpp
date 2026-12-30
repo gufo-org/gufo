@@ -894,6 +894,7 @@ private:
   std::uint32_t* sign_bits_{};
   float* sign_scale_{};
   std::int32_t* sign_dims_{};
+  float* sign_spread_{};
   hipk::SignMatrix sign_head_{};
   /// Q4 screen of the output head (greedy verification; with a drafter).
   hipk::ScreenMatrix screen_head_{};

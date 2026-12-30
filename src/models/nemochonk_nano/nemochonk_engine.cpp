@@ -914,12 +914,12 @@ Engine::~Engine() {
   for (void* p :
        {static_cast<void*>(mtp_hidden_), static_cast<void*>(draft_hidden_),
         static_cast<void*>(sign_bits_), static_cast<void*>(sign_scale_),
-        static_cast<void*>(sign_dims_), static_cast<void*>(sl_ids_),
-        static_cast<void*>(sl_logits_), static_cast<void*>(logs_),
-        static_cast<void*>(cp_state_), static_cast<void*>(cp_conv_),
-        static_cast<void*>(cp_logits_), static_cast<void*>(cp_h_last_),
-        static_cast<void*>(batch_logits_), static_cast<void*>(lane_h_),
-        mtp_arena_})
+        static_cast<void*>(sign_dims_), static_cast<void*>(sign_spread_),
+        static_cast<void*>(sl_ids_), static_cast<void*>(sl_logits_),
+        static_cast<void*>(logs_), static_cast<void*>(cp_state_),
+        static_cast<void*>(cp_conv_), static_cast<void*>(cp_logits_),
+        static_cast<void*>(cp_h_last_), static_cast<void*>(batch_logits_),
+        static_cast<void*>(lane_h_), mtp_arena_})
     if (p != nullptr)
       (void)hipFree(p);
   for (void* p : owned_)
@@ -1205,6 +1205,7 @@ void Engine::TakeBuffers(hip::BufferSink& sink, bool stream,
     sign_bits_ = Take<std::uint32_t>(sink, kSignWords, "sign head");
     sign_scale_ = Take<float>(sink, C::kVocab, "sign head");
     sign_dims_ = Take<std::int32_t>(sink, hipk::kSignDims, "sign head");
+    sign_spread_ = Take<float>(sink, hipk::kSignDims, "sign head");
     // Lane i of a batched draft at i (the single-session draft: lane 0).
     constexpr std::size_t kLanesShortlist =
         std::size_t{kMaxVerifyBatch} * kShortlist;
@@ -1408,8 +1409,9 @@ void Engine::BuildSignHead() {
   // Drafts rank the vocabulary with the signs of the output head's strongest
   // columns (1 bit a weight) and rescore the best kShortlist rows in Q8; every
   // draft is still verified against the whole Q8 head.
-  std::vector<float> energy(C::kEmbd);
-  hipk::ColumnEnergy(stream_, output_, mtp_hidden_);
+  // Each column's energy and then its sum, over every 16th row.
+  std::vector<float> energy(std::size_t{2} * C::kEmbd);
+  hipk::ColumnEnergy(stream_, output_, mtp_hidden_, mtp_hidden_ + C::kEmbd);
   Check(
       hipMemcpyAsync(energy.data(), mtp_hidden_, energy.size() * sizeof(float),
                      hipMemcpyDeviceToHost, stream_),
@@ -1420,14 +1422,31 @@ void Engine::BuildSignHead() {
   std::stable_sort(dims.begin(), dims.end(),
                    [&](int a, int b) { return energy[a] > energy[b]; });
   dims.resize(hipk::kSignDims);
-  std::sort(dims.begin(), dims.end());
+  std::sort(dims.begin(), dims.begin() + hipk::kSignLead);
+  std::sort(dims.begin() + hipk::kSignLead, dims.end());
   Check(hipMemcpyAsync(sign_dims_, dims.data(),
                        dims.size() * sizeof(std::int32_t),
                        hipMemcpyHostToDevice, stream_),
         "sign head");
   Check(hipStreamSynchronize(stream_), "sign head");
-  hipk::BuildSignMatrix(stream_, output_, sign_dims_, sign_bits_, sign_scale_);
-  sign_head_ = {sign_bits_, sign_scale_, sign_dims_,
+  std::vector<float> spread;
+  for (const std::int32_t c : dims) {
+    constexpr float kSampled = static_cast<float>(C::kVocab) / 16.0F;
+    const float square = energy[static_cast<std::size_t>(c)] / kSampled;
+    const float mean =
+        energy[static_cast<std::size_t>(c) + C::kEmbd] / kSampled;
+    // Not zero for a constant column.
+    const float var = std::max(square - mean * mean, square / 1024.0F);
+    spread.push_back(var > 0.0F ? std::sqrt(var) : 1.0F);
+  }
+  Check(
+      hipMemcpyAsync(sign_spread_, spread.data(), spread.size() * sizeof(float),
+                     hipMemcpyHostToDevice, stream_),
+      "sign head");
+  Check(hipStreamSynchronize(stream_), "sign head");
+  hipk::BuildSignMatrix(stream_, output_, sign_dims_, sign_spread_, sign_bits_,
+                        sign_scale_);
+  sign_head_ = {sign_bits_, sign_scale_, sign_dims_, sign_spread_,
                 static_cast<int>(C::kVocab)};
   Check(hipStreamSynchronize(stream_), "sign head");
 }
