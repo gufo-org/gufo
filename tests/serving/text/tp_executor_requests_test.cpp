@@ -727,6 +727,39 @@ TEST_CASE("LoRaAdaptersMirrorPerRequestAndDynamicDefaults") {
   pair.RequireSameCalls("replaced b");
 }
 
+// Without an adapter no request sends rank 1 a selection; after an adapted
+// request one stock request clears it, and the next sends nothing again.
+TEST_CASE("LoRaStockRequestsSendNoInstall") {
+  const gufo::ext::TextLoraOptions lora{
+      .files = {{.path = "/models/a.gguf", .scale = 1.0F}},
+      .init_without_apply = true};
+  Pair pair({.lora = true}, {.lora = true}, 1, {}, 1U << 22, false, lora, lora);
+  const auto installs = [&] {
+    return std::ranges::count_if(pair.rank1().Log(), [](const auto& line) {
+      return line.starts_with("lora ");
+    });
+  };
+  const auto stock = pair.Run(prompt, 5);
+  Require(stock.worker_error.empty() && installs() == 0,
+          "a stock request sends no selection");
+  const gufo::ext::TextLoraScale scale[] = {{.id = 0, .scale = 1.0F}};
+  const auto adapted =
+      pair.Run(prompt, 5, {}, {}, {}, false, 0, {}, nullptr, scale);
+  Require(adapted.worker_error.empty() &&
+              adapted.result.tokens != stock.result.tokens,
+          "adapted: " + adapted.worker_error);
+  const auto cleared = pair.Run(prompt, 5);
+  Require(cleared.worker_error.empty() &&
+              cleared.result.tokens == stock.result.tokens,
+          "stock after adapted: " + cleared.worker_error);
+  const auto sent = installs();
+  const auto again = pair.Run(prompt, 5);
+  Require(again.worker_error.empty() &&
+              again.result.tokens == stock.result.tokens && installs() == sent,
+          "a second stock request sends no selection");
+  pair.RequireSameCalls("stock around an adapted request");
+}
+
 // Prompt caching partitions checkpoints by LoRA selection on both RAM and disk
 // tiers across both ranks.
 TEST_CASE("LoRaAdaptersPartitionRamAndDiskCacheOnBothRanks") {

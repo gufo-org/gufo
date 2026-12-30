@@ -451,6 +451,12 @@ private:
   mutable std::unordered_map<std::uint32_t, std::uint64_t> leases_;
   /// State id to the last request that changed it, zero after a reset.
   mutable std::unordered_map<std::uint32_t, std::uint64_t> producers_;
+  /// The last LoRA selection sent to rank 1 for a state, and its request.
+  struct LoraInstall {
+    std::uint64_t sequence{0};
+    bool active{false};
+  };
+  mutable std::unordered_map<std::uint32_t, LoraInstall> lora_installs_;
   /// The kept in-pass checkpoint a state shows while the cache copies it.
   struct Exposed {
     std::uint32_t state;

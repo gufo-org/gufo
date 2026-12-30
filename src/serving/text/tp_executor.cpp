@@ -2534,13 +2534,20 @@ void TpMirroredRunner::MirroredLora::Install(
   auto& mirrored = Mirrored(state);
   const bool active = selection != nullptr && !selection->empty();
   const std::lock_guard<std::recursive_mutex> call_lock(owner_.call_mutex_);
+  std::uint64_t sequence = 0;
   {
     const std::lock_guard<std::mutex> lock(owner_.mutex_);
     if (!owner_.failure_.empty()) {
       throw std::runtime_error("TP instruction channel failed: " +
                                owner_.failure_);
     }
-    std::uint64_t sequence = 0;
+    // A stock request on a stock state has nothing to clear on either rank.
+    const auto last = owner_.lora_installs_.find(mirrored.id());
+    if (!active && (last == owner_.lora_installs_.end() ||
+                    (!last->second.active &&
+                     !owner_.rejected_.contains(last->second.sequence)))) {
+      return;
+    }
     const auto lease = owner_.leases_.find(mirrored.id());
     if (lease == owner_.leases_.end()) {
       if (active) {
@@ -2558,6 +2565,9 @@ void TpMirroredRunner::MirroredLora::Install(
       DigestTpLora(open.digest, selection);
       ++open.count;
     }
+    // Adapted until both ranks have installed a stock selection.
+    owner_.lora_installs_[mirrored.id()] = {.sequence = sequence,
+                                            .active = true};
     std::string error;
     if (!owner_.sink_->Send(sequence, instruction, nullptr, &error)) {
       owner_.FailLocked(error.empty() ? "send failed" : error);
@@ -2566,6 +2576,8 @@ void TpMirroredRunner::MirroredLora::Install(
     }
   }
   capability->Install(mirrored.inner(), std::move(selection));
+  const std::lock_guard<std::mutex> lock(owner_.mutex_);
+  owner_.lora_installs_[mirrored.id()].active = active;
 }
 
 void TpMirroredRunner::PrepareCancellation(TextRunnerState& state) const {
