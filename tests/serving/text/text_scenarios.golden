@@ -889,8 +889,9 @@ a refused load:
 a load that throws:
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | Error loading model '<base>/model.gguf': the fake runner threw
   | [ERROR] [loader] event=load_failed kind=text rss_mib=N host_available_mib=N
-  threw the fake runner threw
+  exit=1 usage=0
   runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
   draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
   cache: ram=1,0 disk='',8589934592,0,0

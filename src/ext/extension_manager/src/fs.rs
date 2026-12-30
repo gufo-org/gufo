@@ -8,6 +8,7 @@ use crate::error::{Error, Result, fail};
 use std::ffi::OsString;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// The bytes of `path`, exactly as POSIX names it.
 pub fn bytes(path: &Path) -> &[u8] {
@@ -78,13 +79,32 @@ pub fn is_directory(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|metadata| metadata.is_dir())
 }
 
+/// Repeats `operation` while another process still has a file of the tree open.
+/// On Windows an antivirus scan of a new binary, or a build helper that has
+/// not exited yet, blocks a removal or a rename for a moment.
+fn settled(operation: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
+    const WAIT: Duration = Duration::from_secs(5);
+    // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_DIR_NOT_EMPTY.
+    const HELD: [i32; 3] = [5, 32, 145];
+    let started = Instant::now();
+    loop {
+        let result = operation();
+        let Err(error) = &result else { return result };
+        let held = cfg!(windows) && error.raw_os_error().is_some_and(|code| HELD.contains(&code));
+        if !held || started.elapsed() >= WAIT {
+            return result;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// `fs::remove_all(path)`: a missing path is no error, and a symlink is
 /// removed, not followed.
 pub fn remove_all(path: &Path) -> Result<()> {
     let result = match std::fs::symlink_metadata(path) {
         Err(error) if absent(&error) => return Ok(()),
         Err(error) => Err(error),
-        Ok(metadata) if metadata.is_dir() => std::fs::remove_dir_all(path),
+        Ok(metadata) if metadata.is_dir() => settled(|| std::fs::remove_dir_all(path)),
         Ok(_) => std::fs::remove_file(path),
     };
     result.map_err(|error| os_error(b"cannot remove", &[path], &error))
@@ -97,7 +117,8 @@ pub fn create_directories(path: &Path) -> Result<()> {
 
 /// `fs::rename(from, to)`.
 pub fn rename(from: &Path, to: &Path) -> Result<()> {
-    std::fs::rename(from, to).map_err(|error| os_error(b"cannot rename", &[from, to], &error))
+    settled(|| std::fs::rename(from, to))
+        .map_err(|error| os_error(b"cannot rename", &[from, to], &error))
 }
 
 /// `fs::copy_file(from, to, overwrite_existing)`.
@@ -156,6 +177,31 @@ mod tests {
         remove_all(&root.join("tree")).unwrap();
         assert!(!exists(&root.join("tree")).unwrap());
         remove_all(&root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_briefly_held_file_delays_rename_and_removal() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = TempDir::new("held");
+        let (from, to) = (root.join("from"), root.join("to"));
+        std::fs::create_dir(&from).unwrap();
+        std::fs::write(from.join("module"), b"x").unwrap();
+        // FILE_SHARE_READ | FILE_SHARE_WRITE: others may not delete the file.
+        let hold = |path: PathBuf| {
+            let file = std::fs::OpenOptions::new().read(true).share_mode(3).open(path).unwrap();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                drop(file);
+            })
+        };
+        let held = hold(from.join("module"));
+        rename(&from, &to).unwrap();
+        held.join().unwrap();
+        let held = hold(to.join("module"));
+        remove_all(&to).unwrap();
+        held.join().unwrap();
+        assert!(!exists(&to).unwrap());
     }
 
     #[test]

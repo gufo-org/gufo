@@ -36,13 +36,15 @@ namespace gufo::speculative {
 [[nodiscard]] std::size_t LineNumberLength(std::string_view line);
 
 /// The views of `source`, a stretch of the prompt between two control tokens.
-/// Their lines end with "\n", also where the source's end with "\r\n".
+/// Their lines end with "\n"; a run with "\r\n" lines also gets views that
+/// keep them, just before its others.
 struct ViewTexts {
   std::vector<std::string> plain;
   std::vector<std::string> json;
 };
 [[nodiscard]] ViewTexts ViewsOf(std::string_view source);
-/// ViewsOf's plain views alone.
+/// ViewsOf's plain views with "\n" lines alone: PromptLookup examines few
+/// candidates, and a second view of every run would take half of them.
 [[nodiscard]] std::vector<std::string> WithoutLineNumbers(
     std::string_view source);
 

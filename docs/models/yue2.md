@@ -91,8 +91,8 @@ quality; see the [implementation notes](../internal/models/yue2/README.md) and
 
 ## Performance
 
-As of December 24, 2026, on Strix Halo under Linux, a 43.6-second song from a
-supplied 227-token score takes 23.8 s: 12.3 s for the semantic tokens, 10.5 s
-for the acoustic solve and 0.8 s for the decoder. Planning a score first adds
+As of December 30, 2026, measured on Gorgon Halo under Linux, a 43.6-second song
+from a supplied 227-token score takes 22.3 s: 11.8 s for the semantic tokens,
+9.5 s for the acoustic solve and 0.8 s for the decoder. Planning a score first adds
 the planning stage, about 20 s for a 930-token score. See the
 [benchmarks](https://gufo.blog/benchmarks/yue2).

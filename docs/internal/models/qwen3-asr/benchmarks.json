@@ -25,23 +25,28 @@
       "osName": "Linux",
       "platform": "Strix Halo"
     },
-    "3315980f3527d74f75dda7a865840150602b385a964343b13a97d73a067d657e": {
+    "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02": {
       "cppStandard": "C++20",
       "cpuArchitecture": "x86_64",
       "cpuLogicalCores": 32,
-      "cpuModel": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+      "cpuModel": "AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S",
       "cpuPhysicalCores": 16,
-      "cxxCompiler": "Clang 24.0.0",
+      "cxxCompiler": "GCC 16.2.0",
       "gpuArchitecture": "gfx1151",
-      "gpuComputeUnits": 20,
-      "gpuDriver": "AMD display driver",
-      "gpuName": "AMD Radeon(TM) 8060S Graphics",
-      "gpuPciId": "unavailable",
-      "kernelRelease": "10.0.26300",
-      "memoryTotalBytes": 33981009920,
+      "gpuComputeUnits": 40,
+      "gpuDriver": "amdgpu",
+      "gpuName": "AMD Radeon 8065S",
+      "gpuPciId": "1002:1586",
+      "kernelRelease": "7.3.9",
+      "memoryTotalBytes": 201728774144,
       "memoryType": "LPDDR5X (Unified)",
       "rocmVersion": "10.1.0",
       "schemaVersion": "1.0.0",
+      "platform": "Gorgon Halo"
+    },
+    "gfx1151-linux-strix-halo": {
+      "gpuArchitecture": "gfx1151",
+      "osName": "Linux",
       "platform": "Strix Halo"
     }
   },
@@ -73,20 +78,19 @@
         "patch_id is that of src and cmake."
       ]
     },
-    "gufo-2026-12-24-70474eaf-single-request-2": {
+    "gufo-2026-12-30-a925c950-single-request": {
       "engine": "gufo",
-      "version": "70474eafc818ebff0a9393132ff7c40dd88cdbe5",
-      "dirty": true,
-      "patch_id": "99eee550f728f212dc9974bec7e1896af579610c",
-      "build": "windows-release",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
       "command": [
-        "gufo.exe",
+        "gufo",
         "serve",
         "--port",
-        "58748",
+        "36697",
         "asr",
         "--model",
-        "Qwen3-ASR-1.7B",
+        "qwen3-asr",
         "--served-model-name",
         "bench"
       ],
@@ -95,78 +99,170 @@
         "wall time of a JSON response; first text from a separate streamed request (`stream=true`, first transcript.text.delta); stage times from Server-Timing, encode = features + audio encoder",
         "transcript: It is said with truth that every building is constructed stone by stone, and the same may be said of knowledge. Extract."
       ],
-      "date": "2026-12-24",
-      "host": "3315980f3527d74f75dda7a865840150602b385a964343b13a97d73a067d657e"
+      "date": "2026-12-30",
+      "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02"
     },
-    "gufo-2026-12-24-70474eaf-multi-request-2": {
+    "gufo-2026-12-30-a925c950-multi-request": {
       "engine": "gufo",
-      "version": "70474eafc818ebff0a9393132ff7c40dd88cdbe5",
-      "dirty": true,
-      "patch_id": "99eee550f728f212dc9974bec7e1896af579610c",
-      "build": "windows-release",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
       "command": [
-        "gufo.exe",
+        "gufo",
         "serve",
         "--port",
-        "52150",
+        "46439",
         "asr",
         "--model",
-        "Qwen3-ASR-1.7B",
+        "qwen3-asr",
         "--served-model-name",
         "bench"
       ],
       "notes": [
         "C identical streamed requests of clear-english-voice.wav (10 s) per burst; 1 warm-up burst then 3 timed per level",
-        "first text = first transcript.text.delta; real-time speed together = C x audio / burst wall time"
+        "first text = first transcript.text.delta; real-time speed together = C x audio / burst wall time; GTT extra = mem_info_gtt_used over the warm server's"
       ],
-      "date": "2026-12-24",
-      "host": "3315980f3527d74f75dda7a865840150602b385a964343b13a97d73a067d657e"
+      "date": "2026-12-30",
+      "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02"
     },
-    "gufo-2026-12-24-70474eaf-loading-2": {
+    "gufo-2026-12-30-a925c950-memory": {
       "engine": "gufo",
-      "version": "70474eafc818ebff0a9393132ff7c40dd88cdbe5",
-      "dirty": true,
-      "patch_id": "99eee550f728f212dc9974bec7e1896af579610c",
-      "build": "windows-release",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
       "command": [
-        "gufo.exe",
+        "gufo",
         "serve",
         "--port",
-        "52280",
+        "37525",
         "asr",
         "--model",
-        "Qwen3-ASR-1.7B",
+        "qwen3-asr",
+        "--served-model-name",
+        "bench"
+      ],
+      "notes": [
+        "peak device-global hipMemGetInfo used (total - free), sampled every 100 ms, minus the 0.01 GiB in use before the server started"
+      ],
+      "date": "2026-12-30",
+      "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02"
+    },
+    "gufo-2026-12-30-a925c950-loading": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "58413",
+        "asr",
+        "--model",
+        "qwen3-asr",
         "--served-model-name",
         "bench"
       ],
       "notes": [
         "file cache dropped before each launch; readiness = HTTP 200 on /ready"
       ],
-      "date": "2026-12-24",
-      "host": "3315980f3527d74f75dda7a865840150602b385a964343b13a97d73a067d657e"
+      "date": "2026-12-30",
+      "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02"
     },
-    "gufo-2026-12-24-70474eaf-memory-2": {
+    "gufo-2026-12-30-a925c950-loading-strix-halo": {
       "engine": "gufo",
-      "version": "70474eafc818ebff0a9393132ff7c40dd88cdbe5",
-      "dirty": true,
-      "patch_id": "99eee550f728f212dc9974bec7e1896af579610c",
-      "date": "2026-12-24",
-      "build": "windows-release",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
       "command": [
-        "gufo.exe",
+        "gufo",
         "serve",
         "--port",
-        "52303",
+        "58413",
         "asr",
         "--model",
-        "Qwen3-ASR-1.7B",
+        "qwen3-asr",
         "--served-model-name",
         "bench"
       ],
       "notes": [
-        "peak of the server's GPU memory over three requests, sampled every 100 ms: the dedicated and shared usage in Windows' GPU Process Memory counters (7.04 and 0.08 GiB)"
+        "values copied from the Gorgon Halo run gufo-2026-12-30-a925c950-loading, not measured on Strix Halo; version, build and method are those of the Gorgon Halo run",
+        "file cache dropped before each launch; readiness = HTTP 200 on /ready"
       ],
-      "host": "3315980f3527d74f75dda7a865840150602b385a964343b13a97d73a067d657e"
+      "date": "2026-12-30",
+      "host": "gfx1151-linux-strix-halo"
+    },
+    "gufo-2026-12-30-a925c950-memory-strix-halo": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "37525",
+        "asr",
+        "--model",
+        "qwen3-asr",
+        "--served-model-name",
+        "bench"
+      ],
+      "notes": [
+        "values copied from the Gorgon Halo run gufo-2026-12-30-a925c950-memory, not measured on Strix Halo; version, build and method are those of the Gorgon Halo run",
+        "peak device-global hipMemGetInfo used (total - free), sampled every 100 ms, minus the 0.01 GiB in use before the server started"
+      ],
+      "date": "2026-12-30",
+      "host": "gfx1151-linux-strix-halo"
+    },
+    "gufo-2026-12-30-a925c950-single-request-strix-halo": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "36697",
+        "asr",
+        "--model",
+        "qwen3-asr",
+        "--served-model-name",
+        "bench"
+      ],
+      "notes": [
+        "values copied from the Gorgon Halo run gufo-2026-12-30-a925c950-single-request, not measured on Strix Halo; version, build and method are those of the Gorgon Halo run",
+        "clear-english-voice.wav, 10 s English speech, language en; median of 5 warm requests after 1 warm-up",
+        "wall time of a JSON response; first text from a separate streamed request (`stream=true`, first transcript.text.delta); stage times from Server-Timing, encode = features + audio encoder",
+        "transcript: It is said with truth that every building is constructed stone by stone, and the same may be said of knowledge. Extract."
+      ],
+      "date": "2026-12-30",
+      "host": "gfx1151-linux-strix-halo"
+    },
+    "gufo-2026-12-30-a925c950-multi-request-strix-halo": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "46439",
+        "asr",
+        "--model",
+        "qwen3-asr",
+        "--served-model-name",
+        "bench"
+      ],
+      "notes": [
+        "values copied from the Gorgon Halo run gufo-2026-12-30-a925c950-multi-request, not measured on Strix Halo; version, build and method are those of the Gorgon Halo run",
+        "C identical streamed requests of clear-english-voice.wav (10 s) per burst; 1 warm-up burst then 3 timed per level",
+        "first text = first transcript.text.delta; real-time speed together = C x audio / burst wall time; GTT extra = mem_info_gtt_used over the warm server's"
+      ],
+      "date": "2026-12-30",
+      "host": "gfx1151-linux-strix-halo"
     }
   },
   "suites": [
@@ -335,11 +431,25 @@
           "status": "measured",
           "metrics": {
             "load_ready_s": {
-              "value": 2.223778,
+              "value": 2.425835,
               "digits": 2
             }
           },
-          "run": "gufo-2026-12-24-70474eaf-loading-2"
+          "run": "gufo-2026-12-30-a925c950-loading"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "model_variant": "default"
+          },
+          "status": "measured",
+          "metrics": {
+            "load_ready_s": {
+              "value": 2.425835,
+              "digits": 2
+            }
+          },
+          "run": "gufo-2026-12-30-a925c950-loading-strix-halo"
         }
       ]
     },
@@ -362,10 +472,23 @@
           "status": "measured",
           "metrics": {
             "peak_device_memory_bytes": {
-              "value": 7645151232
+              "value": 7550664704
             }
           },
-          "run": "gufo-2026-12-24-70474eaf-memory-2"
+          "run": "gufo-2026-12-30-a925c950-memory"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "workload": "10 s clip"
+          },
+          "status": "measured",
+          "metrics": {
+            "peak_device_memory_bytes": {
+              "value": 7550664704
+            }
+          },
+          "run": "gufo-2026-12-30-a925c950-memory-strix-halo"
         }
       ]
     },
@@ -396,27 +519,57 @@
           "status": "measured",
           "metrics": {
             "request_median_s": {
-              "value": 0.205211
+              "value": 0.192849
             },
             "rtf": {
-              "value": 0.020521,
+              "value": 0.019285,
               "digits": 4
             },
             "realtime_speed_x": {
-              "value": 48.730213,
+              "value": 51.85392,
               "digits": 1
             },
             "first_text_s": {
-              "value": 0.049333
+              "value": 0.0492
             },
             "audio_encode_s": {
-              "value": 0.012751
+              "value": 0.013351
             },
             "text_generation_s": {
-              "value": 0.18857
+              "value": 0.178426
             }
           },
-          "run": "gufo-2026-12-24-70474eaf-single-request-2"
+          "run": "gufo-2026-12-30-a925c950-single-request"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "audio_s": 10.0
+          },
+          "status": "measured",
+          "metrics": {
+            "request_median_s": {
+              "value": 0.192849
+            },
+            "rtf": {
+              "value": 0.019285,
+              "digits": 4
+            },
+            "realtime_speed_x": {
+              "value": 51.85392,
+              "digits": 1
+            },
+            "first_text_s": {
+              "value": 0.0492
+            },
+            "audio_encode_s": {
+              "value": 0.013351
+            },
+            "text_generation_s": {
+              "value": 0.178426
+            }
+          },
+          "run": "gufo-2026-12-30-a925c950-single-request-strix-halo"
         }
       ]
     },
@@ -433,9 +586,11 @@
         "request_median_s",
         "first_text_s",
         "request_realtime_speed_x",
-        "realtime_speed_x"
+        "realtime_speed_x",
+        "gtt_peak_extra_bytes",
+        "gtt_idle_extra_bytes"
       ],
-      "description": "C identical streamed requests of the 10 s clip at once.",
+      "description": "C streamed requests of the 10 s clip at once; GTT is `mem_info_gtt_used` over the warm server.",
       "results": [
         {
           "engine": "gufo",
@@ -445,21 +600,29 @@
           "status": "measured",
           "metrics": {
             "request_median_s": {
-              "value": 0.202847
+              "value": 0.193038
             },
             "first_text_s": {
-              "value": 0.050146
+              "value": 0.049032
             },
             "request_realtime_speed_x": {
-              "value": 49.298337,
+              "value": 51.803362,
               "digits": 1
             },
             "realtime_speed_x": {
-              "value": 49.113622,
+              "value": 51.609488,
               "digits": 1
+            },
+            "gtt_peak_extra_bytes": {
+              "value": 68722688,
+              "digits": 0
+            },
+            "gtt_idle_extra_bytes": {
+              "value": 62431232,
+              "digits": 0
             }
           },
-          "run": "gufo-2026-12-24-70474eaf-multi-request-2"
+          "run": "gufo-2026-12-30-a925c950-multi-request"
         },
         {
           "engine": "gufo",
@@ -469,21 +632,29 @@
           "status": "measured",
           "metrics": {
             "request_median_s": {
-              "value": 0.296436
+              "value": 0.282107
             },
             "first_text_s": {
-              "value": 0.093598
+              "value": 0.090095
             },
             "request_realtime_speed_x": {
-              "value": 33.734111,
+              "value": 35.447497,
               "digits": 1
             },
             "realtime_speed_x": {
-              "value": 63.80662,
+              "value": 66.916585,
               "digits": 1
+            },
+            "gtt_peak_extra_bytes": {
+              "value": 127442944,
+              "digits": 0
+            },
+            "gtt_idle_extra_bytes": {
+              "value": 62431232,
+              "digits": 0
             }
           },
-          "run": "gufo-2026-12-24-70474eaf-multi-request-2"
+          "run": "gufo-2026-12-30-a925c950-multi-request"
         },
         {
           "engine": "gufo",
@@ -493,21 +664,29 @@
           "status": "measured",
           "metrics": {
             "request_median_s": {
-              "value": 0.486454
+              "value": 0.46906
             },
             "first_text_s": {
-              "value": 0.17202
+              "value": 0.169259
             },
             "request_realtime_speed_x": {
-              "value": 20.55692,
+              "value": 21.319225,
               "digits": 1
             },
             "realtime_speed_x": {
-              "value": 76.840444,
+              "value": 79.951552,
               "digits": 1
+            },
+            "gtt_peak_extra_bytes": {
+              "value": 244883456,
+              "digits": 0
+            },
+            "gtt_idle_extra_bytes": {
+              "value": 62431232,
+              "digits": 0
             }
           },
-          "run": "gufo-2026-12-24-70474eaf-multi-request-2"
+          "run": "gufo-2026-12-30-a925c950-multi-request"
         },
         {
           "engine": "gufo",
@@ -517,21 +696,157 @@
           "status": "measured",
           "metrics": {
             "request_median_s": {
-              "value": 0.795164
+              "value": 0.779437
             },
             "first_text_s": {
-              "value": 0.299962
+              "value": 0.300715
             },
             "request_realtime_speed_x": {
-              "value": 12.576017,
+              "value": 12.829778,
               "digits": 1
             },
             "realtime_speed_x": {
-              "value": 94.124723,
+              "value": 95.605647,
               "digits": 1
+            },
+            "gtt_peak_extra_bytes": {
+              "value": 479764480,
+              "digits": 0
+            },
+            "gtt_idle_extra_bytes": {
+              "value": 62431232,
+              "digits": 0
             }
           },
-          "run": "gufo-2026-12-24-70474eaf-multi-request-2"
+          "run": "gufo-2026-12-30-a925c950-multi-request"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1
+          },
+          "status": "measured",
+          "metrics": {
+            "request_median_s": {
+              "value": 0.193038
+            },
+            "first_text_s": {
+              "value": 0.049032
+            },
+            "request_realtime_speed_x": {
+              "value": 51.803362,
+              "digits": 1
+            },
+            "realtime_speed_x": {
+              "value": 51.609488,
+              "digits": 1
+            },
+            "gtt_peak_extra_bytes": {
+              "value": 68722688,
+              "digits": 0
+            },
+            "gtt_idle_extra_bytes": {
+              "value": 62431232,
+              "digits": 0
+            }
+          },
+          "run": "gufo-2026-12-30-a925c950-multi-request-strix-halo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2
+          },
+          "status": "measured",
+          "metrics": {
+            "request_median_s": {
+              "value": 0.282107
+            },
+            "first_text_s": {
+              "value": 0.090095
+            },
+            "request_realtime_speed_x": {
+              "value": 35.447497,
+              "digits": 1
+            },
+            "realtime_speed_x": {
+              "value": 66.916585,
+              "digits": 1
+            },
+            "gtt_peak_extra_bytes": {
+              "value": 127442944,
+              "digits": 0
+            },
+            "gtt_idle_extra_bytes": {
+              "value": 62431232,
+              "digits": 0
+            }
+          },
+          "run": "gufo-2026-12-30-a925c950-multi-request-strix-halo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4
+          },
+          "status": "measured",
+          "metrics": {
+            "request_median_s": {
+              "value": 0.46906
+            },
+            "first_text_s": {
+              "value": 0.169259
+            },
+            "request_realtime_speed_x": {
+              "value": 21.319225,
+              "digits": 1
+            },
+            "realtime_speed_x": {
+              "value": 79.951552,
+              "digits": 1
+            },
+            "gtt_peak_extra_bytes": {
+              "value": 244883456,
+              "digits": 0
+            },
+            "gtt_idle_extra_bytes": {
+              "value": 62431232,
+              "digits": 0
+            }
+          },
+          "run": "gufo-2026-12-30-a925c950-multi-request-strix-halo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8
+          },
+          "status": "measured",
+          "metrics": {
+            "request_median_s": {
+              "value": 0.779437
+            },
+            "first_text_s": {
+              "value": 0.300715
+            },
+            "request_realtime_speed_x": {
+              "value": 12.829778,
+              "digits": 1
+            },
+            "realtime_speed_x": {
+              "value": 95.605647,
+              "digits": 1
+            },
+            "gtt_peak_extra_bytes": {
+              "value": 479764480,
+              "digits": 0
+            },
+            "gtt_idle_extra_bytes": {
+              "value": 62431232,
+              "digits": 0
+            }
+          },
+          "run": "gufo-2026-12-30-a925c950-multi-request-strix-halo"
         }
       ]
     }

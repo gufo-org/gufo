@@ -22,23 +22,28 @@
     }
   },
   "hosts": {
-    "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6": {
+    "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02": {
       "cppStandard": "C++20",
       "cpuArchitecture": "x86_64",
       "cpuLogicalCores": 32,
-      "cpuModel": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+      "cpuModel": "AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S",
       "cpuPhysicalCores": 16,
       "cxxCompiler": "GCC 16.2.0",
       "gpuArchitecture": "gfx1151",
       "gpuComputeUnits": 40,
       "gpuDriver": "amdgpu",
-      "gpuName": "AMD Radeon 8060S Graphics",
+      "gpuName": "AMD Radeon 8065S",
       "gpuPciId": "1002:1586",
-      "kernelRelease": "7.3.7",
-      "memoryTotalBytes": 134304509952,
+      "kernelRelease": "7.3.9",
+      "memoryTotalBytes": 201728774144,
       "memoryType": "LPDDR5X (Unified)",
       "rocmVersion": "10.1.0",
       "schemaVersion": "1.0.0",
+      "platform": "Gorgon Halo"
+    },
+    "gfx1151-linux-strix-halo": {
+      "gpuArchitecture": "gfx1151",
+      "osName": "Linux",
       "platform": "Strix Halo"
     }
   },
@@ -49,28 +54,56 @@
     }
   },
   "runs": {
-    "gufo-2026-12-24-c8e9575c-song": {
+    "gufo-2026-12-30-a925c950-song": {
       "engine": "gufo",
-      "version": "c8e9575c59f9ddd7c7225a2c84e25c54d401ad51",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
       "dirty": false,
-      "date": "2026-12-24",
       "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02",
       "command": [
         "gufo",
         "serve",
         "audio-generation",
         "--model",
-        "YuE2-3B"
+        "YuE2-3B",
+        "--vae-model",
+        "YuE2-Vae"
       ],
       "notes": [
-        "one song: median of 5 requests on one server after 1 discarded warm-up; seed 831001, 227 score tokens, 357-token prefix, 1091 codec tokens, 43.64 s of audio",
+        "one song: median of 3 requests on one server after 1 discarded warm-up; seed 831001, 227 score tokens, 357-token prefix, 1091 codec tokens, 43.64 s of audio",
         "one song: stage times are the job's telemetry; total is the client's time from the request to the finished job, polled every 50 ms",
         "one song: every request returned the same audio bytes",
         "loading: median of 3 cold starts; the model files are dropped from the page cache before each",
         "loading: readiness = HTTP 200 on /ready",
-        "memory: one song on a fresh server; anonymous and shared resident memory plus device memory over the 2.38 GiB in use before the server started, sampled every 100 ms"
+        "memory: the warm-up song on the fresh server; anonymous and shared resident memory plus device memory over the 0.01 GiB in use before the server started, sampled every 100 ms"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-song-strix-halo": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "gfx1151-linux-strix-halo",
+      "command": [
+        "gufo",
+        "serve",
+        "audio-generation",
+        "--model",
+        "YuE2-3B",
+        "--vae-model",
+        "YuE2-Vae"
       ],
-      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6"
+      "notes": [
+        "values copied from the Gorgon Halo run gufo-2026-12-30-a925c950-song, not measured on Strix Halo; version, build and method are those of the Gorgon Halo run",
+        "one song: median of 3 requests on one server after 1 discarded warm-up; seed 831001, 227 score tokens, 357-token prefix, 1091 codec tokens, 43.64 s of audio",
+        "one song: stage times are the job's telemetry; total is the client's time from the request to the finished job, polled every 50 ms",
+        "one song: every request returned the same audio bytes",
+        "loading: median of 3 cold starts; the model files are dropped from the page cache before each",
+        "loading: readiness = HTTP 200 on /ready",
+        "memory: the warm-up song on the fresh server; anonymous and shared resident memory plus device memory over the 0.01 GiB in use before the server started, sampled every 100 ms"
+      ]
     }
   },
   "suites": [
@@ -96,31 +129,65 @@
           "status": "measured",
           "metrics": {
             "semantic_s": {
-              "value": 12.25,
-              "sd": 0.008,
-              "n": 5,
+              "value": 11.834,
+              "sd": 0.0021,
+              "n": 3,
               "digits": 2
             },
             "acoustic_s": {
-              "value": 10.53,
-              "sd": 0.012,
-              "n": 5,
+              "value": 9.5436,
+              "sd": 0.0063,
+              "n": 3,
               "digits": 2
             },
             "audio_decode_s": {
-              "value": 0.81,
-              "sd": 0.005,
-              "n": 5,
+              "value": 0.7721,
+              "sd": 0.0005,
+              "n": 3,
               "digits": 2
             },
             "wall_s": {
-              "value": 23.75,
-              "sd": 0.013,
-              "n": 5,
+              "value": 22.2986,
+              "sd": 0.0048,
+              "n": 3,
               "digits": 2
             }
           },
-          "run": "gufo-2026-12-24-c8e9575c-song"
+          "run": "gufo-2026-12-30-a925c950-song"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "workload": "examples/song.json with examples/score.abc"
+          },
+          "status": "measured",
+          "metrics": {
+            "semantic_s": {
+              "value": 11.834,
+              "sd": 0.0021,
+              "n": 3,
+              "digits": 2
+            },
+            "acoustic_s": {
+              "value": 9.5436,
+              "sd": 0.0063,
+              "n": 3,
+              "digits": 2
+            },
+            "audio_decode_s": {
+              "value": 0.7721,
+              "sd": 0.0005,
+              "n": 3,
+              "digits": 2
+            },
+            "wall_s": {
+              "value": 22.2986,
+              "sd": 0.0048,
+              "n": 3,
+              "digits": 2
+            }
+          },
+          "run": "gufo-2026-12-30-a925c950-song-strix-halo"
         }
       ]
     },
@@ -143,13 +210,29 @@
           "status": "measured",
           "metrics": {
             "load_ready_s": {
-              "value": 2.33,
-              "sd": 0.228,
+              "value": 4.0629,
+              "sd": 0.9987,
               "n": 3,
               "digits": 2
             }
           },
-          "run": "gufo-2026-12-24-c8e9575c-song"
+          "run": "gufo-2026-12-30-a925c950-song"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "model_variant": "default"
+          },
+          "status": "measured",
+          "metrics": {
+            "load_ready_s": {
+              "value": 4.0629,
+              "sd": 0.9987,
+              "n": 3,
+              "digits": 2
+            }
+          },
+          "run": "gufo-2026-12-30-a925c950-song-strix-halo"
         }
       ]
     },
@@ -172,10 +255,25 @@
           "status": "measured",
           "metrics": {
             "peak_resident_bytes": {
-              "value": 13424549888
+              "value": 13315604480,
+              "n": 1
             }
           },
-          "run": "gufo-2026-12-24-c8e9575c-song"
+          "run": "gufo-2026-12-30-a925c950-song"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "workload": "examples/song.json with examples/score.abc"
+          },
+          "status": "measured",
+          "metrics": {
+            "peak_resident_bytes": {
+              "value": 13315604480,
+              "n": 1
+            }
+          },
+          "run": "gufo-2026-12-30-a925c950-song-strix-halo"
         }
       ]
     }
