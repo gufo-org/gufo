@@ -217,7 +217,7 @@ ViewTexts ViewsOf(std::string_view source) {
 
 std::vector<std::string> WithoutLineNumbers(std::string_view source) {
   std::vector<std::string> out;
-  ForEachReplyRun(source, [&](std::string_view run, bool numbered) {
+  ForEachRun(ReplyLines(source), [&](std::string_view run, bool numbered) {
     if (numbered)
       out.push_back(Bare(run));
   });

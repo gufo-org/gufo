@@ -100,10 +100,16 @@ void Views() {
 
 void PlainAlone() {
   for (const std::string_view s :
-       {"text\n1| a\n2| b\n3| c\nmore\nend\n9\td\r\n10\t e\r\n11\t", "a\nb\n",
+       {"text\n1| a\n2| b\n3| c\nmore\nend\n9\td\n10\t e\n11\t", "a\nb\n",
         "1: a\n", ""})
     Expect(gs::WithoutLineNumbers(s) == gs::ViewsOf(s).plain,
            "views: the plain ones alone");
+  // One view a run, also of a "\r\n" file: PromptLookup examines only its
+  // latest candidates, and twice the views would hide half of the files.
+  Expect(gs::WithoutLineNumbers(
+             "1| a\r\n2| b\r\n3| c\r\nx\n7\td\r\n8\te\r\n9\t") ==
+             std::vector<std::string>{"a\nb\nc\n", "d\ne\n"},
+         "views: the plain ones alone, with \"\\n\" lines");
 }
 
 // Tokens as a byte-level BPE makes them: a word with the space before it, a

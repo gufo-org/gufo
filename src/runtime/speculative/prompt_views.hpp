@@ -43,7 +43,8 @@ struct ViewTexts {
   std::vector<std::string> json;
 };
 [[nodiscard]] ViewTexts ViewsOf(std::string_view source);
-/// ViewsOf's plain views alone.
+/// ViewsOf's plain views with "\n" lines alone: PromptLookup examines few
+/// candidates, and a second view of every run would take half of them.
 [[nodiscard]] std::vector<std::string> WithoutLineNumbers(
     std::string_view source);
 
