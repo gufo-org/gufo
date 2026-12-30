@@ -15,6 +15,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -23,11 +25,14 @@
 #include <thread>
 #include <vector>
 
+#include "src/platform/os/fs.hpp"
 #include "src/platform/os/gpu_queue_remap.hpp"
+#include "src/platform/os/os_info.hpp"
 #include "src/platform/os/rdma_abi.hpp"
 #include "src/runtime/distributed/rdma_communicator.hpp"
 #include "src/runtime/distributed/tp_exchange_kernels.hpp"
 #include "src/runtime/distributed/tp_exchange_protocol.hpp"
+#include "src/runtime/hip/expert_stream/store.hpp"
 
 namespace {
 
@@ -209,6 +214,11 @@ public:
   std::unique_ptr<distributed::GpuWait> Wait() {
     return std::make_unique<distributed::GpuWait>(communicator_.get());
   }
+
+  [[nodiscard]] distributed::TpCommunicator* communicator() const {
+    return communicator_.get();
+  }
+  [[nodiscard]] hipStream_t stream() const { return stream_; }
 
   /// Waits for the stream; every row must hold `value`, and the queues
   /// remapped since Start must be `remapped`.
@@ -476,6 +486,68 @@ bool WatchesWaitsOutsideAPass(const Hooks& hooks) {
   return ok;
 }
 
+/// A rank that streams its experts waits for each layer's routes, however they
+/// reach the host.
+bool WatchesTheRouteWait(const Hooks& hooks) {
+  namespace experts = gufo::expert_stream;
+  constexpr std::uint32_t kExperts = 4;
+  constexpr std::uint64_t kExpertBytes = 1024;
+  Pair pair(hooks);
+  if (!pair.Open() || !pair.Start(1) || !pair.Sum() ||
+      !pair.Finish("before the routes", 2, {})) {
+    return false;
+  }
+  const auto path =
+      std::filesystem::temp_directory_path() /
+      ("gufo-gpu-stop-" + std::to_string(gufo::platform::ProcessId()));
+  std::ofstream(path, std::ios::binary)
+      << std::string(kExperts * kExpertBytes, 'e');
+  const auto file = gufo::platform::OpenReadFile(path);
+  std::int32_t* routes = nullptr;
+  hipEvent_t ready = nullptr;
+  bool ok = Check(gufo::platform::FileValid(file) &&
+                      hipMalloc(&routes, sizeof(*routes)) == hipSuccess &&
+                      hipMemset(routes, 0, sizeof(*routes)) == hipSuccess &&
+                      hipEventCreate(&ready) == hipSuccess,
+                  "expert setup failed");
+  if (ok) {
+    experts::Layout layout;
+    layout.experts = kExperts;
+    layout.top_k = 1;
+    layout.pieces = 1;
+    layout.max_batch_tokens = 1;
+    layout.layers = {{{file, 0, kExpertBytes}}};
+    experts::Policy policy;
+    policy.communicator = pair.communicator();
+    const auto store = experts::Store::Create(layout, policy);
+    ok = Check(store != nullptr, "no expert store");
+    std::vector<int> remapped{0, 1, 2};
+    for (const bool event : {false, true}) {
+      const std::string what =
+          event ? "routes behind an event" : "routes on the caller's stream";
+      const void* table = nullptr;
+      ok = ok && pair.Start(1);
+      if (!ok) {
+        break;
+      }
+      pair.Stop();
+      ok = Check(hipEventRecord(ready, pair.stream()) == hipSuccess &&
+                     store->Prepare(0, routes, 1, &table, nullptr, nullptr,
+                                    event ? ready : nullptr, pair.stream()),
+                 what + ": Prepare failed") &&
+           pair.Finish(what, 1, remapped) && ok;
+      // The next stop starts with the queue that helped.
+      remapped = {kStoppedQueue};
+    }
+  }
+  (void)hipEventDestroy(ready);
+  (void)hipFree(routes);
+  gufo::platform::CloseFile(file);
+  std::error_code ignored;
+  std::filesystem::remove(path, ignored);
+  return ok;
+}
+
 /// A wide pass that goes on by itself after a round without help: the next
 /// wait does not lose the wide pass's time.
 bool NoticesTheNextStop(const Hooks& hooks) {
@@ -533,6 +605,7 @@ int main() {
   ok = Run(hooks) && ok;
   ok = WaitsLongerInAWidePass(hooks) && ok;
   ok = WatchesWaitsOutsideAPass(hooks) && ok;
+  ok = WatchesTheRouteWait(hooks) && ok;
   ok = NoticesTheNextStop(hooks) && ok;
   ok = GivesUp(hooks) && ok;
   (void)hipStreamDestroy(stream);

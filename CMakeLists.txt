@@ -1869,7 +1869,7 @@ endfunction()
         tests/runtime/distributed/gpu_stop_test.cpp
         PROPERTIES LANGUAGE HIP)
       target_link_libraries(distributed_gpu_stop_test PRIVATE
-        gufo_distributed_hip hip::host ${CMAKE_DL_LIBS})
+        gufo_distributed_hip gufo_expert_stream_hip hip::host ${CMAKE_DL_LIBS})
       add_dependencies(distributed_gpu_stop_test
         platform_rdma_fake_verbs_current)
       add_test(NAME distributed_gpu_stop_test
