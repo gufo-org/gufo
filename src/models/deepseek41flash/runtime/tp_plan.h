@@ -5,6 +5,19 @@
 #include <cstdint>
 #include <string>
 
+/* The index scores of up to this many rows take the FP32 kernels of decode
+ * steps. The matrix cores score more rows from FP16 queries, so nearly every
+ * score differs, by about 2e-4 of the largest. */
+inline constexpr uint32_t kScoreFewRows = 4;
+
+/* Whether a step of n rows can score behind the launches it runs beside q_b:
+ * only the kernels for a few rows can. A verification scores in groups of
+ * those, a prompt pass all its rows in one. */
+inline bool ds41_scores_beside(uint32_t n, bool verification,
+                               uint32_t decode_rows) {
+  return n <= (verification ? decode_rows : kScoreFewRows);
+}
+
 /* The rows of each split weight that TP2 rank 0 computes; rank 1 computes
  * the rest. Every split is a contiguous row range of its tensor, so each
  * rank's output columns are those the whole tensor would give, and the

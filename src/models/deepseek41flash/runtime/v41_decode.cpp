@@ -2033,7 +2033,8 @@ bool output_divided(ds41_decoder* d, const ds41_tensor* wo_a,
  * it if their columns allow. */
 bool compresses_beside(const ds41_decoder* d, const ds41_layer_weights* l,
                        uint32_t n) {
-  if (n > kDecodeRows || !d->route_ticket.done)
+  if (!ds41_scores_beside(n, d->spec_eval, kDecodeRows) ||
+      !d->route_ticket.done)
     return false;
   for (const ds41_tensor* w :
        {l->attn_q_b, l->indexer_attn_q_b, l->indexer_proj,
@@ -2328,7 +2329,7 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
       // Prefill may use the wider WMMA scorer; grouping by at most four rows
       // also keeps compact candidate rescoring active for wider verifications.
       const uint32_t score_rows =
-          e->spec_eval ? std::min(e->score_rows, 4u) : e->score_rows;
+          e->spec_eval ? std::min(e->score_rows, kScoreFewRows) : e->score_rows;
       for (uint32_t t0 = mine.first; t0 < n; t0 += score_rows) {
         const uint32_t m = std::min(score_rows, n - t0);
         const uint32_t p0 = e->pos + t0;

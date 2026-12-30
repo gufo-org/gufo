@@ -177,6 +177,17 @@ int main() {
               ds41_tp_engram_decode_columns(0, 500, 24) == 12,
           "similar drives share a small pass");
   }
+  {
+    /* Steps that may score behind a ticket: a prompt pass's one group and each
+     * group of a verification must be of few rows. */
+    bool prompt = true, verification = true;
+    for (std::uint32_t n = 1; n <= 9; ++n) {
+      prompt = prompt && ds41_scores_beside(n, false, 8) == (n <= 4);
+      verification = verification && ds41_scores_beside(n, true, 8) == (n <= 8);
+    }
+    Check(prompt, "a prompt step of 5 to 8 rows scores as an ordinary launch");
+    Check(verification, "a verification of up to 8 rows scores beside q_b");
+  }
   if (failures == 0) {
     std::printf("tp_plan_test: ok\n");
   }
