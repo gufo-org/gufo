@@ -18,12 +18,14 @@ import runtime_bundle
 
 
 STORE = Path('/nix/store')
-# RDNA 3.5 parts Gufo supports, mirroring src/runtime/hip/arch.hpp. Tensile and
-# hipBLASLt libraries carry the target architecture in their file name, and the
-# ROCm closure also holds kernels for other GPUs (gfx942, gfx1030, gfx1101).
-# Keep the kernels for either supported part and drop the rest: a package built
-# for gfx1150 must not lose its GEMM kernels just because it is not gfx1151.
-RDNA35_ARCHES = ('gfx1150', 'gfx1151')
+# GPU targets Gufo ships code for, mirroring src/runtime/hip/arch.hpp: the
+# RDNA 3.5 parts gfx1150/gfx1151 and the RDNA 3 APU gfx1103 (Phoenix/Hawk
+# Point). Tensile and hipBLASLt libraries carry the target architecture in
+# their file name, and the ROCm closure also holds kernels for other GPUs
+# (gfx942, gfx1030, gfx1101). Keep the kernels for every supported part and
+# drop the rest: a package built for one target must not lose its GEMM
+# kernels just because it is not built for another.
+SUPPORTED_ARCHES = ('gfx1103', 'gfx1150', 'gfx1151')
 
 
 def output(*args):
@@ -37,7 +39,7 @@ def runtime_path(source, root):
 def kernel_file(path):
     """False for a kernel file built only for GPUs Gufo does not support."""
     architectures = re.findall(r'gfx[0-9a-f]+', path.name)
-    return not architectures or all(arch in RDNA35_ARCHES for arch in architectures)
+    return not architectures or all(arch in SUPPORTED_ARCHES for arch in architectures)
 
 
 def copy_runtime(source, root):

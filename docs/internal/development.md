@@ -1,8 +1,8 @@
 # Development
 
 How the repository is laid out, how to build and test it, and the conventions
-for adding code. Production targets Linux x86-64 on an AMD RDNA 3.5 integrated
-GPU (`gfx1151` Strix Halo or `gfx1150` Strix Point); CMake owns compiler flags, dependencies and installation, and Nix
+for adding code. Production targets Linux x86-64 on an AMD RDNA 3/3.5 integrated
+GPU (`gfx1151` Strix Halo, `gfx1150` Strix Point or `gfx1103` Phoenix/Hawk Point); CMake owns compiler flags, dependencies and installation, and Nix
 supplies the pinned toolchain. Dependencies and versions are in
 [install](../install/source.md); repository rules for agents and
 contributors are in [AGENTS.md](../../AGENTS.md).
@@ -98,7 +98,7 @@ tree) and `qwen-gpu-kernel-oracle`. Definitions live in
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `ENGINE_ENABLE_HIP` | `ON` | Build the RDNA 3.5 HIP backend; `CMAKE_HIP_ARCHITECTURES` lists `gfx1151`, `gfx1150` or both |
+| `ENGINE_ENABLE_HIP` | `ON` | Build the RDNA HIP backend; `CMAKE_HIP_ARCHITECTURES` lists any of `gfx1151`, `gfx1150`, `gfx1103` or a combination |
 | `BUILD_TESTING` | `OFF` | Build correctness tests |
 | `GUFO_BUILD_TOOLS` | `OFF` | Build kernel benchmarks and tuning executables |
 | `GUFO_DEVICE_DEBUG_INFO` | `ON` | Debug information in GPU code objects, for `rocgdb` and source-level GPU profiles; `release` turns it off |

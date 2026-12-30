@@ -425,7 +425,7 @@ stdenv.mkDerivation ({
   };
 
   meta = with lib; {
-    description = "Gufo Engine — local inference runtime for AMD RDNA 3.5 APUs (gfx1151 Strix Halo, gfx1150 Strix Point)";
+    description = "Gufo Engine — local inference runtime for AMD RDNA 3/3.5 APUs (gfx1151 Strix Halo, gfx1150 Strix Point, gfx1103 Phoenix/Hawk Point)";
     homepage = "https://github.com/gufo-org/gufo";
     license = licenses.mit;
     platforms = [ "x86_64-linux" ];

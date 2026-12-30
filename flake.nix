@@ -1,5 +1,5 @@
 {
-  description = "gufo - Gufo Engine for AMD RDNA 3.5 APUs (gfx1151 Strix Halo, gfx1150 Strix Point)";
+  description = "gufo - Gufo Engine for AMD RDNA 3/3.5 APUs (gfx1151 Strix Halo, gfx1150 Strix Point, gfx1103 Phoenix/Hawk Point)";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -8,7 +8,9 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # ROCm 10.1.0 / HIP Clang 24. gufo.cachix.org serves the math libraries
-    # for the targets the package builds (gfx1150 and gfx1151).
+    # for the targets the package builds (gfx1150 and gfx1151; the gfx1103
+    # kernels of the pinned closure are unconfirmed — the cpp-01 hardware run
+    # is the gate).
     nixpkgs-rocm10.url = "github:gufo-org/nixpkgs/1a6ba8bc6f744f7a843d025e46bc9911b4b6c37d";
     # Reference ASR/TTS runtime for benchmark comparisons; exposes a
     # ROCm gfx1151 package tuned for Strix Halo.
@@ -62,12 +64,13 @@
         pkgs.${system}.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml
       );
 
-      # The package runs on both RDNA 3.5 parts: Gufo's kernels and the ROCm
-      # math libraries carry gfx1150 (Strix Point) and gfx1151 (Strix Halo)
-      # code objects, and the HIP runtime loads those of the GPU it finds.
-      # Each part's code is compiled exactly as a single-target build would.
-      gpuTargets = [ "gfx1150" "gfx1151" ];
-      rocmRdna35 = forAllSystems (
+      # The package runs on the RDNA 3.5 parts and the RDNA 3 APU: Gufo's
+      # kernels and the ROCm math libraries carry gfx1103 (Phoenix/Hawk
+      # Point), gfx1150 (Strix Point) and gfx1151 (Strix Halo) code objects,
+      # and the HIP runtime loads those of the GPU it finds. Each part's code
+      # is compiled exactly as a single-target build would.
+      gpuTargets = [ "gfx1103" "gfx1150" "gfx1151" ];
+      rocmRdna = forAllSystems (
         system:
         pkgs.${system}.rocmPackages.overrideScope (
           _final: prev: { clr = prev.clr.override { localGpuTargets = gpuTargets; }; }
@@ -79,7 +82,7 @@
         pkgs.${system}.callPackage ./.devops/nix/scope.nix {
           inherit revision gpuTargets;
           rustToolchain = rustToolchains.${system};
-          rocmPackages = rocmRdna35.${system};
+          rocmPackages = rocmRdna.${system};
         }
       );
 
