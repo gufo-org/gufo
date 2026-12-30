@@ -207,8 +207,9 @@ void Executor::HeadBF16(const float* x, float* out, std::uint32_t n_tokens,
     const std::uint32_t rows = std::min(kDecodeRows, n_tokens - r0);
     const float* src = x + static_cast<std::size_t>(r0) * w.cols;
     float* dst = out + static_cast<std::size_t>(r0) * w.rows;
-    if (w.c12 == nullptr || !SmallGemmC12({w.c12, w.c12_side, true}, src, dst,
-                                          rows, w.rows, w.cols, stream))
+    if (w.c12 == nullptr ||
+        !SmallGemmC12({w.c12, w.c12_side, true}, src, dst, rows, w.rows, w.cols,
+                      stream, {}, r0 + rows < n_tokens))
       SmallGemm(w.data, SmallType(w.type), src, dst, rows, w.rows, w.cols,
                 stream);
   }
@@ -1302,7 +1303,7 @@ bool Executor::PleProjectRows(const DeviceLayer& l, const Scratch& base,
         const std::uint32_t n = std::min(kVecBatch, rows - r0);
         done = SmallGemmC12(c12, ple_emb_dev_ + std::size_t{r0} * w.cols,
                             out + std::size_t{r0} * w.rows, n, w.rows, w.cols,
-                            stream_);
+                            stream_, {}, r0 + n < rows);
       }
       if (done)
         return true;
