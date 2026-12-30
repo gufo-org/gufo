@@ -1031,7 +1031,12 @@ int prepare(Cycle& c, char* error, size_t capacity) {
         s->lookup.Find(s->tokens, std::span<const int>(&anchor, 1),
                        sampled ? Lookup::kSampledMinMatch : Lookup::kMinMatch,
                        false, &agreed, own);
-    const uint32_t cap = std::min(c.cap, room);
+    /* As sampled drafts, a sampled request's copies keep their own width: with
+     * a batch's share a draft could take the place of part of a copy, and the
+     * two consume draws differently. */
+    const uint32_t cap = c.stochastic
+                             ? std::min(ds41_session::kVerifyRows - 1, room)
+                             : std::min(c.cap, room);
     if (match.length != 0) {
       c.copy_start = match.start;
       while (c.copied < std::min<size_t>(cap, agreed)) {
@@ -1607,7 +1612,7 @@ int finish(Cycle& c, char* error, size_t capacity,
  * shares of the sessions after it and takes the rest, so a session gets at
  * least its even share and the rows earlier ones left. A batch of more than
  * DS41_DECODER_MAX_JOINT / 2 sessions verifies anchors only. Sampled drafts
- * are not capped and may need a second group. */
+ * and copies are not capped and may need further groups. */
 int ds41_sessions_dspark_step_batch(const ds41_session_dspark_batch_item* items,
                                     size_t count, char* error,
                                     size_t capacity) {
