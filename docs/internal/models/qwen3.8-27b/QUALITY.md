@@ -400,15 +400,16 @@ fixed before interpreting any numerical difference.
 
 ## Benchmark method
 
-Gufo Q4 rows were refreshed December 24, 2026 on `33cb475f`; Q8 rows date from
+Gufo Q4 rows were refreshed December 30, 2026 on `5efa445e`; Q8 rows date from
 October 19 on `11813e51` (#660, rebased on `23fd87dc`); llama.cpp retains
 September 23 measurements. One warmed sample per point, greedy, thinking off,
 `performance` platform profile or CPU governor.
-Single-user rows use pp2048/tg128 and cached depths of 4K–252K (Q4) or
+Single-user rows use pp2048/tg128 and cached depths of 0–252K (Q4) or
 0–128K (Q8). Each mode creates
 its own eight-token prefix reply; histories can differ across engines.
-Q4 concurrency uses the pp2048 prompts. In the December 24 run, every AR and
-DFlash2 concurrency completion matches the Gufo AR C1 output. Q8 concurrency uses the older
+Q4 concurrency uses the pp2048 prompts. In the December 30 run, every AR and
+DFlash2 concurrency completion matches the Gufo AR C1 output, and the mixed
+DFlash2 output equals AR at all nine depths. Q8 concurrency uses the older
 short-prompt corpus, so its C1 is not directly comparable to single-user d0.
 Q8 AR uses repetitive text; DFlash2 uses mixed/repetitive cases. Rates sum individual decode rates.
 Loading uses cold files (`POSIX_FADV_DONTNEED`, checked with `mincore` for Q8

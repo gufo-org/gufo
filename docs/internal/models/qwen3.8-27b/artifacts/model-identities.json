@@ -1,5 +1,6 @@
 {
   "sha256": {
+    "Target UD-Q4_K_XL, revision ce331efc": "2a5f3565f39cf885103da591182c1266da64745737b42b452fd3e675369f1211",
     "Target UD-Q4_K_XL": "3f227079003add2511437e5b1e94812e363385225bf6a9b47b0054a72bc8b01e",
     "Target UD-Q8_K_L": "2a13bba36d2efa213f9275abc430c40e4d914b145bfde976f30f1bb5b7e23ac2",
     "Target UD-Q8_K_XL": "af36ecb6b5db1407953345b746c14ac93f0657dda413910b4348683a2d990377",
@@ -7,6 +8,7 @@
     "mmproj BF16": "83ee4f4f205fa514161778c41df1ea14144faa0f713510893b63c2395f5c2d53"
   },
   "sources": {
+    "currentQ4Target": "unsloth/Qwen3.8-27B-GGUF, revision ce331efc48d5722b4b8041f72793e530eae18d9b, as in src/models/qwen/models.lock.json; used by the Q4 rows measured since December 18, 2026",
     "targets": "unsloth/Qwen3.8-27B-GGUF, snapshot 4ca720788d1e01f1bff70c033e0d0028fd02e502",
     "draft": "z-lab/Qwen3.8-27B-DFlash2-GGUF, Qwen3.8-27B-DFlash2-Q4_K_M.gguf"
   },
@@ -179,5 +181,19 @@
     "powerProfile": "performance",
     "coldFiles": "POSIX_FADV_DONTNEED on target and draft files, zero resident pages verified with mincore before each loading launch",
     "reference": "llama.cpp b11069; existing measurements unchanged"
+  },
+  "benchmarks-2026-12-30": {
+    "gufo": {
+      "revision": "5efa445e773f935f4cbb52bfa741c239a1cbbab4",
+      "dirty": false,
+      "build": "nix release",
+      "store": "87sf6xyxn1d3fwnnalhk68wpx5kksmq2-gufo-0-unstable-5efa445",
+      "binarySha256": "3204e8df273c071caa821880273bfbe6bb2c9533ce4f6eff2e36703ce8c53991"
+    },
+    "targets": [
+      "Target UD-Q4_K_XL, revision ce331efc"
+    ],
+    "draft": "Draft Q4_K_M",
+    "scope": "Every Strix Halo Gufo Q4 table. Q8 rows and all llama.cpp rows retain earlier measurements."
   }
 }
