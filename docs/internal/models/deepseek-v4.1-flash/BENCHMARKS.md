@@ -74,7 +74,9 @@ pp2048 / tg128; depth is the cached prefix in tokens.
 pp2048 / tg128 as above. Mixed text asks for a summary and a story; at
 65,536 tokens it asks for a story only, which the drafter predicts less well.
 Repetitive text asks the model to repeat the passage; prompt lookup proposes
-most of its tokens. Greedy DSpark output equals AR at every depth.
+most of its tokens. These runs do not compare the DSpark and AR texts: the tool
+calibrates its prompts on each server, so the cached prefixes differ in length
+or in where they resume.
 
 <!-- bench:single-drafter -->
 | DS4.1 Flash UD-IQ2_XXS DSpark<br>Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain pp | Gufo tg mixed (tok/s) | llama.cpp tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | llama.cpp tg repetitive (tok/s) | Gain repetitive |
