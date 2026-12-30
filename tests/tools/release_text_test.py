@@ -232,6 +232,28 @@ class TwoMachinesTest(unittest.TestCase):
         models, _ = compare(self.old, self.new)
         self.assertFalse(any(b["pair"] for b in models[0]["benchmarks"]))
 
+    def test_the_default_weights_may_be_named_later(self):
+        before = compare(self.old, self.new)
+        for suite in self.new["suites"]:
+            suite.setdefault("variant", "default")
+        self.assertEqual(compare(self.old, self.new), before)
+
+    def test_another_platform_adds_no_rows(self):
+        before = compare(self.old, self.new)
+        for document in (self.old, self.new):
+            document["hosts"]["other"] = {"platform": "Gorgon Halo"}
+            for name, run in list(document["runs"].items()):
+                document["runs"][f"{name}-other"] = {**run, "host": "other"}
+            for suite in document["suites"]:
+                if suite["id"].endswith("-tp2"):
+                    copies = copy.deepcopy([r for r in suite["results"] if r.get("run")])
+                    for result in copies:
+                        result["run"] += "-other"
+                        for value in result.get("metrics", {}).values():
+                            value["value"] *= 2
+                    suite["results"] += copies
+        self.assertEqual(compare(self.old, self.new), before)
+
     @unittest.skipUnless(importlib.util.find_spec("matplotlib"), "matplotlib is not installed")
     def test_charts(self):
         import benchmark_charts
