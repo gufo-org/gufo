@@ -3,24 +3,27 @@
 Unsloth `UD-Q4_K_XL` target with incoai's Q4_K_M DFlash2 drafter or the
 shared-Q8_0 MTP head; adaptive drafting. HTTP, greedy, thinking off.
 
-**The one-host Gufo rows for Strix Halo are the Gorgon Halo values, copied.**
-They were measured on Gorgon Halo only (Ryzen AI Max+ PRO 495, Radeon 8065S,
-about 187 GiB of unified memory, `performance` power profile) with `f1e62536`
-(December 24, 2026, `tools/bench/bench-model.py --all-drafters`, Nix release
-build): one warmed sample per point, except single-user AR, the mean ± standard
-deviation of two sweeps. The next Strix Halo run replaces them. The last build
-measured on both platforms (`f87cc9d2`, December 18, 2026) differed on Strix
-Halo as follows:
+The one-host Gufo rows were measured on December 30, 2026 on Strix Halo (Ryzen
+AI Max+ 395, Radeon 8060S, 128 GB of unified memory, Linux 7.3.9, ROCm 10.1,
+`performance` power profile) with `tools/bench/bench-model.py --all-drafters`
+and the Nix release build `28444b8d`, whose code is `main` at `76e50187`. One
+warmed sample per point. The rows they replace were Gorgon Halo values from
+December 24, 2026 (`f1e62536`). Against those, with a different machine and a
+newer Gufo, so not a speedup of the code alone:
 
-- cold loading took 18.3 s instead of 26.2 s, and peak memory was 4–5% higher;
-- AR prefill was 3–9% faster up to 32,768 tokens and within 2.3% deeper;
-- AR decode was 1–2.5% slower, and DFlash2 prefill was within 5.3% either way.
+- AR decode for one user is 1.2–9.8% faster, and AR prefill between 0.6% slower
+  and 16.9% faster.
+- DFlash2 and MTP decode for one user are 3.2–8.8% faster on mixed text and
+  within -1.3% to +0.1% on repetitive text.
+- For one to eight users starting together, AR is between 3.3% slower and 9.8%
+  faster, and drafted decode between 6.2% slower and 8.1% faster.
+- Cold loading takes 12.9 s instead of 23.8 s, and peak memory is 3% higher.
 
 [Two-host](#two-hosts-over-rdma) and llama.cpp rows are measured on Strix Halo.
 llama.cpp ran September 22–23, 2026 (`b11069` for AR and memory, `6fcaa16f` for
 MTP and loading), on the earlier `38bb39ee` revision of the same quantization;
-Gufo ran `d9620119`. Gains therefore also include the difference between the
-hosts. Positive gain favors Gufo. For loading, Gufo starts with DFlash2 and
+Gufo ran `d9620119`. Both ran on Strix Halo, with different compilers, ROCm and
+Linux versions. Positive gain favors Gufo. For loading, Gufo starts with DFlash2 and
 llama.cpp with MTP.
 [Quality and measurement details](QUALITY.md#benchmark-method) · [Model identities](artifacts/model-identities.json)
 
@@ -33,14 +36,14 @@ Context capacities differ between engines; see the measurement details.
 | Flash-Next Q4 AR<br>Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain | Gufo tg (tok/s) | llama.cpp tg (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0 | TODO | 489.59 | TODO | TODO | 22.20 | TODO |
-| 4,096 | 1610.11 ± 74.37 | 455.24 | +253.7% | 34.44 ± 0.43 | 21.21 | +62.4% |
-| 8,192 | 1682.64 ± 54.82 | 428.85 | +292.4% | 34.58 ± 0.55 | 20.40 | +69.5% |
-| 12,288 | 1631.56 ± 34.43 | 400.21 | +307.7% | 34.74 ± 0.48 | 19.64 | +76.9% |
-| 16,384 | 1686.69 ± 2.16 | 375.89 | +348.7% | 34.62 ± 0.50 | 18.95 | +82.7% |
-| 32,768 | 1739.91 ± 11.15 | 301.31 | +477.4% | 35.16 ± 0.06 | 16.54 | +112.6% |
-| 65,536 | 1681.68 ± 25.24 | 221.94 | +657.7% | 34.29 ± 0.06 | 11.62 | +195.1% |
-| 131,072 | 1741.58 ± 1.90 | 144.78 | +1102.9% | 33.41 ± 0.29 | 7.98 | +318.7% |
-| 258,048 | 1647.39 ± 14.61 | TODO | TODO | 33.36 ± 0.08 | TODO | TODO |
+| 4,096 | 1881.53 | 455.24 | +313.3% | 36.89 | 21.21 | +73.9% |
+| 8,192 | 1889.20 | 428.85 | +340.5% | 37.64 | 20.40 | +84.5% |
+| 12,288 | 1890.76 | 400.21 | +372.4% | 35.14 | 19.64 | +78.9% |
+| 16,384 | 1892.26 | 375.89 | +403.4% | 37.58 | 18.95 | +98.3% |
+| 32,768 | 1845.64 | 301.31 | +512.5% | 36.39 | 16.54 | +120.0% |
+| 65,536 | 1767.75 | 221.94 | +696.5% | 37.20 | 11.62 | +220.1% |
+| 131,072 | 1730.50 | 144.78 | +1095.3% | 36.70 | 7.98 | +359.9% |
+| 258,048 | 1682.82 | TODO | TODO | 35.36 | TODO | TODO |
 <!-- /bench -->
 
 ![Single user, autoregressive](artifacts/charts/single-ar.svg)
@@ -54,14 +57,14 @@ comparable drafter tables. llama.cpp has no DFlash2 run.
 | Flash-Next Q4 DFlash2<br>Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain pp | Gufo tg mixed (tok/s) | llama.cpp tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | llama.cpp tg repetitive (tok/s) | Gain repetitive |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
-| 4,096 | 1970.82 | TODO | TODO | 51.40 | TODO | TODO | 152.48 | TODO | TODO |
-| 8,192 | 1906.46 | TODO | TODO | 56.15 | TODO | TODO | 174.35 | TODO | TODO |
-| 12,288 | 1895.15 | TODO | TODO | 57.44 | TODO | TODO | 162.77 | TODO | TODO |
-| 16,384 | 1949.13 | TODO | TODO | 51.17 | TODO | TODO | 171.93 | TODO | TODO |
-| 32,768 | 1904.19 | TODO | TODO | 48.49 | TODO | TODO | 175.91 | TODO | TODO |
-| 65,536 | 1785.19 | TODO | TODO | 52.57 | TODO | TODO | 164.15 | TODO | TODO |
-| 131,072 | 1773.57 | TODO | TODO | 49.77 | TODO | TODO | 174.00 | TODO | TODO |
-| 258,048 | 1695.00 | TODO | TODO | 58.81 | TODO | TODO | 158.77 | TODO | TODO |
+| 4,096 | 1933.50 | TODO | TODO | 55.66 | TODO | TODO | 152.61 | TODO | TODO |
+| 8,192 | 1928.60 | TODO | TODO | 58.72 | TODO | TODO | 174.07 | TODO | TODO |
+| 12,288 | 1927.96 | TODO | TODO | 61.47 | TODO | TODO | 162.10 | TODO | TODO |
+| 16,384 | 1913.89 | TODO | TODO | 53.73 | TODO | TODO | 171.62 | TODO | TODO |
+| 32,768 | 1861.84 | TODO | TODO | 51.58 | TODO | TODO | 174.31 | TODO | TODO |
+| 65,536 | 1805.98 | TODO | TODO | 56.12 | TODO | TODO | 163.59 | TODO | TODO |
+| 131,072 | 1779.93 | TODO | TODO | 54.15 | TODO | TODO | 173.10 | TODO | TODO |
+| 258,048 | 1613.83 | TODO | TODO | 61.23 | TODO | TODO | 157.44 | TODO | TODO |
 <!-- /bench -->
 
 ![Single user, DFlash2](artifacts/charts/single-drafter.svg)
@@ -76,14 +79,14 @@ mixed/repetitive text, including Gufo predictor catch-up.
 | Flash-Next Q4 MTP<br>Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain pp | Gufo tg mixed (tok/s) | llama.cpp tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | llama.cpp tg repetitive (tok/s) | Gain repetitive |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0 | TODO | 468.76 | TODO | TODO | 31.73 | TODO | TODO | 48.12 | TODO |
-| 4,096 | 1917.73 | 423.79 | +352.5% | 51.99 | 34.48 | +50.8% | 168.91 | 45.71 | +269.5% |
-| 8,192 | 1867.75 | 394.98 | +372.9% | 56.58 | 32.20 | +75.7% | 176.09 | 44.31 | +297.4% |
-| 12,288 | 1861.90 | 365.91 | +408.8% | 57.64 | 32.32 | +78.3% | 173.62 | 43.53 | +298.9% |
-| 16,384 | 1915.93 | 341.98 | +460.2% | 57.96 | 32.07 | +80.7% | 167.75 | 43.66 | +284.2% |
-| 32,768 | 1837.21 | 277.61 | +561.8% | 53.57 | 25.41 | +110.8% | 173.65 | 39.28 | +342.1% |
-| 65,536 | 1753.31 | 208.04 | +742.8% | 50.90 | 19.65 | +159.0% | 168.68 | 27.75 | +507.9% |
-| 131,072 | 1738.45 | 135.42 | +1183.7% | 48.91 | 14.63 | +234.3% | 168.28 | 20.96 | +702.9% |
-| 258,048 | 1662.14 | TODO | TODO | 54.86 | TODO | TODO | 157.33 | TODO | TODO |
+| 4,096 | 1892.15 | 423.79 | +346.5% | 54.43 | 34.48 | +57.9% | 167.32 | 45.71 | +266.0% |
+| 8,192 | 1904.90 | 394.98 | +382.3% | 58.86 | 32.20 | +82.8% | 174.04 | 44.31 | +292.8% |
+| 12,288 | 1889.88 | 365.91 | +416.5% | 59.69 | 32.32 | +84.7% | 172.19 | 43.53 | +295.6% |
+| 16,384 | 1890.73 | 341.98 | +452.9% | 60.22 | 32.07 | +87.8% | 166.84 | 43.66 | +282.1% |
+| 32,768 | 1833.51 | 277.61 | +560.5% | 55.28 | 25.41 | +117.6% | 171.71 | 39.28 | +337.1% |
+| 65,536 | 1770.11 | 208.04 | +750.9% | 55.09 | 19.65 | +180.4% | 166.51 | 27.75 | +500.0% |
+| 131,072 | 1698.09 | 135.42 | +1153.9% | 52.29 | 14.63 | +257.4% | 167.53 | 20.96 | +699.3% |
+| 258,048 | 1595.72 | TODO | TODO | 57.53 | TODO | TODO | 155.88 | TODO | TODO |
 <!-- /bench -->
 
 ![Single user, MTP](artifacts/charts/single-drafter-mtp.svg)
@@ -97,11 +100,11 @@ llama.cpp re-evaluates its four-token checkpoint tail.
 <!-- bench:multi-ar -->
 | Flash-Next Q4 AR<br>Users | Gufo AR (tok/s) | llama.cpp AR (tok/s) | Gain |
 | ---: | ---: | ---: | ---: |
-| 1 | 34.23 | 22.34 | +53.2% |
-| 2 | 63.09 | 37.08 | +70.1% |
-| 4 | 109.73 | 54.82 | +100.2% |
-| 6 | 139.21 | 65.34 | +113.1% |
-| 8 | 158.24 | 68.79 | +130.0% |
+| 1 | 37.59 | 22.34 | +68.3% |
+| 2 | 64.12 | 37.08 | +72.9% |
+| 4 | 106.13 | 54.82 | +93.6% |
+| 6 | 141.98 | 65.34 | +117.3% |
+| 8 | 159.26 | 68.79 | +131.5% |
 <!-- /bench -->
 
 ![Multiple users, autoregressive](artifacts/charts/multi-ar.svg)
@@ -111,11 +114,11 @@ llama.cpp re-evaluates its four-token checkpoint tail.
 <!-- bench:multi-drafter -->
 | Flash-Next Q4 DFlash2<br>Users | Gufo mixed (tok/s) | llama.cpp mixed (tok/s) | Gain | Gufo repetitive (tok/s) | llama.cpp repetitive (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 47.04 | TODO | TODO | 179.34 | TODO | TODO |
-| 2 | 85.40 | TODO | TODO | 213.69 | TODO | TODO |
-| 4 | 135.36 | TODO | TODO | 296.11 | TODO | TODO |
-| 6 | 162.17 | TODO | TODO | 312.26 | TODO | TODO |
-| 8 | 181.54 | TODO | TODO | 321.68 | TODO | TODO |
+| 1 | 50.86 | TODO | TODO | 171.92 | TODO | TODO |
+| 2 | 87.52 | TODO | TODO | 206.29 | TODO | TODO |
+| 4 | 132.76 | TODO | TODO | 277.87 | TODO | TODO |
+| 6 | 158.47 | TODO | TODO | 294.90 | TODO | TODO |
+| 8 | 177.91 | TODO | TODO | 306.95 | TODO | TODO |
 <!-- /bench -->
 
 ![Multiple users, DFlash2](artifacts/charts/multi-drafter.svg)
@@ -129,11 +132,11 @@ request decode rates. C1 cross-checks the single-user table.
 <!-- bench:multi-drafter-mtp -->
 | Flash-Next Q4 MTP<br>Users | Gufo mixed (tok/s) | llama.cpp mixed (tok/s) | Gain | Gufo repetitive (tok/s) | llama.cpp repetitive (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 50.74 | 31.77 | +59.7% | 188.29 | 46.93 | +301.2% |
-| 2 | 83.92 | 42.79 | +96.1% | 211.63 | 52.57 | +302.6% |
-| 4 | 140.05 | 48.78 | +187.1% | 286.94 | 48.23 | +494.9% |
-| 6 | 171.85 | 52.59 | +226.8% | 308.20 | 48.51 | +535.3% |
-| 8 | 193.89 | 61.92 | +213.1% | 319.56 | 58.13 | +449.7% |
+| 1 | 52.80 | 31.77 | +66.2% | 182.96 | 46.93 | +289.9% |
+| 2 | 88.45 | 42.79 | +106.7% | 204.71 | 52.57 | +289.4% |
+| 4 | 135.72 | 48.78 | +178.2% | 271.15 | 48.23 | +462.2% |
+| 6 | 166.97 | 52.59 | +217.5% | 291.44 | 48.51 | +500.8% |
+| 8 | 188.14 | 61.92 | +203.8% | 305.43 | 58.13 | +425.4% |
 <!-- /bench -->
 
 ![Multiple users, MTP](artifacts/charts/multi-drafter-mtp.svg)
@@ -387,7 +390,7 @@ with DFlash2; the files are evicted with `POSIX_FADV_DONTNEED` first.
 <!-- bench:loading -->
 | Flash-Next Q4<br>Target | Gufo ready (s) | llama.cpp ready (s) | Gain |
 | --- | ---: | ---: | ---: |
-| Q4 | 23.80 | 117.83 | +395.1% |
+| Q4 | 12.94 | 117.83 | +810.6% |
 <!-- /bench -->
 
 ![Loading time](artifacts/charts/loading.svg)
@@ -399,16 +402,24 @@ C1, context capacity 133121, AR. Peak memory reported by HIP.
 <!-- bench:memory -->
 | Flash-Next Q4 AR<br>Workload | Gufo GiB | llama.cpp GiB | Gain |
 | --- | ---: | ---: | ---: |
-| pp2048 + tg128 | 85.87 | 84.84 | -1.2% |
-| 16K prefix, pp4096 + tg128 | 91.24 | 85.31 | -6.5% |
+| pp2048 + tg128 | 88.41 | 84.84 | -4.0% |
+| 16K prefix, pp4096 + tg128 | 93.77 | 85.31 | -9.0% |
 <!-- /bench -->
 
 ![Memory occupation](artifacts/charts/memory.svg)
 
 ## Gorgon Halo (`gfx1151`, Radeon 8065S)
 
-The measured readings that the one-host Strix Halo tables above copy. llama.cpp
-was not run on this platform; its cells and the gain cells read `TODO`.
+**These rows are the Strix Halo values above, copied, not measured on Gorgon
+Halo.** The next Gorgon Halo run replaces them. The last build measured on both
+platforms (`f87cc9d2`, December 18, 2026) differed on Strix Halo as follows:
+
+- cold loading took 18.3 s instead of 26.2 s, and peak memory was 4–5% higher;
+- AR prefill was 3–9% faster up to 32,768 tokens and within 2.3% deeper;
+- AR decode was 1–2.5% slower, and DFlash2 prefill was within 5.3% either way.
+
+llama.cpp was not run on this platform; its cells and the gain cells read
+`TODO`.
 
 ### Single user, autoregressive
 
@@ -416,14 +427,14 @@ was not run on this platform; its cells and the gain cells read `TODO`.
 | Flash-Next Q4 AR<br>Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain | Gufo tg (tok/s) | llama.cpp tg (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0 | TODO | TODO | TODO | TODO | TODO | TODO |
-| 4,096 | 1610.11 ± 74.37 | TODO | TODO | 34.44 ± 0.43 | TODO | TODO |
-| 8,192 | 1682.64 ± 54.82 | TODO | TODO | 34.58 ± 0.55 | TODO | TODO |
-| 12,288 | 1631.56 ± 34.43 | TODO | TODO | 34.74 ± 0.48 | TODO | TODO |
-| 16,384 | 1686.69 ± 2.16 | TODO | TODO | 34.62 ± 0.50 | TODO | TODO |
-| 32,768 | 1739.91 ± 11.15 | TODO | TODO | 35.16 ± 0.06 | TODO | TODO |
-| 65,536 | 1681.68 ± 25.24 | TODO | TODO | 34.29 ± 0.06 | TODO | TODO |
-| 131,072 | 1741.58 ± 1.90 | TODO | TODO | 33.41 ± 0.29 | TODO | TODO |
-| 258,048 | 1647.39 ± 14.61 | TODO | TODO | 33.36 ± 0.08 | TODO | TODO |
+| 4,096 | 1881.53 | TODO | TODO | 36.89 | TODO | TODO |
+| 8,192 | 1889.20 | TODO | TODO | 37.64 | TODO | TODO |
+| 12,288 | 1890.76 | TODO | TODO | 35.14 | TODO | TODO |
+| 16,384 | 1892.26 | TODO | TODO | 37.58 | TODO | TODO |
+| 32,768 | 1845.64 | TODO | TODO | 36.39 | TODO | TODO |
+| 65,536 | 1767.75 | TODO | TODO | 37.20 | TODO | TODO |
+| 131,072 | 1730.50 | TODO | TODO | 36.70 | TODO | TODO |
+| 258,048 | 1682.82 | TODO | TODO | 35.36 | TODO | TODO |
 <!-- /bench -->
 
 ### Single user, DFlash2
@@ -432,14 +443,14 @@ was not run on this platform; its cells and the gain cells read `TODO`.
 | Flash-Next Q4 DFlash2<br>Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain pp | Gufo tg mixed (tok/s) | llama.cpp tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | llama.cpp tg repetitive (tok/s) | Gain repetitive |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
-| 4,096 | 1970.82 | TODO | TODO | 51.40 | TODO | TODO | 152.48 | TODO | TODO |
-| 8,192 | 1906.46 | TODO | TODO | 56.15 | TODO | TODO | 174.35 | TODO | TODO |
-| 12,288 | 1895.15 | TODO | TODO | 57.44 | TODO | TODO | 162.77 | TODO | TODO |
-| 16,384 | 1949.13 | TODO | TODO | 51.17 | TODO | TODO | 171.93 | TODO | TODO |
-| 32,768 | 1904.19 | TODO | TODO | 48.49 | TODO | TODO | 175.91 | TODO | TODO |
-| 65,536 | 1785.19 | TODO | TODO | 52.57 | TODO | TODO | 164.15 | TODO | TODO |
-| 131,072 | 1773.57 | TODO | TODO | 49.77 | TODO | TODO | 174.00 | TODO | TODO |
-| 258,048 | 1695.00 | TODO | TODO | 58.81 | TODO | TODO | 158.77 | TODO | TODO |
+| 4,096 | 1933.50 | TODO | TODO | 55.66 | TODO | TODO | 152.61 | TODO | TODO |
+| 8,192 | 1928.60 | TODO | TODO | 58.72 | TODO | TODO | 174.07 | TODO | TODO |
+| 12,288 | 1927.96 | TODO | TODO | 61.47 | TODO | TODO | 162.10 | TODO | TODO |
+| 16,384 | 1913.89 | TODO | TODO | 53.73 | TODO | TODO | 171.62 | TODO | TODO |
+| 32,768 | 1861.84 | TODO | TODO | 51.58 | TODO | TODO | 174.31 | TODO | TODO |
+| 65,536 | 1805.98 | TODO | TODO | 56.12 | TODO | TODO | 163.59 | TODO | TODO |
+| 131,072 | 1779.93 | TODO | TODO | 54.15 | TODO | TODO | 173.10 | TODO | TODO |
+| 258,048 | 1613.83 | TODO | TODO | 61.23 | TODO | TODO | 157.44 | TODO | TODO |
 <!-- /bench -->
 
 ### Single user, MTP
@@ -448,14 +459,14 @@ was not run on this platform; its cells and the gain cells read `TODO`.
 | Flash-Next Q4 MTP<br>Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain pp | Gufo tg mixed (tok/s) | llama.cpp tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | llama.cpp tg repetitive (tok/s) | Gain repetitive |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
-| 4,096 | 1917.73 | TODO | TODO | 51.99 | TODO | TODO | 168.91 | TODO | TODO |
-| 8,192 | 1867.75 | TODO | TODO | 56.58 | TODO | TODO | 176.09 | TODO | TODO |
-| 12,288 | 1861.90 | TODO | TODO | 57.64 | TODO | TODO | 173.62 | TODO | TODO |
-| 16,384 | 1915.93 | TODO | TODO | 57.96 | TODO | TODO | 167.75 | TODO | TODO |
-| 32,768 | 1837.21 | TODO | TODO | 53.57 | TODO | TODO | 173.65 | TODO | TODO |
-| 65,536 | 1753.31 | TODO | TODO | 50.90 | TODO | TODO | 168.68 | TODO | TODO |
-| 131,072 | 1738.45 | TODO | TODO | 48.91 | TODO | TODO | 168.28 | TODO | TODO |
-| 258,048 | 1662.14 | TODO | TODO | 54.86 | TODO | TODO | 157.33 | TODO | TODO |
+| 4,096 | 1892.15 | TODO | TODO | 54.43 | TODO | TODO | 167.32 | TODO | TODO |
+| 8,192 | 1904.90 | TODO | TODO | 58.86 | TODO | TODO | 174.04 | TODO | TODO |
+| 12,288 | 1889.88 | TODO | TODO | 59.69 | TODO | TODO | 172.19 | TODO | TODO |
+| 16,384 | 1890.73 | TODO | TODO | 60.22 | TODO | TODO | 166.84 | TODO | TODO |
+| 32,768 | 1833.51 | TODO | TODO | 55.28 | TODO | TODO | 171.71 | TODO | TODO |
+| 65,536 | 1770.11 | TODO | TODO | 55.09 | TODO | TODO | 166.51 | TODO | TODO |
+| 131,072 | 1698.09 | TODO | TODO | 52.29 | TODO | TODO | 167.53 | TODO | TODO |
+| 258,048 | 1595.72 | TODO | TODO | 57.53 | TODO | TODO | 155.88 | TODO | TODO |
 <!-- /bench -->
 
 ### Multiple users, autoregressive
@@ -463,11 +474,11 @@ was not run on this platform; its cells and the gain cells read `TODO`.
 <!-- bench:multi-ar@gorgon-halo -->
 | Flash-Next Q4 AR<br>Users | Gufo AR (tok/s) | llama.cpp AR (tok/s) | Gain |
 | ---: | ---: | ---: | ---: |
-| 1 | 34.23 | TODO | TODO |
-| 2 | 63.09 | TODO | TODO |
-| 4 | 109.73 | TODO | TODO |
-| 6 | 139.21 | TODO | TODO |
-| 8 | 158.24 | TODO | TODO |
+| 1 | 37.59 | TODO | TODO |
+| 2 | 64.12 | TODO | TODO |
+| 4 | 106.13 | TODO | TODO |
+| 6 | 141.98 | TODO | TODO |
+| 8 | 159.26 | TODO | TODO |
 <!-- /bench -->
 
 ### Multiple users, DFlash2
@@ -475,11 +486,11 @@ was not run on this platform; its cells and the gain cells read `TODO`.
 <!-- bench:multi-drafter@gorgon-halo -->
 | Flash-Next Q4 DFlash2<br>Users | Gufo mixed (tok/s) | llama.cpp mixed (tok/s) | Gain | Gufo repetitive (tok/s) | llama.cpp repetitive (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 47.04 | TODO | TODO | 179.34 | TODO | TODO |
-| 2 | 85.40 | TODO | TODO | 213.69 | TODO | TODO |
-| 4 | 135.36 | TODO | TODO | 296.11 | TODO | TODO |
-| 6 | 162.17 | TODO | TODO | 312.26 | TODO | TODO |
-| 8 | 181.54 | TODO | TODO | 321.68 | TODO | TODO |
+| 1 | 50.86 | TODO | TODO | 171.92 | TODO | TODO |
+| 2 | 87.52 | TODO | TODO | 206.29 | TODO | TODO |
+| 4 | 132.76 | TODO | TODO | 277.87 | TODO | TODO |
+| 6 | 158.47 | TODO | TODO | 294.90 | TODO | TODO |
+| 8 | 177.91 | TODO | TODO | 306.95 | TODO | TODO |
 <!-- /bench -->
 
 ### Multiple users, MTP
@@ -487,11 +498,11 @@ was not run on this platform; its cells and the gain cells read `TODO`.
 <!-- bench:multi-drafter-mtp@gorgon-halo -->
 | Flash-Next Q4 MTP<br>Users | Gufo mixed (tok/s) | llama.cpp mixed (tok/s) | Gain | Gufo repetitive (tok/s) | llama.cpp repetitive (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 50.74 | TODO | TODO | 188.29 | TODO | TODO |
-| 2 | 83.92 | TODO | TODO | 211.63 | TODO | TODO |
-| 4 | 140.05 | TODO | TODO | 286.94 | TODO | TODO |
-| 6 | 171.85 | TODO | TODO | 308.20 | TODO | TODO |
-| 8 | 193.89 | TODO | TODO | 319.56 | TODO | TODO |
+| 1 | 52.80 | TODO | TODO | 182.96 | TODO | TODO |
+| 2 | 88.45 | TODO | TODO | 204.71 | TODO | TODO |
+| 4 | 135.72 | TODO | TODO | 271.15 | TODO | TODO |
+| 6 | 166.97 | TODO | TODO | 291.44 | TODO | TODO |
+| 8 | 188.14 | TODO | TODO | 305.43 | TODO | TODO |
 <!-- /bench -->
 
 ### Loading time
@@ -499,7 +510,7 @@ was not run on this platform; its cells and the gain cells read `TODO`.
 <!-- bench:loading@gorgon-halo -->
 | Flash-Next Q4<br>Target | Gufo ready (s) | llama.cpp ready (s) | Gain |
 | --- | ---: | ---: | ---: |
-| Q4 | 23.80 | TODO | TODO |
+| Q4 | 12.94 | TODO | TODO |
 <!-- /bench -->
 
 ### Memory occupation
@@ -507,8 +518,8 @@ was not run on this platform; its cells and the gain cells read `TODO`.
 <!-- bench:memory@gorgon-halo -->
 | Flash-Next Q4 AR<br>Workload | Gufo GiB | llama.cpp GiB | Gain |
 | --- | ---: | ---: | ---: |
-| pp2048 + tg128 | 85.87 | TODO | TODO |
-| 16K prefix, pp4096 + tg128 | 91.24 | TODO | TODO |
+| pp2048 + tg128 | 88.41 | TODO | TODO |
+| 16K prefix, pp4096 + tg128 | 93.77 | TODO | TODO |
 <!-- /bench -->
 
 ## Cache cost calibration (November 12, 2026)

@@ -89,19 +89,18 @@ another location. Images work the same way as for
 
 ## Performance
 
-As of December 24, 2026, measured on Gorgon Halo:
+As of December 30, 2026, measured on Strix Halo:
 
 | Workload | Speed |
 | --- | --- |
-| Prefill, AR | 1,610 to 1,742 tokens/s |
-| Decode, one user, DFlash2, new text | 48 to 59 tokens/s |
-| Decode, one user, DFlash2, copied text | up to 176 tokens/s |
-| Decode, 8 concurrent users, DFlash2, new text | 182 tokens/s in total |
+| Prefill, AR | 1,683 to 1,892 tokens/s |
+| Decode, one user, DFlash2, new text | 52 to 61 tokens/s |
+| Decode, one user, DFlash2, copied text | up to 174 tokens/s |
+| Decode, 8 concurrent users, DFlash2, new text | 178 tokens/s in total |
 
-In the same runs, with 2,048-token prompts and greedy decoding, MTP was 8%
-faster than DFlash2 on new text for one user and 3–7% faster for four to eight;
-DFlash2 was 2% faster for two. On copied text MTP was 5% faster for one user,
-and DFlash2 1–3% faster for two to eight.
+In the same runs, with 2,048-token prompts and greedy decoding, MTP was 1–6%
+faster than DFlash2 on new text for one to eight users. On copied text MTP was
+6% faster for one user, and DFlash2 1–2% faster for two to eight.
 
 As of December 1, 2026, on eight chat prompts with thinking on, DFlash2
 decodes 5% faster than MTP for one greedy user, 11% faster with default

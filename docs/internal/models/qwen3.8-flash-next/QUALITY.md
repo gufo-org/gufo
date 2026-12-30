@@ -1508,13 +1508,14 @@ next-token NLL over a long prompt file in 2,048-token passes.
 
 ## Benchmark method
 
-The published one-host Gufo tables are from December 24, 2026: Nix build
-`f1e62536` (binary SHA-256 prefix `5249b24f6f3b827f`) on Gorgon Halo, measured with
+The published one-host Gufo tables are from December 30, 2026: Nix build
+`28444b8d` (binary SHA-256 prefix `c25e5a909c0a110c`) on Strix Halo, measured with
 `tools/bench/bench-model.py qwen3.8-flash-next --all-drafters`. The GPU edge
-stayed at or below 87 °C, and every multi-user DFlash2 and MTP completion
-matched its one-user AR control. The Strix Halo tables copy these values. The
-rest of this section describes the
-October 18 refresh, whose Gufo rows they replace, and the retained llama.cpp
+stayed at or below 75 °C. Every multi-user DFlash2 and MTP
+completion matched its one-user AR control. One-user DFlash2 and MTP texts equal
+AR at seven of the eight depths; at 12,288 tokens the AR prompt is one token
+longer, so its text can't be compared. The Gorgon Halo tables copy these values.
+The rest of this section describes the October 18 refresh, whose Gufo rows they replace, and the retained llama.cpp
 runs.
 
 The October 18, 2026 refresh used the clean production
