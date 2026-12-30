@@ -66,8 +66,9 @@ Rules:
   over a pull request's claims. Call something faster only where it says
   "faster", and never claim a gain where it says "slower" or "about the same".
   For models it does not list, rely on the pull requests.
-- If a gain only applies to a narrow case (for example repetitive prompts or
-  one quantization), say so; do not present it as a general speedup.
+- If a gain only applies to a narrow case (for example repetitive prompts, one
+  quantization or a model served by two machines), say so; do not present it as
+  a general speedup.
 - Performance gains can come from any section, including features such as a
   new drafter, not only from Performance entries.
 - Mention at most the two or three gains that matter most to users. A gain on

@@ -96,8 +96,10 @@ Toolboxes builds the packages:
 - **Performance:** charts and tables that `tools/release/benchmark_gains.py`
   computes from the `benchmarks.json` files of both releases. The overview shows
   gains of 5% or more and leaves out a benchmark that got slower at another
-  context size; each model's own part shows every result. A model whose weights
-  changed isn't compared.
+  context size; each model's own part shows every result. Results of one model
+  served by two machines (the `-tp2` suites) are named as such, with their
+  weights or drafter when those differ. A model whose weights changed isn't
+  compared.
 
 The charts are commits under `refs/release-charts/<tag>`, not release assets, so
 they don't crowd the downloads and clones don't fetch them. Run the workflow by

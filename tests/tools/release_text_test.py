@@ -19,9 +19,9 @@ REGISTRY = gains.bench.load_registry()
 SINCE = "2026-12-20"
 
 
-def newest_pair():
+def newest_pair(model="qwen3.8-flash-next"):
     """A stored text model as the new release, and a copy measured earlier as the old one."""
-    path = ROOT / "docs/internal/models/qwen3.8-flash-next/benchmarks.json"
+    path = ROOT / f"docs/internal/models/{model}/benchmarks.json"
     new = json.loads(path.read_text(encoding="utf-8"))
     old = copy.deepcopy(new)
     for document, date in ((old, "2026-12-10"), (new, "2026-12-23")):
@@ -160,6 +160,105 @@ class CompareTest(unittest.TestCase):
         import benchmark_charts
 
         scale(self.new, self.metric, lambda depth: 1.2)
+        models, _ = compare(self.old, self.new)
+        with tempfile.TemporaryDirectory() as directory:
+            names = [p.name for p in benchmark_charts.draw(models, Path(directory))]
+        self.assertEqual(names, [gains.OVERVIEW, gains.asset(models[0])])
+
+
+class TwoMachinesTest(unittest.TestCase):
+    """Results of one model served by two machines, in the `-tp2` suites."""
+
+    def setUp(self):
+        self.old, self.new = newest_pair("deepseek-v4.1-flash")
+
+    def faster(self, document, factor=lambda depth: 1.2):
+        """Speed up every result of two machines."""
+        for suite in document["suites"]:
+            if suite["id"].endswith("-tp2"):
+                for metric in suite["metrics"]:
+                    scale({"suites": [suite]}, metric, factor)
+
+    def only_new(self, wanted):
+        """Give the suites that `wanted` rejects the runs of the old release."""
+        kept = {r.get("run") for s in self.new["suites"] if wanted(s["id"]) for r in s["results"]}
+        for name, run in self.new["runs"].items():
+            if name not in kept:
+                run["date"] = self.old["runs"][name]["date"]
+
+    def test_they_are_named_with_their_weights(self):
+        self.faster(self.new)
+        models, _ = compare(self.old, self.new)
+        names = ["Prefill", "Decode", "Decode, 8 users together"]
+        pair = [f"{name}, two machines (UD-Q2_K_XL)" for name in names]
+        self.assertEqual([b["name"] for b in models[0]["benchmarks"]], names + pair)
+        self.assertEqual({g["name"] for g in gains.gains(models[0])}, set(pair))
+        self.assertIn("| Prefill, two machines (UD-Q2_K_XL) |", gains.table(models[0]))
+        self.assertIn("Prefill, two machines (UD-Q2_K_XL): faster (+20% to +20%)", gains.facts(models))
+        self.assertIn("Prefill: about the same", gains.facts(models))
+
+    def test_another_drafter_is_named(self):
+        models, _ = compare(*newest_pair())
+        self.assertIn("Prefill, two machines (MTP)", [b["name"] for b in models[0]["benchmarks"]])
+        self.assertEqual(models[0]["drafter"], "dflash2")
+
+    def test_one_machine_compared_with_two_is_not_shown(self):
+        models, _ = compare(*newest_pair())
+        points = [p for b in models[0]["benchmarks"] if b["pair"] for p in b["points"] + b["curve"]]
+        self.assertEqual({p["params"]["tp_ranks"] for p in points}, {2})
+
+    def test_only_two_machines_measured_again(self):
+        self.old, self.new = newest_pair()
+        self.only_new(lambda suite: suite.endswith("-tp2"))
+        models, left_out = compare(self.old, self.new)
+        self.assertEqual(left_out, {})
+        self.assertTrue(all(b["pair"] for b in models[0]["benchmarks"]))
+        self.assertIn("</b>, with MTP</summary>", gains.section(models, {}, {}))
+
+    def test_only_one_machine_measured_again(self):
+        self.only_new(lambda suite: not suite.endswith("-tp2"))
+        models, _ = compare(self.old, self.new)
+        self.assertFalse(any(b["pair"] for b in models[0]["benchmarks"]))
+
+    def test_slower_at_another_size_leaves_the_overview(self):
+        self.faster(self.new, lambda depth: 0.8 if depth == 4096 else 1.2)
+        names = [g["name"] for g in gains.gains(compare(self.old, self.new)[0][0])]
+        self.assertEqual(names, ["Decode, 8 users together, two machines (UD-Q2_K_XL)"])
+
+    def test_other_weights_are_not_compared(self):
+        for suite in self.old["suites"]:
+            if suite["id"].endswith("-tp2"):
+                suite["variant"] = "default"
+        models, _ = compare(self.old, self.new)
+        self.assertFalse(any(b["pair"] for b in models[0]["benchmarks"]))
+
+    def test_the_default_weights_may_be_named_later(self):
+        before = compare(self.old, self.new)
+        for suite in self.new["suites"]:
+            suite.setdefault("variant", "default")
+        self.assertEqual(compare(self.old, self.new), before)
+
+    def test_another_platform_adds_no_rows(self):
+        before = compare(self.old, self.new)
+        for document in (self.old, self.new):
+            document["hosts"]["other"] = {"platform": "Gorgon Halo"}
+            for name, run in list(document["runs"].items()):
+                document["runs"][f"{name}-other"] = {**run, "host": "other"}
+            for suite in document["suites"]:
+                if suite["id"].endswith("-tp2"):
+                    copies = copy.deepcopy([r for r in suite["results"] if r.get("run")])
+                    for result in copies:
+                        result["run"] += "-other"
+                        for value in result.get("metrics", {}).values():
+                            value["value"] *= 2
+                    suite["results"] += copies
+        self.assertEqual(compare(self.old, self.new), before)
+
+    @unittest.skipUnless(importlib.util.find_spec("matplotlib"), "matplotlib is not installed")
+    def test_charts(self):
+        import benchmark_charts
+
+        self.faster(self.new)
         models, _ = compare(self.old, self.new)
         with tempfile.TemporaryDirectory() as directory:
             names = [p.name for p in benchmark_charts.draw(models, Path(directory))]

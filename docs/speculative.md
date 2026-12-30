@@ -86,7 +86,7 @@ less when:
 
 - **Many users decode at once.** A batch of requests already keeps the GPU
   busy, so the gain per user shrinks. Qwen3.8 27B, for example, decodes up
-  to 71.6 tokens/s for one user with DFlash2 and 128 tokens/s in total for
+  to 92.9 tokens/s for one user with DFlash2 and 119 tokens/s in total for
   eight.
 - **The text is hard to predict**, such as creative writing at a high
   temperature: more guesses are rejected.
