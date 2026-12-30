@@ -219,9 +219,10 @@ __launch_bounds__(kC11Threads) __global__
   const auto load_codes = [&](const Header& h) {
     const std::uint32_t* q =
         w.data + ((h.a & kPosition) - kC11CodeWords + lane);
-    C11For<kC11Steps>([&](auto s) { codes_a[s.value] = q[s * 32]; });
-    C11For<kC11Steps>(
-        [&](auto s) { codes_b[s.value] = q[s * 32 + kC11CodeWords / 2]; });
+    C11For<kC11Steps>([&](auto s) { codes_a[s.value] = LoadOnce(q + s * 32); });
+    C11For<kC11Steps>([&](auto s) {
+      codes_b[s.value] = LoadOnce(q + s * 32 + kC11CodeWords / 2);
+    });
   };
   const auto load_streams = [&](const Header& h) {
     const std::uint32_t begin =
@@ -232,12 +233,16 @@ __launch_bounds__(kC11Threads) __global__
     const std::uint32_t* qa =
         w.data + ((h.a & kPosition) + ((begin & 0xffffU) >> 5));
     const std::uint32_t* qb = w.data + ((h.b & kPosition) + (begin >> 21));
-    const C11Words4 a0 = *reinterpret_cast<const C11Words4*>(qa);
-    const C11Words4 a1 = *reinterpret_cast<const C11Words4*>(qa + 4);
-    const C11Words4 b0 = *reinterpret_cast<const C11Words4*>(qb);
-    const C11Words4 b1 = *reinterpret_cast<const C11Words4*>(qb + 4);
-    const uint2 a2 = *reinterpret_cast<const uint2*>(qa + 8);
-    const uint2 b2 = *reinterpret_cast<const uint2*>(qb + 8);
+    const C11Words4 a0 =
+        __builtin_nontemporal_load(reinterpret_cast<const C11Words4*>(qa));
+    const C11Words4 a1 =
+        __builtin_nontemporal_load(reinterpret_cast<const C11Words4*>(qa + 4));
+    const C11Words4 b0 =
+        __builtin_nontemporal_load(reinterpret_cast<const C11Words4*>(qb));
+    const C11Words4 b1 =
+        __builtin_nontemporal_load(reinterpret_cast<const C11Words4*>(qb + 4));
+    const uint2 a2 = LoadOnce(reinterpret_cast<const uint2*>(qa + 8));
+    const uint2 b2 = LoadOnce(reinterpret_cast<const uint2*>(qb + 8));
     static_assert(kC11StreamWords == 10);
     C11For<4>([&](auto i) {
       a.words[i] = a0[i.value];

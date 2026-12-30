@@ -344,7 +344,6 @@ Model::ExecutorSetup Model::SetUpExecutor() const {
     exec.dflash2_mixed = dflash_->feature() == Dflash2::Feature::kMixedRead;
   }
   exec.bf16_prefill_residual = options_.traits->bf16_prefill_residual();
-  exec.reads_stored_steps = options_.traits->reads_stored_steps();
   exec.ops = options_.ops;
   exec.text_lora = SupportsTextLora();
   exec.mixed_lora = exec.text_lora && builtin_traversal_ &&

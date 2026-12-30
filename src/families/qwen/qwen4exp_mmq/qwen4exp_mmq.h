@@ -201,12 +201,14 @@ int qwen4exp_mmq_q8_0p_screen_max_top(void);
 // is scratch of N * M floats. `selections` (N of them) and `masks` are device
 // memory read when the launch runs: one captured graph serves every
 // selection. `sketch` is the head's sketch, or null to scan the head itself.
+// `progress` counts the blocks that scan the sketch as they start.
 int qwen4exp_mmq_q8_0p_screen_head_preq(
     const void* W, const void* sketch, const void* X_q8, float* bounds,
     void* scratch, int M,
     int N, int K, const qwen4exp_mmq_screen_selection* selections,
     const unsigned* masks, qwen4exp_mmq_screen_entry* kept,
-    hipStream_t stream);
+    hipStream_t stream,
+    qwen4exp_mmq_progress* progress = nullptr);
 
 // logits[i]: head row rows[i]'s qwen4exp_mmq_q8_0p_dense_vec_preq logit for
 // one caller-quantized row, for i < count; `rows` and `logits` may be mapped
@@ -227,7 +229,8 @@ int qwen4exp_mmq_bf16_screen_head(
     const void* W, const void* sketch, const float* X, float* bounds,
     void* scratch, int M, int N, int K,
     const qwen4exp_mmq_screen_selection* selections, const unsigned* masks,
-    qwen4exp_mmq_screen_entry* kept, hipStream_t stream);
+    qwen4exp_mmq_screen_entry* kept, hipStream_t stream,
+    qwen4exp_mmq_progress* progress = nullptr);
 int qwen4exp_mmq_bf16_head_rows(const void* W, const float* X, int M, int K,
                                 const int32_t* rows, int count, float* logits,
                                 hipStream_t stream);
@@ -253,7 +256,8 @@ int qwen4exp_mmq_q6_Kp_screen_head_preq(
     void* scratch, int M,
     int N, int K, const qwen4exp_mmq_screen_selection* selections,
     const unsigned* masks, qwen4exp_mmq_screen_entry* kept,
-    hipStream_t stream);
+    hipStream_t stream,
+    qwen4exp_mmq_progress* progress = nullptr);
 
 // qwen4exp_mmq_q8_0p_head_rows_preq over a planar Q6_K head.
 int qwen4exp_mmq_q6_Kp_head_rows_preq(const void* W, const void* X_q8, int M,
@@ -306,14 +310,25 @@ int qwen4exp_mmq_moe_gated_vec_preq(int weight_type, const void* gate,
                                qwen4exp_mmq_progress* progress = nullptr);
 
 // Whether qwen4exp_mmq_moe_gated_down_vec computes these rows in one launch:
-// one to eight tokens' eight Q8_0 experts of 512 x 2,048 on gfx1151.
+// one to eight tokens' experts in the shapes and formats of Qwen4-35B-A3B and
+// Qwen3.8-Flash-Next on gfx1151.
 bool qwen4exp_mmq_moe_one_launch(int gate_type, int down_type, int m, int k,
                                  int experts_used, int tokens);
-// The word of that launch's counters that rises to `total` as it reads its
-// weights, zero before and after: a share of eight experts per token, those
-// that tokens have in common counted from the start.
-const uint32_t* qwen4exp_mmq_moe_one_launch_taken(const uint32_t* counters,
-                                                  int tokens, uint32_t* total);
+// The word of that launch's counters that rises as it takes its weights, zero
+// before and after: bytes, up to those of experts_used experts per token. The
+// ones that tokens have in common count from the start.
+const uint32_t* qwen4exp_mmq_moe_one_launch_taken(const uint32_t* counters);
+// One token's Q8_0 shared expert in one launch, where
+// qwen4exp_mmq_shared_one_launch: the rows of the gated and the down
+// qwen4exp_mmq_q8_0_dense_vec_preq with the quantization between them, bit for
+// bit. counters as in qwen4exp_mmq_moe_gated_down_vec, which may not run beside
+// it: the blocks of either wait for each other.
+bool qwen4exp_mmq_shared_one_launch(int ff, int hidden);
+int qwen4exp_mmq_shared_expert_vec(const void* gate, const void* up,
+                              const void* down, const void* x_q8,
+                              float* gate_out, float* down_out, int ff,
+                              int hidden, uint32_t* counters,
+                              hipStream_t stream);
 // Routed gate/up (qwen4exp_mmq_moe_gated_vec_preq, SwiGLU rows in gate_out)
 // and down projection (qwen4exp_mmq_moe_vec's expert-ordered route over those
 // rows, into down_out) in one launch, or for one token of the other formats in

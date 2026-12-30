@@ -215,7 +215,6 @@ inline constexpr std::size_t kPrefetchRowsOutputBytes = std::size_t{4} << 20;
 /// mixer. 6 and 10 MiB save less, 18 and 24 the same.
 inline constexpr std::size_t kPrefetchDraftBytes = std::size_t{16} << 20;
 inline constexpr std::size_t kStepPrefetchMixerBytes = std::size_t{8} << 20;
-inline constexpr std::size_t kStepPrefetchInputBytes = std::size_t{16} << 20;
 /// Head of the next projection that a fused decode mixer's idle blocks load
 /// into the cache once its down tiles are done (HcFusedMix::next).
 /// 512 KiB and 2 MiB measured the same, 3 MiB slower.
@@ -231,6 +230,10 @@ inline constexpr float kDraftSketchMargin = 10.0F;
 inline constexpr std::uint32_t kFusedMoeEpilogueSlots = 16;
 std::size_t WeightBytes(const DeviceTensor& w);
 std::size_t DecodeWeightBytes(const DeviceTensor& w);
+/// Whether the launches read `w` as Q8_0 blocks in the file's layout.
+bool StoredQ8(const DeviceTensor& w);
+/// Bytes of one of a routed projection's experts.
+std::size_t ExpertBytes(const DeviceTensor& w);
 /// The bytes a pass of `n_tokens` decode rows reads of a dense weight.
 std::pair<const void*, std::size_t> DecodeWeights(const DeviceTensor& w,
                                                   std::uint32_t n_tokens);

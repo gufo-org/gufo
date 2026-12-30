@@ -589,7 +589,15 @@ static __global__ __launch_bounds__(kBlockRows) void ScreenKernel(
     const void* __restrict__ sketch, float* __restrict__ out,
     qwen4exp_screen::Scratch* __restrict__ scratch,
     const Selection* __restrict__ selections,
-    const unsigned* __restrict__ mask_words, int rows) {
+    const unsigned* __restrict__ mask_words, int rows, std::uint32_t* stage,
+    std::uint32_t stage_value, std::uint32_t* started) {
+  if (stage != nullptr && threadIdx.x == 0) {
+    if (blockIdx.x == 0)
+      __hip_atomic_store(stage, stage_value, __ATOMIC_RELAXED,
+                         __HIP_MEMORY_SCOPE_AGENT);
+    __hip_atomic_fetch_add(started, 1u, __ATOMIC_RELAXED,
+                           __HIP_MEMORY_SCOPE_AGENT);
+  }
   constexpr int kSteps = kCols / 128;
   const int lane = threadIdx.x % 32, wave = threadIdx.x / 32;
   const int row = blockIdx.x * kBlockRows + threadIdx.x;
@@ -704,14 +712,21 @@ void LaunchScreen(const void* sketch, const typename Input::Element* x,
                   float* out,
                   qwen4exp_screen::Scratch* scratch, int rows, int cols,
                   const Selection* selections, const unsigned* masks,
-                  int input_stride, hipStream_t stream) {
+                  int input_stride, hipStream_t stream,
+                  qwen4exp_mmq_progress* progress) {
+  const int blocks = (rows + kBlockRows - 1) / kBlockRows;
+  if (progress != nullptr)
+    progress->blocks = blocks;
   const auto launch = [&]<int kCols>() {
     PrepareKernel<Input, kCols>
         <<<tokens, kRotateThreads, 0, stream>>>(sketch, x, scratch->query,
                                                 rows, input_stride);
     ScreenKernel<tokens, kCols>
-        <<<(rows + kBlockRows - 1) / kBlockRows, kBlockRows, 0, stream>>>(
-            sketch, out, scratch, selections, masks, rows);
+        <<<blocks, kBlockRows, 0, stream>>>(
+            sketch, out, scratch, selections, masks, rows,
+            progress != nullptr ? progress->stage : nullptr,
+            progress != nullptr ? progress->value : 0,
+            progress != nullptr ? progress->done : nullptr);
   };
   if (cols == 2048)
     launch.template operator()<2048>();

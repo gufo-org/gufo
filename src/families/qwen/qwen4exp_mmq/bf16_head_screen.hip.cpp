@@ -153,9 +153,10 @@ template <int tokens>
 void LaunchScreen(const void* w, const void* sketch, const float* x,
                   float* out, ScreenScratch* scratch, int rows,
                   const Selection* selections, const unsigned* masks,
-                  Entry* kept, hipStream_t stream) {
+                  Entry* kept, hipStream_t stream,
+                  qwen4exp_mmq_progress* progress) {
   qwen4exp_sketch::LaunchScreen<tokens, qwen4exp_sketch::FloatInput>(
-      sketch, x, out, scratch, rows, kCols, selections, masks, kCols, stream);
+      sketch, x, out, scratch, rows, kCols, selections, masks, kCols, stream, progress);
   NomineeKernel<<<dim3(kShards, tokens), 32, 0, stream>>>(
       w, x, scratch, selections, masks, rows);
   qwen4exp_screen::ThresholdKernel<<<tokens, kShards, 0, stream>>>(
@@ -201,7 +202,7 @@ extern "C" int qwen4exp_mmq_bf16_screen_head(
     const void* W, const void* sketch, const float* X, float* bounds,
     void* scratch, int M, int N, int K,
     const qwen4exp_mmq_screen_selection* selections, const unsigned* masks,
-    qwen4exp_mmq_screen_entry* kept, hipStream_t stream) {
+    qwen4exp_mmq_screen_entry* kept, hipStream_t stream, qwen4exp_mmq_progress* progress) {
   if (!qwen4exp_mmq::HeadShape(W, M, K) || sketch == nullptr ||
       !qwen4exp_mmq::Aligned(X) || bounds == nullptr || scratch == nullptr ||
       selections == nullptr || masks == nullptr || kept == nullptr)
@@ -211,7 +212,7 @@ extern "C" int qwen4exp_mmq_bf16_screen_head(
 #define GUFO_SCREEN_CASE(n)                                                \
   case n:                                                                  \
     qwen4exp_mmq::LaunchScreen<n>(W, sketch, X, bounds, s, M, selections,  \
-                                  masks, kept, stream);                    \
+                                  masks, kept, stream, progress); \
     break;
     GUFO_SCREEN_CASE(1)
     GUFO_SCREEN_CASE(2)

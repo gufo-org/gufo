@@ -37,6 +37,15 @@ std::size_t DecodeWeightBytes(const DeviceTensor& w) {
                           : WeightBytes(w);
 }
 
+bool StoredQ8(const DeviceTensor& w) {
+  return w.type == GgmlType::kQ8_0 && w.data != nullptr &&
+         w.format_state == nullptr && w.c12 == nullptr;
+}
+
+std::size_t ExpertBytes(const DeviceTensor& w) {
+  return w.rows * core::QuantizedRowBytes(w.type, w.cols);
+}
+
 std::pair<const void*, std::size_t> DecodeWeights(const DeviceTensor& w,
                                                   std::uint32_t n_tokens) {
   if (w.c11.data != nullptr && n_tokens <= C11MaxRows(w.cols))
@@ -95,53 +104,61 @@ void Executor::QueuePrefetch(const PrefetchRanges& ranges,
   prefetch_pending_ = true;
 }
 
-void Executor::PrefetchStep() const {
-  const auto& layers = model_->layers();
-  if (!decode_prefetch_ || layers.empty())
-    return;
-  const DeviceLayer& l = layers.front();
+PrefetchRanges Executor::StepStart(std::size_t from, std::size_t to) const {
+  const DeviceLayer& l = model_->layers().front();
   PrefetchRanges ranges;
-  const auto add = [&](const DeviceTensor* w, std::size_t bytes) {
-    if (w == nullptr || w->empty() || ranges.count == PrefetchRanges::kMax)
+  std::size_t at = 0;
+  const auto add = [&](const DeviceTensor& w, std::size_t most) {
+    if (w.empty())
       return;
-    const auto [data, size] = executor_detail::DecodeWeights(*w, 1);
-    bytes = std::min(bytes, size) / 16 * 16;
-    if (bytes == 0)
+    const auto [data, size] = executor_detail::DecodeWeights(w, 1);
+    const std::size_t bytes =
+        std::min(most, size) / kStepChunkBytes * kStepChunkBytes;
+    const std::size_t first = std::min(std::max(from, at) - at, bytes);
+    const std::size_t last = std::min(std::max(to, at) - at, bytes);
+    at += bytes;
+    if (first == last)
       return;
-    ranges.data[ranges.count] = data;
-    ranges.bytes[ranges.count++] = bytes;
+    ranges.data[ranges.count] = static_cast<const std::uint8_t*>(data) + first;
+    ranges.bytes[ranges.count++] = last - first;
   };
-  add(&l.hc_attn.down, kStepPrefetchMixerBytes);
-  add(&l.hc_attn.up, kStepPrefetchMixerBytes);
-  add(l.linear ? &l.ssm_in : &l.attn_qkv, kStepPrefetchInputBytes);
+  add(l.hc_attn.down, kStepPrefetchMixerBytes);
+  add(l.hc_attn.up, kStepPrefetchMixerBytes);
+  add(l.linear ? l.ssm_in : l.attn_qkv, kStepPrefetchInputBytes);
+  return ranges;
+}
+
+void Executor::PrefetchStep() const {
+  if (!decode_prefetch_ || model_->layers().empty())
+    return;
+  const PrefetchRanges ranges = StepStart(step_started_, SIZE_MAX);
   if (ranges.count == 0 || hipEventRecord(step_fork_, stream_) != hipSuccess ||
       hipStreamWaitEvent(side_stream_, step_fork_, 0) != hipSuccess)
     return;
-  PrefetchRangesKernelLaunch(ranges, kPrefetchBlocks, side_stream_);
+  PrefetchRangesKernelLaunch(ranges, kStepPrefetchBlocks, side_stream_);
 }
 
-bool Executor::StepReaderCovers(const DeviceModel& model, bool stored_too) {
+bool Executor::StepReaderCovers(const DeviceModel& model) {
   const auto counted = [](const DeviceTensor& w) {
     return w.c11.data != nullptr;
   };
   const auto copied = [](const DeviceTensor& w) { return w.c12 != nullptr; };
   // As stored: Q8_0 projections and mixers, whose vector launches count their
   // blocks, and experts of the vector routes.
-  const auto stored = [](const DeviceTensor& w) {
-    return w.type == GgmlType::kQ8_0 && w.data != nullptr &&
-           w.format_state == nullptr && w.c12 == nullptr;
-  };
   const auto expert = [](const DeviceTensor& w) {
     return w.format_state == nullptr &&
            (w.type == GgmlType::kQ4_K || w.type == GgmlType::kQ5_K ||
-            w.type == GgmlType::kQ5_1 || w.type == GgmlType::kQ8_0);
+            w.type == GgmlType::kQ6_K || w.type == GgmlType::kQ5_1 ||
+            w.type == GgmlType::kQ8_0);
   };
-  if (stored_too && !model.layers().empty() &&
+  if (!model.layers().empty() &&
       std::ranges::all_of(model.layers(), [&](const DeviceLayer& l) {
-        return stored(l.linear ? l.ssm_in : l.attn_qkv) &&
-               stored(l.linear ? l.ssm_out : l.attn_out) &&
-               stored(l.hc_attn.down) && stored(l.hc_attn.up) &&
-               stored(l.hc_ffn.down) && stored(l.hc_ffn.up) &&
+        return executor_detail::StoredQ8(l.linear ? l.ssm_in : l.attn_qkv) &&
+               executor_detail::StoredQ8(l.linear ? l.ssm_out : l.attn_out) &&
+               executor_detail::StoredQ8(l.hc_attn.down) &&
+               executor_detail::StoredQ8(l.hc_attn.up) &&
+               executor_detail::StoredQ8(l.hc_ffn.down) &&
+               executor_detail::StoredQ8(l.hc_ffn.up) &&
                expert(l.ffn_gate_exps) && expert(l.ffn_up_exps) &&
                expert(l.ffn_down_exps);
       }))
@@ -202,7 +219,8 @@ bool Executor::BeginStepReader(std::uint64_t key, std::uint32_t rows) const {
   auto& plan = step_plans_[key];
   *plan.host = {};
   if (!step_reader_.Begin(plan.host.get(), plan.device, step_progress_,
-                          prefetch_fork_, stream_, side_stream_, rows))
+                          prefetch_fork_, stream_, side_stream_, rows,
+                          std::exchange(read_start_, 0)))
     return false;
   prefetch_pending_ = true;
   return true;

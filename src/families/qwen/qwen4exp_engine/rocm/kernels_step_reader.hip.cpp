@@ -6,12 +6,6 @@ namespace gufo::models::qwen4exp::rocm {
 namespace {
 
 constexpr std::uint32_t kChunkKib = kStepChunkBytes / 1024;
-/// Nearer to the step than this, a launch gets to its weights first.
-constexpr std::uint32_t kLeadKib = 2 << 10;
-/// Each further reading wave stays this much nearer than the plan's window:
-/// all of them read when the reader has fallen behind, few when the launches
-/// need the bandwidth.
-constexpr std::uint32_t kTaperKib = 650;
 /// Ticks of the 100 MHz counter without a step's first launch (the graph runs
 /// its branches one after the other) and without progress later on: launches
 /// that count nothing, attention over a long context, take milliseconds.
@@ -80,6 +74,7 @@ __launch_bounds__(kThreads) __global__
     void StepReadKernel(const StepPlan* __restrict__ plan, StepProgress* step,
                         std::uint32_t part) {
   __shared__ std::uint32_t here;
+  __shared__ std::uint32_t window;
   __shared__ std::uint32_t next;
   __shared__ std::uint32_t leave;
   const std::uint32_t lane = threadIdx.x % 32;
@@ -102,6 +97,7 @@ __launch_bounds__(kThreads) __global__
   StepPosition position;
   if (wave == 0) {
     share(&here, position.Follow(plan, step));
+    share(&window, position.at.window);
     share(&next, step->next[blockIdx.x]);
     // For the whole block: the other one may switch the reader off any time.
     share(&leave,
@@ -112,6 +108,7 @@ __launch_bounds__(kThreads) __global__
 #pragma unroll 1
     while (shared(&leave) == 0) {
       share(&here, position.Follow(plan, step));
+      share(&window, position.at.window);
       const bool stuck = __builtin_readsteadycounter() - position.moved >
                          (position.stage == 0 ? kFirstPatience : kPatience);
       if (stuck && lane == 0) {
@@ -128,9 +125,8 @@ __launch_bounds__(kThreads) __global__
         __builtin_amdgcn_s_sleep(2);
     }
   } else {
-    const std::uint32_t window =
-        plan->window -
-        kTaperKib * ((wave - 1) * kStepReaderBlocks + blockIdx.x);
+    const std::uint32_t nearer =
+        plan->taper * ((wave - 1) * kStepReaderBlocks + blockIdx.x);
     std::uint32_t w = 0;
     StepWeights weight = plan->weight[0];
 #pragma unroll 1
@@ -145,7 +141,7 @@ __launch_bounds__(kThreads) __global__
       std::uint32_t chunk = shared(&next) * kStepReaderBlocks + blockIdx.x;
       if (chunk >= chunks)
         break;
-      if (find(chunk) > step_at + window) {
+      if (find(chunk) + nearer > step_at + shared(&window)) {
         __builtin_amdgcn_s_sleep(4);
         continue;
       }
@@ -157,7 +153,7 @@ __launch_bounds__(kThreads) __global__
               blockIdx.x;
       if (chunk >= chunks)
         break;
-      const std::uint32_t nearest = step_at + kLeadKib;
+      const std::uint32_t nearest = max(step_at + plan->lead, plan->start);
       if (find(chunk) < nearest) {
         // The step got here first: go on ahead of it.
         while (w + 1 < weights &&
@@ -174,21 +170,22 @@ __launch_bounds__(kThreads) __global__
         continue;
       }
       constexpr std::uint32_t kLine = 128;
-      constexpr std::uint32_t kLoads = kStepChunkBytes / (32 * kLine);
+      static_assert(kStepChunkBytes == 2 * 32 * kLine);
       const char* data = weight.data +
                          std::size_t{chunk - weight.first} * kStepChunkBytes +
                          lane * kLine;
       // SLC alone, which no builtin gives: the lines stay in the 32 MiB cache
       // but only pass through L2, where the launches beside keep their inputs
-      // and code. Nobody wants the values.
-#pragma unroll
-      for (std::uint32_t i = 0; i < kLoads; ++i) {
-        std::uint32_t v;
-        asm volatile("global_load_b32 %0, %1, off slc"
-                     : "=&v"(v)
-                     : "v"(data + i * 32 * kLine));
-      }
-      asm volatile("s_waitcnt vmcnt(0)");
+      // and code. Nobody wants the values, but only this assembly knows that
+      // they are still to come: it waits for them itself, or their registers
+      // would be used for something else meanwhile.
+      std::uint32_t v[2];
+      asm volatile(
+          "global_load_b32 %0, %2, off slc\n"
+          "global_load_b32 %1, %3, off slc\n"
+          "s_waitcnt vmcnt(0)"
+          : "=&v"(v[0]), "=&v"(v[1])
+          : "v"(data), "v"(data + 32 * kLine));
     }
   }
   __syncthreads();
@@ -206,8 +203,6 @@ void StepReset(StepProgress* progress, hipStream_t stream) {
 
 void StepRead(const StepPlan* plan, StepProgress* progress, std::uint32_t part,
               hipStream_t stream) {
-  static_assert(kTaperKib * (kThreads / 32 - 1) * kStepReaderBlocks <
-                (20 << 10) - kLeadKib);
   hipLaunchKernelGGL(StepReadKernel, dim3(kStepReaderBlocks), dim3(kThreads), 0,
                      stream, plan, progress, part);
 }

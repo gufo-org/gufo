@@ -59,11 +59,12 @@ struct Fixture {
   Fixture& operator=(const Fixture&) = delete;
 
   /// A launch over 40 MiB, one over a tensor smaller than a chunk and 3 MiB,
-  /// and one that counts 8 MiB nobody lists. Work on the side stream starts
-  /// before the last one.
-  void Record(std::uint32_t rows) {
+  /// and one that counts 8 MiB nobody lists beside experts that read `experts`
+  /// bytes. Work on the side stream starts before the last one.
+  void Record(std::uint32_t rows, std::size_t experts = 8 * kMib) {
     q::StepReader reader;
-    Expect(reader.Begin(host.get(), device, progress, fork, main, side, rows),
+    Expect(reader.Begin(host.get(), device, progress, fork, main, side, rows,
+                        2 * kMib),
            "Begin failed");
     const q::StepMark first = reader.Stage(true);
     reader.Reads(weights, 40 * kMib);
@@ -72,6 +73,7 @@ struct Fixture {
     reader.Reads(weights + 41 * kMib, 3 * kMib);
     reader.Leave();
     const q::StepMark third = reader.Stage();
+    reader.Experts(experts);
     reader.Counts(&progress->skip, 100, 8 * kMib, false);
     reader.Return();
     reader.End();
@@ -89,7 +91,7 @@ struct Fixture {
   /// One launch over 40 MiB that counts its 640 blocks.
   std::uint32_t* RecordCounted() {
     q::StepReader reader;
-    Expect(reader.Begin(host.get(), device, progress, fork, main, side, 1),
+    Expect(reader.Begin(host.get(), device, progress, fork, main, side, 1, 0),
            "Begin failed");
     (void)reader.Stage();
     std::uint32_t* const done = reader.Done();
@@ -125,24 +127,33 @@ struct Fixture {
 void Plan(Fixture& f) {
   constexpr std::uint32_t kKib = 1024;
   for (const std::uint32_t rows : {1U, 4U}) {
-    f.Record(rows);
-    const auto& p = *f.host;
-    Expect(p.weights == 3 && p.weight[0].chunks == 40 * kMib / 8192 &&
-               p.weight[1].chunks == 0 && p.weight[2].at == 40 * kKib + 4 &&
-               p.weight[2].first == p.weight[0].chunks,
-           "listed weights");
-    Expect(p.stage[1].at == 0 && p.stage[2].at == 40 * kKib &&
-               p.stage[3].at == 40 * kKib && p.stage[4].at == 43 * kKib + 4 &&
-               p.stage[4].units == 100,
-           "launch positions");
-    Expect(p.stage[4].counted == (rows == 1 ? 0 : 8 * kKib),
-           "only several rows' experts count in positions");
-    Expect(p.until[0] == 3 && p.until[1] == UINT32_MAX, "parts");
+    for (const std::size_t experts : {8 * kMib, 64 * kMib}) {
+      f.Record(rows, experts);
+      const auto& p = *f.host;
+      Expect(p.weights == 3 && p.weight[0].chunks == 40 * kMib / 8192 &&
+                 p.weight[1].chunks == 0 && p.weight[2].at == 40 * kKib + 4 &&
+                 p.weight[2].first == p.weight[0].chunks && p.start == 2 * kKib,
+             "listed weights");
+      Expect(p.stage[1].at == 0 && p.stage[2].at == 40 * kKib &&
+                 p.stage[3].at == 40 * kKib && p.stage[4].at == 43 * kKib + 4 &&
+                 p.stage[4].units == 100,
+             "launch positions");
+      // Few expert bytes: read on beside them, nearer. Many: wait for them.
+      const bool beside = experts < 64 * kMib;
+      Expect(p.stage[4].counted == (beside ? 0 : 8 * kKib) &&
+                 p.stage[4].window == (beside ? 16 * kKib : p.window) &&
+                 p.stage[3].window == p.window,
+             "the reader beside experts");
+      // A single row's reader also hands over at the second launch.
+      Expect(p.until[0] == 3 && p.until[1] == (rows == 1 ? 3 : UINT32_MAX) &&
+                 p.until[2] == UINT32_MAX,
+             "parts");
+    }
   }
 }
 
 void Reads(Fixture& f) {
-  f.Record(1);
+  f.Record(4);
   // Its last stage has started already: nothing to do.
   f.Start(3);
   q::StepRead(f.device, f.progress, 0, f.side);
@@ -191,7 +202,7 @@ void Counted(Fixture& f) {
 }
 
 void GivesUp(Fixture& f) {
-  f.Record(1);
+  f.Record(4);
   for (const std::uint32_t stage : {0U, 1U}) {
     f.Start(stage);
     q::StepRead(f.device, f.progress, 1, f.side);

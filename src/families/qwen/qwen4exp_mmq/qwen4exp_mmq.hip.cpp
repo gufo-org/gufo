@@ -719,15 +719,44 @@ extern "C" int qwen4exp_mmq_moe_down_vec_routed(
 
 extern "C" bool qwen4exp_mmq_moe_one_launch(int gate_type, int down_type, int m,
                                        int k, int experts_used, int tokens) {
-  return gate_type == GGML_TYPE_Q8_0 && down_type == GGML_TYPE_Q8_0 &&
-         m == kMoeFusedQ8Ff && k == kMoeFusedQ8Hidden &&
-         experts_used == kMoeFusedQ8Slots && tokens > 0 &&
-         tokens <= kMoeFusedQ8Rows && is_gfx1151_wave32();
+  return moe_fused_covers(gate_type, down_type, m, k, experts_used, tokens);
 }
 
 extern "C" const uint32_t* qwen4exp_mmq_moe_one_launch_taken(
-    const uint32_t* counters, int tokens, uint32_t* total) {
-  return moe_fused_q8_taken(counters, tokens, total);
+    const uint32_t* counters) {
+  return moe_fused_taken(counters);
+}
+
+extern "C" bool qwen4exp_mmq_shared_one_launch(int ff, int hidden) {
+  return shared_fused_covers(ff, hidden);
+}
+
+extern "C" int qwen4exp_mmq_shared_expert_vec(
+    const void* gate, const void* up, const void* down, const void* x_q8,
+    float* gate_out, float* down_out, int ff, int hidden, uint32_t* counters,
+    hipStream_t stream) {
+  constexpr const char* tag = "qwen4exp_mmq_shared_expert_vec";
+  if (!gate || !up || !down || !x_q8 || !gate_out || !down_out || !counters ||
+      !shared_fused_covers(ff, hidden)) {
+    fprintf(stderr, "%s: unsupported arguments\n", tag);
+    return -1;
+  }
+  ggml_backend_hip_context* ctx = get_ctx_for_device(ggml_hip_get_device());
+  if (!ctx) {
+    fprintf(stderr, "%s: no HIP context\n", tag);
+    return -1;
+  }
+  ggml_hip_pool_alloc<char> pool(qwen4exp_pool_for_stream(ctx->device, stream),
+                                 ff / QK8_1 * sizeof(block_q8_1));
+  mul_mat_vec_shared_fused_dispatch(
+      gate, up, down, static_cast<const block_q8_1*>(x_q8), gate_out, down_out,
+      reinterpret_cast<block_q8_1*>(pool.get()), counters, ff, hidden, stream);
+  const hipError_t launched = hipGetLastError();
+  if (launched != hipSuccess) {
+    fprintf(stderr, "%s: launch failed: %s\n", tag, hipGetErrorString(launched));
+    return -3;
+  }
+  return 0;
 }
 
 extern "C" int qwen4exp_mmq_moe_gated_down_vec(
@@ -775,9 +804,10 @@ extern "C" int qwen4exp_mmq_moe_gated_down_vec(
   down_q8.counters = counters;
   down_q8.y_stride = m / QK8_1;
   if (one_launch) {
-    mul_mat_vec_moe_fused_q8_dispatch(
-        gate, up, down, static_cast<const block_q8_1*>(x_q8), ids, gate_out,
-        down_out, y, counters, tokens, stream);
+    mul_mat_vec_moe_fused_dispatch(
+        gate_type, down_type, gate, up, down,
+        static_cast<const block_q8_1*>(x_q8), ids, gate_out, down_out, y,
+        counters, m, k, experts_used, tokens, stream);
     const hipError_t launched = hipGetLastError();
     if (launched != hipSuccess) {
       fprintf(stderr, "%s: launch failed: %s\n", tag,

@@ -332,9 +332,9 @@ __launch_bounds__(kC12Threads) __global__ void SmallGemmC12Kernel(
     for (unsigned r = 0; r < kC12Rows; ++r) {
       if (r < rows) {
         const std::uint8_t* cb = chunk(r, k0);
-        mv[r] = *reinterpret_cast<const uint2*>(cb + 8 * tid);
-        nv[r] =
-            *reinterpret_cast<const std::uint32_t*>(cb + kCoopChunkK + 4 * tid);
+        mv[r] = LoadOnce(reinterpret_cast<const uint2*>(cb + 8 * tid));
+        nv[r] = LoadOnce(
+            reinterpret_cast<const std::uint32_t*>(cb + kCoopChunkK + 4 * tid));
         h[r] = cb[kCoopChunkK * 3 / 2 + (tid >> 2)];
         // An escaped block's index, in its first four code bytes.
         idx[r] = *reinterpret_cast<const std::uint32_t*>(cb + 32 * (tid >> 2));
@@ -443,9 +443,9 @@ __launch_bounds__(kC12Threads) __global__
   const std::uint32_t u = tid % (kK / 8);
   if (row0 + dr < m) {
     const std::uint8_t* cb = w + std::size_t{row0 + dr} * kRowBytes;
-    const uint2 mv = *reinterpret_cast<const uint2*>(cb + 8 * u);
+    const uint2 mv = LoadOnce(reinterpret_cast<const uint2*>(cb + 8 * u));
     const std::uint32_t nv =
-        *reinterpret_cast<const std::uint32_t*>(cb + kK + 4 * u);
+        LoadOnce(reinterpret_cast<const std::uint32_t*>(cb + kK + 4 * u));
     const std::uint32_t h = cb[kK * 3 / 2 + (u >> 2)];
     uint4 d;
     if (h == 0) [[unlikely]] {

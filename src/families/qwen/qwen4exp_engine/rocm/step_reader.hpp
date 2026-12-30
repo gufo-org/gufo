@@ -25,6 +25,22 @@ namespace gufo::models::qwen4exp::rocm {
 /// pieces come in bursts that the launches beside them wait for.
 inline constexpr std::uint32_t kStepReaderBlocks = 4;
 inline constexpr std::uint32_t kStepChunkBytes = 8192;
+/// Parts that hand over to the next at the first launches of a step whose side
+/// stream has no other work. HIP runs a graph without at least five levels of
+/// dependent forks on one stream (GraphExec's ShouldCollapseToSingleStream),
+/// where the reader would only start behind the step.
+inline constexpr std::uint32_t kStepReaderHandovers = 5;
+
+/// What PrefetchStep reads of the first layer's input projection at the end of
+/// a step, 20 blocks at a time with nothing else running: 16 to 25 MiB and 12
+/// to 40 blocks measure within 0.2%. The next step's reader starts behind it.
+inline constexpr std::size_t kStepPrefetchInputBytes = std::size_t{24} << 20;
+inline constexpr std::uint32_t kStepPrefetchBlocks = 20;
+/// Bytes of the next step's first weights the head's launch reads once the
+/// sketch is counted; PrefetchStep takes the rest.
+inline constexpr std::size_t kHeadPrefetchBytes = std::size_t{18} << 20;
+/// Bytes of the PLE projection the first graph's reader loads for the second.
+inline constexpr std::size_t kPlePrefetchBytes = std::size_t{12} << 20;
 
 /// A step's weights in the order its launches read them. Positions count the
 /// KiB the step reads before them.
@@ -39,7 +55,8 @@ struct StepStage {
   std::uint32_t at;
   std::uint32_t before;  ///< KiB read before the counted weights
   std::uint32_t counted;
-  std::uint32_t units;  ///< the counter's value for all of `counted`
+  std::uint32_t units;   ///< the counter's value for all of `counted`
+  std::uint32_t window;  ///< KiB between the step and the furthest chunk
 };
 struct StepPlan {
   static constexpr std::uint32_t kMaxWeights = 1024;
@@ -47,6 +64,14 @@ struct StepPlan {
   static constexpr std::uint32_t kMaxParts = 256;
   std::uint32_t weights;
   std::uint32_t window;  ///< KiB between the step and the furthest chunk
+  /// Nearer to the step than this many KiB, a launch gets to its weights first:
+  /// its loads leave them out of the cache, and reading them again is a waste.
+  std::uint32_t lead;
+  /// Each further reading wave stays this many KiB nearer than the window: all
+  /// of them read when the reader has fallen behind, few when the launches need
+  /// the bandwidth.
+  std::uint32_t taper;
+  std::uint32_t start;             ///< KiB nobody reads ahead: PrefetchStep did
   std::uint32_t until[kMaxParts];  ///< the stage at which each part leaves
   StepWeights weight[kMaxWeights];
   StepStage stage[kMaxStages];
@@ -68,10 +93,10 @@ class StepReader {
 public:
   /// Starts a recording into `host`, whose device copy the captured launches
   /// read, and queues the first part on `side` behind `main`. The step has
-  /// `rows` token rows.
+  /// `rows` token rows, and its first `start` bytes are being read already.
   bool Begin(StepPlan* host, const StepPlan* device, StepProgress* progress,
              hipEvent_t fork, hipStream_t main, hipStream_t side,
-             std::uint32_t rows);
+             std::uint32_t rows, std::size_t start);
   /// Ends it. The plan is complete once `host` is copied to the device; one
   /// too long for its arrays is left empty, and its parts leave at once.
   void End();
@@ -82,6 +107,9 @@ public:
   /// That launch took another route, without its mark. A part that waited for
   /// it would hold up the step.
   void Unmarked();
+  /// The last launch and those up to the next Stage include routed experts,
+  /// which read `bytes`.
+  void Experts(std::size_t bytes);
   /// Weights the last launch reads, in order.
   void Reads(const void* data, std::size_t bytes);
   /// Then `bytes` more, which it counts from zero to `units` in `counter` (it
@@ -104,6 +132,9 @@ private:
   const StepPlan* device_{nullptr};
   StepProgress* progress_{nullptr};
   hipStream_t side_{nullptr};
+  hipStream_t main_{nullptr};
+  hipEvent_t fork_{nullptr};
+  std::uint32_t handovers_{0};  ///< still to make
   std::uint32_t stage_{0};
   std::uint32_t parts_{0};
   std::uint32_t chunk_{0};

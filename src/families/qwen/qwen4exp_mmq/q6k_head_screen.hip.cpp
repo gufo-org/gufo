@@ -523,14 +523,15 @@ template <int tokens>
 void LaunchScreen(const uint8_t* w, const void* sketch, const block_q8_1* x,
                   float* out, ScreenScratch* scratch, int rows,
                   const Selection* selections, const unsigned* masks,
-                  Entry* kept, hipStream_t stream) {
+                  Entry* kept, hipStream_t stream,
+                  qwen4exp_mmq_progress* progress) {
   constexpr int kWaveRows = tokens == 1 ? 8 : 4;
   constexpr int kBlockRows = kScreenWaves * kWaveRows;
   constexpr size_t kLds = tokens > 1 ? sizeof(ScreenStage<tokens>) : 0;
   if (sketch != nullptr)
     qwen4exp_sketch::LaunchScreen<tokens>(sketch, x, out, scratch, rows,
                                           q6p::kCols, selections, masks,
-                                          kInputBlocks, stream);
+                                          kInputBlocks, stream, progress);
   else
     ScreenKernel<tokens, kWaveRows>
       <<<(rows + kBlockRows - 1) / kBlockRows, 32 * kScreenWaves, kLds,
@@ -640,7 +641,7 @@ extern "C" int qwen4exp_mmq_q6_Kp_screen_head_preq(
     void* scratch, int M,
     int N, int K, const qwen4exp_mmq_screen_selection* selections,
     const unsigned* masks, qwen4exp_mmq_screen_entry* kept,
-    hipStream_t stream) {
+    hipStream_t stream, qwen4exp_mmq_progress* progress) {
   if (!qwen4exp_mmq::PlanarShape(W, M, K) || X_q8 == nullptr ||
       bounds == nullptr || scratch == nullptr || selections == nullptr ||
       masks == nullptr || kept == nullptr || N < 1 ||
@@ -653,7 +654,7 @@ extern "C" int qwen4exp_mmq_q6_Kp_screen_head_preq(
 #define GUFO_SCREEN_CASE(n)                                                    \
   case n:                                                                      \
     qwen4exp_mmq::LaunchScreen<n>(w, sketch, x, bounds, s, M, selections,      \
-                                  masks, kept, stream);                        \
+                                  masks, kept, stream, progress); \
     break;
     GUFO_SCREEN_CASE(1)
     GUFO_SCREEN_CASE(2)
