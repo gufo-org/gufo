@@ -93,10 +93,10 @@ flight and open live sessions. See [Metrics](../server/operations.md#prometheus-
 
 ## Performance
 
-As of December 24, 2026, on Strix Halo with Windows, a 10-second recording takes
-**0.2 s** once the model is loaded, about **49× real time**, and its first words
-arrive after **49 ms**. Eight such requests at once finish in 0.8 s, 2.0× faster
-than one after another. See the
+As of December 30, 2026, measured on Gorgon Halo with Linux, a 10-second recording
+takes **0.2 s** once the model is loaded, about **52× real time**, and its first
+words arrive after **49 ms**. Eight such requests at once finish in 0.8 s, 1.9×
+faster than one after another. See the
 [full benchmarks](https://gufo.blog/benchmarks/qwen3-asr).
 
 As of September 21, 2026, on a 15-second English recording, Gufo produces the
