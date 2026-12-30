@@ -46,7 +46,7 @@ def check_snapshot_budget(log, available_before_load, requested_bytes, sessions)
     # Automatic sizing keeps half of it free; an explicit limit keeps 4 GiB.
     limit = (min(requested_bytes, max(available_before_load - 4 * 1024**3, 0))
              if requested_bytes else min(available_before_load // 2, 32 * 1024**3))
-    if loaded_sessions != sessions or entries != 128 or not 0 < capacity <= limit:
+    if loaded_sessions != sessions or not 128 <= entries <= 512 or not 0 < capacity <= limit:
         raise ValueError(f"unsafe snapshot cache configuration: sessions={loaded_sessions}, "
                          f"entries={entries}, capacity_bytes={capacity}, upper_bound_bytes={limit}")
     return {"capacity_bytes": capacity, "upper_bound_bytes": limit,

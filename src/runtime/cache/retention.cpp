@@ -152,8 +152,15 @@ RetentionPolicy::RetentionPolicy(ResourceLedger& ledger, PrefixIndex& index,
     : ledger_(ledger), index_(index), sink_(sink), limit_(limit) {
   if (!limit || limit > kRecordLimit)
     throw std::invalid_argument("invalid retention record limit");
-  metadata_ =
-      ledger.Reserve(ResourceCategory::kMetadata, sizeof(*this)).Convert();
+  below_words_ = (limit + 63) / 64;
+  metadata_ = ledger
+                  .Reserve(ResourceCategory::kMetadata,
+                           sizeof(*this) +
+                               limit * (sizeof(Record) +
+                                        below_words_ * sizeof(std::uint64_t)))
+                  .Convert();
+  records_.resize(limit);
+  below_.assign(limit * below_words_, 0);
 }
 RetentionPolicy::~RetentionPolicy() {
   for (std::size_t i = 0; i < limit_; ++i)
@@ -174,12 +181,12 @@ bool RetentionPolicy::Branch(std::size_t candidate) const {
     // the recorded prefix relation to protect it while both branches live.
     auto deepest = limit_;
     for (std::size_t i = 0; i < limit_; ++i) {
-      if (!e.below[i] || !records_[i].checkpoint ||
+      if (!Below(candidate, i) || !records_[i].checkpoint ||
           !Continuation(records_[i].purpose))
         continue;
-      if (deepest == limit_ || records_[deepest].below[i])
+      if (deepest == limit_ || Below(deepest, i))
         deepest = i;
-      else if (!records_[i].below[deepest])
+      else if (!Below(i, deepest))
         return true;
     }
   }
@@ -192,7 +199,7 @@ bool RetentionPolicy::Branch(std::size_t candidate) const {
     // Relate records the same immutable compatibility/input/strict-prefix
     // relation. Rechecking long token arrays for every priority query adds no
     // information; Erase removes the corresponding relation bits.
-    if (!e.below[i] || !peer.checkpoint || !Continuation(peer.purpose))
+    if (!Below(candidate, i) || !peer.checkpoint || !Continuation(peer.purpose))
       continue;
     if (peer.purpose == RetentionPurpose::kBranchPoint)
       learned = false;
@@ -202,6 +209,23 @@ bool RetentionPolicy::Branch(std::size_t candidate) const {
     next = token;
   }
   return learned;
+}
+bool RetentionPolicy::ConversationStem(std::size_t candidate) const {
+  // The shallowest covered continuation of a conversation below any shared
+  // fork root (e.g. system + task specification before multi-turn tool calls
+  // and compaction). Retaining it ahead of deeper covered intermediate turns
+  // avoids cold re-prefill back to the shared system prompt on compaction.
+  const auto& e = records_[candidate];
+  if (!e.checkpoint || !Continuation(e.purpose) || !BelowAny(candidate) ||
+      e.forked || Branch(candidate))
+    return false;
+  for (std::size_t j = 0; j < limit_; ++j) {
+    if (!records_[j].checkpoint || !Below(j, candidate))
+      continue;
+    if (Continuation(records_[j].purpose) && !records_[j].forked && !Branch(j))
+      return false;
+  }
+  return true;
 }
 std::uint32_t RetentionPolicy::Priority(
     std::size_t candidate, const RetentionRequest* incoming) const {
@@ -236,7 +260,7 @@ std::uint32_t RetentionPolicy::Priority(
     if (i == candidate || !peer.checkpoint || !Continuation(peer.purpose))
       continue;
     if (Continuation(e.purpose)) {
-      if (e.below[i])
+      if (Below(candidate, i))
         return 2;
       continue;
     }
@@ -261,15 +285,14 @@ bool RetentionPolicy::Related(std::size_t root, std::size_t peer) const {
          Prefix(a.Tokens(), b.Tokens());
 }
 void RetentionPolicy::Relate(std::size_t added) {
-  auto& e = records_[added];
   std::size_t parent = limit_;
   for (std::size_t j = 0; j < limit_; ++j) {
     if (j == added || !records_[j].checkpoint)
       continue;
     if (Related(added, j)) {
-      e.below.set(j);
+      BelowSet(added, j);
     } else if (Related(j, added)) {
-      records_[j].below.set(added);
+      BelowSet(j, added);
       if (parent == limit_ || records_[j].checkpoint->Boundary() >
                                   records_[parent].checkpoint->Boundary())
         parent = j;
@@ -279,8 +302,8 @@ void RetentionPolicy::Relate(std::size_t added) {
   // from this one; no deeper record can be prefix to both.
   if (parent != limit_)
     for (std::size_t j = 0; j < limit_; ++j)
-      if (j != added && records_[parent].below[j] && !e.below[j] &&
-          !records_[j].below[added])
+      if (j != added && Below(parent, j) && !Below(added, j) &&
+          !Below(j, added))
         records_[parent].forked = true;
 }
 std::array<std::uint64_t, 6> RetentionPolicy::PressureOrder(
@@ -333,32 +356,32 @@ std::array<std::uint64_t, 6> RetentionPolicy::PressureOrder(
   const auto young = [&](const Record& x) {
     return admitted_bytes_ - x.used_bytes < turnover / kCheapGrace;
   };
-  const auto recency_of = [&](const Record& x) {
-    auto recency = x.last_used;
+  const auto recency_of = [&](std::size_t idx) {
+    auto recency = records_[idx].last_used;
     for (std::size_t j = 0; j < limit_; ++j)
-      if (x.below[j])
+      if (Below(idx, j))
         recency = std::max(recency, records_[j].last_used);
     return recency;
   };
   // Whether a cheap, unreused checkpoint is still within its grace window.
-  const auto graced = [&](const Record& x) {
-    bool recent = young(x);
+  const auto graced = [&](std::size_t idx) {
+    bool recent = young(records_[idx]);
     for (std::size_t j = 0; j < limit_ && !recent; ++j)
-      recent = x.below[j] && young(records_[j]);
+      recent = Below(idx, j) && young(records_[j]);
     return recent;
   };
   const bool is_cheap = small(e) && !shared_prefix(e);
-  if (is_cheap && !fresh(e) && !graced(e))
+  if (is_cheap && !fresh(e) && !graced(i))
     return {1, 0, e.last_used, 0, 0, 0};
   bool rooted = false, reused = fresh(e), ever_reused = e.turn_reused;
-  const auto recency = recency_of(e);
-  const bool covered = e.below.any();
+  const auto recency = recency_of(i);
+  const bool covered = BelowAny(i);
   for (std::size_t j = 0; j < limit_; ++j) {
-    if (e.below[j]) {
+    if (Below(i, j)) {
       reused |= fresh(records_[j]);
       ever_reused |= records_[j].turn_reused;
     }
-    rooted |= records_[j].below[i];
+    rooted |= Below(j, i);
   }
   const bool fork = e.forked || Branch(i);
   // Shared boundaries outlive the leaves that extend them: forks, and the
@@ -377,14 +400,18 @@ std::array<std::uint64_t, 6> RetentionPolicy::PressureOrder(
     std::size_t count = 0;
     for (std::size_t j = 0; j < limit_ && count < 3; ++j) {
       const auto& peer = records_[j];
-      if (!e.below[j] || !Continuation(peer.purpose) || peer.turn <= e.turn ||
+      if (!Below(i, j) || !Continuation(peer.purpose) || peer.turn <= e.turn ||
           std::find(turns.begin(), turns.begin() + count, peer.turn) !=
               turns.begin() + count)
         continue;
       turns[count++] = peer.turn;
     }
-    return {3,       durable, fork ? 3U : covered ? (count < 3 ? 1U : 0U) : 2U,
-            recency, depth,   0};
+    const std::uint64_t tier = fork                  ? 4U
+                               : !covered            ? 3U
+                               : count < 3           ? 2U
+                               : ConversationStem(i) ? 1U
+                                                     : 0U;
+    return {3, durable, tier, recency, depth, 0};
   }
   // The grace protects a short checkpoint against other short checkpoints
   // and deep conversations no turn continued from cache, never against a
@@ -399,8 +426,8 @@ std::array<std::uint64_t, 6> RetentionPolicy::PressureOrder(
     for (std::size_t j = 0; j < limit_; ++j) {
       const auto& peer = records_[j];
       if (j != i && peer.checkpoint && small(peer) && !fresh(peer) &&
-          graced(peer) && !shared_prefix(peer))
-        order = std::max(order, 2 * recency_of(peer) + 1);
+          graced(j) && !shared_prefix(peer))
+        order = std::max(order, 2 * recency_of(j) + 1);
     }
   return {2, durable, order, recency, shared ? 2U : covered ? 0U : 1U, depth};
 }
@@ -540,13 +567,14 @@ std::size_t RetentionPolicy::Victim(const RetentionRequest& r,
   };
   const auto record_order = [&](std::size_t i) {
     const auto level = priority(i);
-    return std::array<std::uint64_t, 3>{
+    const std::uint64_t stem = level == 2 && ConversationStem(i) ? 1U : 0U;
+    return std::array<std::uint64_t, 4>{
         level,
         level == 0 && records_[i].checkpoint->Purpose() ==
                           CheckpointPurpose::kGenerated
             ? 0U
             : 1U,
-        records_[i].last_used};
+        stem, records_[i].last_used};
   };
   // An unchanged retry's full-prompt copy may replace the checkpoint it was
   // restored from when only the assistant framing separates them: the copy
@@ -617,7 +645,7 @@ std::size_t RetentionPolicy::Victim(const RetentionRequest& r,
            level <= 2 && checkpoint.Boundary() <= r.reused_tokens &&
            checkpoint.Compatibility() == r.compatibility &&
            checkpoint.Input() == r.input &&
-           (reused_source ? i == source || records_[i].below[source]
+           (reused_source ? i == source || Below(i, source)
                           : Prefix(checkpoint.Tokens(), r.tokens)) &&
            returns_memory(i);
   };
@@ -655,7 +683,7 @@ std::size_t RetentionPolicy::Victim(const RetentionRequest& r,
       return false;
     auto recency = records_[i].last_used;
     for (std::size_t j = 0; j < limit_; ++j)
-      if (records_[i].below[j])
+      if (Below(i, j))
         recency = std::max(recency, records_[j].last_used);
     return clock_ - recency >= limit_;
   };
@@ -774,8 +802,9 @@ void RetentionPolicy::Erase(std::size_t i, RetentionReason reason,
   }
   index_.DropResident(e.entry);
   e = {};
-  for (auto& peer : records_)
-    peer.below.reset(i);
+  BelowClearRow(i);
+  for (std::size_t j = 0; j < limit_; ++j)
+    BelowReset(j, i);
   --size_;
   if (retained_payload_bytes_)
     *retained_payload_bytes_ -= unique;

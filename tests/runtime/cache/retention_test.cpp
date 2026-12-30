@@ -1808,6 +1808,97 @@ void DiskCaptureKeepsPrefixesWithoutDiskCopy() {
   }
   assert(orders[0] == orders[1]);
 }
+// Under both record pressure and byte pressure across concurrent sessions
+// sharing a system prefix, each session's shallowest post-fork continuation
+// (its compaction anchor, e.g. system + task spec) outlives deeper covered
+// intermediate turns of both sessions, while staying behind forks, leaves,
+// and the two newest covered turns.
+void MultiSessionCompactionAnchorSurvivesRecordAndBytePressure() {
+  const auto make_turn = [](Token session_tag, std::size_t extra_tokens) {
+    std::vector<Token> t{1, 2, 3, 4};  // shared system prompt (fork root)
+    t.push_back(session_tag);          // divergence right after system prompt
+    for (std::size_t k = 0; k < extra_tokens; ++k)
+      t.push_back(session_tag * 1000 + static_cast<Token>(k + 1));
+    return t;
+  };
+
+  // Part A: Record pressure (12-record table shared by 2 active sessions).
+  {
+    Fixture f(12);
+    const auto sys = f.Add({1, 2, 3, 4}, RetentionPurpose::kContinuation);
+    const auto anchor_a =
+        f.Add(make_turn(10, 4), RetentionPurpose::kContinuation, 0, sys);
+    const auto anchor_b =
+        f.Add(make_turn(20, 4), RetentionPurpose::kContinuation, 0, sys);
+    CheckpointId prev_a = anchor_a, prev_b = anchor_b;
+    for (std::size_t turn = 1; turn <= 6; ++turn) {
+      prev_a = f.Add(make_turn(10, 4 + turn * 4),
+                     RetentionPurpose::kContinuation, 0, prev_a);
+      prev_b = f.Add(make_turn(20, 4 + turn * 4),
+                     RetentionPurpose::kContinuation, 0, prev_b);
+    }
+    assert(f.Cached({1, 2, 3, 4}) == 4);
+    assert(f.Cached(make_turn(10, 4)) == make_turn(10, 4).size());
+    assert(f.Cached(make_turn(20, 4)) == make_turn(20, 4).size());
+    assert(f.policy.Rank(sys) == 3);
+  }
+
+  // Part B: Byte pressure across 2 active sessions (turn_reused = true).
+  {
+    Fixture f(RetentionPolicy::kRecordLimit);
+    assert(RetentionPolicy::kRecordLimit >= 512);
+    auto add_turn = [&](const std::vector<Token>& tokens, CheckpointId src,
+                        std::uint64_t turn_no) {
+      RetentionRequest req{tokens, {1}, {},  RetentionPurpose::kContinuation,
+                           0,      src, true};
+      req.reused = src.value != 0;
+      req.reused_tokens = src.value != 0 ? 4 : 0;
+      req.turn = turn_no;
+      assert(f.policy.Admit(
+          req, [&] { return IndexCheckpoint(f.ledger, tokens, {1}); }));
+      return f.log.events.back().checkpoint;
+    };
+    const auto sys = add_turn({1, 2, 3, 4}, {}, 1);
+    const auto anchor_a = add_turn(make_turn(10, 4), sys, 2);
+    const auto anchor_b = add_turn(make_turn(20, 4), sys, 3);
+    auto a3 = add_turn(make_turn(10, 8), anchor_a, 4);
+    auto a4 = add_turn(make_turn(10, 12), a3, 5);
+    auto a5 = add_turn(make_turn(10, 16), a4, 6);
+    auto a6 = add_turn(make_turn(10, 20), a5, 7);
+    auto b3 = add_turn(make_turn(20, 8), anchor_b, 8);
+    auto b4 = add_turn(make_turn(20, 12), b3, 9);
+    auto b5 = add_turn(make_turn(20, 16), b4, 10);
+    auto b6 = add_turn(make_turn(20, 20), b5, 11);
+
+    RetentionRequest pressure{make_turn(30, 8),
+                              {1},
+                              {},
+                              RetentionPurpose::kContinuation,
+                              0,
+                              {},
+                              true};
+    pressure.new_payload_bytes = 1;
+    std::set<std::uint64_t> evicted;
+    for (int step = 0; step < 2; ++step) {
+      assert(f.policy.Reclaim(pressure));
+      evicted.insert(f.log.events.back().checkpoint.value);
+    }
+    assert(evicted.count(a3.value) == 1 && evicted.count(b3.value) == 1);
+    assert(evicted.count(anchor_a.value) == 0 &&
+           evicted.count(anchor_b.value) == 0);
+    std::set<std::uint64_t> next_evicted;
+    for (int step = 0; step < 2; ++step) {
+      assert(f.policy.Reclaim(pressure));
+      next_evicted.insert(f.log.events.back().checkpoint.value);
+    }
+    assert(next_evicted.count(anchor_a.value) == 1 &&
+           next_evicted.count(anchor_b.value) == 1);
+    assert(f.Cached(make_turn(10, 20)) == make_turn(10, 20).size());
+    assert(f.Cached(make_turn(20, 20)) == make_turn(20, 20).size());
+    (void)a6;
+    (void)b6;
+  }
+}
 int main() {
   CostIntervals();
   PressureDemotionRespectsDiskOptOut();
@@ -1856,4 +1947,5 @@ int main() {
   PinDuringCaptureRefusesRecord();
   RecordTurnoverAdmitsOptionalCopies();
   DiskCaptureKeepsPrefixesWithoutDiskCopy();
+  MultiSessionCompactionAnchorSurvivesRecordAndBytePressure();
 }

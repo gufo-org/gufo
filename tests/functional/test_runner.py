@@ -490,13 +490,17 @@ class FunctionalRunnerTest(unittest.TestCase):
         ):
             result = check_snapshot_budget(log(capacity), available, requested, 1)
             self.assertEqual(result["capacity_bytes"], capacity)
+        self.assertEqual(
+            check_snapshot_budget(log(20 * gib, entries=512), 44 * gib, 20 * gib, 1)["capacity_bytes"],
+            20 * gib)
         for output, available, requested in (
             (log(32 * gib), 44 * gib, 0),  # A fixed cap can exceed host headroom.
             (log(64 * gib), 44 * gib, 64 * gib),  # Overrides keep 4 GiB free.
             (log(41 * gib), 44 * gib, 64 * gib),
             (log(48 * gib), 128 * gib, 0), (log(21 * gib), 44 * gib, 20 * gib),
             (log(0), 44 * gib, 0), (log(20 * gib, sessions=4), 44 * gib, 0),
-            (log(20 * gib, entries=8), 44 * gib, 0), ("", 44 * gib, 0),
+            (log(20 * gib, entries=8), 44 * gib, 0),
+            (log(20 * gib, entries=513), 44 * gib, 0), ("", 44 * gib, 0),
             (log(20 * gib) * 2, 44 * gib, 0),
         ):
             with self.subTest(output=output), self.assertRaises(ValueError):
