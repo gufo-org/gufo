@@ -80,6 +80,9 @@ public:
   void SetInPassCaptures(cache::Slot&, std::span<const cache::Rows>);
   // Exposes each kept boundary as the slot's state while `consume` runs with
   // its index, then drops them all.
+  // Runs `read` while kept capture `index` is exposed; throws if not kept.
+  void ReadInPassCapture(cache::Slot&, std::size_t index,
+                         const std::function<void()>& read);
   void ConsumeInPassCaptures(cache::Slot&,
                              const std::function<void(std::size_t)>& consume);
   [[nodiscard]] std::vector<cache::Rows> PlanPrefill(

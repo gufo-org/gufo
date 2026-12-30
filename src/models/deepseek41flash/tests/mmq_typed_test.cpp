@@ -1155,6 +1155,42 @@ bool DenseF16Case(const TypeCase& t, int M, int N, int K, int groups,
                t.type, dw, x16, y16, M, N, K, groups,
                DS41_V41_DENSE_X_HALF | DS41_V41_DENSE_OUT_HALF) == 0 &&
            half_out();
+    /* Rows further apart hold the same values, and the gaps stay as they
+     * were (a TP2 rank's columns of the joined rows). */
+    if (same) {
+      const std::size_t width = static_cast<std::size_t>(groups) * M;
+      const std::size_t line = width + 256;
+      std::vector<uint16_t> want_wide(N * line, 0x7B7B), wide(N * line);
+      for (int row = 0; row < N; ++row)
+        std::copy_n(&ref16[row * width], width, &want_wide[row * line]);
+      uint16_t* yw = nullptr;
+      same =
+          Alloc(&yw, sizeof(uint16_t) * wide.size()) == hipSuccess &&
+          hipMemset(yw, 0x7B, sizeof(uint16_t) * wide.size()) == hipSuccess &&
+          ds41_v41_dense_f16(t.type, dw, x16, yw, M, N, K, groups,
+                             DS41_V41_DENSE_X_HALF | DS41_V41_DENSE_OUT_HALF,
+                             static_cast<uint32_t>(line)) == 0;
+      (void)hipMemcpy(wide.data(), yw, wide.size() * sizeof(uint16_t),
+                      hipMemcpyDeviceToHost);
+      same = same && wide == want_wide;
+      (void)hipFree(yw);
+      /* So do activation rows further apart; what lies between is unread. */
+      const std::size_t taken = static_cast<std::size_t>(groups) * K;
+      const std::size_t apart = taken + DS41_V41_ROW_GAP;
+      std::vector<uint16_t> packed(x.size());
+      (void)hipMemcpy(packed.data(), x16, packed.size() * sizeof(uint16_t),
+                      hipMemcpyDeviceToHost);
+      std::vector<uint16_t> spread(N * apart, 0x7E00);
+      for (int row = 0; row < N; ++row)
+        std::copy_n(&packed[row * taken], taken, &spread[row * apart]);
+      auto* xs = Device(spread);
+      same = same &&
+             ds41_v41_dense_f16(t.type, dw, xs, y, M, N, K, groups,
+                                DS41_V41_DENSE_X_HALF, 0,
+                                static_cast<uint32_t>(apart)) == 0 &&
+             Host(y, n_out) == ref;
+      (void)hipFree(xs);
+    }
     /* QROPE heads: the first 448 rows of each 512 rounded as above, the
      * rope rows the floats. */
     if (same && groups == 1 && M % 512 == 0) {
@@ -1456,6 +1492,29 @@ bool RoutedF16Case(const TypeCase& t, int M, int K, int n_tokens, int n_experts,
                    std::memcmp(&sorted[static_cast<std::size_t>(pos) * M],
                                &full[static_cast<std::size_t>(order[pos]) * M],
                                M * sizeof(uint16_t)) == 0;
+        /* The same rows further apart, the gaps untouched. */
+        const std::size_t line = static_cast<std::size_t>(M) + 256;
+        std::vector<uint16_t> want_wide(rows * line, 0x7B7B), wide(rows * line);
+        for (int pos = 0; pos < rows; ++pos)
+          std::copy_n(&sorted[static_cast<std::size_t>(pos) * M], M,
+                      &want_wide[pos * line]);
+        uint16_t* yw = nullptr;
+        ranged =
+            ranged &&
+            Alloc(&yw, sizeof(uint16_t) * wide.size()) == hipSuccess &&
+            hipMemset(yw, 0x7B, sizeof(uint16_t) * wide.size()) == hipSuccess;
+        for (int i = 0; ranged && i < 3; ++i)
+          ranged = ds41_v41_routed_f16_range(
+                       t.type, dg, du, expert_bytes, x16, used, dplan, dbounds,
+                       dbounds + n_experts + 1, n_tiles, tile_slots, droute,
+                       kLimit, yw, 1, M, K, nullptr, nullptr, cut[i],
+                       cut[i + 1], 1, static_cast<uint32_t>(line)) == 0;
+        if (ranged) {
+          (void)hipMemcpy(wide.data(), yw, wide.size() * sizeof(uint16_t),
+                          hipMemcpyDeviceToHost);
+          ranged = wide == want_wide;
+        }
+        (void)hipFree(yw);
       }
       (void)hipFree(ys);
     } else {
@@ -1915,6 +1974,53 @@ bool SignHelpersCase() {
   return ok;
 }
 
+/* The FP16 SwiGLU rows are ds41_v41_swiglu's rounded as ds41_v41_to_half does
+ * (what the FP16 matrix kernels make of FP32 activations), with subnormal,
+ * overflowing and signed-zero values among them, and leave the gaps alone. */
+bool SwigluHalfCase(uint32_t rows, uint32_t n, uint32_t stride,
+                    std::mt19937& rng) {
+  constexpr float kLimit = 300.0f;
+  const std::size_t count = static_cast<std::size_t>(rows) * n;
+  std::normal_distribution<float> normal;
+  std::vector<float> gate(count), up(count);
+  for (std::size_t i = 0; i < count; ++i) {
+    const float scale = i % 5 == 0 ? 1e-4f : i % 7 == 0 ? 400.0f : 2.0f;
+    gate[i] = scale * normal(rng);
+    up[i] = i % 11 == 0 ? -0.0f : scale * normal(rng);
+  }
+  auto* dg = Device(gate);
+  auto* du = Device(up);
+  float* y = nullptr;
+  uint16_t *half = nullptr, *wide = nullptr;
+  const std::size_t cells = static_cast<std::size_t>(rows) * stride;
+  bool ok = dg && du && Alloc(&y, sizeof(float) * count) == hipSuccess &&
+            Alloc(&half, sizeof(uint16_t) * count) == hipSuccess &&
+            Alloc(&wide, sizeof(uint16_t) * cells) == hipSuccess &&
+            hipMemset(wide, 0x7B, sizeof(uint16_t) * cells) == hipSuccess &&
+            ds41_v41_swiglu(dg, du, nullptr, y, rows, n, kLimit) == 0 &&
+            ds41_v41_to_half(y, half, count) == 0 &&
+            ds41_v41_swiglu_half(dg, du, wide, rows, n, stride, kLimit) == 0;
+  std::vector<uint16_t> want(cells, 0x7B7B), packed(count), got(cells);
+  if (ok) {
+    (void)hipDeviceSynchronize();
+    ok = hipMemcpy(packed.data(), half, count * sizeof(uint16_t),
+                   hipMemcpyDeviceToHost) == hipSuccess &&
+         hipMemcpy(got.data(), wide, cells * sizeof(uint16_t),
+                   hipMemcpyDeviceToHost) == hipSuccess;
+    for (uint32_t row = 0; row < rows; ++row)
+      std::copy_n(&packed[static_cast<std::size_t>(row) * n], n,
+                  &want[static_cast<std::size_t>(row) * stride]);
+    ok = ok && got == want;
+  }
+  for (void* q :
+       {static_cast<void*>(dg), static_cast<void*>(du), static_cast<void*>(y),
+        static_cast<void*>(half), static_cast<void*>(wide)})
+    (void)hipFree(q);
+  std::printf("swiglu half %u x %u stride %u %s\n", rows, n, stride,
+              ok ? "same" : "DIFFERS");
+  return ok;
+}
+
 int main(int argc, char** argv) {
   int devices = 0;
   if (hipGetDeviceCount(&devices) != hipSuccess || devices == 0) {
@@ -1928,6 +2034,8 @@ int main(int argc, char** argv) {
   ok = Iq2XsKnownCase() && ok;
   ok = Mxfp4KnownCase() && ok;
   ok = SignHelpersCase() && ok;
+  ok = SwigluHalfCase(4096, 1152, 2304, rng) && ok;
+  ok = SwigluHalfCase(7, 1280, 1280, rng) && ok;
   if (argc == 2 && std::strcmp(argv[1], "--routed-plan") == 0) {
     for (const auto& t : kTypes) {
       if (t.type != 19 && t.type != 29 && t.type != 16 && t.type != 17 &&

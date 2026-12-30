@@ -242,24 +242,35 @@ double Case(uint32_t pos0, uint32_t n, uint32_t ratio, uint32_t comp_rows,
     for (float* p : {dq2, dring2, dout2})
       (void)hipFree(p);
   }
-  /* The matrix-core form's FP16 output is its FP32 output rounded. */
-  if (rc == 0 && matrix) {
-    uint16_t* dhalf = nullptr;
-    (void)hipMalloc(&dhalf, sizeof(uint16_t) * out.size());
-    rc = ds41_v41_attention(dq, dring, dchunk, kWindow, floor, dcomp, didx,
-                            kTopK, ratio, dsinks, nullptr, dhalf, nullptr, pos0,
-                            n, kHeads, kDim, scale, rope ? dfreq : nullptr,
-                            kRope, dtable, nullptr);
-    std::vector<uint16_t> half(out.size());
+  /* The matrix-core form's FP16 output is its FP32 output rounded, with its
+   * rows packed or apart; what lies between them stays as it was. */
+  constexpr uint32_t kRow = kHeads * kDim;
+  const auto half_rows = [&](uint32_t stride, const auto& attend) {
+    const uint32_t line = stride ? stride : kRow;
+    std::vector<uint16_t> half((std::size_t)n * line, 0x7B7B), want = half;
+    for (std::size_t i = 0; i < out.size(); i++)
+      want[i / kRow * line + i % kRow] =
+          std::bit_cast<uint16_t>(static_cast<_Float16>(out[i]));
+    auto* dhalf = Device(half);
+    const int failed = attend(dhalf, stride);
+    (void)hipDeviceSynchronize();
     (void)hipMemcpy(half.data(), dhalf, half.size() * sizeof(uint16_t),
                     hipMemcpyDeviceToHost);
     (void)hipFree(dhalf);
-    for (std::size_t i = 0; rc == 0 && i < out.size(); i++)
-      if (half[i] != std::bit_cast<uint16_t>(static_cast<_Float16>(out[i]))) {
-        std::printf("attention n=%u: FP16 output differs at %zu\n", n, i);
-        rc = 1;
-      }
-  }
+    if (!failed && half == want)
+      return 0;
+    std::printf("attention n=%u: FP16 output differs, stride %u\n", n, line);
+    return 1;
+  };
+  for (const uint32_t stride : {0u, kRow + DS41_V41_ROW_GAP})
+    if (rc == 0 && matrix)
+      rc = half_rows(stride, [&](uint16_t* dhalf, uint32_t apart) {
+        return ds41_v41_attention(dq, dring, dchunk, kWindow, floor, dcomp,
+                                  didx, kTopK, ratio, dsinks, nullptr, dhalf,
+                                  nullptr, pos0, n, kHeads, kDim, scale,
+                                  rope ? dfreq : nullptr, kRope, dtable,
+                                  nullptr, nullptr, nullptr, apart);
+      });
   /* Q as DS41_V41_DENSE_OUT_QROPE heads (FP16 except the rope floats) gives
    * the FP32 rows' output bit for bit. */
   if (rc == 0 && matrix && kDim == 512 && kRope == 64) {
@@ -292,6 +303,14 @@ double Case(uint32_t pos0, uint32_t n, uint32_t ratio, uint32_t comp_rows,
       std::printf("attention n=%u: QROPE input differs\n", n);
       rc = 1;
     }
+    for (const uint32_t stride : {0u, kRow + DS41_V41_ROW_GAP})
+      if (rc == 0)
+        rc = half_rows(stride, [&](uint16_t* dhalf, uint32_t apart) {
+          return ds41_v41_attention_qrope(
+              dmixed, dring, dchunk, kWindow, floor, dcomp, didx, kTopK, ratio,
+              dsinks, nullptr, dhalf, pos0, n, kHeads, kDim, scale,
+              rope ? dfreq : nullptr, kRope, dtable, apart);
+        });
     (void)hipFree(dmixed);
     (void)hipFree(dqr);
   }
@@ -487,11 +506,12 @@ double QkvNormCase(uint32_t pos0, uint32_t n, std::mt19937& rng) {
   return worst;
 }
 
-/* The narrow BF16 kernel (up to 64 tokens) against the wide one: each token's
- * outputs do not depend on the batch, so the first n tokens of a 128-token
- * batch must match an n-token batch bit for bit. */
+/* The narrow BF16 kernels (up to 64 tokens, and below 512 for few weight rows)
+ * against the wide one: each token's outputs do not depend on the batch, so the
+ * first n tokens of a 640-token batch must match an n-token batch bit for bit.
+ * A TP2 rank's share of a pass can be on the other side of 512 tokens. */
 bool Bf16NarrowCase(uint32_t rows, uint32_t k, uint32_t n, std::mt19937& rng) {
-  constexpr uint32_t kWide = 128;
+  constexpr uint32_t kWide = 640;
   std::normal_distribution<float> normal;
   std::vector<uint16_t> w((std::size_t)rows * k);
   std::vector<float> x((std::size_t)kWide * k);
@@ -523,6 +543,60 @@ bool Bf16NarrowCase(uint32_t rows, uint32_t k, uint32_t n, std::mt19937& rng) {
   (void)hipFree(dx);
   (void)hipFree(wide);
   (void)hipFree(narrow);
+  return ok;
+}
+
+/* Two BF16 products of a few tokens, the second reading the first one's output,
+ * as a chain on a ticket: the same bits as ordinary launches in order, and
+ * every workgroup counted. The first product takes long, so that a second one
+ * that does not wait reads what was there before it. */
+bool Bf16ChainCase(uint32_t n, std::mt19937& rng) {
+  constexpr uint32_t kIn = 5120, kMid = 4096, kOut = 130;
+  std::normal_distribution<float> normal;
+  const auto weights = [&](std::size_t count) {
+    std::vector<uint16_t> w(count);
+    for (auto& v : w)
+      v = (uint16_t)(std::bit_cast<uint32_t>(normal(rng) * 0.05f) >> 16);
+    return w;
+  };
+  std::vector<float> x((std::size_t)n * kIn);
+  for (auto& v : x)
+    v = normal(rng);
+  uint16_t* w1 = Device(weights((std::size_t)kMid * kIn));
+  uint16_t* w2 = Device(weights((std::size_t)kOut * kMid));
+  float* dx = Device(x);
+  ds41_v41_ticket ticket{Device(std::vector<uint32_t>{0}), 0};
+  std::vector<float> got[2];
+  bool ok = w1 && w2 && dx && ticket.done;
+  for (int chained = 0; chained < 2 && ok; chained++) {
+    float* mid = Device(std::vector<float>((std::size_t)n * kMid, NAN));
+    float* out = Device(std::vector<float>((std::size_t)n * kOut, NAN));
+    ds41_v41_ticket* const post = chained ? &ticket : nullptr;
+    ok = mid && out &&
+         ds41_v41_matmul_bf16(w1, dx, mid, kMid, kIn, n, nullptr, post) == 0;
+    const ds41_v41_ticket after = ticket;
+    ok = ok &&
+         ds41_v41_matmul_bf16(w2, mid, out, kOut, kMid, n,
+                              chained ? &after : nullptr, post) == 0 &&
+         hipDeviceSynchronize() == hipSuccess;
+    got[chained].resize((std::size_t)n * kOut);
+    ok = ok && hipMemcpy(got[chained].data(), out,
+                         got[chained].size() * sizeof(float),
+                         hipMemcpyDeviceToHost) == hipSuccess;
+    (void)hipFree(mid);
+    (void)hipFree(out);
+  }
+  uint32_t done = 0;
+  ok = ok &&
+       hipMemcpy(&done, ticket.done, sizeof(done), hipMemcpyDeviceToHost) ==
+           hipSuccess &&
+       done == ticket.count && ticket.count != 0 && std::isfinite(got[0][0]) &&
+       std::memcmp(got[0].data(), got[1].data(),
+                   got[0].size() * sizeof(float)) == 0;
+  (void)hipFree(w1);
+  (void)hipFree(w2);
+  (void)hipFree(dx);
+  (void)hipFree(ticket.done);
   return ok;
 }
 
@@ -1073,7 +1147,8 @@ int main(int argc, char** argv) {
   }
   const uint32_t narrow_shapes[][2] = {{384, 5120}, {512, 5120}, {4096, 1280}};
   for (const auto& shape : narrow_shapes)
-    for (const uint32_t n : {16u, 17u, 20u, 31u, 32u, 33u, 48u, 64u}) {
+    for (const uint32_t n :
+         {16u, 17u, 20u, 31u, 32u, 33u, 48u, 64u, 65u, 129u, 256u, 511u}) {
       const bool same = Bf16NarrowCase(shape[0], shape[1], n, rng);
       if (!same)
         std::printf(
@@ -1082,6 +1157,11 @@ int main(int argc, char** argv) {
       ok = same && ok;
     }
   std::printf("bf16 narrow kernel checked against the wide kernel\n");
+  for (const uint32_t n : {1u, 6u, 8u}) {
+    const bool same = Bf16ChainCase(n, rng);
+    std::printf("bf16 chain n=%u: %s\n", n, same ? "same bits" : "DIFFERS");
+    ok = same && ok;
+  }
   const uint32_t dspark[][3] = {{1743, 128, 5}, {0, 3, 5}, {60, 61, 2}};
   for (const auto& c : dspark) {
     const double e = DsparkCase(c[0], c[1], c[2], rng);

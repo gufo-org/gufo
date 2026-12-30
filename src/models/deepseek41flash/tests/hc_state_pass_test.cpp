@@ -112,8 +112,9 @@ bool Case(uint32_t n, int rows, std::mt19937& rng) {
 
 /* An attention close that stores no state and the deferred FFN close behind
  * it against the two closes that pass the state through memory: identical
- * state, mixes and rows, with the FP16 rows to_half would give. */
-bool DeferredCase(uint32_t n, std::mt19937& rng) {
+ * state, mixes and rows, with the FP16 rows to_half would give. With `summed`
+ * the FFN close adds no routed rows (a TP2 rank's), like six rows of zeros. */
+bool DeferredCase(uint32_t n, bool summed, std::mt19937& rng) {
   constexpr uint32_t kRows = 6;
   const float eps = 1e-6f;
   const std::size_t dims = (std::size_t)n * kDim, state = dims * kHc;
@@ -122,7 +123,8 @@ bool DeferredCase(uint32_t n, std::mt19937& rng) {
         *h2 = Device(std::vector<float>(state)),
         *y0 = Device(Random(dims, -2.0f, 2.0f, rng)),
         *y = Device(Random(dims, -2.0f, 2.0f, rng)),
-        *x = Device(Random(dims * kRows, -2.0f, 2.0f, rng)),
+        *x = Device(summed ? std::vector<float>(dims * kRows)
+                           : Random(dims * kRows, -2.0f, 2.0f, rng)),
         *norm_w = Device(Random(kDim, 0.5f, 1.5f, rng)),
         *fn =
             Device(Random((std::size_t)kMix * kHc * kDim, -0.05f, 0.05f, rng));
@@ -150,10 +152,10 @@ bool DeferredCase(uint32_t n, std::mt19937& rng) {
       ds41_v41_hc_state_pass(y0, nullptr, 0, post[0], comb[0], got_h, nullptr,
                              pre[0], norm_w, got_xn[0], got_half[0], fn,
                              got_mix[0], kHc, kDim, eps, n) == 0 &&
-      ds41_v41_hc_state_pass_deferred(y0, post[0], comb[0], y, x, kRows,
-                                      post[1], comb[1], got_h, pre[1], norm_w,
-                                      got_xn[1], got_half[1], fn, got_mix[1],
-                                      kHc, kDim, eps, n) == 0 &&
+      ds41_v41_hc_state_pass_deferred(
+          y0, post[0], comb[0], y, summed ? nullptr : x, summed ? 0 : kRows,
+          post[1], comb[1], got_h, pre[1], norm_w, got_xn[1], got_half[1], fn,
+          got_mix[1], kHc, kDim, eps, n) == 0 &&
       ds41_v41_to_half(want_xn[0], want_half[0], dims) == 0 &&
       ds41_v41_to_half(want_xn[1], want_half[1], dims) == 0 &&
       hipDeviceSynchronize() == hipSuccess;
@@ -173,7 +175,7 @@ bool DeferredCase(uint32_t n, std::mt19937& rng) {
              equal(want_xn[i], got_xn[i], dims * sizeof(float)) &&
              equal(want_half[i], got_half[i], dims * sizeof(uint16_t));
   }
-  std::printf("hc deferred closes n=%u: %s\n", n,
+  std::printf("hc deferred closes n=%u%s: %s\n", n, summed ? " summed" : "",
               !ok    ? "launch failed"
               : same ? "identical"
                      : "FAIL");
@@ -699,7 +701,8 @@ int main(int argc, char** argv) {
     for (int rows : {-1, 0, 6})
       ok = Case(n, rows, rng) && ok;
   for (uint32_t n : {16u, 37u})
-    ok = DeferredCase(n, rng) && ok;
+    for (bool summed : {false, true})
+      ok = DeferredCase(n, summed, rng) && ok;
   ok = HeldMixCase(rng) && ok;
   for (uint32_t n : {2u, 5u, 6u, 9u, 16u, 17u, 20u, 40u})
     ok = MixCase(n, rng) && ok;

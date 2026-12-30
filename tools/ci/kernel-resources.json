@@ -3,39 +3,39 @@
  "note": "Made from the release preset binary (cmake --preset release, Nix dev shell, AMD clang 24) at 031a0580 plus the tests-p0b changes. 85 allowances carry over from the b722a61 file (84 of them renamed from qfn_mmq to qwen4exp_mmq, none larger); 79 accrued while no CI job ran this check and are accepted as they stand, not reviewed one by one. The kernels in this file use scratch by design; entries with a reason were added later. Make the file again only after you decide that a new allowance is correct: python3 tools/ci/check-kernel-resources.py result/bin/.gufo-wrapped --write-baseline tools/ci/kernel-resources.json --note TEXT",
  "default_max_scratch": 0,
  "allow": {
-  "_ZN12_GLOBAL__N_117routed_f16_kernelILi139ELi128ELb0ELb0ELb0EEEvPKhS2_PKS2_S4_mPKtjPKiS8_S8_PKffPvjjiii": {
+  "_ZN12_GLOBAL__N_117routed_f16_kernelILi139ELi128ELb0ELb0ELb0EEEvPKhS2_PKS2_S4_mPKtjPKiS8_S8_PKffPvjjiiij": {
    "max_scratch": 16,
    "reason": "Three register spills, each saved and read once per tile outside the weight loop, as in the MXFP4 kernels of this width."
   },
-  "_ZN12_GLOBAL__N_117routed_f16_kernelILi139ELi128ELb0ELb0ELb1EEEvPKhS2_PKS2_S4_mPKtjPKiS8_S8_PKffPvjjiii": {
+  "_ZN12_GLOBAL__N_117routed_f16_kernelILi139ELi128ELb0ELb0ELb1EEEvPKhS2_PKS2_S4_mPKtjPKiS8_S8_PKffPvjjiiij": {
    "max_scratch": 16,
    "reason": "Three register spills, each saved and read once per tile outside the weight loop, as in the MXFP4 kernels of this width."
   },
-  "_ZN12_GLOBAL__N_117routed_f16_kernelILi139ELi128ELb1ELb0ELb0EEEvPKhS2_PKS2_S4_mPKtjPKiS8_S8_PKffPvjjiii": {
+  "_ZN12_GLOBAL__N_117routed_f16_kernelILi139ELi128ELb1ELb0ELb0EEEvPKhS2_PKS2_S4_mPKtjPKiS8_S8_PKffPvjjiiij": {
    "max_scratch": 16,
    "reason": "Three register spills, each saved and read once per tile outside the weight loop, as in the MXFP4 kernels of this width."
   },
-  "_ZN12_GLOBAL__N_117routed_f16_kernelILi139ELi128ELb1ELb1ELb0EEEvPKhS2_PKS2_S4_mPKtjPKiS8_S8_PKffPvjjiii": {
+  "_ZN12_GLOBAL__N_117routed_f16_kernelILi139ELi128ELb1ELb1ELb0EEEvPKhS2_PKS2_S4_mPKtjPKiS8_S8_PKffPvjjiiij": {
    "max_scratch": 16,
    "reason": "Three register spills, each saved and read once per tile outside the weight loop, as in the MXFP4 kernels of this width."
   },
-  "_ZN12_GLOBAL__N_117routed_f16_kernelILi139ELi128ELb1ELb1ELb1EEEvPKhS2_PKS2_S4_mPKtjPKiS8_S8_PKffPvjjiii": {
+  "_ZN12_GLOBAL__N_117routed_f16_kernelILi139ELi128ELb1ELb1ELb1EEEvPKhS2_PKS2_S4_mPKtjPKiS8_S8_PKffPvjjiiij": {
    "max_scratch": 16,
    "reason": "Three register spills, each saved and read once per tile outside the weight loop, as in the MXFP4 kernels of this width."
   },
-  "_ZN12_GLOBAL__N_117routed_f16_kernelILi39ELi128ELb0ELb0ELb0EEEvPKhS2_PKS2_S4_mPKtjPKiS8_S8_PKffPvjjiii": {
+  "_ZN12_GLOBAL__N_117routed_f16_kernelILi39ELi128ELb0ELb0ELb0EEEvPKhS2_PKS2_S4_mPKtjPKiS8_S8_PKffPvjjiiij": {
    "max_scratch": 16
   },
-  "_ZN12_GLOBAL__N_117routed_f16_kernelILi39ELi128ELb0ELb0ELb1EEEvPKhS2_PKS2_S4_mPKtjPKiS8_S8_PKffPvjjiii": {
+  "_ZN12_GLOBAL__N_117routed_f16_kernelILi39ELi128ELb0ELb0ELb1EEEvPKhS2_PKS2_S4_mPKtjPKiS8_S8_PKffPvjjiiij": {
    "max_scratch": 16
   },
-  "_ZN12_GLOBAL__N_117routed_f16_kernelILi39ELi128ELb1ELb0ELb0EEEvPKhS2_PKS2_S4_mPKtjPKiS8_S8_PKffPvjjiii": {
+  "_ZN12_GLOBAL__N_117routed_f16_kernelILi39ELi128ELb1ELb0ELb0EEEvPKhS2_PKS2_S4_mPKtjPKiS8_S8_PKffPvjjiiij": {
    "max_scratch": 16
   },
-  "_ZN12_GLOBAL__N_117routed_f16_kernelILi39ELi128ELb1ELb1ELb0EEEvPKhS2_PKS2_S4_mPKtjPKiS8_S8_PKffPvjjiii": {
+  "_ZN12_GLOBAL__N_117routed_f16_kernelILi39ELi128ELb1ELb1ELb0EEEvPKhS2_PKS2_S4_mPKtjPKiS8_S8_PKffPvjjiiij": {
    "max_scratch": 16
   },
-  "_ZN12_GLOBAL__N_117routed_f16_kernelILi39ELi128ELb1ELb1ELb1EEEvPKhS2_PKS2_S4_mPKtjPKiS8_S8_PKffPvjjiii": {
+  "_ZN12_GLOBAL__N_117routed_f16_kernelILi39ELi128ELb1ELb1ELb1EEEvPKhS2_PKS2_S4_mPKtjPKiS8_S8_PKffPvjjiiij": {
    "max_scratch": 16
   },
   "_ZN12_GLOBAL__N_117split_gemv_kernelILi14ELi1ELb0ELi16EEEvPKhS2_fPKfmPfjjjjS2_S5_jjS5_Pj17ds41_launch_steps15ds41_read_meter": {

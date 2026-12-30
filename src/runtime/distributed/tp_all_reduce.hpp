@@ -77,7 +77,9 @@ struct GatherStep {
 /// at `own` and the block's output unread and unwritten, including one more
 /// StartGather on the same communicator (QueuePartial's rule) or gathers on
 /// another communicator. Finish every started gather, in order per
-/// communicator, before CheckQueued.
+/// communicator, before CheckQueued. A null `own` says that this rank's
+/// columns are in the block's output already: they are sent from there, may be
+/// read before the finish, and only the peer's are stored.
 struct StartedGather {
   TpCommunicator::QueuedPartial queued;
   const void* own{nullptr};
@@ -88,6 +90,59 @@ struct StartedGather {
                                const GatherBlock& block, hipStream_t stream,
                                StartedGather* started, std::string* error);
 void FinishGather(const StartedGather& started, hipStream_t stream);
+
+/// A gather whose joined rows only one rank needs: rank r computed its columns
+/// of all rows, sends the `rows[r]` ones that the peer keeps, and joins the
+/// `rows[1 - r]` ones it keeps itself. StartCross sends this rank's packed
+/// block at `send`; FinishCross joins `own`, its packed block of the rows it
+/// keeps, with the peer's into `out`. StartGather's rules hold for both blocks.
+/// Rows at `send` lie `send_stride` elements apart (0: packed), so a rank can
+/// send columns from the full rows it wrote them to; a null `own` says that its
+/// columns of the kept rows are in `out` already.
+struct CrossGather {
+  void* out{nullptr};
+  std::size_t rows[2]{};
+  std::size_t cols[2]{};
+  std::size_t element_bytes{4};
+  std::size_t send_stride{0};
+  std::size_t out_stride{0};  ///< elements between rows of `out`, 0 if packed
+};
+struct StartedCross {
+  TpCommunicator::QueuedPartial queued;
+  CrossGather gather;
+  std::uint32_t rank{0};
+};
+[[nodiscard]] bool StartCross(TpCommunicator& communicator, const void* send,
+                              const CrossGather& gather, hipStream_t stream,
+                              StartedCross* started, std::string* error);
+void FinishCross(const StartedCross& started, const void* own,
+                 hipStream_t stream);
+
+/// An array of rows that both ranks end up holding whole, while each computed
+/// a part of them. Rows take a multiple of 16 bytes and start on one.
+struct RowArray {
+  void* rows{nullptr};
+  std::size_t row_bytes{0};
+};
+/// The exchange of up to kRowArrays arrays' rows in one region, in the two
+/// halves of StartGather and FinishGather and under their rules: rank 0
+/// computed rows 0 to `split` of `rows`, rank 1 the rest. StartRows sends this
+/// rank's rows, FinishRows stores the peer's in place; between them this
+/// rank's rows may be read, and the peer's not touched.
+inline constexpr std::size_t kRowArrays = 4;
+struct StartedRows {
+  TpCommunicator::QueuedPartial queued;
+  RowArray arrays[kRowArrays]{};
+  std::size_t count{0};
+  std::size_t rows{0};
+  std::size_t split{0};
+  std::uint32_t rank{0};
+};
+[[nodiscard]] bool StartRows(TpCommunicator& communicator,
+                             std::span<const RowArray> arrays, std::size_t rows,
+                             std::size_t split, hipStream_t stream,
+                             StartedRows* started, std::string* error);
+void FinishRows(const StartedRows& started, hipStream_t stream);
 
 }  // namespace gufo::distributed
 
