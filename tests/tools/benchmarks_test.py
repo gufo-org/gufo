@@ -623,8 +623,9 @@ class StoreTest(unittest.TestCase):
             from gufo.model_bench.render import render_document
 
             rendered = render_document(config, markdown)[0]
-            self.assertTrue("| 0 | 4,000.00 | 1,282 | +212.0% | 61.00 | 42.5 |" in rendered)
-            self.assertFalse("<br>Depth" in rendered)
+            table_text = rendered.partition("<!-- bench:single-ar-q4 -->")[2].partition("<!-- /bench -->")[0]
+            self.assertTrue("| 0 | 4,000.00 | 1,282 | +212.0% | 61.00 | 42.5 |" in table_text)
+            self.assertFalse("<br>Depth" in table_text)
 
     def test_a_new_drafter_does_not_relabel_measured_results(self):
         config = load_config(ROOT, "qwen3.8-flash-next")  # single-drafter-mtp holds measured MTP results
