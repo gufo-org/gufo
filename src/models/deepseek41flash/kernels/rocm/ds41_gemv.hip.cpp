@@ -325,6 +325,10 @@ __global__ void __launch_bounds__(kWave* kWaves)
     while (atomicAdd(&state->done_a, 0u) < tiles_a) {
     }
   }
+  /* Other workgroups stored y1: a barrier alone leaves the cache that several
+   * workgroup processors share with whatever lines of it were read before. */
+  __syncthreads();
+  __scoped_atomic_thread_fence(__ATOMIC_ACQUIRE, __MEMORY_SCOPE_DEVICE);
   for (bool stored = false;; stored = true) {
     if (stored && posted)
       ds41_ticket_post_group(posted);
