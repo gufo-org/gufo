@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -16,6 +17,7 @@
 #include <vector>
 
 #include "src/platform/npu/interrupted.hpp"
+#include "src/platform/npu/xrt_wait.hpp"
 
 namespace fs = std::filesystem;
 namespace npu = gufo::npu;
@@ -194,6 +196,293 @@ void InterruptedOpenIsTriedAgain() {
          "tried again after an error without a number");
 }
 
+struct FakeClock {
+  using duration = std::chrono::milliseconds;
+  using rep = duration::rep;
+  using period = duration::period;
+  using time_point = std::chrono::time_point<FakeClock, duration>;
+  [[maybe_unused]] static constexpr bool is_steady = true;
+
+  static inline time_point current{duration{0}};
+
+  static time_point now() noexcept { return current; }
+  static void Advance(duration delta) noexcept { current += delta; }
+  static void Reset() noexcept { current = time_point{duration{0}}; }
+};
+
+void BoundedWaitAndQosPolicy() {
+  Expect(npu::kAmdxdnaQosNormalPriority == 0x200u,
+         "AMDXDNA normal priority QoS must be 0x200");
+  Expect(npu::ParseWaitTimeoutMs(nullptr) == npu::kDefaultRunWaitTimeoutMs,
+         "null timeout uses default");
+  Expect(npu::ParseWaitTimeoutMs("") == npu::kDefaultRunWaitTimeoutMs,
+         "empty timeout uses default");
+  Expect(npu::ParseWaitTimeoutMs("bad") == npu::kDefaultRunWaitTimeoutMs,
+         "invalid timeout uses default");
+  Expect(npu::ParseWaitTimeoutMs("-1") == npu::kDefaultRunWaitTimeoutMs,
+         "negative timeout uses default");
+  Expect(npu::ParseWaitTimeoutMs("+100") == npu::kDefaultRunWaitTimeoutMs,
+         "signed timeout uses default");
+  Expect(npu::ParseWaitTimeoutMs(" 500") == npu::kDefaultRunWaitTimeoutMs,
+         "whitespace-prefixed timeout uses default");
+  Expect(npu::ParseWaitTimeoutMs("100ms") == npu::kDefaultRunWaitTimeoutMs,
+         "trailing garbage timeout uses default");
+  Expect(npu::ParseWaitTimeoutMs("0") == npu::kMinRunWaitTimeoutMs,
+         "zero timeout clamps to minimum");
+  Expect(npu::ParseWaitTimeoutMs("2500") == 2500u, "valid timeout parsed");
+  Expect(npu::ParseWaitTimeoutMs("99999999") == npu::kMaxRunWaitTimeoutMs,
+         "huge timeout clamps to maximum");
+  Expect(npu::ParseWaitTimeoutMs("99999999999999999999999999999") ==
+             npu::kMaxRunWaitTimeoutMs,
+         "overflowing all-digit timeout clamps to maximum");
+  Expect(npu::ParseWaitTimeoutMs("99999999999999999999999999999x") ==
+             npu::kDefaultRunWaitTimeoutMs,
+         "overflowing non-digit timeout uses default");
+
+  Expect(npu::IsUnsupportedQosError(
+             std::system_error(EINVAL, std::system_category(), "qos")),
+         "EINVAL is unsupported QoS");
+  Expect(npu::IsUnsupportedQosError(
+             std::system_error(EOPNOTSUPP, std::system_category(), "qos")),
+         "EOPNOTSUPP is unsupported QoS");
+  Expect(npu::IsUnsupportedQosError(
+             std::system_error(ENOTSUP, std::system_category(), "qos")),
+         "ENOTSUP is unsupported QoS");
+  Expect(
+      npu::IsUnsupportedQosError(std::runtime_error("Operation not supported")),
+      "unsupported text without errno falls back");
+  Expect(!npu::IsUnsupportedQosError(std::system_error(
+             EBUSY, std::system_category(), "Operation not supported")),
+         "EBUSY must not strip QoS even if message mentions unsupported");
+  Expect(!npu::IsUnsupportedQosError(
+             std::system_error(EINTR, std::system_category(), "interrupted")),
+         "EINTR is not unsupported QoS");
+  Expect(!npu::IsUnsupportedQosError(std::runtime_error("xclbin invalid")),
+         "real xclbin error must not strip QoS");
+
+  constexpr int kCompleted = 4;
+  constexpr int kError = 5;
+  constexpr int kSubmitted = 7;
+  constexpr int kTimeout = 8;
+  constexpr int kRunning = 3;
+  const auto is_pending = [](int st) {
+    return st == kRunning || st == kSubmitted || st == kTimeout;
+  };
+
+  // Completes on second bounded slice (after ERT_CMD_STATE_SUBMITTED) -> clean.
+  {
+    FakeClock::Reset();
+    int slices = 0;
+    bool stuck = true;
+    const int st = npu::WaitBoundedRun<FakeClock>(
+        std::chrono::milliseconds(50), kTimeout,
+        [&](std::chrono::milliseconds s) {
+          Expect(s >= std::chrono::milliseconds(1),
+                 "wait slice must be >= 1ms");
+          FakeClock::Advance(s);
+          return (++slices >= 2) ? kCompleted : kSubmitted;
+        },
+        [&]() { return kRunning; }, is_pending, &stuck,
+        std::chrono::milliseconds(5));
+    Expect(st == kCompleted && !stuck && slices == 2,
+           "bounded wait should keep polling through SUBMITTED until complete");
+  }
+
+  // Terminal error state (ERT_CMD_STATE_ERROR) -> returns error, not stuck.
+  {
+    FakeClock::Reset();
+    bool stuck = true;
+    const int st = npu::WaitBoundedRun<FakeClock>(
+        std::chrono::milliseconds(50), kTimeout,
+        [&](std::chrono::milliseconds s) {
+          FakeClock::Advance(s);
+          return kError;
+        },
+        [&]() { return kRunning; }, is_pending, &stuck,
+        std::chrono::milliseconds(5));
+    Expect(st == kError && !stuck,
+           "terminal error state must return error with stuck=false");
+  }
+
+  // Non-positive timeout and max_slice never pass 0ms to wait_slice (0ms means
+  // infinite wait in xrt::run::wait).
+  {
+    FakeClock::Reset();
+    int slices = 0;
+    bool stuck = true;
+    const int st = npu::WaitBoundedRun<FakeClock>(
+        std::chrono::milliseconds(0), kTimeout,
+        [&](std::chrono::milliseconds s) {
+          ++slices;
+          Expect(s >= std::chrono::milliseconds(1),
+                 "zero timeout/slice must clamp slice to >= 1ms");
+          FakeClock::Advance(s);
+          return kCompleted;
+        },
+        [&]() { return kRunning; }, is_pending, &stuck,
+        std::chrono::milliseconds(0));
+    Expect(st == kCompleted && !stuck && slices == 1,
+           "zero timeout/slice clamps cleanly to 1ms");
+
+    FakeClock::Reset();
+    slices = 0;
+    const int st_neg = npu::WaitBoundedRun<FakeClock>(
+        std::chrono::milliseconds(-10), kTimeout,
+        [&](std::chrono::milliseconds s) {
+          ++slices;
+          Expect(s >= std::chrono::milliseconds(1),
+                 "negative timeout/slice must clamp slice to >= 1ms");
+          FakeClock::Advance(s);
+          return kCompleted;
+        },
+        [&]() { return kRunning; }, is_pending, &stuck,
+        std::chrono::milliseconds(-5));
+    Expect(st_neg == kCompleted && !stuck && slices == 1,
+           "negative timeout/slice clamps cleanly to 1ms");
+  }
+
+  // EINTR during wait_slice retries instead of failing and leaking Run.
+  {
+    FakeClock::Reset();
+    int calls = 0;
+    bool stuck = true;
+    const int st = npu::WaitBoundedRun<FakeClock>(
+        std::chrono::milliseconds(50), kTimeout,
+        [&](std::chrono::milliseconds s) -> int {
+          ++calls;
+          FakeClock::Advance(std::chrono::milliseconds(1));
+          if (calls == 1)
+            throw std::system_error(EINTR, std::system_category(), "wait");
+          if (calls == 2)
+            throw std::runtime_error("ioctl failed: Interrupted system call");
+          (void)s;
+          return kCompleted;
+        },
+        [&]() { return kRunning; }, is_pending, &stuck,
+        std::chrono::milliseconds(5));
+    Expect(st == kCompleted && !stuck && calls == 3,
+           "EINTR during wait_slice must retry cleanly without marking stuck");
+  }
+
+  // EINTR during final poll_state retries cleanly.
+  {
+    FakeClock::Reset();
+    int polls = 0;
+    bool stuck = true;
+    const int st = npu::WaitBoundedRun<FakeClock>(
+        std::chrono::milliseconds(5), kTimeout,
+        [&](std::chrono::milliseconds s) {
+          FakeClock::Advance(s);
+          return kTimeout;
+        },
+        [&]() -> int {
+          if (++polls == 1)
+            throw std::system_error(EINTR, std::system_category(), "state");
+          return kCompleted;
+        },
+        is_pending, &stuck, std::chrono::milliseconds(5));
+    Expect(st == kCompleted && !stuck && polls == 2,
+           "EINTR during poll_state must retry cleanly");
+  }
+
+  // Spurious immediate pending return invokes backoff rather than hot-spinning.
+  {
+    FakeClock::Reset();
+    int slices = 0;
+    int backoffs = 0;
+    bool stuck = true;
+    const int st = npu::WaitBoundedRun<FakeClock>(
+        std::chrono::milliseconds(10), kTimeout,
+        [&](std::chrono::milliseconds) {
+          // Returns pending immediately without advancing clock.
+          return (++slices >= 4) ? kCompleted : kSubmitted;
+        },
+        [&]() { return kRunning; }, is_pending, &stuck,
+        std::chrono::milliseconds(5),
+        [&]() {
+          ++backoffs;
+          FakeClock::Advance(std::chrono::milliseconds(1));
+        });
+    Expect(st == kCompleted && !stuck && slices == 4 && backoffs == 3,
+           "immediate pending return must invoke backoff");
+  }
+
+  // Never completes before deadline -> marks stuck and returns timeout.
+  {
+    FakeClock::Reset();
+    bool stuck = false;
+    int slices = 0;
+    const int st = npu::WaitBoundedRun<FakeClock>(
+        std::chrono::milliseconds(15), kTimeout,
+        [&](std::chrono::milliseconds s) {
+          ++slices;
+          FakeClock::Advance(s);
+          return kTimeout;
+        },
+        [&]() { return kSubmitted; }, is_pending, &stuck,
+        std::chrono::milliseconds(5));
+    Expect(st == kTimeout && stuck && slices == 3,
+           "stuck run must time out and set stuck=true");
+  }
+
+  // Finishes right at final poll_state() -> not stuck.
+  {
+    FakeClock::Reset();
+    bool stuck = true;
+    const int st = npu::WaitBoundedRun<FakeClock>(
+        std::chrono::milliseconds(5), kTimeout,
+        [&](std::chrono::milliseconds s) {
+          FakeClock::Advance(s);
+          return kTimeout;
+        },
+        [&]() { return kCompleted; }, is_pending, &stuck,
+        std::chrono::milliseconds(5));
+    Expect(st == kCompleted && !stuck,
+           "run finishing at final poll must not be marked stuck");
+  }
+
+  // Exception during wait_slice -> marks stuck=true before rethrowing.
+  {
+    FakeClock::Reset();
+    bool stuck = false;
+    bool threw = false;
+    try {
+      (void)npu::WaitBoundedRun<FakeClock>(
+          std::chrono::milliseconds(15), kTimeout,
+          [&](std::chrono::milliseconds) -> int {
+            throw std::runtime_error("xrt wait failed");
+          },
+          [&]() { return kRunning; }, is_pending, &stuck,
+          std::chrono::milliseconds(5));
+    } catch (const std::runtime_error&) {
+      threw = true;
+    }
+    Expect(threw && stuck,
+           "exception during bounded wait must mark stuck=true");
+  }
+
+  // Exception during final poll_state() -> marks stuck=true before rethrowing.
+  {
+    FakeClock::Reset();
+    bool stuck = false;
+    bool threw = false;
+    try {
+      (void)npu::WaitBoundedRun<FakeClock>(
+          std::chrono::milliseconds(5), kTimeout,
+          [&](std::chrono::milliseconds s) {
+            FakeClock::Advance(s);
+            return kTimeout;
+          },
+          [&]() -> int { throw std::runtime_error("xrt state failed"); },
+          is_pending, &stuck, std::chrono::milliseconds(5));
+    } catch (const std::runtime_error&) {
+      threw = true;
+    }
+    Expect(threw && stuck,
+           "exception during final poll_state must mark stuck=true");
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -204,6 +493,7 @@ int main(int argc, char** argv) {
     DispatchAndPatch(argv[1]);
     OpenWithoutNpu();
     InterruptedOpenIsTriedAgain();
+    BoundedWaitAndQosPolicy();
     return 0;
   } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

@@ -227,6 +227,27 @@ driver query every 4 s, and `Device::Wake` starts waking it as soon as a request
 arrives, before its CPU work. Awake with programs loaded, the machine takes
 15.3 W instead of 12.2 W (December 25, 2026), so it does sleep after that.
 
+## Bounded waits, QoS and shared devices
+
+`xrt_backend.cpp` guards against three XRT/amdxdna failure modes:
+
+- **Bounded run waits:** `run_wait` and `run_close` wait in bounded slices
+  (up to 1 s per call, minimum 1 ms because `xrt::run::wait(0ms)` blocks
+  indefinitely) against a monotonic deadline, retrying `EINTR` and backing off
+  briefly on immediate pending wakeups. The default deadline is 10,000 ms
+  (matching the XDNA2 TDR window) and can be overridden in milliseconds with
+  `GUFO_NPU_WAIT_TIMEOUT_MS` (clamped to 1–600,000 ms, read once per process).
+  If a run still does not quiesce before close, `run_close` leaks the stuck
+  `Run` handle rather than calling `~xrt::run()` on an active command.
+- **Normal-priority QoS on Linux:** `program_load` creates `xrt::hw_context`
+  with `priority = 0x200` (`AMDXDNA_QOS_NORMAL_PRIORITY`) so Gufo shares the
+  XDNA2 array with co-resident workloads, falling back without QoS (with a
+  one-time stderr warning) only when XRT rejects QoS as unsupported.
+- **Process-wide `xrt::device` sharing on Linux:** opened devices are shared
+  per index for the process lifetime on Linux to avoid `-EBUSY` on close/reopen
+  and XRT static-destruction races; Windows releases handles on close so
+  `ProbeDevices` does not pin enumerated devices.
+
 ## Shim limits that shape the designs
 
 - A buffer descriptor wraps at most 1023 in its inner dimensions and repeats

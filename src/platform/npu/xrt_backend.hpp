@@ -17,8 +17,11 @@ extern "C" {
 #define GUFO_NPU_XRT_SYMBOL "gufo_npu_xrt"
 
 /// Handles own their XRT objects; programs, buffers and runs keep their
-/// device open. A call that can fail returns null on success, or an error
-/// message valid until the calling thread's next call.
+/// device open. On Linux, opened `xrt::device` handles are shared per index
+/// for the lifetime of the process (avoiding `-EBUSY` on close/reopen and XRT
+/// static-destruction races); on Windows, closing the last handle releases the
+/// device. A call that can fail returns null on success, or an error message
+/// valid until the calling thread's next call.
 struct GufoNpuXrt {
   std::uint32_t version;
 

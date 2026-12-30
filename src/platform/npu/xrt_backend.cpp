@@ -1,7 +1,7 @@
 // The only code that calls XRT (see xrt_backend.hpp). Nothing here links to a
-// Gufo symbol (interrupted.hpp is header-only): on Linux this is a module
-// beside an executable that exports Gufo's symbols to extensions, and its own
-// code must not bind to them.
+// Gufo symbol (interrupted.hpp and xrt_wait.hpp are header-only): on Linux
+// this is a module beside an executable that exports Gufo's symbols to
+// extensions, and its own code must not bind to them.
 
 #include "src/platform/npu/xrt_backend.hpp"
 
@@ -11,12 +11,18 @@
 #include <xrt/xrt_hw_context.h>
 #include <xrt/xrt_kernel.h>
 
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <exception>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 
 #include "src/platform/npu/interrupted.hpp"
+#include "src/platform/npu/xrt_wait.hpp"
 
 #if defined(_WIN32)
 #define GUFO_NPU_XRT_EXPORT
@@ -43,7 +49,10 @@ const char* Guard(F&& f) noexcept {
 
 struct Device {
   xrt::device device;
+  std::mutex name_mu;
   std::string name;
+  bool name_loaded{false};
+  std::mutex register_mu;
 };
 
 struct Program {
@@ -61,7 +70,43 @@ struct Buffer {
 struct Run {
   std::shared_ptr<Device> device;
   xrt::run run;
+  bool stuck{false};
 };
+
+#if !defined(_WIN32)
+// Process-wide shared xrt::device handles on Linux (kept alive for the process
+// lifetime to avoid -EBUSY on close/reopen and static-destruction races with
+// XRT). Scoped to Linux so Windows ProbeDevices() releases enumerated handles.
+std::mutex& SharedDevicesMutex() {
+  static auto* mu = new std::mutex();
+  return *mu;
+}
+
+std::map<unsigned, std::shared_ptr<Device>>& SharedDevices() {
+  static auto* devices = new std::map<unsigned, std::shared_ptr<Device>>();
+  return *devices;
+}
+#endif
+
+bool IsPendingState(int state) noexcept {
+  return state == static_cast<int>(ERT_CMD_STATE_NEW) ||
+         state == static_cast<int>(ERT_CMD_STATE_QUEUED) ||
+         state == static_cast<int>(ERT_CMD_STATE_RUNNING) ||
+         state == static_cast<int>(ERT_CMD_STATE_SUBMITTED) ||
+         state == static_cast<int>(ERT_CMD_STATE_TIMEOUT);
+}
+
+int WaitBounded(Run& r) {
+  static const auto timeout = std::chrono::milliseconds(
+      gufo::npu::ParseWaitTimeoutMs(std::getenv("GUFO_NPU_WAIT_TIMEOUT_MS")));
+  return gufo::npu::WaitBoundedRun(
+      timeout, static_cast<int>(ERT_CMD_STATE_TIMEOUT),
+      [&](std::chrono::milliseconds slice) {
+        return static_cast<int>(r.run.wait(slice));
+      },
+      [&]() { return static_cast<int>(r.run.state()); }, IsPendingState,
+      &r.stuck);
+}
 
 // Handles are owning pointers to shared_ptr so that programs, buffers and
 // runs share the device.
@@ -75,17 +120,32 @@ const char* DeviceCount(unsigned* count) {
 
 const char* DeviceOpen(unsigned index, void** device) {
   return Guard([&] {
+#if !defined(_WIN32)
+    std::lock_guard<std::mutex> lock(SharedDevicesMutex());
+    auto& cache = SharedDevices();
+    auto it = cache.find(index);
+    if (it == cache.end()) {
+      auto opened = std::make_shared<Device>();
+      gufo::npu::RetryInterrupted([&] { opened->device = xrt::device(index); });
+      it = cache.emplace(index, std::move(opened)).first;
+    }
+    *device = new std::shared_ptr<Device>(it->second);
+#else
     auto opened = std::make_shared<Device>();
     gufo::npu::RetryInterrupted([&] { opened->device = xrt::device(index); });
     *device = new std::shared_ptr<Device>(std::move(opened));
+#endif
   });
 }
 
 const char* DeviceName(void* device, const char** name) {
   return Guard([&] {
     Device& d = *DeviceOf(device);
-    if (d.name.empty())
+    std::lock_guard<std::mutex> lock(d.name_mu);
+    if (!d.name_loaded) {
       d.name = d.device.get_info<xrt::info::device::name>();
+      d.name_loaded = true;
+    }
     *name = d.name.c_str();
   });
 }
@@ -109,8 +169,29 @@ const char* ProgramLoad(void* device, const char* path, const char* prefix,
     auto out = std::make_unique<Program>();
     out->device = d;
     gufo::npu::RetryInterrupted([&] {
+      std::lock_guard<std::mutex> lock(d->register_mu);
       d->device.register_xclbin(file);
+#if !defined(_WIN32)
+      const xrt::hw_context::cfg_param_type qos{
+          {"priority", gufo::npu::kAmdxdnaQosNormalPriority}};
+      try {
+        out->context = xrt::hw_context(d->device, file.get_uuid(), qos);
+      } catch (const std::exception& e) {
+        if (gufo::npu::Interrupted(e) || !gufo::npu::IsUnsupportedQosError(e))
+          throw;
+        static std::once_flag warned;
+        std::call_once(warned, [&] {
+          std::fprintf(
+              stderr,
+              "[gufo::npu] XRT rejected normal-priority QoS (%s); falling back "
+              "to default hardware context without QoS\n",
+              e.what());
+        });
+        out->context = xrt::hw_context(d->device, file.get_uuid());
+      }
+#else
       out->context = xrt::hw_context(d->device, file.get_uuid());
+#endif
     });
     const std::string wanted(prefix);
     for (const auto& k : file.get_kernels()) {
@@ -197,17 +278,30 @@ const char* RunStart(void* program, std::uint32_t opcode,
 }
 
 const char* RunWait(void* run, int* state) {
-  return Guard(
-      [&] { *state = static_cast<int>(static_cast<Run*>(run)->run.wait()); });
+  return Guard([&] { *state = WaitBounded(*static_cast<Run*>(run)); });
 }
 
 void RunClose(void* run, int waited) {
   std::unique_ptr<Run> owned(static_cast<Run*>(run));
-  if (!waited) {
+  if (!owned)
+    return;
+  if (!waited && !owned->stuck) {
     try {
-      owned->run.wait();
+      (void)WaitBounded(*owned);
     } catch (...) {
+      owned->stuck = true;
     }
+  }
+  if (owned->stuck) {
+    // Never destroy an active/stuck xrt::run handle after a quiesce timeout,
+    // which can trigger ERT_ABORT or hang/abort inside XRT's destructor.
+    // Leaking Run retains Device (not Program/Buffer handles); best-effort
+    // trade-off over hanging indefinitely in run.wait().
+    std::fprintf(
+        stderr,
+        "[gufo::npu] NPU run did not quiesce before close; leaking handle to "
+        "avoid XRT destructor hang/abort\n");
+    (void)owned.release();
   }
 }
 
