@@ -106,6 +106,37 @@ Known remainders (non-blocking): loom declares `find_package(Python3 3.12
 REQUIRED)` and trixie ships 3.13 — minimum-version semantics accepted it; the
 C/CXX `LINK_ICF` probe fails while the HIP variant succeeds (optional probe).
 
+## M2 — hardware gates green on cpp-01 (2026-12-30)
+
+All three gates green on the passthrough Radeon 780M (gfx1103). Runner:
+`scripts/hw/gufo-hw-check.sh --run` (P1/P2 + kernel-bench + diagnose) plus a
+manual analytic PE run (the runner's `find -maxdepth 3` does not reach the
+extension test tree at depth 5):
+
+- **kernel-bench**: rc=0 — `decode_attention split_k_fp32` measured across
+  512–32768 tokens (e.g. 150.86 at 512 tok … 5899.43 at 32768 tok; full
+  table in the runner log). rc verified via the runner's SUMMARY arithmetic
+  (`fail=1` = the KFD-ident fallback only; a non-zero bench rc would force
+  `fail=2`) and the rc line in the run log.
+- **analytic prompt-encoder** (`minimax_h3_prompt_encoder_hip_test --analytic`):
+  rc=0 — "H3 prompt encoder analytic checks passed"; relative errors
+  0.0016–0.0023 across the causal/vision attention rows×spread matrix.
+- **gufo diagnose**: rc=0 — names the real GPU correctly:
+  `GPU Architecture: AMD Radeon 780M Graphics [gfx1103, 12 CUs]`,
+  `Compatibility Verdict: [supported]`, `gpu [supported] Detected: gfx1103`.
+
+Environment fix required for the run: the ROCm 10.1 `core-10.1` subdirectory
+layout keeps libraries outside the loader path — added
+`/etc/ld.so.conf.d/zz-rocm-core101.conf` (`/opt/rocm/core-10.1/lib`) +
+`ldconfig`; verified `ldd` not-found = 0 for all three gate binaries.
+
+Known remainders (non-blocking): KFD topology sysfs not visible inside the LXC
+(the device node works; ident falls back to PCI 0x1900 = 780M family); the
+runner's marketing-name awk prints the last word ("Graphics"); diagnose reports
+`Engine Revision: unknown` → Overall [WARN] (archive build without version
+metadata); the runner's PE-test find misses the extension tree (run manually;
+a deeper find is a candidate improvement).
+
 ## Milestones & Gitea rule
 
 - M0 toolchain ready on cpp-01 — **done 2026-12-30**: `amdrocm-core-dev10.1-gfx1103`
@@ -113,7 +144,10 @@ C/CXX `LINK_ICF` probe fails while the HIP variant succeeds (optional probe).
   **executed on the passthrough GPU** (`PROBE_RUN rc=0`).
 - M1 build green on cpp-01 — **done 2026-12-30**: full `gpu-test` build +
   XRT NPU runtime, `EXIT=0` / `chain-all-ok` (details above).
-  → M2 hardware gates green → M3 diagnose correct + final report.
+- M2 hardware gates green on cpp-01 — **done 2026-12-30**: kernel-bench,
+  analytic PE and `gufo diagnose` (naming correct) all rc=0 on the
+  passthrough 780M (details above).
+  → M3 final report (diagnose correctness already covered by M2).
 - Rule (Dieter, 2026-12-30): after every milestone, document the changes and
   push them to Gitea.
 
