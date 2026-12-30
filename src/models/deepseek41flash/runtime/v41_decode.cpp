@@ -1963,7 +1963,7 @@ bool output_overlapped(ds41_decoder* d, uint32_t il, const ds41_tensor* wo_a,
  * rows only. Each rank sends its columns of oa for its own rows first, so the
  * peer can compute o_b's columns for them and send those back while each
  * computes the columns that it keeps. */
-bool output_divided(ds41_decoder* d, const ds41_tensor* wo_a,
+bool output_divided(ds41_decoder* d, uint32_t il, const ds41_tensor* wo_a,
                     const uint8_t* wo_a_dev, const ds41_tensor* wo_b,
                     uint32_t groups, bool o_half, uint32_t n,
                     const RowShare& mine) {
@@ -2001,7 +2001,9 @@ bool output_divided(ds41_decoder* d, const ds41_tensor* wo_a,
                              uint32_t stride) {
     return ds41_v41_dense_f16((int)wo_b->type, wo_b_dev, oa + f * oa_line, out,
                               ob_rows, m, (uint32_t)wo_b->dim[0], 1,
-                              DS41_V41_DENSE_X_HALF, stride, oa_line) == 0;
+                              DS41_V41_DENSE_X_HALF, stride, oa_line) == 0 &&
+           lora_add(d, il, DS41_LORA_ATTN_OUTPUT_B, oa + f * oa_line, true, out,
+                    m, stride);
   };
   const auto start_a = [&](uint64_t send, uint64_t keep, size_t rows0,
                            size_t rows1, StartedCross* started) {
@@ -2587,8 +2589,8 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
     const RowShare kept = state_share(d, n);
     return kept.all ? output_overlapped(d, il, wo_a, wo_a_dev, wo_b, groups,
                                         o_half, n)
-                    : output_divided(d, wo_a, wo_a_dev, wo_b, groups, o_half, n,
-                                     kept);
+                    : output_divided(d, il, wo_a, wo_a_dev, wo_b, groups,
+                                     o_half, n, kept);
   }
   if (dense_f16(wo_a->type, DS41_N_LORA_O, kGroupDim, n)) {
     if (ds41_v41_dense_f16((int)wo_a->type, wo_a_dev, d->o, oa, DS41_N_LORA_O,
@@ -3266,9 +3268,11 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   const bool overlap = tp && n >= kOverlapRows && f16_gate && f16_down &&
                        !lora_updates(d, il, DS41_LORA_FFN_DOWN_EXPS);
   /* Its shared rows cross as FP16 when the down projection, their only
-   * reader, would round them to it. Both ranks decide by the whole tensor. */
+   * reader, would round them to it; an adapter's update reads them as FP32, as
+   * on one GPU. Both ranks decide by the whole tensor. */
   uint16_t* const sm16 =
-      overlap && dense_f16(l->ffn_down_shexp->type, kDim, DS41_N_FF_EXP, n)
+      overlap && !lora_updates(d, il, DS41_LORA_FFN_DOWN_SHEXP) &&
+              dense_f16(l->ffn_down_shexp->type, kDim, DS41_N_FF_EXP, n)
           ? reinterpret_cast<uint16_t*>(d->sm)
           : nullptr;
   gufo::distributed::StartedRows inputs;
@@ -3795,7 +3799,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
                                    (int)sd->type, sd_dev, sm16, d->sd,
                                    (uint32_t)(sd->elements / DS41_N_FF_EXP), n,
                                    DS41_N_FF_EXP, 1, DS41_V41_DENSE_X_HALF)
-                  : !linear(d, sd, d->sm, d->sd, n)))
+                  : !linear(d, sd, d->sm, d->sd, n)) ||
+            !lora_add(d, il, DS41_LORA_FFN_DOWN_SHEXP, d->sm, false, d->sd, n))
           return false;
       }
     }
