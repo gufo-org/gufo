@@ -262,14 +262,15 @@ GufoApiDecisionRunner DecisionHost(ext::DecisionRunner* runner) {
     return 1;
   };
   host.decide = [](void* context, const GufoApiDecision* request,
-                   GufoHttpSliceView model, double* milliseconds,
-                   GufoHttpBytesSink reply, GufoHttpBytesSink error,
-                   void* out) noexcept -> int {
+                   GufoHttpSliceView model, GufoApiCancel cancel,
+                   double* milliseconds, GufoHttpBytesSink reply,
+                   GufoHttpBytesSink error, void* out) noexcept -> int {
     auto& runner = *static_cast<ext::DecisionRunner*>(context);
     return Ask(error, out, [&] {
       try {
         const auto begin = std::chrono::steady_clock::now();
-        auto result = runner.Decide(request->request);
+        auto result =
+            runner.DecideCancellable(request->request, Cancellation(cancel));
         if (milliseconds != nullptr)
           *milliseconds = std::chrono::duration<double, std::milli>(
                               std::chrono::steady_clock::now() - begin)
@@ -278,6 +279,12 @@ GufoApiDecisionRunner DecisionHost(ext::DecisionRunner* runner) {
           result["model"] = std::string(Text(model));
         Pass(reply, out, result.dump());
         return GUFO_API_DECIDE_ANSWERED;
+      } catch (const ext::DecisionInputTooLongError& e) {
+        Pass(reply, out, e.what());
+        return GUFO_API_DECIDE_INPUT_TOO_LONG;
+      } catch (const ext::DecisionCancelledError& e) {
+        Pass(reply, out, e.what());
+        return GUFO_API_DECIDE_CANCELLED;
       } catch (const std::invalid_argument& e) {
         Pass(reply, out, e.what());
         return GUFO_API_DECIDE_INVALID_REQUEST;
@@ -302,6 +309,10 @@ GufoApiDecisionRunner DecisionHost(ext::DecisionRunner* runner) {
     const auto refuse = [&](std::size_t index, const std::exception_ptr& why) {
       try {
         std::rethrow_exception(why);
+      } catch (const ext::DecisionInputTooLongError& e) {
+        reply(index, GUFO_API_DECIDE_INPUT_TOO_LONG, e.what());
+      } catch (const ext::DecisionCancelledError& e) {
+        reply(index, GUFO_API_DECIDE_CANCELLED, e.what());
       } catch (const std::invalid_argument& e) {
         reply(index, GUFO_API_DECIDE_INVALID_REQUEST, e.what());
       } catch (const std::exception& e) {

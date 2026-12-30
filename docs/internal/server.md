@@ -848,12 +848,16 @@ for cancellation. Clients should flush playback immediately.
 
 `POST /v1/systemone` (`gufo serve decision`) answers one JSON decision
 request with the loaded model; a `model` field, when present, must name it.
-Malformed JSON and requests the model rejects return 400. Requests are
-serialized over the one loaded model. A runner may take several that wait
-together (`DecisionRunner::MaxBatch`), in the order of their arrival; this
-changes no answer. A request whose client disconnects while
-it waits for its turn never reaches the model and is recorded as 499
-`cancelled`; one that already runs finishes.
+Malformed JSON and requests the model rejects return 400; inputs exceeding the
+model's context window (`DecisionInputTooLongError`) return 422
+`input_too_long`. Requests are serialized over the one loaded model. A runner
+may take several that wait together (`DecisionRunner::MaxBatch`), in the order
+of their arrival; this changes no answer. A request whose client disconnects
+while it waits for its turn never reaches the model and is recorded as 499
+`cancelled`; when `MaxBatch() == 1`, an in-flight request may also observe
+cancellation cooperatively via `DecisionRunner::DecideCancellable` and abort
+as 499 `cancelled`, while runners that ignore it or batch requests finish once
+started.
 
 The MiniMax H3 subset follows the asynchronous OpenAI-style video resource
 shape and is versioned independently as `gufo.video-api.v1`. Its frozen
