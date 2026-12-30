@@ -19,8 +19,10 @@ Reference protocols:
 
 The C++20 runtime serves bounded HTTP/1.1 requests with one connection worker
 per connection and a separate inference scheduler. The CLI keeps HTTP/1.1
-connections open for sequential requests, bounded by 5 seconds of idle time and
-100 requests; HTTP/1.0 requests and `Connection: close` close after the
+connections open for sequential requests, bounded by 20 seconds of idle time and
+100 requests. The idle limit is longer than the clients' own (5 seconds in
+httpx, 15 in aiohttp), so they drop an idle connection before the server closes
+it; HTTP/1.0 requests and `Connection: close` close after the
 response, and embedded callers retain close-per-response by default. A
 connection waiting for its next request does not count toward
 `--max-connections`: at the limit the server closes the one idle longest to

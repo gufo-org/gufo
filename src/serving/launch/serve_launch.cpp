@@ -255,9 +255,12 @@ GufoServedModel ServeLaunchContext::Served() {
                  .max_connections = server_.max_connections,
                  .sse_heartbeat_interval_ms = 15'000,
                  // Bounded, so a pooled client rotates its sockets and an idle
-                 // one cannot hold a connection for long.
+                 // one cannot hold a connection for long. The idle limit is
+                 // longer than the clients' own, 5 s in httpx (the OpenAI SDK)
+                 // and 15 s in aiohttp: with an equal one, a client can send a
+                 // request on a connection that the server is just closing.
                  .keep_alive = 1,
-                 .keep_alive_idle_timeout_ms = 5'000,
+                 .keep_alive_idle_timeout_ms = 20'000,
                  .max_requests_per_connection = 100,
                  .write_stall_timeout_ms = 0},
       .process = ServerProcess(),
