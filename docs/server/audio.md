@@ -101,7 +101,8 @@ When interrupting, discard queued playback locally and send
 units. A targeted ID must match the current response. If the model
 yields, `response.done` carries status `cancelled` with
 `status_details.reason` set to `turn_detected`. Drop any remaining
-playback for that response. `input_audio_buffer.clear` drops buffered
+playback for that response, and still run any function calls it carries.
+`input_audio_buffer.clear` drops buffered
 input and cannot retract audio already processed.
 
 ## Speech synthesis

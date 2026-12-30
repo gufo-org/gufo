@@ -163,7 +163,10 @@ impl Session {
         let yielded = active.duplex && outcome.turn == Turn::Yielded;
         let cancelled = outcome.cancelled || yielded;
         let mut failure = (!outcome.ok).then_some(outcome.failure.as_str());
-        let calls = if active.duplex && (cancelled || failure.is_some() || outcome.incomplete) {
+        // A yield ends the speech, not the work. The provider already waits
+        // for these results, so only a client cancel or a failure drops them.
+        let dropped = outcome.cancelled || failure.is_some() || outcome.incomplete;
+        let calls = if active.duplex && dropped {
             Vec::new()
         } else {
             self.prepare_calls(state, &active, &outcome.calls).unwrap_or_else(|err| {

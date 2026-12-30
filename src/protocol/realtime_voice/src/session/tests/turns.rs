@@ -88,6 +88,31 @@ fn provider_can_yield_without_more_audio() {
 }
 
 #[test]
+fn a_yield_stops_speech_and_still_publishes_its_calls() {
+    let session = Session::new("yield".into(), "voice".into());
+    let mut host = FakeHost::default();
+    start(&session, &mut host);
+    session.response_audio(&[1, 0], &mut |e| host.send_event(e)).unwrap();
+    session.response_finish(&unit(Turn::Continues), &mut |e| host.send_event(e)).unwrap();
+    // The user cuts in with a request. The model gives up the floor and
+    // calls a tool in the same unit.
+    start(&session, &mut host);
+    let mut last = unit(Turn::Yielded);
+    last.calls.push(call("lookup"));
+    session.response_finish(&last, &mut |e| host.send_event(e)).unwrap();
+    assert!(!session.has_response());
+    let done = host.events.last().unwrap();
+    assert!(done.contains(r#""reason":"turn_detected""#));
+    assert!(done.contains(r#""call_id":"lookup""#));
+    assert_eq!(session.state.lock().unwrap().pending_calls, ["lookup"]);
+    host.events.clear();
+    let result = br#"{"type":"conversation.item.create","item":{"type":"function_call_output","call_id":"lookup","output":"ok"}}"#;
+    assert_eq!(session.handle_client_event(result, true, &mut host), Ok(false));
+    assert_eq!(event_types(&host), ["conversation.item.created"]);
+    assert_eq!(host.duplex_results, [("lookup".to_string(), "ok".to_string())]);
+}
+
+#[test]
 fn calls_can_precede_speech_and_arrive_while_the_message_is_open() {
     let session = Session::new("tools".into(), "voice".into());
     let mut host = FakeHost::default();
