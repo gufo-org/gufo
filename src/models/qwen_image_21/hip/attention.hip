@@ -46,8 +46,12 @@ __global__ __launch_bounds__(256) void PackedAttention(
     std::uint16_t* output, int heads, int rows, const int* limits) {
   static_assert(Channels == 128 || Channels == 72);
   constexpr int kSteps = (Channels + 15) / 16;
-  // Fragments in registers; a divisor of the 2 * kSteps of a block.
-  constexpr int kAhead = Channels == 128 ? 4 : 5;
+  // Fragments in registers; a divisor of the 2 * kSteps of a block. The masks
+  // take the registers of four of them.
+  constexpr int kAhead = Channels == 72 ? 5 : Masked ? 4 : 8;
+  // The waves of a work group stay within this many keys of each other, so
+  // that they share the cache lines they load.
+  constexpr int kInStep = 64;
   // Scores are dot products divided by sqrt(channels), here as base-two
   // exponents.
   constexpr float kScoreScale =
@@ -116,6 +120,9 @@ __global__ __launch_bounds__(256) void PackedAttention(
     for (int i = 0; i < kAhead; ++i)
       load(i);
     for (int start = 0; start < count; start += 16) {
+      // Masked waves end at keys of their own.
+      if (!Masked && start % kInStep == 0)
+        __syncthreads();
       Accumulator dot;
 #pragma unroll
       for (int i = 0; i < 8; ++i)

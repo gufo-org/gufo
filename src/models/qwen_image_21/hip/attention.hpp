@@ -23,7 +23,7 @@ constexpr std::size_t PaddedRows(int rows) {
 
 /// Up to three consecutive key/value spans. `stride` is the number of 16-row
 /// blocks per head; unused spans have no rows. Value rows past a span in its
-/// last block need finite numbers, and the kernel reads up to 2.5 KiB past it.
+/// last block need finite numbers, and the kernel reads up to 4 KiB past it.
 struct KeySpans {
   const std::uint16_t* data[3]{};
   int stride[3]{};

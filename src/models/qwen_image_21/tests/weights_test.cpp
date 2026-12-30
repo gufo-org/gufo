@@ -78,10 +78,11 @@ struct Fixture {
       "image_mean":[0.5,0.5,0.5],"image_std":[0.5,0.5,0.5]})");
     Write(root / "text_encoder/model.safetensors.index.json",
           R"({"weight_map":{
-      "model.language_model.a":"a.safetensors",
-      "model.language_model.b":"b.safetensors"}})");
-    Tensor(root / "text_encoder/a.safetensors", "model.language_model.a", true);
-    Tensor(root / "text_encoder/b.safetensors", "model.language_model.b",
+      "model.language_model.layers.a":"a.safetensors",
+      "model.language_model.layers.b":"b.safetensors"}})");
+    Tensor(root / "text_encoder/a.safetensors", "model.language_model.layers.a",
+           true);
+    Tensor(root / "text_encoder/b.safetensors", "model.language_model.layers.b",
            false);
     Write(root / "transformer/diffusion_pytorch_model.safetensors.index.json",
           R"({"weight_map":{"a.weight":"a.safetensors",
@@ -136,10 +137,10 @@ void FilesAndGroups(const Fixture& fixture) {
   const Weights weights(fixture.root);
   assert(weights.Files().size() == 6);
   assert(weights.Group("absent.").empty());
-  const auto group = weights.Group("text_encoder.model.language_model.");
+  const auto group = weights.Group("text_encoder.model.language_model.layers.");
   assert(group.size() == 2);
-  assert(group[0].first == "text_encoder.model.language_model.a");
-  assert(group[1].first == "text_encoder.model.language_model.b");
+  assert(group[0].first == "text_encoder.model.language_model.layers.a");
+  assert(group[1].first == "text_encoder.model.language_model.layers.b");
   assert(group[0].second->bf16 && !group[1].second->bf16);
   assert(group[0].second->file != group[1].second->file);
   for (const auto& [name, weight] : weights.Group("")) {
@@ -178,8 +179,8 @@ void Upload(Fixture& fixture) {
     Write(file.source_path, "replacement must not supply GPU bytes");
   }
   gpu::Runtime runtime(weights);
-  const auto a = runtime.Weight("text_encoder.model.language_model.a");
-  const auto b = runtime.Weight("text_encoder.model.language_model.b");
+  const auto a = runtime.Weight("text_encoder.model.language_model.layers.a");
+  const auto b = runtime.Weight("text_encoder.model.language_model.layers.b");
   const std::vector<float> expected{1.0F, -2.5F, 0.333984375F, 13.0625F};
   assert(runtime.Download(a) == expected);
   assert(runtime.Download(b) == expected);
