@@ -1021,11 +1021,16 @@ int prepare(Cycle& c, char* error, size_t capacity) {
     } else {
       s->lookup.Extend(s->tokens, false);
     }
+    /* A copy displaces a drafter's block, so with one a fresh copy from the
+     * current answer needs the longer match. Without one it displaces nothing:
+     * short matches gain there, also when few of their tokens are right. */
+    const size_t own = s->dspark || s->tp_dspark ? sampled_lookup_source_end(s)
+                                                 : Lookup::kNoResume;
     size_t agreed = 0;
     const auto match =
         s->lookup.Find(s->tokens, std::span<const int>(&anchor, 1),
                        sampled ? Lookup::kSampledMinMatch : Lookup::kMinMatch,
-                       false, &agreed, sampled_lookup_source_end(s));
+                       false, &agreed, own);
     const uint32_t cap = std::min(c.cap, room);
     if (match.length != 0) {
       c.copy_start = match.start;

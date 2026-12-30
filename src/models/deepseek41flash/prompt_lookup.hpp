@@ -26,10 +26,10 @@ namespace gufo::models::deepseek_v41_flash::lookup {
 /// Sampled requests index only their starting context: earlier parts of a
 /// freshly generated answer are especially poor sources for new prose/code.
 /// Greedy requests can also copy repetition within their current answer, but
-/// a fresh copy from there needs the longer match too: after 12 to 23 matching
-/// tokens, JSON and code continued as their own earlier text did for only 38
-/// of 201 copied tokens, while returned files followed the prompt's text for
-/// all 252.
+/// beside a neural drafter a fresh copy from there needs the longer match too
+/// (Find's `own`): after 12 to 23 matching tokens, JSON and code continued as
+/// their own earlier text did for only 38 of 201 copied tokens, while returned
+/// files followed the prompt's text for all 252.
 ///
 /// Where the last verified copy left off, kResumeMinMatch tokens are
 /// enough: output that edits a line of the text it is copying rejoins it a
