@@ -59,7 +59,7 @@ beside it; the table below gives each model's peak memory.
 | [NemoChonk Nano 95B-A7B](docs/models/nemochonk-nano.md) | Large MoE | 60-70 GiB | Text and images | [Mistral 5 Ecosystem Open Weight License](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/main/LICENSE.md); model-as-a-service providers and companies over $1B in revenue need a separate license |
 | [Qwen3.8 27B](docs/models/qwen3.8-27b.md) | Medium dense | 36-39 GiB | Text and images | Apache 2.0 |
 | [Qwen4 35B-A3B](docs/models/qwen4-35b-a3b.md) | Medium MoE | 36-40 GiB | Text and images | Apache 2.0 |
-| [Inkling 2 Mini](docs/models/inkling-2-mini.md) | Medium MoE | 31-32 GiB | Text and images | Apache 2.0 |
+| [Inkling 2 Mini](docs/models/inkling-2-mini.md) | Medium MoE | 28-30 GiB | Text and images | Apache 2.0 |
 | [EmbeddingGemma 2](docs/models/embeddinggemma-2.md) | Embedding | 0.9 GiB | Embeddings for text, images, audio and video | Apache 2.0 |
 | [Qwen3-Reranker 0.6B](docs/models/qwen3-reranker-0.6b.md) | Reranking | 3.0 GiB | Reranking search results | Apache 2.0 |
 | [Qwen3-ASR 1.7B](docs/models/qwen3-asr.md) | Speech to text | 7.0 GiB | Speech to text | Apache 2.0 |

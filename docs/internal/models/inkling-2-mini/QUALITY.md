@@ -127,7 +127,7 @@ still think briefly; llama.cpp gets `--reasoning off`.
 
 | | Gufo | llama.cpp |
 | --- | --- | --- |
-| Build | `result/bin/gufo` (`nix build`) at `b6f963cf` (`.gufo-wrapped` SHA-256 `7858d281…`), December 24, 2026 | `4c92c5bfb` (master with #32694, #32704, #32799, #32833), ROCm 10.1 build, SHA-256 `be1e917f…`, November 24, 2026 |
+| Build | `result/bin/gufo` (`nix build`) at `a925c950` (`.gufo-wrapped` SHA-256 `8f7f6be2…`), December 30, 2026, Gorgon Halo | `4c92c5bfb` (master with #32694, #32704, #32799, #32833), ROCm 10.1 build, SHA-256 `be1e917f…`, November 24, 2026, Strix Halo |
 | Server | `serve llm --think off --max-pending-per-client 8`, DFlash2 `--speculative dflash2 --dflash-model` | `-ngl 999 -fa on --cache-reuse 0 --cache-ram 0 --jinja --reasoning off` |
 
 Model files: `Inkling-2-Mini-UD-Q4_K_XL.gguf` (SHA-256 `e6427665…`, revision
@@ -136,6 +136,8 @@ Model files: `Inkling-2-Mini-UD-Q4_K_XL.gguf` (SHA-256 `e6427665…`, revision
 Platform profile `performance`. Completion hashes cover the streamed reasoning,
 because Inkling spends the timed tokens thinking. Greedy DFlash2 output equals
 AR at the nine measured depths (mixed text) and at all five concurrencies.
+At 524,288 tokens the published rows have prefixes of different lengths, so that
+depth was compared in a separate pair of runs with one prompt.
 
 The pinned `.#llama-cpp-reference` (b11069) predates Inkling. No llama.cpp
 build loads the DSpark drafter (`joint_proj.weight` is 5,120 × 768 in the
