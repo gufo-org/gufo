@@ -719,22 +719,43 @@ def check_seeded_drafts(client, model, checks, width):
          dict(temperature=1, top_p=1, seed=15), {"top_k": 0, "min_p": .05}),
         (copying.format("C"), dict(temperature=1.1, top_p=.97, seed=22),
          {"top_k": 0, "min_p": 0})]
-    requests = [dict(model=model, max_completion_tokens=200, **sampler,
-                     messages=[{"role": "user", "content": prompt}],
-                     extra_body={**extra, "chat_template_kwargs": {"enable_thinking": False}})
-                for prompt, sampler, extra in (prompts[n % 4] for n in range(width))]
-    alone = [chat_result(client, request) for request in requests]
-    start = threading.Barrier(width)
-    def simultaneous(request):
-        start.wait(timeout=30)
-        return chat_result(client, request)
-    with ThreadPoolExecutor(width) as pool:
-        together = list(pool.map(simultaneous, requests))
-    checks[f"batch_c{width}_seeded_drafts"] = {"alone": alone, "together": together}
-    assert max(row["usage"]["gufo"]["physical_execution_width"] for row in together) == width, together
-    differing = [index for index, (row, reference) in enumerate(zip(together, alone))
-                 if (row["text"], row["finish"]) != (reference["text"], reference["finish"])]
-    assert not differing, (differing, together, alone)
+    copies = [dict(model=model, max_completion_tokens=200, **sampler,
+                   messages=[{"role": "user", "content": prompt}],
+                   extra_body={**extra, "chat_template_kwargs": {"enable_thinking": False}})
+              for prompt, sampler, extra in (prompts[n % 4] for n in range(width))]
+    # At temperature alone a token is drawn by its key, until the call's grammar
+    # takes over in the middle of the reply.
+    note = {"type": "object", "required": ["title", "body", "tags"], "properties": {
+        "title": {"type": "string"}, "body": {"type": "string"},
+        "tags": {"type": "array", "items": {"type": "string"}}}}
+    subjects = ("growing tomatoes", "an old lighthouse", "learning to sail", "a night train")
+    calls = [dict(model=model, max_completion_tokens=300, temperature=1, top_p=1, seed=60 + n,
+                  tools=[{"type": "function", "function": {
+                      "name": "save_note", "description": "Saves a note", "parameters": note}}],
+                  messages=[{"role": "user", "content":
+                             "Say in one short sentence what you will do, then call the tool "
+                             f"save_note once. The note is about {subjects[n % 4]}; the body has "
+                             "about 60 words of your own."}],
+                  extra_body={"top_k": 0, "min_p": 0,
+                              "chat_template_kwargs": {"enable_thinking": False}})
+             for n in range(width)]
+    def signature(result):
+        return result["text"], result["finish"], [call["function"] for call in result["tools"]]
+    for name, requests in (("drafts", copies), ("tool_calls", calls)):
+        alone = [chat_result(client, request) for request in requests]
+        start = threading.Barrier(width)
+        def simultaneous(request, start=start):
+            start.wait(timeout=30)
+            return chat_result(client, request)
+        with ThreadPoolExecutor(width) as pool:
+            together = list(pool.map(simultaneous, requests))
+        checks[f"batch_c{width}_seeded_{name}"] = {"alone": alone, "together": together}
+        assert max(row["usage"]["gufo"]["physical_execution_width"]
+                   for row in together) == width, together
+        differing = [index for index, (row, reference) in enumerate(zip(together, alone))
+                     if signature(row) != signature(reference)]
+        assert not differing, (name, differing, together, alone)
+    assert 2 * sum(row["finish"] == "tool_calls" for row in alone) >= width, alone
 
 
 def check_batches(client, model, checks, width, vision=False, speculative="off"):
