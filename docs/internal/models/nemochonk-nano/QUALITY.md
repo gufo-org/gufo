@@ -111,15 +111,15 @@ These hold for every change and are rechecked before each commit:
 
 ## Benchmark runs
 
-The generated Strix Halo tables in [BENCHMARKS.md](BENCHMARKS.md) come from one
-`tools/bench/bench-model.py` run on December 24, 2026: Gufo `722812fb`
-(binary SHA-256 `2493722d`), Unsloth revision `25d0e957`, `performance`
-platform profile, GPU at 38 to 41 °C at the start of each table. On the mixed
-text, greedy MTP output equals AR output at all 11 depths; every multi-user
-completion, on both texts, equals its one-user AR reference. At depth 0 and with one user the MTP rates
-differ (85.1 and 92.4 tok/s, mixed text) because the two prompts are cut
-differently and get different answers: 69 and 74 of the 128 tokens were
-accepted drafts. AR measures 52.4 and 52.5 tok/s there.
+The generated tables in [BENCHMARKS.md](BENCHMARKS.md) come from one
+`tools/bench/bench-model.py` run on Gorgon Halo on December 30, 2026: Gufo
+`5efa445e` (`.gufo-wrapped` SHA-256 `3204e8df`), Unsloth revision `25d0e957`,
+`performance` platform profile, GPU at 39 to 48 °C at the start of each table.
+On the mixed text, greedy MTP output equals AR output at all 11 depths; every
+multi-user completion, on both texts, equals its one-user AR reference. At
+depth 0 and with one user the MTP rates differ (95.4 and 103.2 tok/s, mixed
+text) because the two prompts are cut differently and get different answers. AR
+measures 57.2 and 57.3 tok/s there.
 
 ## Text LoRA
 
@@ -127,8 +127,8 @@ On December 28, 2026, the [LoRA comparison](BENCHMARKS.md#text-lora-on-strix-hal
 used CMake release builds of `761e3558` and `07564bb3` with the same Gufo
 0.45.0 SDK dependencies, ROCm 10.1 and `gfx1151`. One Ryzen AI Max+ 395 ran
 one server at a time in the `quiet` profile. Each table started within 5 °C
-of idle (GPU 39–48 °C, CPU 39–49 °C). These runs do not replace the December
-24 `performance` measurements.
+of idle (GPU 39–48 °C, CPU 39–49 °C). These runs are separate from the
+`performance` measurements above.
 
 Run `tools/bench/model-bench.py` for `nemochonk-nano` with the Preview
 UD-Q4_K_XL weights at `25d0e957` and Q8_0 MTP. Use `run --target gufo
