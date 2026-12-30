@@ -26,13 +26,13 @@ eight users `c8e9575c`, December 24):
 - two to eight users: AR within -4% to +6%, DSpark up to 15% higher;
 - loading takes 30.0 s (2% longer); peak memory is 4% lower.
 
-The DSpark rows that were more than 5% lower, and those beside them, were run
-again the same night against the v0.45.0 release, at the same context and with
-identical replies. At 4,096, 16,384 and 32,768 tokens (two starts per build) and
-262,144 (one start), decode is within -3% to +14% of v0.45.0 and prefill within
--1% to +4%, except that prefill of the repetitive text at 4,096 tokens is 5.5%
-lower (1,084 against 1,148 tok/s), about 0.1 s per turn. The tables keep the
-first run.
+The DSpark rows to 32,768 tokens and at 262,144 were run again the same night
+against the v0.45.0 release, at the same context and with identical replies (two
+to four starts per build, one at 262,144). Decode is within -3% to +14% of
+v0.45.0 and prefill within -1% to +4%, except that prefill of the repetitive text
+at 4,096 tokens is 5% lower since #2452 (1,088 against 1,148 tok/s), about 0.1 s
+per turn; over four repetitions in one server it is no longer lower. The tables
+keep the first run.
 
 A Gorgon Halo host's results are in
 [their own section](#gorgon-halo-gfx1151-radeon-8065s).
