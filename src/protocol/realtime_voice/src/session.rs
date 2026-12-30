@@ -10,6 +10,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gufo_json::{Limits, Number, Numbers, Object, Value, ValueError, dump, parse_value};
 
+mod host;
+mod turn;
+pub use host::Host;
+pub use turn::{DuplexState, Turn};
+
 pub const SAMPLE_RATE: u32 = 24_000;
 /// One user turn holds at most two minutes of audio.
 pub const MAX_TURN_SAMPLES: usize = 120 * SAMPLE_RATE as usize;
@@ -95,12 +100,14 @@ impl Default for VadSettings {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionCall {
+    pub call_id: String,
     pub name: String,
     pub arguments: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResponseOutcome {
+    pub turn: Turn,
     pub ok: bool,
     pub cancelled: bool,
     pub incomplete: bool,
@@ -114,6 +121,11 @@ pub struct ResponseOutcome {
 pub enum ClientDecision {
     Queue,
     Cancel,
+    /// Ask the conversation worker to interrupt a duplex reply, even
+    /// when it is processing input rather than sending the reply.
+    Interrupt {
+        targeted: bool,
+    },
     VadAudio(Vec<u8>),
     Error(String),
 }
@@ -122,33 +134,6 @@ pub enum ClientDecision {
 /// over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Closed;
-
-pub trait Host {
-    fn send_event(&mut self, json: &str) -> bool;
-    /// None for turn-based conversations. A continuous provider reports
-    /// whether the last append produced output ready for Respond.
-    fn duplex_reply_ready(&self) -> Option<bool> {
-        None
-    }
-    fn configure(&mut self, settings: &Settings) -> Result<(), String>;
-    fn on_vad_settings(&mut self, vad: Option<VadSettings>);
-    /// `record`: the host keeps the turn's audio for `transcribe_turn`.
-    fn append_audio(&mut self, pcm: &[u8], record: bool) -> Result<(), String>;
-    fn commit_audio(&mut self) -> Result<bool, String>;
-    fn clear_audio(&mut self) -> Result<(), String>;
-    fn truncate_reply(&mut self, samples: usize) -> Result<(), String>;
-    fn add_user_text(&mut self, text: &str) -> Result<(), String>;
-    fn add_tool_outputs(&mut self, outputs: &[String]) -> Result<(), String>;
-    /// Whether `name` names the served model (`audio.input.transcription.model`).
-    fn serves_model(&mut self, name: &str) -> bool;
-    /// Transcribes the recorded audio of the user turn committed last.
-    fn transcribe_turn(&mut self, transcription: &Transcription) -> Result<String, String>;
-    /// Removes the latest user turn, which nothing has followed.
-    fn delete_user_turn(&mut self) -> Result<(), String>;
-    /// Whether replies honour `response_instructions`, `out_of_band` and
-    /// `call_tools`.
-    fn supports_response_options(&mut self) -> bool;
-}
 
 /// A `role: "system"` message item: its text joins the session's
 /// instructions, in order, until it is deleted.
@@ -221,6 +206,13 @@ struct ActiveResponse {
     transcript: String,
     reasoning: String,
     scratch: String,
+    duplex: bool,
+    started: bool,
+    input_tokens: i64,
+    output_tokens: i64,
+    // Preserve output order when a call precedes or interrupts speech.
+    output: Vec<Value>,
+    message_index: usize,
     /// The deletable user message the reply follows; deletable again when
     /// the reply adds no item.
     deletable: Option<(String, String)>,
@@ -234,6 +226,8 @@ struct State {
     previous_item: String,
     last_reply_item: String,
     outputs: Vec<String>,
+    /// Duplex calls awaiting an individual, correlated output.
+    pending_calls: Vec<String>,
     active_response: Option<ActiveResponse>,
     transcription: Option<Transcription>,
     /// The latest item when it is a user message, with the item before it:
@@ -248,6 +242,7 @@ struct State {
 }
 
 pub struct Session {
+    duplex: std::sync::OnceLock<usize>,
     shared: Shared,
     state: Mutex<State>,
 }
@@ -261,6 +256,7 @@ impl Session {
             set_member(obj, "model", Value::String(model));
         }
         Self {
+            duplex: std::sync::OnceLock::new(),
             shared: Shared::new(id),
             state: Mutex::new(State {
                 config,
@@ -270,6 +266,7 @@ impl Session {
                 previous_item: String::new(),
                 last_reply_item: String::new(),
                 outputs: Vec::new(),
+                pending_calls: Vec::new(),
                 active_response: None,
                 transcription: None,
                 deletable: None,
@@ -291,6 +288,25 @@ impl Session {
         dump_json(&Value::Object(event))
     }
 
+    /// Called once on the new conversation, before starting the reader and worker.
+    pub fn configure_duplex(&self, host: &dyn Host) {
+        if host.duplex_state() == DuplexState::TurnBased {
+            return;
+        }
+        let samples = *self.duplex.get_or_init(|| host.duplex_unit_samples());
+        let mut info = Object::new();
+        let size = if samples == 0 { Value::Null } else { num_f64(samples as f64) };
+        set_member(&mut info, "unit_samples", size);
+        if let Value::Object(config) = &mut self.state.lock().expect("session lock").config {
+            set_member(config, "duplex", Value::Object(info));
+        }
+    }
+
+    /// The reader must not wait on the session mutex during an append.
+    pub fn is_duplex(&self) -> bool {
+        self.duplex.get().is_some()
+    }
+
     pub fn session_created(&self) -> String {
         let config = self.state.lock().expect("session lock").config.clone();
         self.shared.simple_event("session.created", Some(("session", config)))
@@ -300,9 +316,8 @@ impl Session {
         self.shared.error_event(message, client_event, code)
     }
 
-    /// Reader-side classification: validates JSON framing, handles
-    /// `response.cancel` immediately, and decodes `input_audio_buffer.append`
-    /// PCM16 when server VAD is active.
+    /// Validates framing, routes cancellation and decodes PCM16 with server VAD.
+    /// The reader cannot wait on state while the worker is appending audio.
     pub fn classify_client_event(
         &self,
         raw: &[u8],
@@ -360,6 +375,9 @@ impl Session {
                     "invalid_request",
                 ));
             }
+            if self.is_duplex() {
+                return ClientDecision::Interrupt { targeted: obj.get("response_id").is_some() };
+            }
             if !responding {
                 return ClientDecision::Error(self.shared.error_event(
                     "no response is in progress",
@@ -405,6 +423,27 @@ impl Session {
         audio_open: bool,
         host: &mut dyn Host,
     ) -> Result<bool, Closed> {
+        self.handle_event(raw, audio_open, host, None)
+    }
+
+    /// Apply a queued cancellation after Respond returns but before
+    /// response_finish publishes this unit's calls, usage and status.
+    pub fn cancel_before_finish(
+        &self,
+        raw: &[u8],
+        host: &mut dyn Host,
+        outcome: &mut ResponseOutcome,
+    ) -> Result<(), Closed> {
+        self.handle_event(raw, false, host, Some(outcome)).map(|_| ())
+    }
+
+    fn handle_event(
+        &self,
+        raw: &[u8],
+        audio_open: bool,
+        host: &mut dyn Host,
+        finishing: Option<&mut ResponseOutcome>,
+    ) -> Result<bool, Closed> {
         let mut state = self.state.lock().expect("session lock");
         let message = match parse_value(raw, CLIENT_EVENT_LIMITS) {
             Ok(v) => v,
@@ -415,7 +454,7 @@ impl Session {
         };
         let client_event =
             message.as_object().map(|o| member_str(o, "event_id").to_string()).unwrap_or_default();
-        match self.dispatch_client_event(&mut state, &message, audio_open, host) {
+        match self.dispatch_client_event(&mut state, &message, audio_open, host, finishing) {
             Ok(start_response) => Ok(start_response),
             Err(DispatchError::Closed) => Err(Closed),
             Err(DispatchError::Protocol(msg)) => {
@@ -476,7 +515,7 @@ impl Session {
             Ok(true) => {
                 if respond && !interrupt_active {
                     let settings = state.settings.clone();
-                    self.begin_response(&mut state, settings, None);
+                    self.begin_response(&mut state, settings, None, false);
                     Ok(true)
                 } else {
                     Ok(false)
@@ -494,16 +533,19 @@ impl Session {
         &self,
         send: &mut dyn FnMut(&str) -> bool,
     ) -> Result<(Settings, String), Closed> {
-        let state = self.state.lock().expect("session lock");
-        let Some(active) = state.active_response.as_ref() else {
+        let mut state = self.state.lock().expect("session lock");
+        let Some(active) = state.active_response.as_mut() else {
             return Err(Closed);
         };
-        let ev = self.shared.simple_event(
-            "response.created",
-            Some(("response", Value::Object(active.response.clone()))),
-        );
-        if !send(&ev) {
-            return Err(Closed);
+        if !active.started {
+            let ev = self.shared.simple_event(
+                "response.created",
+                Some(("response", Value::Object(active.response.clone()))),
+            );
+            if !send(&ev) {
+                return Err(Closed);
+            }
+            active.started = true;
         }
         Ok((active.settings.clone(), active.response_id.clone()))
     }
@@ -514,11 +556,8 @@ impl Session {
         send: &mut dyn FnMut(&str) -> bool,
     ) -> Result<(), Closed> {
         let mut state = self.state.lock().expect("session lock");
-        let Some(active) = state.active_response.as_mut() else {
-            return Err(Closed);
-        };
+        let active = open_response_item(&self.shared, &mut state, send)?;
         active.reasoning.push_str(text);
-        open_response_item(&self.shared, active, send)?;
         send_delta(&self.shared, active, "response.reasoning_text.delta", text, send)
     }
 
@@ -528,11 +567,8 @@ impl Session {
         send: &mut dyn FnMut(&str) -> bool,
     ) -> Result<(), Closed> {
         let mut state = self.state.lock().expect("session lock");
-        let Some(active) = state.active_response.as_mut() else {
-            return Err(Closed);
-        };
+        let active = open_response_item(&self.shared, &mut state, send)?;
         active.transcript.push_str(text);
-        open_response_item(&self.shared, active, send)?;
         let kind = if active.settings.audio_output {
             "response.output_audio_transcript.delta"
         } else {
@@ -547,223 +583,8 @@ impl Session {
         send: &mut dyn FnMut(&str) -> bool,
     ) -> Result<(), Closed> {
         let mut state = self.state.lock().expect("session lock");
-        let Some(active) = state.active_response.as_mut() else {
-            return Err(Closed);
-        };
-        open_response_item(&self.shared, active, send)?;
+        let active = open_response_item(&self.shared, &mut state, send)?;
         send_audio_delta(&self.shared, active, pcm, send)
-    }
-
-    pub fn response_finish(
-        &self,
-        outcome: &ResponseOutcome,
-        send: &mut dyn FnMut(&str) -> bool,
-    ) -> Result<(), Closed> {
-        let mut state = self.state.lock().expect("session lock");
-        let Some(mut active) = state.active_response.take() else {
-            return Err(Closed);
-        };
-        let status = if !outcome.ok {
-            "failed"
-        } else if outcome.cancelled {
-            "cancelled"
-        } else if outcome.incomplete {
-            "incomplete"
-        } else {
-            "completed"
-        };
-        let mut output: Vec<Value> = Vec::new();
-        if !active.item.is_empty() {
-            let kind = if active.settings.audio_output { "audio" } else { "text" };
-            if active.settings.audio_output {
-                let mut done = Object::new();
-                push_member(
-                    &mut done,
-                    "type",
-                    Value::String("response.output_audio.done".to_string()),
-                );
-                push_member(&mut done, "response_id", Value::String(active.response_id.clone()));
-                push_member(&mut done, "item_id", Value::String(active.item.clone()));
-                push_member(&mut done, "output_index", num_i64(0));
-                push_member(&mut done, "content_index", num_i64(0));
-                if !send(&self.shared.format_event(done)) {
-                    return Err(Closed);
-                }
-            }
-            let mut text_done = Object::new();
-            push_member(
-                &mut text_done,
-                "type",
-                Value::String(
-                    if active.settings.audio_output {
-                        "response.output_audio_transcript.done"
-                    } else {
-                        "response.output_text.done"
-                    }
-                    .to_string(),
-                ),
-            );
-            push_member(&mut text_done, "response_id", Value::String(active.response_id.clone()));
-            push_member(&mut text_done, "item_id", Value::String(active.item.clone()));
-            push_member(&mut text_done, "output_index", num_i64(0));
-            push_member(&mut text_done, "content_index", num_i64(0));
-            push_member(
-                &mut text_done,
-                if active.settings.audio_output { "transcript" } else { "text" },
-                Value::String(active.transcript.clone()),
-            );
-            if !send(&self.shared.format_event(text_done)) {
-                return Err(Closed);
-            }
-
-            let mut part = Object::new();
-            push_member(&mut part, "type", Value::String(kind.to_string()));
-            push_member(
-                &mut part,
-                if active.settings.audio_output { "transcript" } else { "text" },
-                Value::String(active.transcript.clone()),
-            );
-            let part_val = Value::Object(part);
-
-            let mut part_done = Object::new();
-            push_member(
-                &mut part_done,
-                "type",
-                Value::String("response.content_part.done".to_string()),
-            );
-            push_member(&mut part_done, "response_id", Value::String(active.response_id.clone()));
-            push_member(&mut part_done, "item_id", Value::String(active.item.clone()));
-            push_member(&mut part_done, "output_index", num_i64(0));
-            push_member(&mut part_done, "content_index", num_i64(0));
-            push_member(&mut part_done, "part", part_val.clone());
-            if !send(&self.shared.format_event(part_done)) {
-                return Err(Closed);
-            }
-
-            let mut message = Object::new();
-            push_member(&mut message, "object", Value::String("realtime.item".to_string()));
-            push_member(&mut message, "type", Value::String("message".to_string()));
-            push_member(&mut message, "role", Value::String("assistant".to_string()));
-            push_member(&mut message, "id", Value::String(active.item.clone()));
-            push_member(
-                &mut message,
-                "status",
-                Value::String(
-                    if status == "completed" { "completed" } else { "incomplete" }.to_string(),
-                ),
-            );
-            push_member(&mut message, "content", Value::Array(vec![part_val]));
-            let message_val = Value::Object(message);
-
-            let mut item_done = Object::new();
-            push_member(
-                &mut item_done,
-                "type",
-                Value::String("response.output_item.done".to_string()),
-            );
-            push_member(&mut item_done, "response_id", Value::String(active.response_id.clone()));
-            push_member(&mut item_done, "output_index", num_i64(0));
-            push_member(&mut item_done, "item", message_val.clone());
-            if !send(&self.shared.format_event(item_done)) {
-                return Err(Closed);
-            }
-            if !active.settings.out_of_band {
-                state.previous_item = active.item.clone();
-                state.last_reply_item = active.item.clone();
-            }
-            output.push(message_val);
-        }
-
-        for call in &outcome.calls {
-            let call_item = self.shared.next_item_id();
-            let index = output.len() as i64;
-            let call_id = format!("call_{call_item}");
-            let mut entry = Object::new();
-            push_member(&mut entry, "id", Value::String(call_item.clone()));
-            push_member(&mut entry, "object", Value::String("realtime.item".to_string()));
-            push_member(&mut entry, "type", Value::String("function_call".to_string()));
-            push_member(&mut entry, "status", Value::String("in_progress".to_string()));
-            push_member(&mut entry, "call_id", Value::String(call_id.clone()));
-            push_member(&mut entry, "name", Value::String(call.name.clone()));
-            push_member(&mut entry, "arguments", Value::String(String::new()));
-
-            let mut added = Object::new();
-            push_member(
-                &mut added,
-                "type",
-                Value::String("response.output_item.added".to_string()),
-            );
-            push_member(&mut added, "response_id", Value::String(active.response_id.clone()));
-            push_member(&mut added, "output_index", num_i64(index));
-            push_member(&mut added, "item", Value::Object(entry.clone()));
-            if !send(&self.shared.format_event(added)) {
-                return Err(Closed);
-            }
-
-            let mut arguments = Object::new();
-            push_member(
-                &mut arguments,
-                "type",
-                Value::String("response.function_call_arguments.done".to_string()),
-            );
-            push_member(&mut arguments, "response_id", Value::String(active.response_id.clone()));
-            push_member(&mut arguments, "item_id", Value::String(call_item.clone()));
-            push_member(&mut arguments, "output_index", num_i64(index));
-            push_member(&mut arguments, "call_id", Value::String(call_id));
-            push_member(&mut arguments, "name", Value::String(call.name.clone()));
-            push_member(&mut arguments, "arguments", Value::String(call.arguments.clone()));
-            if !send(&self.shared.format_event(arguments)) {
-                return Err(Closed);
-            }
-
-            set_member(&mut entry, "status", Value::String("completed".to_string()));
-            set_member(&mut entry, "arguments", Value::String(call.arguments.clone()));
-            let entry_val = Value::Object(entry);
-            let mut done = Object::new();
-            push_member(&mut done, "type", Value::String("response.output_item.done".to_string()));
-            push_member(&mut done, "response_id", Value::String(active.response_id.clone()));
-            push_member(&mut done, "output_index", num_i64(index));
-            push_member(&mut done, "item", entry_val.clone());
-            if !send(&self.shared.format_event(done)) {
-                return Err(Closed);
-            }
-            if !active.settings.out_of_band {
-                state.previous_item = call_item;
-            }
-            output.push(entry_val);
-        }
-
-        set_member(&mut active.response, "status", Value::String(status.to_string()));
-        set_member(&mut active.response, "output", Value::Array(output));
-        if !outcome.ok {
-            let mut err = Object::new();
-            push_member(&mut err, "type", Value::String("server_error".to_string()));
-            push_member(&mut err, "message", Value::String(outcome.failure.clone()));
-            let mut details = Object::new();
-            push_member(&mut details, "type", Value::String("failed".to_string()));
-            push_member(&mut details, "error", Value::Object(err));
-            set_member(&mut active.response, "status_details", Value::Object(details));
-        } else {
-            let mut usage = Object::new();
-            push_member(&mut usage, "input_tokens", num_i64(outcome.input_tokens));
-            push_member(&mut usage, "output_tokens", num_i64(outcome.output_tokens));
-            push_member(
-                &mut usage,
-                "total_tokens",
-                num_i64(outcome.input_tokens.saturating_add(outcome.output_tokens)),
-            );
-            set_member(&mut active.response, "usage", Value::Object(usage));
-            if !active.reasoning.is_empty() {
-                set_member(&mut active.response, "reasoning", Value::String(active.reasoning));
-            }
-        }
-        if !active.settings.out_of_band && active.item.is_empty() && outcome.calls.is_empty() {
-            state.deletable = active.deletable;
-        }
-        let ev = self
-            .shared
-            .simple_event("response.done", Some(("response", Value::Object(active.response))));
-        if send(&ev) { Ok(()) } else { Err(Closed) }
     }
 
     fn dispatch_client_event(
@@ -772,24 +593,40 @@ impl Session {
         message: &Value,
         audio_open: bool,
         host: &mut dyn Host,
+        finishing: Option<&mut ResponseOutcome>,
     ) -> Result<bool, DispatchError> {
         let obj = message
             .as_object()
             .ok_or_else(|| DispatchError::Protocol("event must be an object".to_string()))?;
         let kind = member_str(obj, "type");
-        let duplex = host.duplex_reply_ready().is_some();
-        if duplex
-            && matches!(
-                kind,
-                "input_audio_buffer.commit" | "response.create" | "conversation.item.create"
-            )
-        {
+        let duplex = host.duplex_state() != DuplexState::TurnBased;
+        // A partial duplex unit can span events but never opens a user turn.
+        let audio_open = audio_open && !duplex;
+        if duplex && matches!(kind, "input_audio_buffer.commit" | "response.create") {
             return Err(DispatchError::Protocol(
                 "continuous duplex takes input_audio_buffer.append and responds automatically"
                     .to_string(),
             ));
         }
         match kind {
+            "response.cancel" if duplex => {
+                check_members(obj, &["type", "event_id", "response_id"], "event")?;
+                if let Some(id) = obj.get("response_id")
+                    && state
+                        .active_response
+                        .as_ref()
+                        .is_none_or(|active| id.as_str() != Some(active.response_id.as_str()))
+                {
+                    return Err(DispatchError::Protocol("response_id is not active".into()));
+                }
+                host.interrupt()?;
+                if let Some(outcome) = finishing {
+                    outcome.cancelled = true;
+                } else {
+                    self.cancel_duplex_response(state, host)?;
+                }
+                Ok(false)
+            }
             "session.update" => {
                 check_members(obj, &["type", "event_id", "session"], "event")?;
                 let session_val = obj.get("session").ok_or_else(|| {
@@ -935,6 +772,16 @@ impl Session {
                             .to_string(),
                     ));
                 }
+                if duplex
+                    && state
+                        .active_response
+                        .as_ref()
+                        .is_some_and(|active| active.settings.audio_output != settings.audio_output)
+                {
+                    return Err(DispatchError::Protocol(
+                        "cannot switch output_modalities during a response".to_string(),
+                    ));
+                }
                 if settings.reasoning && settings.audio_output {
                     return Err(DispatchError::Protocol(
                         "reasoning applies to text output_modalities".to_string(),
@@ -952,6 +799,9 @@ impl Session {
                 }
                 settings.instructions = compose_instructions(&instructions, &state.system_items)?;
                 host.configure(&settings).map_err(DispatchError::Protocol)?;
+                if let Some(active) = &mut state.active_response {
+                    active.settings.clone_from(&settings);
+                }
                 state.settings = settings;
                 state.instructions = instructions;
                 state.reconfigure = false;
@@ -1064,9 +914,11 @@ impl Session {
                     // There is no uncommitted turn. The provider owns any
                     // partial unit and retains it across response boundaries.
                     state.turn_samples = 0;
-                    if host.duplex_reply_ready() == Some(true) {
-                        let settings = state.settings.clone();
-                        self.begin_response(state, settings, None);
+                    if host.duplex_state() == DuplexState::ReplyReady {
+                        if state.active_response.is_none() {
+                            let settings = state.settings.clone();
+                            self.begin_response(state, settings, None, true);
+                        }
                         return Ok(true);
                     }
                 }
@@ -1145,12 +997,21 @@ impl Session {
                             "function_call_output needs call_id and a string output".to_string(),
                         ));
                     }
-                    if state.outputs.len() >= MAX_PENDING_OUTPUTS {
+                    if duplex {
+                        let index = state
+                            .pending_calls
+                            .iter()
+                            .position(|id| id == call_id)
+                            .ok_or_else(|| "unknown or completed function call".to_string())?;
+                        host.add_tool_output(call_id, output)?;
+                        state.pending_calls.swap_remove(index);
+                    } else if state.outputs.len() >= MAX_PENDING_OUTPUTS {
                         return Err(DispatchError::Protocol(
                             "too many pending function_call_output items".to_string(),
                         ));
+                    } else {
+                        state.outputs.push(output.to_string());
                     }
-                    state.outputs.push(output.to_string());
                     self.emit_item_created(state, Value::Object(echo), host)?;
                     return Ok(false);
                 }
@@ -1200,6 +1061,12 @@ impl Session {
                         check_object_members(part, &["type", "text", "audio"], "content part")?;
                     match member_str(part_obj, "type") {
                         "input_text" => text.push_str(member_str(part_obj, "text")),
+                        "input_audio" if duplex => {
+                            return Err(DispatchError::Protocol(
+                                "continuous duplex takes audio through input_audio_buffer.append"
+                                    .into(),
+                            ));
+                        }
                         "input_audio" if spoken.is_none() => {
                             spoken = Some(decode_audio_pcm(part_obj.get("audio"))?);
                         }
@@ -1288,7 +1155,7 @@ impl Session {
                     flush_outputs(state, host)?;
                 }
                 self.sync_instructions(state, false, host)?;
-                self.begin_response(state, settings, metadata);
+                self.begin_response(state, settings, metadata, false);
                 Ok(true)
             }
             _ => Err(DispatchError::Protocol(format!(
@@ -1313,7 +1180,17 @@ impl Session {
         if !audio_open {
             flush_outputs(state, host)?;
         }
-        host.append_audio(pcm, state.transcription.is_some()).map_err(DispatchError::Protocol)?;
+        if let Err(message) = host.append_audio(pcm, state.transcription.is_some()) {
+            // Inference can fail during the next append with a reply still open.
+            // Close it and retain the correlated error for the failed input.
+            if state.active_response.as_ref().is_some_and(|active| active.duplex) {
+                let failed =
+                    ResponseOutcome { failure: "audio append failed".into(), ..Default::default() };
+                self.finish_unit(state, &failed, &mut |event| host.send_event(event))
+                    .map_err(|Closed| DispatchError::Closed)?;
+            }
+            return Err(DispatchError::Protocol(message));
+        }
         state.turn_samples += samples;
         Ok(())
     }
@@ -1464,6 +1341,9 @@ impl Session {
             state.previous_item = id.to_string();
         }
         state.deletable = None;
+        if let Some(active) = state.active_response.as_mut() {
+            active.deletable = None;
+        }
         push_member(&mut event, "item", item);
         if !host.send_event(&self.shared.format_event(event)) {
             return Err(DispatchError::Closed);
@@ -1471,7 +1351,13 @@ impl Session {
         Ok(())
     }
 
-    fn begin_response(&self, state: &mut State, settings: Settings, metadata: Option<Value>) {
+    fn begin_response(
+        &self,
+        state: &mut State,
+        settings: Settings,
+        metadata: Option<Value>,
+        duplex: bool,
+    ) {
         state.responses += 1;
         let response_id = format!("resp_{}_{}", self.shared.id, state.responses);
         // An out-of-band reply leaves the conversation as it was.
@@ -1511,6 +1397,12 @@ impl Session {
             transcript: String::new(),
             reasoning: String::new(),
             scratch: String::new(),
+            duplex,
+            started: false,
+            input_tokens: 0,
+            output_tokens: 0,
+            output: Vec::new(),
+            message_index: 0,
             deletable,
         });
     }
@@ -1535,16 +1427,19 @@ fn flush_outputs(state: &mut State, host: &mut dyn Host) -> Result<(), DispatchE
     host.add_tool_outputs(&outputs).map_err(DispatchError::Protocol)
 }
 
-fn open_response_item(
+fn open_response_item<'a>(
     shared: &Shared,
-    active: &mut ActiveResponse,
+    state: &'a mut State,
     send: &mut dyn FnMut(&str) -> bool,
-) -> Result<(), Closed> {
+) -> Result<&'a mut ActiveResponse, Closed> {
+    let active = state.active_response.as_mut().ok_or(Closed)?;
     if !active.item.is_empty() {
-        return Ok(());
+        return Ok(active);
     }
     let item_id = shared.next_item_id();
     active.item = item_id.clone();
+    active.message_index = active.output.len();
+    active.output.push(Value::Null);
 
     let mut item = Object::new();
     push_member(&mut item, "object", Value::String("realtime.item".to_string()));
@@ -1557,7 +1452,7 @@ fn open_response_item(
     let mut added = Object::new();
     push_member(&mut added, "type", Value::String("response.output_item.added".to_string()));
     push_member(&mut added, "response_id", Value::String(active.response_id.clone()));
-    push_member(&mut added, "output_index", num_i64(0));
+    push_member(&mut added, "output_index", num_i64(active.message_index as i64));
     push_member(&mut added, "item", Value::Object(item));
     if !send(&shared.format_event(added)) {
         return Err(Closed);
@@ -1578,13 +1473,19 @@ fn open_response_item(
     push_member(&mut part, "type", Value::String("response.content_part.added".to_string()));
     push_member(&mut part, "response_id", Value::String(active.response_id.clone()));
     push_member(&mut part, "item_id", Value::String(item_id));
-    push_member(&mut part, "output_index", num_i64(0));
+    push_member(&mut part, "output_index", num_i64(active.message_index as i64));
     push_member(&mut part, "content_index", num_i64(0));
     push_member(&mut part, "part", Value::Object(part_obj));
     if !send(&shared.format_event(part)) {
         return Err(Closed);
     }
-    Ok(())
+    // A client item can arrive before this message finishes. Link in
+    // creation order so a later result remains the latest conversation item.
+    if active.duplex {
+        state.previous_item.clone_from(&active.item);
+        state.deletable = None;
+    }
+    Ok(active)
 }
 
 fn push_event_id(buf: &mut String, id: &str, seq: usize) {
@@ -1610,7 +1511,10 @@ fn send_delta(
     push_json_str(buf, &active.response_id);
     buf.push_str(r#","item_id":"#);
     push_json_str(buf, &active.item);
-    buf.push_str(r#","output_index":0,"content_index":0,"delta":"#);
+    buf.push_str(r#","output_index":"#);
+    use std::fmt::Write;
+    let _ = write!(buf, "{}", active.message_index);
+    buf.push_str(r#","content_index":0,"delta":"#);
     push_json_str(buf, delta);
     buf.push_str(r#","event_id":"#);
     push_event_id(buf, &shared.id, seq);
@@ -1636,7 +1540,10 @@ fn send_audio_delta(
     push_json_str(buf, &active.response_id);
     buf.push_str(r#","item_id":"#);
     push_json_str(buf, &active.item);
-    buf.push_str(r#","output_index":0,"content_index":0,"delta":""#);
+    buf.push_str(r#","output_index":"#);
+    use std::fmt::Write;
+    let _ = write!(buf, "{}", active.message_index);
+    buf.push_str(r#","content_index":0,"delta":""#);
     // Encode base64 directly into the JSON buffer without intermediate copies.
     // Base64 output is pure ASCII (`A-Za-z0-9+/=`), requiring no JSON escaping.
     let mut raw = std::mem::take(buf).into_bytes();
@@ -2088,6 +1995,10 @@ mod tests {
         truncated_samples: Option<usize>,
         user_texts: Vec<String>,
         tool_outputs: Vec<Vec<String>>,
+        duplex_results: Vec<(String, String)>,
+        interrupts: usize,
+        refuse_controls: bool,
+        refuse_append: bool,
         transcripts: Vec<Transcription>,
         transcript: Option<String>,
         deleted_turns: usize,
@@ -2098,8 +2009,16 @@ mod tests {
     }
 
     impl Host for FakeHost {
-        fn duplex_reply_ready(&self) -> Option<bool> {
-            self.duplex_ready
+        fn duplex_unit_samples(&self) -> usize {
+            1_920
+        }
+
+        fn duplex_state(&self) -> DuplexState {
+            match self.duplex_ready {
+                None => DuplexState::TurnBased,
+                Some(false) => DuplexState::Listening,
+                Some(true) => DuplexState::ReplyReady,
+            }
         }
 
         fn send_event(&mut self, json: &str) -> bool {
@@ -2117,6 +2036,9 @@ mod tests {
         }
 
         fn append_audio(&mut self, pcm: &[u8], record: bool) -> Result<(), String> {
+            if self.refuse_append {
+                return Err("append refused".into());
+            }
             self.audio_bytes += pcm.len();
             if record {
                 self.recorded_bytes += pcm.len();
@@ -2149,6 +2071,23 @@ mod tests {
 
         fn add_tool_outputs(&mut self, outputs: &[String]) -> Result<(), String> {
             self.tool_outputs.push(outputs.to_vec());
+            Ok(())
+        }
+
+        fn add_tool_output(&mut self, id: &str, output: &str) -> Result<(), String> {
+            if self.refuse_controls {
+                return Err("result refused".into());
+            }
+            self.duplex_results.push((id.into(), output.into()));
+            Ok(())
+        }
+
+        fn interrupt(&mut self) -> Result<(), String> {
+            if self.refuse_controls {
+                return Err("interrupt refused".into());
+            }
+            self.interrupts += 1;
+            self.duplex_ready = Some(false);
             Ok(())
         }
 
@@ -2186,6 +2125,9 @@ mod tests {
     }
 
     mod duplex;
+    mod duplex_control;
+    mod duplex_info;
+    mod turns;
 
     // Open WebUI 0.13 voice calls: input transcription, a voice, server turn
     // detection that waits for response.create, and deletion of rejected
@@ -2245,6 +2187,7 @@ mod tests {
         let (settings, _) = session.response_start(&mut send).unwrap();
         assert!(settings.audio_output && settings.voice == "female");
         let outcome = ResponseOutcome {
+            turn: Turn::Ended,
             ok: true,
             cancelled: false,
             incomplete: false,
@@ -2376,6 +2319,7 @@ mod tests {
         assert!(events[0].contains(&format!(r#""metadata":{{"input_item_id":"{turn}"}}"#)));
         session.response_text("Paris.", &mut send_event).unwrap();
         let outcome = ResponseOutcome {
+            turn: Turn::Ended,
             ok: true,
             cancelled: false,
             incomplete: false,
@@ -2469,6 +2413,7 @@ mod tests {
         let mut send = |_: &str| true;
         session.response_start(&mut send).unwrap();
         let outcome = ResponseOutcome {
+            turn: Turn::Ended,
             ok,
             cancelled: false,
             incomplete: false,
@@ -2666,6 +2611,7 @@ mod tests {
         assert!(session.response_text("Hi", &mut send).is_ok());
         assert!(session.response_audio(&[0, 1, 2, 3], &mut send).is_ok());
         let outcome = ResponseOutcome {
+            turn: Turn::Ended,
             ok: true,
             cancelled: false,
             incomplete: false,
@@ -2743,12 +2689,14 @@ mod tests {
         };
         assert!(session.response_start(&mut send).is_ok());
         let outcome = ResponseOutcome {
+            turn: Turn::Ended,
             ok: true,
             cancelled: false,
             incomplete: false,
             input_tokens: 4,
             output_tokens: 2,
             calls: vec![FunctionCall {
+                call_id: String::new(),
                 name: "set_volume".to_string(),
                 arguments: r#"{"volume":30}"#.to_string(),
             }],
@@ -2795,6 +2743,7 @@ mod tests {
         assert!(session.response_reasoning("thinking", &mut send).is_ok());
         assert!(session.response_text("Done", &mut send).is_ok());
         let text_outcome = ResponseOutcome {
+            turn: Turn::Ended,
             ok: true,
             cancelled: false,
             incomplete: false,
@@ -2921,6 +2870,7 @@ mod tests {
         };
         assert!(session.response_start(&mut send).is_ok());
         let failed = ResponseOutcome {
+            turn: Turn::Ended,
             ok: false,
             cancelled: false,
             incomplete: false,

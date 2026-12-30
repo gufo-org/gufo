@@ -9,7 +9,6 @@ fn continuous_duplex_rejects_turns_and_bad_audio_without_losing_input() {
         r#"{"type":"session.update","session":{"audio":{"input":{"transcription":{}}}}}"#,
         r#"{"type":"input_audio_buffer.commit"}"#,
         r#"{"type":"response.create"}"#,
-        r#"{"type":"conversation.item.create","item":{"type":"message","role":"user"}}"#,
     ] {
         assert_eq!(session.handle_client_event(message.as_bytes(), false, &mut host), Ok(false));
         assert_eq!(event_types(&host), ["error"]);
@@ -48,6 +47,7 @@ fn continuous_duplex_responds_without_commits() {
     session
         .response_finish(
             &ResponseOutcome {
+                turn: Turn::Ended,
                 ok: true,
                 cancelled: false,
                 incomplete: false,

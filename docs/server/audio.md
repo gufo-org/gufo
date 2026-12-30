@@ -68,29 +68,41 @@ Messages are limited to 4 MiB, and queued input to 8 MiB or 128 messages.
 
 ### Continuous duplex
 
-If the provider documents **continuous duplex**, the model listens while it
-speaks and decides when to answer. Connect to `/v1/realtime` without
-`intent`. After `session.created`, keep sending mono 24 kHz signed 16-bit
-little-endian PCM, including silence. Each append holds base64 audio. For
-example, these three silent samples show the wire format.
+Connect to `/v1/realtime` without `intent`. A `duplex` object in the
+session on `session.created` and `session.updated` means the model listens
+while it speaks and decides when to answer. Its `unit_samples` is the
+number of mono 24 kHz samples per model step, or `null` for an unspecified
+size. For example, 1920 samples take 80 ms. Smaller packets can add up to
+one unit. Follow the provider's limit on samples per append.
+
+Keep sending signed 16-bit little-endian PCM, including silence, even
+during playback. Each append holds base64 audio. These three silent
+samples show the wire format.
 
 ```json
 {"type":"input_audio_buffer.append","audio":"AAAAAAAA"}
 ```
 
-Leave `audio.input.turn_detection` and `audio.input.transcription` at their
-default `null`. The model can listen through several appends without sending
-anything. Read replies concurrently. Each output unit runs from
-`response.created` to `response.done`. Play the base64
-`response.output_audio.delta` chunks in the same PCM format and read
-`response.output_audio_transcript.delta` for text. Keep sending audio
-throughout playback.
+Leave `audio.input.turn_detection` and `audio.input.transcription` at
+`null`. Read replies concurrently. A turn can span many input units
+between `response.created` and `response.done`. Play chunks from
+`response.output_audio.delta` in the same PCM format and read
+`response.output_audio_transcript.delta` for text.
 
-`response.cancel` asks the model to stop the active reply.
-`input_audio_buffer.clear` drops buffered input. Manual commits,
-`response.create` and `conversation.item.create` return an error event.
-Follow the provider's limit on samples per append. The browser page at
-`/voice` uses turn-based controls.
+Use `conversation.item.create` with a `function_call_output` item to
+return a result while audio streams. Echo the original `call_id`.
+A partial input unit allows tool results and `session.update`. Providers
+can still reject changes. Manual commits, `response.create` and audio
+message items are unavailable. The browser page at `/voice` uses
+turn-based controls.
+
+When interrupting, discard queued playback locally and send
+`response.cancel`. Without a response ID it can interrupt work between
+units. A targeted ID must match the current response. If the model
+yields, `response.done` carries status `cancelled` with
+`status_details.reason` set to `turn_detected`. Drop any remaining
+playback for that response. `input_audio_buffer.clear` drops buffered
+input and cannot retract audio already processed.
 
 ## Speech synthesis
 

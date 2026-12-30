@@ -184,9 +184,18 @@ public:
     /// context when it ends (an out-of-band reply), with its instructions.
     bool out_of_band{false};
   };
+  /// A conversation remains either turn-based or continuous for its lifetime.
+  enum class DuplexState { kTurnBased, kListening, kReplyReady };
+  /// A continuous reply can span multiple Respond calls. On yield the
+  /// client should discard any queued speech from this turn.
+  enum class Turn { kEnded, kContinues, kYielded };
   struct ToolCall {
     std::string name;
     std::string arguments;  ///< JSON object
+    /// Optional duplex identifier returned to AddToolOutput. Use a unique
+    /// UTF-8 string of at most 64 bytes with no NUL, or leave empty for a
+    /// host-assigned ID. Turn-based results keep their original order.
+    std::string call_id{};
   };
   struct Reply {
     std::string reasoning, text;
@@ -196,6 +205,9 @@ public:
     /// Ended by the output budget or the context, not by the model.
     bool incomplete{false};
     double first_text_ms{-1}, first_audio_ms{-1}, total_ms{};
+    /// Continuous only. Return kContinues for a non-final unit, kEnded for
+    /// normal completion or kYielded to stop playback on interruption.
+    Turn turn{Turn::kEnded};
   };
   /// Valid until Respond returns; `cancelled` is a CancellationCheck.
   struct Callbacks {
@@ -238,13 +250,30 @@ public:
     *error = "this conversation cannot delete items";
     return false;
   }
-  /// nullopt keeps client or VAD turn boundaries. For continuous duplex,
-  /// AppendAudio consumes all input including silence, with no CommitAudio.
-  /// Return true after an append to send a reply immediately through Respond,
-  /// false to keep listening. Remain in the chosen mode for the session.
-  [[nodiscard]] virtual std::optional<bool> duplex_reply_ready()
-      const noexcept {
-    return std::nullopt;
+  /// Turn-based conversations keep client or VAD boundaries. Continuous
+  /// conversations consume silence too, without CommitAudio. After each
+  /// append, kReplyReady requests Respond, even for an empty final unit.
+  [[nodiscard]] virtual DuplexState duplex_state() const noexcept {
+    return DuplexState::kTurnBased;
+  }
+  /// Constant unit length in 24 kHz mono samples, or zero when unspecified.
+  /// Appends can be smaller than a unit.
+  [[nodiscard]] virtual std::size_t duplex_unit_samples() const noexcept {
+    return 0;
+  }
+  /// Stop the continuous reply and discard any ready output. Serialized
+  /// with AppendAudio and Respond, including after inference. Preserve any
+  /// partial input for the next append.
+  virtual bool Interrupt(std::string* error) {
+    *error = "this conversation cannot be interrupted";
+    return false;
+  }
+  /// One continuous tool result. Calls may finish out of order while audio
+  /// keeps arriving. Borrowed strings are valid only during this call.
+  virtual bool AddToolOutput(std::string_view /*call_id*/,
+                             std::string_view /*output*/, std::string* error) {
+    *error = "this conversation cannot accept duplex tool results";
+    return false;
   }
 };
 

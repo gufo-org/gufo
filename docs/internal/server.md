@@ -819,22 +819,27 @@ unchanged. `tool_choice` `none` also applies to a session. The handshake selects
 holds conversations, is a browser client for it. Event-level behavior is
 documented by the model's provider (for example the LFM3-Audio extension).
 
-A [continuous duplex](../server/audio.md#continuous-duplex) provider returns
-an engaged value from `VoiceConversation::duplex_reply_ready()` throughout the
-connection. The default `std::nullopt` keeps turn-based handling. The worker
-calls `AppendAudio` with each validated append, then checks the result.
-`false` keeps listening. `true` starts one ordinary response with the current
-session settings. The worker finishes `Respond` before applying the next
-event. The reader keeps accepting input within the socket queue limits.
-The provider owns its partial samples and must bound that buffer. The
-120-second cumulative turn limit applies to a single append here, subject
-to the smaller WebSocket message limit and any provider limit.
+A [continuous duplex](../server/audio.md#continuous-duplex) provider
+selects `kListening` or `kReplyReady` throughout the connection in
+`VoiceConversation::duplex_state()`. The default `kTurnBased` keeps
+manual commits and ordinary turn detection. The host advertises
+`duplex_unit_samples()` on open. The provider owns and bounds partial
+audio. The 120-second limit applies per append here, subject to the
+smaller WebSocket message limit and any provider limit.
 
-Only a running `Respond` can observe `response.cancel`. Providers should
-bound work inside `AppendAudio` because that call has no cancellation
-callback. The client can clear partial audio but cannot retract audio that
-the model has processed. Invalid appends produce an error event and never
-start a response. An unsupported session update leaves the settings intact.
+The worker passes validated input to `AppendAudio` and invokes `Respond`
+on `kReplyReady`. Set `Reply::turn` to `kContinues` to keep the current
+response open, `kEnded` to finish normally or `kYielded` to cancel playback
+when the model gives the floor back. Keep tool call IDs unique throughout the session. Gufo checks only
+pending calls. Cancellation leaves published calls pending.
+`AddToolOutput` receives the original ID and result on
+the worker, including when results arrive out of order.
+
+The reader continues to queue input during inference. Duplex cancellations
+share the queue byte limit and take priority over waiting audio. The worker
+calls `Interrupt` between provider calls, including after an append before
+it streams a reply. Bound work inside `AppendAudio` as it cannot poll
+for cancellation. Clients should flush playback immediately.
 
 `POST /v1/systemone` (`gufo serve decision`) answers one JSON decision
 request with the loaded model; a `model` field, when present, must name it.
