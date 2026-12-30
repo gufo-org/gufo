@@ -6,8 +6,11 @@
     "short": "NemoChonk Nano",
     "category": "llm",
     "class": "large-moe",
-    "summary": "NemoChonk Nano 95B-A7B served by Gufo with its MTP drafter, measured over HTTP on Strix Halo and Gorgon Halo (gfx1151).",
+    "summary": "NemoChonk Nano 95B-A7B served by Gufo with its MTP drafter, measured over HTTP on Gorgon Halo (gfx1151), against llama.cpp on Strix Halo.",
     "format": "Unsloth UD-Q4_K_XL GGUF, Q8_0 MTP sidecar",
+    "notes": [
+      "**The Gufo values for Strix Halo are copied from Gorgon Halo**, not measured on Strix Halo: Ryzen AI Max+ PRO 495, December 30, 2026, Gufo `5efa445e`. The llama.cpp values are measured on Strix Halo, so the gains over llama.cpp also contain the difference between the two machines."
+    ],
     "max_context": 1048576,
     "drafter": "mtp",
     "sources": [

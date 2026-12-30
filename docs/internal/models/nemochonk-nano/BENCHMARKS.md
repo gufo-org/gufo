@@ -231,8 +231,8 @@ arrives while a chat decodes answers after 22.1 s instead of 44.8 s.
 
 ## Text LoRA on Strix Halo (December 28, 2026)
 
-Does adding LoRA support change stock throughput? On the same host in the
-`quiet` profile, all stock decode rates differed by less than 1% between
+Does adding LoRA support change stock throughput? On one Strix Halo host in
+the `quiet` profile, all stock decode rates differed by less than 1% between
 `main` (`761e3558`) and the LoRA build (`07564bb3`) with no adapter loaded.
 These are [paired build measurements](QUALITY.md#text-lora), one warmed sample
 per point, not a comparison with the `performance` profile above.

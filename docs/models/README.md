@@ -71,15 +71,17 @@ explains how to put several behind one URL.
 
 As of December 2026, peak memory measured on Strix Halo, with the weights
 each model page recommends. A machine needs this much free memory per model.
+Some rows are copied from Gorgon Halo runs; each model's benchmark card names
+them.
 
 | Model | Class | Peak memory | Measured with |
 | --- | --- | ---: | --- |
 | DeepSeek V4.1 Flash | Frontier | 123 GiB | `UD-IQ2_XXS`, experts streamed, 256K context |
 | Qwen3.8 Flash-Next | Large MoE | 86-91 GiB | Q4, 128K context |
-| NemoChonk Nano 95B-A7B | Large MoE | 60-70 GiB | Q4, 128K context |
+| NemoChonk Nano 95B-A7B | Large MoE | 58-68 GiB | Q4, 128K context |
 | Qwen3.8 27B | Medium dense | 36-39 GiB | Q4, 256K context; Q8 53-63 GiB |
-| Qwen4 35B-A3B | Medium MoE | 35-39 GiB | Q4, 128K context; Q8 51-56 GiB |
-| Inkling 2 Mini | Medium MoE | 32-34 GiB | Q4, 128K context |
+| Qwen4 35B-A3B | Medium MoE | 36-40 GiB | Q4, 128K context; Q8 51-56 GiB |
+| Inkling 2 Mini | Medium MoE | 28-30 GiB | Q4, 128K context |
 | EmbeddingGemma 2 | Companion | 0.9 GiB | One text request |
 | Qwen3-Reranker 0.6B | Companion | 3.0 GiB | 40 documents |
 | Qwen3-ASR 1.7B | Companion | 7.1 GiB | 1,024-token context, one clip, on Windows |

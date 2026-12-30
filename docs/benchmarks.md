@@ -8,7 +8,8 @@ numbers mean and how to measure your own.
 
 Every number comes from a release-mode build on an AMD Strix Halo with 128 GiB
 of memory, unless its table names another machine, and each one carries the
-date it was measured. Each model has
+date it was measured. Some Strix Halo rows are copied from Gorgon Halo runs;
+each model's benchmark card names them. Each model has
 its own page there, such as
 [Qwen3.8 Flash-Next](https://gufo.blog/benchmarks/qwen3-8-flash-next),
 generated from the results file the model keeps.
