@@ -176,21 +176,29 @@ std::optional<FilteredRows> MakeFilteredRows(
       c.constraint != nullptr || c.reasoning_budget != nullptr)
     return std::nullopt;
   // Down to the min-p threshold, or to weights of 1e-5 of the best one's.
-  const float depth =
-      c.temperature * (c.min_p > 0.0F ? std::log(c.min_p) : -11.5F);
+  const float deep = c.temperature * -11.5F;
+  // Exact values down to 3e-7 of the best weight leave the bounds little mass
+  // (11.5 to 18 temperatures measured: 15 is fastest).
+  const float exact = c.temperature * -15.0F;
+  const bool bounds = c.top_p < 1.0F && c.top_k <= 0;
+  const float depth = c.min_p > 0.0F ? c.temperature * std::log(c.min_p) : deep;
   const FilteredRows out{.window = depth - Slack(depth),
-                         .inv_t = c.top_p < 1.0F ? 1.0F / c.temperature : 0.0F};
+                         .inv_t = c.top_p < 1.0F ? 1.0F / c.temperature : 0.0F,
+                         .bounded = bounds ? deep - Slack(deep) : 0.0F,
+                         .margin = bounds ? exact : 0.0F};
   if (!std::isfinite(out.window) || !std::isfinite(out.inv_t))
     return std::nullopt;
   return out;
 }
 
-ListedRow MakeListedRow(const hipk::NearRow& row) {
+ListedRow MakeListedRow(const hipk::NearRow& row, bool bounded) {
   ListedRow out;
+  out.bounded = bounded;
   if (!std::isfinite(row.max) || row.count < 1 || row.count > hipk::kNearCap)
     return out;
   out.whole = true;
   out.mass = row.mass;
+  out.least = row.least;
   out.top.resize(static_cast<std::size_t>(row.count));
   for (std::size_t i = 0; i < out.top.size(); ++i)
     out.top[i] = {static_cast<sampling::TokenId>(row.ids[i]), row.values[i]};
@@ -209,6 +217,7 @@ std::optional<sampling::SamplingDistribution> FilteredDistribution(
   if (!row.whole || n < least)
     return std::nullopt;
   const double t = c.temperature, best = row.top.front().value;
+  const double window = row.bounded ? rule.bounded : rule.window;
   const auto weight = [&](double value) {
     return std::exp((value - best) / t);
   };
@@ -224,11 +233,10 @@ std::optional<sampling::SamplingDistribution> FilteredDistribution(
     if (c.top_k > 0) {
       for (std::size_t i = 0; i < keep; ++i)
         low += weight(row.top[i].value);
-      high = low + static_cast<double>(k - keep) *
-                       std::exp(static_cast<double>(rule.window) / t) *
+      high = low + static_cast<double>(k - keep) * std::exp(window / t) *
                        (1.0 + hipk::kNearMassError);
     } else {
-      low = row.mass * (1.0 - hipk::kNearMassError);
+      low = row.least * (1.0 - hipk::kNearMassError);
       high = row.mass * (1.0 + hipk::kNearMassError);
     }
     const double p = c.top_p;
@@ -255,9 +263,9 @@ std::optional<sampling::SamplingDistribution> FilteredDistribution(
     std::size_t above = 0;
     while (above < keep && row.top[above].value >= threshold)
       ++above;
-    proven = proven || above < keep ||
-             threshold - best >=
-                 static_cast<double>(rule.window) + 0.5 * Slack(rule.window);
+    proven =
+        proven || above < keep ||
+        threshold - best >= window + 0.5 * Slack(static_cast<float>(window));
     keep = std::min(keep, std::max(above, least));
   }
   if (!proven)
@@ -935,7 +943,7 @@ ContextCopy FindCopy(std::span<const std::int32_t> history,
 NemoChonkTreeStep RunNemoChonkTreeStep(
     Engine& e, Session& s, std::int32_t current, float* verify_logits,
     const CoupledSampling* coupled, const GuidedDrafting* guide, int max_rows,
-    std::optional<float> screen,
+    std::optional<HeadScreen> screen,
     const std::function<void(std::size_t)>& begin_pass,
     const NemoChonkPredict& predict,
     const std::function<bool(std::int32_t)>& is_stop, const ContextCopy& copy) {

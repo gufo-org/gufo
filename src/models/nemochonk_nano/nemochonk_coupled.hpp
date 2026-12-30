@@ -27,6 +27,7 @@ class Tokenizer;
 namespace gufo::models::nemochonk {
 
 class Engine;
+struct HeadScreen;
 class Session;
 
 /// A request's coupled sampling: its key (the sampler's RNG state, which
@@ -130,17 +131,34 @@ private:
 /// penalties, a grammar, a budget, or no filter of this kind).
 struct FilteredRows {
   float window{0.0f}, inv_t{0.0f};
+  /// Where upper bounds of a row's far values can prove a nucleus: the window
+  /// of rows with bounds, and what HeadScreen computes of them (else 0).
+  float bounded{0.0f}, margin{0.0f};
+
+  /// Whether a row whose far values are bounds is listed as such: a filter
+  /// that never reads past its window lists it like a whole one.
+  [[nodiscard]] bool Bounds(bool row_has_bounds) const {
+    return row_has_bounds && margin < 0.0F;
+  }
+  /// CollectNear's rule for a row, with bounds or whole.
+  [[nodiscard]] hipk::NearRule Rule(std::uint32_t row, bool with_bounds) const {
+    if (Bounds(with_bounds))
+      return {.row = row, .window = bounded, .inv_t = inv_t, .exact = margin};
+    return {.row = row, .window = window, .inv_t = inv_t};
+  }
 };
 [[nodiscard]] std::optional<FilteredRows> MakeFilteredRows(
     const sampling::SamplingConfig& c);
 
 /// A listed row on the host, best first.
 struct ListedRow {
-  float mass{0.0f};
-  bool whole{false};  // the list holds everything in its window
+  float mass{0.0f}, least{0.0f};  // at most and at least
+  bool whole{false};              // the list holds everything in its window
+  bool bounded{false};            // listed with FilteredRows::bounded
   std::vector<sampling::LogitCandidate> top;
 };
-[[nodiscard]] ListedRow MakeListedRow(const hipk::NearRow& row);
+[[nodiscard]] ListedRow MakeListedRow(const hipk::NearRow& row,
+                                      bool bounded = false);
 
 /// The sampler's distribution over a listed row.
 [[nodiscard]] std::optional<sampling::SamplingDistribution>
@@ -404,7 +422,7 @@ inline constexpr std::size_t kCopyUseful = 4;
 /// `predict` of each row's position). `begin_pass(rows)` runs right before
 /// the pass; `predict(logits, rows, mode, positions)` gives each row's token
 /// (`rows` the inputs; kGuidedUnresolved ends the step there).
-/// `screen`: the verification rows' margin. `guide` (or null): guided
+/// `screen`: the verification rows' screen. `guide` (or null): guided
 /// drafts (GuidedDraftPick, each after the drafts before it); where the
 /// grammar forces enough tokens after the current token or a draft, the step
 /// is a chain ending with them. `copy`: a context match, or none.
@@ -421,7 +439,7 @@ using NemoChonkPredict = std::function<std::vector<std::int32_t>(
 [[nodiscard]] NemoChonkTreeStep RunNemoChonkTreeStep(
     Engine& e, Session& s, std::int32_t current, float* verify_logits,
     const CoupledSampling* coupled, const GuidedDrafting* guide, int max_rows,
-    std::optional<float> screen,
+    std::optional<HeadScreen> screen,
     const std::function<void(std::size_t)>& begin_pass,
     const NemoChonkPredict& predict,
     const std::function<bool(std::int32_t)>& is_stop,

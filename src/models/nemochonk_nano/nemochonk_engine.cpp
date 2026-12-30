@@ -607,7 +607,7 @@ struct Engine::Scratch {
   hipk::GdpReplay
       replay[std::max(Engine::kMaxVerifyBatch, Engine::kMaxDecodeBatch)];
   int log_side{0};
-  std::optional<float> screen;  // screened head margin (Verify)
+  std::optional<HeadScreen> screen;  // of the pass's head (Verify)
   // DecodeBatch / VerifyBatch: the pass's rows, lane by lane (null: one
   // session).
   const Lane* lanes{nullptr};
@@ -1824,7 +1824,7 @@ void Engine::FfnPair(Scratch& sc, const DeviceBlock& b, const float* x,
 }
 
 Engine::HeadCheck Engine::Head(Scratch& sc, const float* x, float* logits,
-                               int rows, std::optional<float> screen,
+                               int rows, std::optional<HeadScreen> screen,
                                const hip::DeviceLoraPlan* plan) {
   const std::uint32_t out_site = LoraOutputSite(config_.n_layers);
   const bool update_out = SiteUpdated(plan, out_site);
@@ -1841,7 +1841,8 @@ Engine::HeadCheck Engine::Head(Scratch& sc, const float* x, float* logits,
     }
     return check;
   }
-  const bool screened = screen && screen_head_.prefix != nullptr;
+  screen = UsableScreen(screen, rows);
+  const bool screened = screen.has_value();
   // An adapter's update of the head comes first and on its own: a screened
   // logit is then the sum the full head computes, to the bit. The update also
   // reads every input value, and stays whole where a screened row has -inf.
@@ -1860,8 +1861,8 @@ Engine::HeadCheck Engine::Head(Scratch& sc, const float* x, float* logits,
   if (screened) {
     static_assert(kMaxBatchRows <= hipk::kScreenRows);
     hipk::ScreenHead(stream_, output_, screen_head_, x, Config::kEmbd, logits,
-                     Config::kVocab, rows, screen_scratch_, *screen,
-                     update_out ? head_update_ : nullptr);
+                     Config::kVocab, rows, screen_scratch_, screen->margin,
+                     update_out ? head_update_ : nullptr, screen->bounds);
     return check;
   }
   // A request's logits (its last row, in-pass checkpoint rows) read the
@@ -3598,13 +3599,13 @@ void Engine::PrefillThrough(Session& s, std::span<const std::int32_t> tokens,
 }
 
 void Engine::Decode(Session& s, std::span<const std::int32_t> tokens,
-                    float* logits_out, std::optional<float> screen) {
+                    float* logits_out, std::optional<HeadScreen> screen) {
   const int rows = static_cast<int>(tokens.size());
   if (rows > decode_scratch_->rows)
     throw std::runtime_error("nemochonk: decode batch too wide");
   Scratch& sc = *decode_scratch_;
   // Only the session's own row is screened: other callers read every logit.
-  sc.screen = logits_out == nullptr ? screen : std::nullopt;
+  sc.screen = logits_out == nullptr ? UsableScreen(screen, 1) : std::nullopt;
   // Without `logits_out`, only the last row's logits (the session's one
   // row).
   try {
@@ -3614,9 +3615,10 @@ void Engine::Decode(Session& s, std::span<const std::int32_t> tokens,
     sc.screen.reset();
     throw;
   }
-  if (sc.screen && screen_head_.prefix != nullptr) {
+  if (sc.screen) {
     s.logits_screened_ = true;
-    s.logits_margin_ = *sc.screen;
+    s.logits_margin_ = sc.screen->margin;
+    s.logits_bounded_ = sc.screen->bounds;
     if (!mtp_loaded_)  // with MTP, MtpFollow keeps it in h_last_
       Check(
           hipMemcpyAsync(
@@ -3815,7 +3817,7 @@ void Engine::LanesFollow(std::span<const Lane> lanes, std::span<const int> keep,
 
 void Engine::DecodeBatch(std::span<Session* const> sessions,
                          std::span<const std::int32_t> tokens,
-                         std::optional<float> screen,
+                         std::optional<HeadScreen> screen,
                          std::span<bool> lora_failed) {
   using C = Config;
   const int rows = static_cast<int>(sessions.size());
@@ -3825,14 +3827,14 @@ void Engine::DecodeBatch(std::span<Session* const> sessions,
   for (int r = 0; r < rows; ++r)
     lanes.push_back({sessions[r], r, 1, sessions[r]->pos_});
   Scratch& sc = *decode_scratch_;
-  sc.screen = screen;
+  sc.screen = screen = UsableScreen(screen, rows);
   try {
     LanesPass(lanes, tokens, batch_logits_, lora_failed);
   } catch (...) {
     sc.screen.reset();
     throw;
   }
-  const bool screened = sc.screen && screen_head_.prefix != nullptr;
+  const bool screened = screen.has_value();
   sc.screen.reset();
   // Every valid session's rows in one launch.
   static_assert(2 * kMaxDecodeBatch <= hipk::CopyList::kMax);
@@ -3849,7 +3851,8 @@ void Engine::DecodeBatch(std::span<Session* const> sessions,
     const auto row = static_cast<std::size_t>(L.row0);
     keep(batch_logits_ + row * C::kVocab, L.s->logits_, C::kVocab);
     L.s->logits_screened_ = screened;
-    L.s->logits_margin_ = screened ? *screen : 0.0f;
+    L.s->logits_margin_ = screened ? screen->margin : 0.0f;
+    L.s->logits_bounded_ = screened && screen->bounds;
     if (screened && !mtp_loaded_)  // with MTP, LaneFollow keeps h_last_
       keep(sc.xh + row * C::kEmbd, L.s->screen_x_.get(), C::kEmbd);
   }
@@ -3867,7 +3870,7 @@ void Engine::DecodeBatch(std::span<Session* const> sessions,
 
 void Engine::VerifyBatch(std::span<Session* const> sessions,
                          std::span<const std::span<const std::int32_t>> tokens,
-                         float* logits_out, std::optional<float> screen,
+                         float* logits_out, std::optional<HeadScreen> screen,
                          std::span<bool> lora_failed) {
   const int n = static_cast<int>(sessions.size());
   if (n < 1 || n > kMaxVerifyBatch || tokens.size() != sessions.size())
@@ -3918,7 +3921,7 @@ void Engine::AbandonVerify() noexcept {
 }
 
 void Engine::Verify(Session& s, std::span<const std::int32_t> tokens,
-                    float* logits_out, std::optional<float> screen,
+                    float* logits_out, std::optional<HeadScreen> screen,
                     int tree_mode) {
   const int rows = static_cast<int>(tokens.size());
   if (rows < 1 || rows > kMaxCopyRows)
@@ -3968,6 +3971,7 @@ void Engine::SetFrontierLogits(std::span<const Frontier> rows) {
     list.floats[list.n++] = Config::kVocab;
     f.s->logits_screened_ = f.screened && screen_head_.prefix != nullptr;
     f.s->logits_margin_ = 0.0f;
+    f.s->logits_bounded_ = false;  // not read as bounds
   }
   hipk::CopyRegions(stream_, list);
 }
@@ -3981,6 +3985,22 @@ void Engine::FullLogits(Session& s) {
   Head(*decode_scratch_, s.head_input(), s.logits_, 1, std::nullopt,
        s.lora_.get());
   s.logits_screened_ = false;
+}
+
+std::optional<HeadScreen> Engine::UsableScreen(std::optional<HeadScreen> screen,
+                                               int rows) const {
+  if (screen_head_.prefix == nullptr ||
+      (screen && screen->bounds && rows > hipk::kBoundRows))
+    return std::nullopt;
+  return screen;
+}
+
+void Engine::FullVerifyLogits(const Session& s, float* logits_out, int row0,
+                              int rows) {
+  Head(*decode_scratch_,
+       decode_scratch_->xh + static_cast<std::size_t>(row0) * Config::kEmbd,
+       logits_out + static_cast<std::size_t>(row0) * Config::kVocab, rows,
+       std::nullopt, s.lora_.get());
 }
 
 void Engine::AcceptBatch(std::span<const Kept> kept) {

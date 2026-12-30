@@ -6,6 +6,7 @@
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -121,6 +122,23 @@ struct PrefillCancelled : std::runtime_error {
   PrefillCancelled() : std::runtime_error("generation cancelled") {}
 };
 
+/// What a screened head computes of a row (hipk::ScreenHead).
+struct HeadScreen {
+  /// The logits that can come within it (0 or below) of the row's maximum.
+  float margin{0.0f};
+  /// The others are upper bounds, else -inf.
+  bool bounds{false};
+
+  HeadScreen(float m, bool b = false) : margin(m), bounds(b) {}  // NOLINT
+};
+/// The screen that serves the readers of both (none: whole rows).
+[[nodiscard]] inline std::optional<HeadScreen> WiderScreen(
+    const std::optional<HeadScreen>& a, const std::optional<HeadScreen>& b) {
+  if (!a || !b)
+    return std::nullopt;
+  return HeadScreen(std::min(a->margin, b->margin), a->bounds || b->bounds);
+}
+
 class Session {
 public:
   ~Session();
@@ -136,6 +154,8 @@ public:
   /// The margin of screened logits: every row within it of the row's
   /// maximum holds its value (0: the rows that can be the maximum).
   [[nodiscard]] float logits_margin() const { return logits_margin_; }
+  /// The other values of screened logits are upper bounds, not -inf.
+  [[nodiscard]] bool logits_bounded() const { return logits_bounded_; }
 
   struct Mqa {
     __half* k{};
@@ -241,6 +261,7 @@ private:
   float* logits_{};
   bool logits_screened_{false};
   float logits_margin_{0.0f};
+  bool logits_bounded_{false};
   std::unique_ptr<hip::DeviceLoraPlan> lora_;
   std::unique_ptr<hip::DeviceLoraPlan> retired_lora_;
   std::span<float> lora_scratch_;
@@ -454,7 +475,8 @@ public:
   /// With `screen` (and no `logits_out`), the session's logits are screened
   /// with that margin (Session::logits_margin()).
   void Decode(Session& s, std::span<const std::int32_t> tokens,
-              float* logits_out, std::optional<float> screen = std::nullopt);
+              float* logits_out,
+              std::optional<HeadScreen> screen = std::nullopt);
   /// Most sessions one DecodeBatch runs.
   static constexpr int kMaxDecodeBatch = 16;
   /// One token for each of `sessions` (distinct, at most kMaxDecodeBatch) in
@@ -468,7 +490,7 @@ public:
   /// invalidate that session. Without it, a nonfinite row throws.
   void DecodeBatch(std::span<Session* const> sessions,
                    std::span<const std::int32_t> tokens,
-                   std::optional<float> screen = std::nullopt,
+                   std::optional<HeadScreen> screen = std::nullopt,
                    std::span<bool> lora_failed = {});
   /// Most sessions one VerifyBatch runs, and most rows of any batch: rows
   /// that the sessions' tokens leave free verify drafts.
@@ -483,7 +505,7 @@ public:
   /// and the caller invalidates them; the other lanes stay acceptable.
   void VerifyBatch(std::span<Session* const> sessions,
                    std::span<const std::span<const std::int32_t>> tokens,
-                   float* logits_out, std::optional<float> screen = {},
+                   float* logits_out, std::optional<HeadScreen> screen = {},
                    std::span<bool> lora_failed = {});
   /// A prediction failed after VerifyBatch. Drop only that lane; its
   /// session must be invalidated before reuse.
@@ -512,7 +534,7 @@ public:
   ///   1: branch at 0  [a, d0, d1, d0_alt], parents [-1, 0, 1, 0]
   ///   2: branch at 1  [a, d0, d1, d1_alt], parents [-1, 0, 1, 1]
   void Verify(Session& s, std::span<const std::int32_t> tokens,
-              float* logits_out, std::optional<float> screen = {},
+              float* logits_out, std::optional<HeadScreen> screen = {},
               int tree_mode = 0);
   /// Makes `row` (logits of the session's frontier, as Verify left them) the
   /// session's logits; `screened` as Verify's `screen`.
@@ -527,6 +549,14 @@ public:
   /// Recomputes a screened session's logits with the full head (from
   /// h_last); no-op otherwise.
   void FullLogits(Session& s);
+  /// The screen a pass of `rows` head rows takes for `screen`: none (whole
+  /// rows) without a screened head, or for more rows than it bounds.
+  [[nodiscard]] std::optional<HeadScreen> UsableScreen(
+      std::optional<HeadScreen> screen, int rows) const;
+  /// The whole logits of rows [row0, row0 + rows) of the last verification
+  /// (before anything else runs), to the same place in its `logits_out`.
+  void FullVerifyLogits(const Session& s, float* logits_out, int row0,
+                        int rows);
   /// Keeps the first `keep` (1..rows) rows of the last Verify: the session
   /// stands after them, as if Decode had run just those tokens.
   void Accept(Session& s, int keep);
@@ -711,7 +741,7 @@ private:
   /// Logits of `rows` rows of x (kEmbd floats each) into `logits`, screened
   /// with the margin `screen`.
   HeadCheck Head(Scratch& sc, const float* x, float* logits, int rows,
-                 std::optional<float> screen = {},
+                 std::optional<HeadScreen> screen = {},
                  const hip::DeviceLoraPlan* plan = nullptr);
   /// Mm of an HC read that holds F16 values when `x_f16` (prompt passes).
   void MmRead(Scratch& sc, const hipk::Q8Matrix& w, const float* x, bool x_f16,

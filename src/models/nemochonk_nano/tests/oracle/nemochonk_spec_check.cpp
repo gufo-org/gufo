@@ -75,12 +75,30 @@ double g_draft_ms = 0, g_accept_ms = 0;
 double g_verify_ms[Engine::kMaxVerifyRows + 1][2] = {};
 int g_verify_n[Engine::kMaxVerifyRows + 1][2] = {};
 
+/// A screened row against the whole one.
+void CompareScreened(const float* scr, const float* whole,
+                     const HeadScreen& screen, Run& r) {
+  const float mx = *std::max_element(whole, whole + kV);
+  for (std::size_t j = 0; j < kV; ++j) {
+    const bool same = std::memcmp(&scr[j], &whole[j], 4) == 0;
+    const bool near = whole[j] >= mx + screen.margin;
+    const bool exact = screen.bounds ? same : std::isfinite(scr[j]);
+    r.rows += exact ? 1 : 0;
+    if (screen.bounds ? !same && (near || !(scr[j] >= whole[j]) ||
+                                  scr[j] >= mx + screen.margin)
+                      : (exact || near) && !same)
+      ++r.candidates;
+  }
+}
+
 /// Greedy AR. With `screen`, screened decode logits: `check` compares each
 /// step's screened row with the whole row FullLogits then makes (every row
 /// within the margin of the maximum, and every finite one, bit-identical;
 /// the counts of mismatches and of finite rows go to r.candidates/r.rows).
+/// With bounds, every other value is at least the row's logit and out of the
+/// margin (r.rows then counts the exact ones).
 Run Ar(Engine& e, std::span<const std::int32_t> prompt, std::size_t gen,
-       std::optional<float> screen = std::nullopt, bool check = false) {
+       std::optional<HeadScreen> screen = std::nullopt, bool check = false) {
   Run r;
   auto s = e.NewSession();
   const auto p0 = std::chrono::steady_clock::now();
@@ -100,15 +118,9 @@ Run Ar(Engine& e, std::span<const std::int32_t> prompt, std::size_t gen,
       std::vector<float> scr(kV);
       (void)hipMemcpy(scr.data(), s->logits(), kV * 4, hipMemcpyDeviceToHost);
       e.FullLogits(*s);
+      e.Synchronize("whole row");  // the copy does not wait for the stream
       (void)hipMemcpy(host.data(), s->logits(), kV * 4, hipMemcpyDeviceToHost);
-      const float mx = *std::max_element(host.begin(), host.end());
-      for (std::size_t j = 0; j < kV; ++j) {
-        const bool fin = std::isfinite(scr[j]);
-        r.rows += fin ? 1 : 0;
-        if ((fin || host[j] >= mx + *screen) &&
-            std::memcmp(&scr[j], &host[j], 4) != 0)
-          ++r.candidates;
-      }
+      CompareScreened(scr.data(), host.data(), *screen, r);
     }
     if (g_hash) {
       (void)hipMemcpy(host.data(), s->logits(), kV * 4, hipMemcpyDeviceToHost);
@@ -663,6 +675,36 @@ int main(int argc, char** argv) {
         gen / ar_scr.seconds, gen / ar_fast.seconds, same ? "yes" : "NO",
         static_cast<double>(ar_minp.rows) / gen, ar_minp.candidates,
         ar_minp.tokens == ar.tokens ? "yes" : "NO");
+    // Every logit bounded, for top-p.
+    const HeadScreen bounds(-11.5F, true);
+    const bool hashes = std::exchange(g_hash, false);
+    const Run timed = Ar(*e, p, gen, bounds);
+    const Run bounded = Ar(*e, p, gen, bounds, true);
+    g_hash = hashes;
+    Run verify;
+    auto s = e->NewSession();
+    Prefill(*e, *s, p, Engine::kPassRows);
+    constexpr int kRows = hipk::kBoundRows;
+    std::vector<float> scr(kV * kRows), whole(kV * kRows);
+    for (int k = 0; k < 24; ++k) {
+      const auto rows = std::span(ar.tokens).subspan(k, kRows);
+      e->Verify(*s, rows, vl, bounds);
+      e->Synchronize("bounded rows");
+      (void)hipMemcpy(scr.data(), vl, scr.size() * 4, hipMemcpyDeviceToHost);
+      e->FullVerifyLogits(*s, vl, 0, kRows);
+      e->Synchronize("whole rows");
+      (void)hipMemcpy(whole.data(), vl, scr.size() * 4, hipMemcpyDeviceToHost);
+      for (int r = 0; r < kRows; ++r)
+        CompareScreened(&scr[r * kV], &whole[r * kV], bounds, verify);
+      e->Accept(*s, 1);
+    }
+    std::printf(
+        "AR bounded head: %.1f tok/s, tokens == full: %s; %.1f exact rows a "
+        "step, %zu values wrong; verify %d rows: %.1f exact, %zu wrong\n",
+        gen / timed.seconds,
+        timed.tokens == ar.tokens && bounded.tokens == ar.tokens ? "yes" : "NO",
+        static_cast<double>(bounded.rows) / gen, bounded.candidates, kRows,
+        static_cast<double>(verify.rows) / (24 * kRows), verify.candidates);
   }
   if (quick) {
     g_hash = false;
