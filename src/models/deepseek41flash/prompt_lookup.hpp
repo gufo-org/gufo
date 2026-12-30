@@ -141,6 +141,9 @@ public:
     resume_ = 2 * accepted < proposed ? kNoResume : start + accepted;
   }
 
+  /// Leaves nothing to resume, whatever was copied before.
+  void ForgetCopy() { resume_ = kNoResume; }
+
   /// Indexes committed tokens appended since the last call. `committed`
   /// must extend what was indexed before (Clear() after anything else).
   /// A shorter history, or one whose last indexed token changed, restarts
