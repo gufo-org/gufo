@@ -1,15 +1,30 @@
 # NemoChonk-Nano-95B-A7B benchmarks
 
-Strix Halo (gfx1151), Unsloth UD-Q4_K_XL target with its MTP Q8_0 sidecar, greedy, seed 1.
-Gorgon Halo (`gfx1151`, Radeon 8065S) results are in [their own section](#gorgon-halo-gfx1151-radeon-8065s).
-Reference: llama.cpp `630552ef9` (ROCm), the first pin with NemoChonk support.
-Strix Halo tables: Ryzen AI Max+ 395, Radeon 8060S, Gufo at `722812fb`
-(December 24, 2026), one warmed sample per point. The llama.cpp
-autoregressive cells were measured on the same machine with the same workload
+**The Gufo rows for Strix Halo are the Gorgon Halo values, copied.** They were
+measured on Gorgon Halo only (Ryzen AI Max+ PRO 495, Radeon 8065S, about
+188 GiB of unified memory, Linux 7.3.7, ROCm 10.1, GCC 16.2, `performance` power
+profile) on December 30, 2026, with the Nix release build of main `5efa445e`
+and `tools/bench/bench-model.py`. The next Strix Halo run replaces them. The
+llama.cpp rows are measured on Strix Halo.
+
+Unsloth UD-Q4_K_XL target with its MTP Q8_0 sidecar, HTTP, greedy, seed 1, one
+warmed sample per point. Reference: llama.cpp `630552ef9` (ROCm), the first pin
+with NemoChonk support, measured with the same workload on a Ryzen AI Max+ 395
 on December 19, 2026, without a record of its power profile. Its loading,
 memory and depths beyond 131,072 tokens were not measured and read `TODO`.
 Positive gain favors Gufo. **TODO** means unmeasured, **N/A** not comparable.
 Quality and measurement details belong in `QUALITY.md`.
+
+The gains over llama.cpp therefore also contain the difference between the two
+machines. Against the last Gufo rows measured on Strix Halo (December 24, 2026,
+`722812fb`), which differ in machine and in Gufo version, the copied rows are:
+
+- AR decode 7.6–12.1% faster and AR prefill 5.6–11.8% faster for one user, and
+  AR decode 9.1–16.9% faster for several users.
+- MTP decode 8.2–22.0% faster and MTP prefill 5.6–12.5% faster for one user, and
+  MTP decode 11.7–16.7% faster for several users.
+- Peak memory 2.6–3.1% lower.
+- Loading 22.0 s instead of 12.35 s, see [loading time](#loading-time).
 
 ## Single user, autoregressive
 
@@ -18,17 +33,17 @@ pp2048 / tg128; depth is the cached prefix in tokens.
 <!-- bench:single-ar -->
 | NemoChonk-Nano-95B-A7B UD-Q4_K_XL AR<br>Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain | Gufo tg (tok/s) | llama.cpp tg (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 | 2678.53 | 322.42 | +730.8% | 52.39 | 28.45 | +84.1% |
-| 4,096 | 2581.12 | 315.88 | +717.1% | 51.97 | 28.10 | +84.9% |
-| 8,192 | 2566.47 | 311.46 | +724.0% | 51.83 | 27.83 | +86.2% |
-| 12,288 | 2563.72 | 307.29 | +734.3% | 51.68 | 27.67 | +86.8% |
-| 16,384 | 2529.81 | 301.80 | +738.2% | 51.49 | 27.47 | +87.4% |
-| 32,768 | 2449.82 | 277.71 | +782.2% | 50.93 | 26.83 | +89.8% |
-| 65,536 | 2379.05 | 238.97 | +895.5% | 49.15 | 25.77 | +90.7% |
-| 131,072 | 2226.71 | 190.58 | +1068.4% | 47.68 | 24.01 | +98.6% |
-| 262,144 | 2034.53 | TODO | TODO | 44.80 | TODO | TODO |
-| 524,288 | 1774.28 | TODO | TODO | 40.21 | TODO | TODO |
-| 1,000,000 | 1439.00 | TODO | TODO | 34.22 | TODO | TODO |
+| 0 | 2994.18 | 322.42 | +828.7% | 57.20 | 28.45 | +101.1% |
+| 4,096 | 2813.84 | 315.88 | +790.8% | 57.17 | 28.10 | +103.5% |
+| 8,192 | 2870.48 | 311.46 | +821.6% | 57.10 | 27.83 | +105.2% |
+| 12,288 | 2849.05 | 307.29 | +827.2% | 57.02 | 27.67 | +106.1% |
+| 16,384 | 2755.51 | 301.80 | +813.0% | 56.90 | 27.47 | +107.1% |
+| 32,768 | 2675.93 | 277.71 | +863.6% | 56.28 | 26.83 | +109.8% |
+| 65,536 | 2544.50 | 238.97 | +964.8% | 55.08 | 25.77 | +113.7% |
+| 131,072 | 2398.64 | 190.58 | +1158.6% | 53.19 | 24.01 | +121.5% |
+| 262,144 | 2224.99 | TODO | TODO | 49.69 | TODO | TODO |
+| 524,288 | 1874.48 | TODO | TODO | 43.97 | TODO | TODO |
+| 1,000,000 | 1528.74 | TODO | TODO | 36.82 | TODO | TODO |
 <!-- /bench -->
 
 ![Single user, autoregressive](artifacts/charts/single-ar.svg)
@@ -44,17 +59,17 @@ its MTP speed is not compared.
 <!-- bench:single-drafter -->
 | NemoChonk-Nano-95B-A7B UD-Q4_K_XL MTP<br>Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain pp | Gufo tg mixed (tok/s) | llama.cpp tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | llama.cpp tg repetitive (tok/s) | Gain repetitive |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 | 2623.63 | N/A | N/A | 85.13 | N/A | N/A | 79.15 | N/A | N/A |
-| 4,096 | 2543.74 | N/A | N/A | 78.01 | N/A | N/A | 83.79 | N/A | N/A |
-| 8,192 | 2530.50 | N/A | N/A | 76.18 | N/A | N/A | 77.39 | N/A | N/A |
-| 12,288 | 2513.27 | N/A | N/A | 77.84 | N/A | N/A | 79.24 | N/A | N/A |
-| 16,384 | 2486.54 | N/A | N/A | 81.22 | N/A | N/A | 80.49 | N/A | N/A |
-| 32,768 | 2406.97 | N/A | N/A | 75.78 | N/A | N/A | 78.65 | N/A | N/A |
-| 65,536 | 2336.82 | N/A | N/A | 76.88 | N/A | N/A | 76.19 | N/A | N/A |
-| 131,072 | 2194.55 | N/A | N/A | 72.91 | N/A | N/A | 73.89 | N/A | N/A |
-| 262,144 | 1979.40 | N/A | N/A | 73.49 | N/A | N/A | 67.10 | N/A | N/A |
-| 524,288 | 1720.16 | N/A | N/A | 66.34 | N/A | N/A | 58.73 | N/A | N/A |
-| 1,000,000 | 1442.82 | N/A | N/A | 60.84 | N/A | N/A | 60.25 | N/A | N/A |
+| 0 | 2952.76 | N/A | N/A | 95.38 | N/A | N/A | 90.68 | N/A | N/A |
+| 4,096 | 2741.18 | N/A | N/A | 86.70 | N/A | N/A | 94.31 | N/A | N/A |
+| 8,192 | 2725.50 | N/A | N/A | 85.95 | N/A | N/A | 88.16 | N/A | N/A |
+| 12,288 | 2700.81 | N/A | N/A | 87.63 | N/A | N/A | 89.45 | N/A | N/A |
+| 16,384 | 2662.55 | N/A | N/A | 87.85 | N/A | N/A | 90.10 | N/A | N/A |
+| 32,768 | 2579.23 | N/A | N/A | 84.10 | N/A | N/A | 90.45 | N/A | N/A |
+| 65,536 | 2489.65 | N/A | N/A | 85.43 | N/A | N/A | 84.49 | N/A | N/A |
+| 131,072 | 2339.03 | N/A | N/A | 80.35 | N/A | N/A | 83.65 | N/A | N/A |
+| 262,144 | 2168.45 | N/A | N/A | 82.63 | N/A | N/A | 75.05 | N/A | N/A |
+| 524,288 | 1882.37 | N/A | N/A | 72.92 | N/A | N/A | 71.66 | N/A | N/A |
+| 1,000,000 | 1524.28 | N/A | N/A | 67.08 | N/A | N/A | 67.99 | N/A | N/A |
 <!-- /bench -->
 
 ![Single user, MTP](artifacts/charts/single-drafter.svg)
@@ -67,11 +82,11 @@ Prefill every session before timed decoding; sum individual request decode rates
 <!-- bench:multi-ar -->
 | NemoChonk-Nano-95B-A7B UD-Q4_K_XL AR<br>Users | Gufo AR (tok/s) | llama.cpp AR (tok/s) | Gain |
 | ---: | ---: | ---: | ---: |
-| 1 | 52.47 | 28.45 | +84.4% |
-| 2 | 95.90 | 48.96 | +95.9% |
-| 4 | 169.48 | 78.96 | +114.6% |
-| 6 | 207.73 | 100.86 | +106.0% |
-| 8 | 255.95 | 111.00 | +130.6% |
+| 1 | 57.26 | 28.45 | +101.3% |
+| 2 | 107.54 | 48.96 | +119.6% |
+| 4 | 190.89 | 78.96 | +141.8% |
+| 6 | 238.65 | 100.86 | +136.6% |
+| 8 | 299.10 | 111.00 | +169.5% |
 <!-- /bench -->
 
 ![Multiple users, autoregressive](artifacts/charts/multi-ar.svg)
@@ -86,23 +101,29 @@ given for one user.
 <!-- bench:multi-drafter -->
 | NemoChonk-Nano-95B-A7B UD-Q4_K_XL MTP<br>Users | Gufo mixed (tok/s) | llama.cpp mixed (tok/s) | Gain | Gufo repetitive (tok/s) | llama.cpp repetitive (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 92.38 | N/A | N/A | 78.56 | N/A | N/A |
-| 2 | 155.51 | N/A | N/A | 137.76 | N/A | N/A |
-| 4 | 236.64 | N/A | N/A | 210.36 | N/A | N/A |
-| 6 | 260.36 | N/A | N/A | 226.63 | N/A | N/A |
-| 8 | 301.78 | N/A | N/A | 260.95 | N/A | N/A |
+| 1 | 103.20 | N/A | N/A | 91.42 | N/A | N/A |
+| 2 | 175.89 | N/A | N/A | 158.39 | N/A | N/A |
+| 4 | 269.70 | N/A | N/A | 242.77 | N/A | N/A |
+| 6 | 295.96 | N/A | N/A | 259.37 | N/A | N/A |
+| 8 | 349.97 | N/A | N/A | 304.49 | N/A | N/A |
 <!-- /bench -->
 
 ![Multiple users, MTP](artifacts/charts/multi-drafter.svg)
 
 ## Loading time
 
-C1, capacity 262144 tokens, MTP. Cold model files to HTTP readiness.
+C1, capacity 262144 tokens, MTP. Cold model files to HTTP readiness. Loading
+reads the 57 GB of the model and its sidecar from the drive, so it follows the
+drive of the host. After this row, six more cold starts on the same host,
+alternating between this build and the one behind its row of December 20
+(18.04 s then), took 21.8 to 21.9 s and 21.7 to 22.1 s: the build makes no
+difference. The last Strix Halo host took 12.35 s with `722812fb` (December 24,
+2026).
 
 <!-- bench:loading -->
 | NemoChonk-Nano-95B-A7B UD-Q4_K_XL<br>Target | Gufo ready (s) | llama.cpp ready (s) | Gain |
 | --- | ---: | ---: | ---: |
-| Q4 | 12.35 | TODO | TODO |
+| Q4 | 22.02 | TODO | TODO |
 <!-- /bench -->
 
 ![Loading time](artifacts/charts/loading.svg)
@@ -114,8 +135,8 @@ AR, context capacity 133121 tokens on both servers.
 <!-- bench:memory -->
 | NemoChonk-Nano-95B-A7B UD-Q4_K_XL AR<br>Workload | Gufo GiB | llama.cpp GiB | Gain |
 | --- | ---: | ---: | ---: |
-| pp2048 + tg128 | 59.66 | TODO | TODO |
-| 16K prefix, pp4096 + tg128 | 69.53 | TODO | TODO |
+| pp2048 + tg128 | 57.82 | TODO | TODO |
+| 16K prefix, pp4096 + tg128 | 67.69 | TODO | TODO |
 <!-- /bench -->
 
 ![Memory occupation](artifacts/charts/memory.svg)
@@ -210,8 +231,8 @@ arrives while a chat decodes answers after 22.1 s instead of 44.8 s.
 
 ## Text LoRA on Strix Halo (December 28, 2026)
 
-Does adding LoRA support change stock throughput? On the same host in the
-`quiet` profile, all stock decode rates differed by less than 1% between
+Does adding LoRA support change stock throughput? On one Strix Halo host in
+the `quiet` profile, all stock decode rates differed by less than 1% between
 `main` (`761e3558`) and the LoRA build (`07564bb3`) with no adapter loaded.
 These are [paired build measurements](QUALITY.md#text-lora), one warmed sample
 per point, not a comparison with the `performance` profile above.
@@ -249,28 +270,28 @@ different text. They do not isolate the cost of the LoRA kernels.
 
 ## Gorgon Halo (`gfx1151`, Radeon 8065S)
 
-These tables come from a Gorgon Halo host: Ryzen AI Max+ PRO 495, Radeon
-8065S, about 188 GiB of unified memory. They measure Gufo over HTTP with
-Unsloth UD-Q4_K_XL and the Q8_0 MTP sidecar, greedy, seed 1 (`perf/nemochonk-dynamic-tree-verify`
-rebased on `e90ba178`, December 20, 2026). llama.cpp was not run on this host,
-so its cells read `TODO`.
+The measured values that the tables above copy: Ryzen AI Max+ PRO 495, Radeon
+8065S, about 188 GiB of unified memory, December 30, 2026, `5efa445e`. They
+replace the rows of December 20, 2026. llama.cpp was not run on this platform,
+so its cells and the gain cells read `TODO`: a reference result can only be
+recorded from a run on the same platform.
 
 ### Single user, autoregressive
 
 <!-- bench:single-ar@gorgon-halo -->
 | NemoChonk-Nano-95B-A7B UD-Q4_K_XL AR<br>Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain | Gufo tg (tok/s) | llama.cpp tg (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 | 2383.09 | TODO | TODO | 38.43 | TODO | TODO |
-| 4,096 | 2248.72 | TODO | TODO | 38.35 | TODO | TODO |
-| 8,192 | 2256.83 | TODO | TODO | 38.29 | TODO | TODO |
-| 12,288 | 2250.59 | TODO | TODO | 38.22 | TODO | TODO |
-| 16,384 | 2247.86 | TODO | TODO | 38.07 | TODO | TODO |
-| 32,768 | 2172.44 | TODO | TODO | 37.85 | TODO | TODO |
-| 65,536 | 2073.23 | TODO | TODO | 36.90 | TODO | TODO |
-| 131,072 | 1983.82 | TODO | TODO | 36.14 | TODO | TODO |
-| 262,144 | 1890.38 | TODO | TODO | 34.49 | TODO | TODO |
-| 524,288 | 1669.47 | TODO | TODO | 31.76 | TODO | TODO |
-| 1,000,000 | 1393.53 | TODO | TODO | 28.00 | TODO | TODO |
+| 0 | 2994.18 | TODO | TODO | 57.20 | TODO | TODO |
+| 4,096 | 2813.84 | TODO | TODO | 57.17 | TODO | TODO |
+| 8,192 | 2870.48 | TODO | TODO | 57.10 | TODO | TODO |
+| 12,288 | 2849.05 | TODO | TODO | 57.02 | TODO | TODO |
+| 16,384 | 2755.51 | TODO | TODO | 56.90 | TODO | TODO |
+| 32,768 | 2675.93 | TODO | TODO | 56.28 | TODO | TODO |
+| 65,536 | 2544.50 | TODO | TODO | 55.08 | TODO | TODO |
+| 131,072 | 2398.64 | TODO | TODO | 53.19 | TODO | TODO |
+| 262,144 | 2224.99 | TODO | TODO | 49.69 | TODO | TODO |
+| 524,288 | 1874.48 | TODO | TODO | 43.97 | TODO | TODO |
+| 1,000,000 | 1528.74 | TODO | TODO | 36.82 | TODO | TODO |
 <!-- /bench -->
 
 ### Single user, speculative
@@ -278,17 +299,17 @@ so its cells read `TODO`.
 <!-- bench:single-drafter@gorgon-halo -->
 | NemoChonk-Nano-95B-A7B UD-Q4_K_XL MTP<br>Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain pp | Gufo tg mixed (tok/s) | llama.cpp tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | llama.cpp tg repetitive (tok/s) | Gain repetitive |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 | 2366.78 | TODO | TODO | 68.39 | TODO | TODO | 63.51 | TODO | TODO |
-| 4,096 | 2262.82 | TODO | TODO | 62.34 | TODO | TODO | 65.84 | TODO | TODO |
-| 8,192 | 2252.99 | TODO | TODO | 60.48 | TODO | TODO | 65.27 | TODO | TODO |
-| 12,288 | 2245.64 | TODO | TODO | 62.29 | TODO | TODO | 64.03 | TODO | TODO |
-| 16,384 | 2225.86 | TODO | TODO | 63.64 | TODO | TODO | 65.11 | TODO | TODO |
-| 32,768 | 2158.57 | TODO | TODO | 61.64 | TODO | TODO | 65.97 | TODO | TODO |
-| 65,536 | 2117.52 | TODO | TODO | 62.55 | TODO | TODO | 60.82 | TODO | TODO |
-| 131,072 | 2024.02 | TODO | TODO | 58.99 | TODO | TODO | 62.60 | TODO | TODO |
-| 262,144 | 1886.53 | TODO | TODO | 61.62 | TODO | TODO | 59.30 | TODO | TODO |
-| 524,288 | 1664.75 | TODO | TODO | 54.48 | TODO | TODO | 47.97 | TODO | TODO |
-| 1,000,000 | 1388.78 | TODO | TODO | 52.07 | TODO | TODO | 52.05 | TODO | TODO |
+| 0 | 2952.76 | TODO | TODO | 95.38 | TODO | TODO | 90.68 | TODO | TODO |
+| 4,096 | 2741.18 | TODO | TODO | 86.70 | TODO | TODO | 94.31 | TODO | TODO |
+| 8,192 | 2725.50 | TODO | TODO | 85.95 | TODO | TODO | 88.16 | TODO | TODO |
+| 12,288 | 2700.81 | TODO | TODO | 87.63 | TODO | TODO | 89.45 | TODO | TODO |
+| 16,384 | 2662.55 | TODO | TODO | 87.85 | TODO | TODO | 90.10 | TODO | TODO |
+| 32,768 | 2579.23 | TODO | TODO | 84.10 | TODO | TODO | 90.45 | TODO | TODO |
+| 65,536 | 2489.65 | TODO | TODO | 85.43 | TODO | TODO | 84.49 | TODO | TODO |
+| 131,072 | 2339.03 | TODO | TODO | 80.35 | TODO | TODO | 83.65 | TODO | TODO |
+| 262,144 | 2168.45 | TODO | TODO | 82.63 | TODO | TODO | 75.05 | TODO | TODO |
+| 524,288 | 1882.37 | TODO | TODO | 72.92 | TODO | TODO | 71.66 | TODO | TODO |
+| 1,000,000 | 1524.28 | TODO | TODO | 67.08 | TODO | TODO | 67.99 | TODO | TODO |
 <!-- /bench -->
 
 ### Multiple users, autoregressive
@@ -296,11 +317,11 @@ so its cells read `TODO`.
 <!-- bench:multi-ar@gorgon-halo -->
 | NemoChonk-Nano-95B-A7B UD-Q4_K_XL AR<br>Users | Gufo AR (tok/s) | llama.cpp AR (tok/s) | Gain |
 | ---: | ---: | ---: | ---: |
-| 1 | 38.44 | TODO | TODO |
-| 2 | 72.25 | TODO | TODO |
-| 4 | 123.28 | TODO | TODO |
-| 6 | 156.89 | TODO | TODO |
-| 8 | 186.41 | TODO | TODO |
+| 1 | 57.26 | TODO | TODO |
+| 2 | 107.54 | TODO | TODO |
+| 4 | 190.89 | TODO | TODO |
+| 6 | 238.65 | TODO | TODO |
+| 8 | 299.10 | TODO | TODO |
 <!-- /bench -->
 
 ### Multiple users, speculative
@@ -308,11 +329,11 @@ so its cells read `TODO`.
 <!-- bench:multi-drafter@gorgon-halo -->
 | NemoChonk-Nano-95B-A7B UD-Q4_K_XL MTP<br>Users | Gufo mixed (tok/s) | llama.cpp mixed (tok/s) | Gain | Gufo repetitive (tok/s) | llama.cpp repetitive (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 70.79 | TODO | TODO | 66.11 | TODO | TODO |
-| 2 | 114.47 | TODO | TODO | 104.22 | TODO | TODO |
-| 4 | 125.04 | TODO | TODO | 124.67 | TODO | TODO |
-| 6 | 155.62 | TODO | TODO | 155.24 | TODO | TODO |
-| 8 | 181.29 | TODO | TODO | 180.87 | TODO | TODO |
+| 1 | 103.20 | TODO | TODO | 91.42 | TODO | TODO |
+| 2 | 175.89 | TODO | TODO | 158.39 | TODO | TODO |
+| 4 | 269.70 | TODO | TODO | 242.77 | TODO | TODO |
+| 6 | 295.96 | TODO | TODO | 259.37 | TODO | TODO |
+| 8 | 349.97 | TODO | TODO | 304.49 | TODO | TODO |
 <!-- /bench -->
 
 ### Loading time
@@ -320,7 +341,7 @@ so its cells read `TODO`.
 <!-- bench:loading@gorgon-halo -->
 | NemoChonk-Nano-95B-A7B UD-Q4_K_XL<br>Target | Gufo ready (s) | llama.cpp ready (s) | Gain |
 | --- | ---: | ---: | ---: |
-| Q4 | 18.04 | TODO | TODO |
+| Q4 | 22.02 | TODO | TODO |
 <!-- /bench -->
 
 ### Memory occupation
@@ -328,6 +349,6 @@ so its cells read `TODO`.
 <!-- bench:memory@gorgon-halo -->
 | NemoChonk-Nano-95B-A7B UD-Q4_K_XL AR<br>Workload | Gufo GiB | llama.cpp GiB | Gain |
 | --- | ---: | ---: | ---: |
-| pp2048 + tg128 | 56.42 | TODO | TODO |
-| 16K prefix, pp4096 + tg128 | 66.27 | TODO | TODO |
+| pp2048 + tg128 | 57.82 | TODO | TODO |
+| 16K prefix, pp4096 + tg128 | 67.69 | TODO | TODO |
 <!-- /bench -->
