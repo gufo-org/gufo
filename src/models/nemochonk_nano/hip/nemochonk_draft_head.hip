@@ -1,4 +1,5 @@
 #include "src/models/nemochonk_nano/hip/nemochonk_draft_head.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_load_once.hpp"
 
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
@@ -157,7 +158,7 @@ __global__ __launch_bounds__(kSignThreads, 1) void SignScoresChunkTopKernel(
       uint4 q[kSignRestWords / 4];
 #pragma unroll
       for (int i = 0; i < kSignRestWords / 4; ++i)
-        q[i] = p[i];
+        q[i] = LoadOnce(p + i);
       const float* l = lut + kSignLeadWords * 8 * 16;
       float acc = first ? acc0 : acc1;
 #pragma unroll
@@ -270,7 +271,7 @@ __global__ __launch_bounds__(256) void GatherGemvQ8Kernel(
     float s = 0.0f;
 #pragma unroll
     for (int h = 0; h < 2; ++h) {
-      const int4 v = q[h];
+      const int4 v = LoadOnce(q + h);
       const int words[4] = {v.x, v.y, v.z, v.w};
 #pragma unroll
       for (int wi = 0; wi < 4; ++wi) {

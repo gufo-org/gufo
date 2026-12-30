@@ -2256,7 +2256,7 @@ void Engine::PrefetchAfterGdp(const DeviceBlock& b) {
   hipk::Prefetch(side_, p, gdp_pairs_, ++gdp_launches_ * hipk::kGdpMegaPairs);
 }
 
-void Engine::PrefetchNext() {
+void Engine::PrefetchNext(bool drafting) {
   if (!side_concurrent_)
     return;
   Check(hipEventRecord(fork_ev_, stream_), "prefetch fork");
@@ -2264,9 +2264,13 @@ void Engine::PrefetchNext() {
   hipk::PrefetchRanges p;
   if (mtp_loaded_)
     AddHead(p, mtp_eh_proj_, kPrefetchInputBytes);
-  const DeviceBlock& b = blocks_.front();
-  AddHead(p, b.kind.mixer == Mixer::kGdp ? b.gdp_proj : b.mqa_proj,
-          kPrefetchInputBytes);
+  // Not between drafts: it would push the draft head's first sketch, which the
+  // next draft reads again, out of the cache.
+  if (!drafting) {
+    const DeviceBlock& b = blocks_.front();
+    AddHead(p, b.kind.mixer == Mixer::kGdp ? b.gdp_proj : b.mqa_proj,
+            kPrefetchInputBytes);
+  }
   hipk::Prefetch(side_, p);
 }
 
@@ -3272,7 +3276,7 @@ void Engine::Pass(Session& s, Scratch& sc, const std::int32_t* tokens_host,
   if (mtp_loaded_ && follow)
     MtpFollow(s, sc, pos0, rows);
   if (!sc.prefill)
-    PrefetchNext();
+    PrefetchNext(false);
 }
 
 void Engine::Synchronize(const char* what) {
@@ -4150,7 +4154,7 @@ Engine::DraftPick Engine::MtpDraftGreedy(Session& s, std::int32_t token,
   MtpDraft(s, token, step);
   hipk::ShortlistPick(stream_, sl_logits_, sl_ids_, kShortlist,
                       &host_dev_->pick_token, &host_dev_->pick_prob);
-  PrefetchNext();
+  PrefetchNext(true);
   Synchronize("draft pick");
   return {host_out_->pick_token, host_out_->pick_prob};
 }
@@ -4168,7 +4172,7 @@ void Engine::MtpDraftTop(Session& s, std::int32_t token, int step, int k,
                  host_dev_->top_vals);
     hipk::MapIds(stream_, sl_ids_, host_dev_->top_ids, k);
   }
-  PrefetchNext();
+  PrefetchNext(true);
   Synchronize("draft top");
   std::memcpy(ids, host_out_->top_ids, k * sizeof(std::int32_t));
   std::memcpy(logits, host_out_->top_vals, k * sizeof(float));

@@ -775,7 +775,7 @@ private:
   void PrefetchAfterGdp(const DeviceBlock& b);
   /// After the last launch of a decode pass or a draft: what a next draft and
   /// a next pass read first, while the host picks the token.
-  void PrefetchNext();
+  void PrefetchNext(bool drafting);
   [[nodiscard]] const hipk::Q8Matrix* NextInput(const DeviceBlock& b) const;
   /// Routed + shared experts into sc.upd (shared on `xf`, F16 values when
   /// `xf_f16`; routed on `xs`).
