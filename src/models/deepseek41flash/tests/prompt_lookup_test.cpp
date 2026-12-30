@@ -195,6 +195,12 @@ void CheckAccidentalRepeat() {
   Require(find(0).length == 0 && period == 0, "a short repeat was copied");
   Require(find(Lookup::kNoResume).length != 0 && period == 0,
           "a phrase of the prompt was taken for a loop");
+  // Too little context for a match, or nothing to resume: also no loop.
+  period = 1;
+  const auto none = h.lookup.Find(
+      {}, std::span<const std::int32_t>(&h.anchor, 1), Lookup::kMinMatch, false,
+      nullptr, Lookup::kNoResume, &period);
+  Require(none.length == 0 && period == 0, "an early return left a period");
 }
 
 }  // namespace

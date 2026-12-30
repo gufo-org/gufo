@@ -207,6 +207,9 @@ public:
                            std::size_t* agreed = nullptr,
                            std::size_t own = kNoResume,
                            std::size_t* period = nullptr) const {
+    if (period != nullptr) {
+      *period = 0;
+    }
     const std::size_t context = committed.size() + tail.size();
     const std::size_t available =
         request_start_ == kNoResume
@@ -259,8 +262,8 @@ public:
     }
     const std::size_t distance = context - best.start;
     const bool loop = period != nullptr && best.length >= distance;
-    if (period != nullptr) {
-      *period = loop ? distance : 0;
+    if (loop) {
+      *period = distance;
     }
     if (agreed != nullptr && best.length != 0) {
       std::size_t same = loop ? best.length : prev_.size() - best.start;
