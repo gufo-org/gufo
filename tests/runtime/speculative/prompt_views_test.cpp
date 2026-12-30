@@ -84,17 +84,32 @@ void Views() {
              v.json[0] == "08:59 a\\n08:59 b\\n09:00 c\\n09:00 d\\n",
          "views: timestamps are text");
   v = gs::ViewsOf("1: a\r\n2: \r\n3: b\r\n");
-  Expect(v.plain.size() == 1 && v.plain[0] == "a\n\nb\n" &&
-             v.json.size() == 1 && v.json[0] == "a\\n\\nb\\n",
-         "views: \"\\r\\n\" lines as a reply writes them");
+  Expect(v.plain.size() == 2 && v.plain[1] == "a\n\nb\n" &&
+             v.json.size() == 2 && v.json[1] == "a\\n\\nb\\n",
+         "views: \"\\r\\n\" lines with \"\\n\", as a reply may write them");
+  Expect(v.plain.size() == 2 && v.plain[0] == "a\r\n\r\nb\r\n" &&
+             v.json.size() == 2 && v.json[0] == "a\\r\\n\\r\\nb\\r\\n",
+         "views: and first as they stand");
+  // Only the runs that hold a "\r\n" get a second view.
+  v = gs::ViewsOf("1| a\n2| b\n3| c\nx\r\ny\r\n");
+  Expect(v.plain.size() == 1 && v.plain[0] == "a\nb\nc\n" &&
+             v.json.size() == 3 && v.json[1] == "x\\r\\ny\\r\\n" &&
+             v.json[2] == "x\\ny\\n",
+         "views: a second view only of runs with \"\\r\\n\"");
 }
 
 void PlainAlone() {
   for (const std::string_view s :
-       {"text\n1| a\n2| b\n3| c\nmore\nend\n9\td\r\n10\t e\r\n11\t", "a\nb\n",
+       {"text\n1| a\n2| b\n3| c\nmore\nend\n9\td\n10\t e\n11\t", "a\nb\n",
         "1: a\n", ""})
     Expect(gs::WithoutLineNumbers(s) == gs::ViewsOf(s).plain,
            "views: the plain ones alone");
+  // One view a run, also of a "\r\n" file: PromptLookup examines only its
+  // latest candidates, and twice the views would hide half of the files.
+  Expect(gs::WithoutLineNumbers(
+             "1| a\r\n2| b\r\n3| c\r\nx\n7\td\r\n8\te\r\n9\t") ==
+             std::vector<std::string>{"a\nb\nc\n", "d\ne\n"},
+         "views: the plain ones alone, with \"\\n\" lines");
 }
 
 // Tokens as a byte-level BPE makes them: a word with the space before it, a
@@ -229,6 +244,31 @@ void Copies() {
          "copies: none in unrelated text");
 }
 
+// A "\r\n" file, written back with "\n" lines or with its own.
+void CrlfCopies() {
+  const auto tok = std::make_shared<Tokenizer>();
+  std::string lf, crlf, numbered;
+  for (int i = 1; i <= 60; ++i) {
+    const std::string line = "    total_" + std::to_string(i * 37 % 101) +
+                             " += weight[" + std::to_string(i) + "];";
+    lf += line + "\n";
+    crlf += line + "\r\n";
+    numbered += std::to_string(i) + ": " + line + "\r\n";
+  }
+  std::vector<std::uint32_t> prompt = tok->Encode("Read the file:\n");
+  prompt.push_back(Tokenizer::kControl);
+  const auto shown = tok->Encode(numbered);
+  prompt.insert(prompt.end(), shown.begin(), shown.end());
+  prompt.push_back(Tokenizer::kControl);
+  const gs::PromptViews views(prompt, ForViews(tok));
+  views.Wait();
+  const std::vector<std::int32_t> head(prompt.begin(), prompt.end());
+  Expect(Covered(views, head, Ids(*tok, lf), false) > 0.8,
+         "crlf: most of a rewrite with \"\\n\" lines");
+  Expect(Covered(views, head, Ids(*tok, crlf), false) > 0.8,
+         "crlf: most of a rewrite that keeps the \"\\r\\n\"");
+}
+
 // A run of equal lines: the copy comes from where enough of them follow.
 void Repeats() {
   const auto tok = std::make_shared<Tokenizer>();
@@ -328,6 +368,7 @@ int main() {
   Views();
   PlainAlone();
   Copies();
+  CrlfCopies();
   Repeats();
   Lookups();
   Builds();

@@ -24,8 +24,8 @@ std::string_view LineAt(std::string_view s, std::size_t at) {
       at, nl == std::string_view::npos ? std::string_view::npos : nl + 1 - at);
 }
 
-/// `source` with "\n" for "\r\n": replies end their lines so, also when they
-/// copy a "\r\n" file.
+/// `source` with "\n" for "\r\n", as a reply that copies a "\r\n" file may
+/// end its lines.
 std::string ReplyLines(std::string_view source) {
   std::string text;
   text.reserve(source.size());
@@ -74,6 +74,21 @@ void ForEachRun(std::string_view text, const Take& take) {
       take(text.substr(at, end - at), false);
     at = end;
   }
+}
+
+/// ForEachRun over `source` as a reply may write it back: every run with "\n"
+/// lines, and one that holds a "\r\n" also as it stands, just before. A "\r"
+/// moves no run's bounds. Where lookups take the latest of equal matches the
+/// "\n" form's copy wins, and a reply that keeps the "\r\n" finds its own
+/// among the next candidates.
+template<typename Take>
+void ForEachReplyRun(std::string_view source, const Take& take) {
+  ForEachRun(source, [&](std::string_view run, bool numbered) {
+    const std::string lines = ReplyLines(run);
+    if (lines.size() != run.size())
+      take(run, numbered);
+    take(lines, numbered);
+  });
 }
 
 /// A numbered run without its numbers.
@@ -189,7 +204,7 @@ std::size_t LineNumberLength(std::string_view line) {
 
 ViewTexts ViewsOf(std::string_view source) {
   ViewTexts out;
-  ForEachRun(ReplyLines(source), [&](std::string_view run, bool numbered) {
+  ForEachReplyRun(source, [&](std::string_view run, bool numbered) {
     if (!numbered) {
       out.json.push_back(JsonBody(run));
       return;
