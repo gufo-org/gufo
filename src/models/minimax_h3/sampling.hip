@@ -39,7 +39,8 @@ bool ValidateTarget(std::string* error) {
                         hipGetErrorString(status));
     return false;
   }
-  if (!gufo::hip::IsRdna35(properties.gcnArchName) ||
+  if (!(gufo::hip::IsRdna35(properties.gcnArchName) ||
+        gufo::hip::IsRdna3(properties.gcnArchName)) ||
       properties.integrated == 0) {
     SetError(error,
              "MiniMax H3 Euler sampling supports only integrated RDNA 3.5 "

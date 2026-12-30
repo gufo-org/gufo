@@ -1,17 +1,26 @@
-//! The RDNA 3.5 parts Gufo runs on. `src/runtime/hip/arch.hpp` has the same
+//! The RDNA parts Gufo runs on. `src/runtime/hip/arch.hpp` has the same
 //! rules for C++; `tests/runtime/diagnostics/machine_inventory_test.cpp`
 //! compares the two.
 
 pub const GFX1150: &str = "gfx1150";
 pub const GFX1151: &str = "gfx1151";
+// RDNA 3 (Phoenix / Hawk Point, Radeon 780M) — a separate family from the
+// RDNA 3.5 parts above: a different instruction subset and register file, so
+// is_rdna35 must not match it even though target() recognises it.
+pub const GFX1103: &str = "gfx1103";
 
 pub fn is_rdna35(arch: &[u8]) -> bool {
-    target(arch).is_some()
+    [GFX1150, GFX1151].into_iter().any(|target| arch.starts_with(target.as_bytes()))
+}
+
+/// Whether `arch` is the RDNA 3 APU (gfx1103), the other family Gufo runs on.
+pub fn is_rdna3(arch: &[u8]) -> bool {
+    arch.starts_with(GFX1103.as_bytes())
 }
 
 /// The target `arch` names, without its feature flags.
 pub(crate) fn target(arch: &[u8]) -> Option<&'static str> {
-    [GFX1150, GFX1151].into_iter().find(|target| arch.starts_with(target.as_bytes()))
+    [GFX1150, GFX1151, GFX1103].into_iter().find(|target| arch.starts_with(target.as_bytes()))
 }
 
 /// The target of a PCI id, for when HIP does not report the card.
@@ -20,13 +29,23 @@ pub fn pci_target(pci_id: &[u8]) -> Option<&'static str> {
     if has(b"1002:150e") {
         return Some(GFX1150);
     }
+    if has(b"1002:1900") {
+        return Some(GFX1103);
+    }
     [b"1002:1586", b"1002:1587", b"1002:1588"].into_iter().any(|id| has(id)).then_some(GFX1151)
 }
 
 /// Strix Halo always has LPDDR5X. Strix Point ships with DDR5 or LPDDR5X, so
-/// the part does not tell.
+/// the part does not tell. The RDNA 3 APU borrows ordinary system memory
+/// through the GTT instead of a unified pool.
 pub fn memory_type(target: &str) -> &'static str {
-    if target == GFX1151 { "LPDDR5X (Unified)" } else { "Unified" }
+    if target == GFX1151 {
+        "LPDDR5X (Unified)"
+    } else if target == GFX1103 {
+        "Shared System Memory (GTT)"
+    } else {
+        "Unified"
+    }
 }
 
 /// What a machine with `arch` is called. The CPU model comes first, then the
@@ -43,6 +62,9 @@ pub fn product(arch: &[u8], gpu_name: &[u8], cpu_model: &[u8]) -> &'static str {
                 _ => "AMD RDNA 3.5 GPU (gfx1151)",
             }
         }
+        // Radeon 780M ships in both Phoenix (Ryzen 7040) and Hawk Point
+        // (Ryzen 8040); the GPU name alone does not tell them apart.
+        Some(GFX1103) => "AMD RDNA 3 GPU (gfx1103, Radeon 780M)",
         // Radeon 890M and 880M ship in both, so the GPU name settles nothing.
         Some(_) => match model_number(cpu_model, b"Ryzen AI 9") {
             360..380 => "AMD Strix Point GPU (gfx1150, Radeon 890M/880M)",

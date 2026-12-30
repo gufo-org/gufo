@@ -118,7 +118,7 @@ gpu_product AMD Gorgon Halo GPU (gfx1151, Radeon 8065S)
       Required   : x86_64-linux or x86_64-windows
   - gpu [supported]
       Detected   : gfx1151
-      Required   : gfx1151 or gfx1150
+      Required   : gfx1151, gfx1150, or gfx1103
   - kernel_driver [supported]
       Detected   : amdgpu: loaded
       Required   : amdgpu: loaded
@@ -138,7 +138,7 @@ gpu_product AMD Gorgon Halo GPU (gfx1151, Radeon 8065S)
       "component": "gpu",
       "verdict": "supported",
       "detectedValue": "gfx1151",
-      "requiredValue": "gfx1151 or gfx1150",
+      "requiredValue": "gfx1151, gfx1150, or gfx1103",
       "evidence": "HIP + /sys/class/drm",
       "remediationHint": "None"
     },
@@ -177,7 +177,7 @@ gpu_product AMD Gorgon Halo GPU (gfx1151, Radeon 8065S)
 
   - gpu [supported]
       Detected   : gfx1151
-      Required   : gfx1151 or gfx1150
+      Required   : gfx1151, gfx1150, or gfx1103
 === compatibility gpu supported=true json
 {
   "overallVerdict": "supported",
@@ -186,7 +186,7 @@ gpu_product AMD Gorgon Halo GPU (gfx1151, Radeon 8065S)
       "component": "gpu",
       "verdict": "supported",
       "detectedValue": "gfx1151",
-      "requiredValue": "gfx1151 or gfx1150",
+      "requiredValue": "gfx1151, gfx1150, or gfx1103",
       "evidence": "HIP + /sys/class/drm",
       "remediationHint": "None"
     }

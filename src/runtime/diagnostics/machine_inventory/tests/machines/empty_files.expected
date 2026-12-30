@@ -116,8 +116,8 @@ none
       Required   : x86_64-linux or x86_64-windows
   - gpu [unsupported]
       Detected   : 
-      Required   : gfx1151 or gfx1150
-      Remediation: gufo requires an AMD RDNA 3.5 integrated GPU: gfx1151 (Strix Halo, Radeon 8060S/8050S; Gorgon Halo, Radeon 8065S) or gfx1150 (Strix Point or Gorgon Point, Radeon 890M/880M). Detected: 
+      Required   : gfx1151, gfx1150, or gfx1103
+      Remediation: gufo requires an AMD RDNA 3 or RDNA 3.5 integrated GPU: gfx1151 (Strix Halo, Radeon 8060S/8050S; Gorgon Halo, Radeon 8065S), gfx1150 (Strix Point or Gorgon Point, Radeon 890M/880M), or gfx1103 (Phoenix or Hawk Point, Radeon 780M). Detected: 
   - kernel_driver [supported]
       Detected   : amdgpu: loaded
       Required   : amdgpu: loaded
@@ -137,9 +137,9 @@ none
       "component": "gpu",
       "verdict": "unsupported",
       "detectedValue": "",
-      "requiredValue": "gfx1151 or gfx1150",
+      "requiredValue": "gfx1151, gfx1150, or gfx1103",
       "evidence": "HIP + /sys/class/drm",
-      "remediationHint": "gufo requires an AMD RDNA 3.5 integrated GPU: gfx1151 (Strix Halo, Radeon 8060S/8050S; Gorgon Halo, Radeon 8065S) or gfx1150 (Strix Point or Gorgon Point, Radeon 890M/880M). Detected: "
+      "remediationHint": "gufo requires an AMD RDNA 3 or RDNA 3.5 integrated GPU: gfx1151 (Strix Halo, Radeon 8060S/8050S; Gorgon Halo, Radeon 8065S), gfx1150 (Strix Point or Gorgon Point, Radeon 890M/880M), or gfx1103 (Phoenix or Hawk Point, Radeon 780M). Detected: "
     },
     {
       "component": "kernel_driver",
@@ -176,8 +176,8 @@ none
 
   - gpu [unsupported]
       Detected   : 
-      Required   : gfx1151 or gfx1150
-      Remediation: gufo requires an AMD RDNA 3.5 integrated GPU: gfx1151 (Strix Halo, Radeon 8060S/8050S; Gorgon Halo, Radeon 8065S) or gfx1150 (Strix Point or Gorgon Point, Radeon 890M/880M). Detected: 
+      Required   : gfx1151, gfx1150, or gfx1103
+      Remediation: gufo requires an AMD RDNA 3 or RDNA 3.5 integrated GPU: gfx1151 (Strix Halo, Radeon 8060S/8050S; Gorgon Halo, Radeon 8065S), gfx1150 (Strix Point or Gorgon Point, Radeon 890M/880M), or gfx1103 (Phoenix or Hawk Point, Radeon 780M). Detected: 
 === compatibility gpu supported=false json
 {
   "overallVerdict": "unsupported",
@@ -186,9 +186,9 @@ none
       "component": "gpu",
       "verdict": "unsupported",
       "detectedValue": "",
-      "requiredValue": "gfx1151 or gfx1150",
+      "requiredValue": "gfx1151, gfx1150, or gfx1103",
       "evidence": "HIP + /sys/class/drm",
-      "remediationHint": "gufo requires an AMD RDNA 3.5 integrated GPU: gfx1151 (Strix Halo, Radeon 8060S/8050S; Gorgon Halo, Radeon 8065S) or gfx1150 (Strix Point or Gorgon Point, Radeon 890M/880M). Detected: "
+      "remediationHint": "gufo requires an AMD RDNA 3 or RDNA 3.5 integrated GPU: gfx1151 (Strix Halo, Radeon 8060S/8050S; Gorgon Halo, Radeon 8065S), gfx1150 (Strix Point or Gorgon Point, Radeon 890M/880M), or gfx1103 (Phoenix or Hawk Point, Radeon 780M). Detected: "
     }
   ]
 }

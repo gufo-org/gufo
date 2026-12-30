@@ -119,7 +119,7 @@ impl Inventory {
     }
 
     pub fn supported_gpu(&self) -> bool {
-        arch::is_rdna35(&self.gpu.architecture)
+        arch::is_rdna35(&self.gpu.architecture) || arch::is_rdna3(&self.gpu.architecture)
     }
 
     /// Empty for an unsupported GPU.
