@@ -238,6 +238,14 @@ public:
     *error = "this conversation cannot delete items";
     return false;
   }
+  /// nullopt keeps client or VAD turn boundaries. For continuous duplex,
+  /// AppendAudio consumes all input including silence, with no CommitAudio.
+  /// Return true after an append to send a reply immediately through Respond,
+  /// false to keep listening. Remain in the chosen mode for the session.
+  [[nodiscard]] virtual std::optional<bool> duplex_reply_ready()
+      const noexcept {
+    return std::nullopt;
+  }
 };
 
 /// Abstract capability runner for speech recognition models.

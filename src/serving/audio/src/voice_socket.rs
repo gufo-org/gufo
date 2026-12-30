@@ -564,6 +564,14 @@ impl Host for Worker<'_> {
         self.shared.send(json)
     }
 
+    fn duplex_reply_ready(&self) -> Option<bool> {
+        let check = self.model.table().duplex_reply_ready?;
+        let mut ready = false;
+        // SAFETY: as `Model` says; the output lives through this call.
+        let duplex = unsafe { check(self.model.handle(), &raw mut ready) };
+        duplex.then_some(ready)
+    }
+
     fn configure(&mut self, settings: &Settings) -> Result<(), String> {
         let model = self.model;
         if !settings.voice.is_empty() {

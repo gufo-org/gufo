@@ -66,6 +66,32 @@ gufo serve --max-request-bytes 268435456 asr --model qwen3-asr
 
 Messages are limited to 4 MiB, and queued input to 8 MiB or 128 messages.
 
+### Continuous duplex
+
+If the provider documents **continuous duplex**, the model listens while it
+speaks and decides when to answer. Connect to `/v1/realtime` without
+`intent`. After `session.created`, keep sending mono 24 kHz signed 16-bit
+little-endian PCM, including silence. Each append holds base64 audio. For
+example, these three silent samples show the wire format.
+
+```json
+{"type":"input_audio_buffer.append","audio":"AAAAAAAA"}
+```
+
+Leave `audio.input.turn_detection` and `audio.input.transcription` at their
+default `null`. The model can listen through several appends without sending
+anything. Read replies concurrently. Each output unit runs from
+`response.created` to `response.done`. Play the base64
+`response.output_audio.delta` chunks in the same PCM format and read
+`response.output_audio_transcript.delta` for text. Keep sending audio
+throughout playback.
+
+`response.cancel` asks the model to stop the active reply.
+`input_audio_buffer.clear` drops buffered input. Manual commits,
+`response.create` and `conversation.item.create` return an error event.
+Follow the provider's limit on samples per append. The browser page at
+`/voice` uses turn-based controls.
+
 ## Speech synthesis
 
 `POST /v1/audio/speech` takes `model`, `input`, `voice`, `response_format`,

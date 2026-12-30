@@ -318,6 +318,11 @@ void AddConversationCalls(GufoAsrModel& table) {
     });
   };
   table.respond = Respond;
+  table.duplex_reply_ready = [](void* conversation, bool* ready) noexcept {
+    const auto state = ConversationOf(conversation).duplex_reply_ready();
+    *ready = state.value_or(false);
+    return state.has_value();
+  };
 }
 
 }  // namespace

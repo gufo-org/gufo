@@ -247,6 +247,8 @@ pub struct GufoAsrModel {
             out: *const GufoAudioModelOut,
         ) -> bool,
     >,
+    pub duplex_reply_ready:
+        Option<unsafe extern "C" fn(conversation: *mut c_void, ready: *mut bool) -> bool>,
 }
 
 impl GufoAsrModel {
@@ -285,6 +287,7 @@ impl GufoAsrModel {
         add_tool_outputs: None,
         delete_user_turn: None,
         respond: None,
+        duplex_reply_ready: None,
     };
 }
 

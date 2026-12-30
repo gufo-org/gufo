@@ -819,6 +819,23 @@ unchanged. `tool_choice` `none` also applies to a session. The handshake selects
 holds conversations, is a browser client for it. Event-level behavior is
 documented by the model's provider (for example the LFM3-Audio extension).
 
+A [continuous duplex](../server/audio.md#continuous-duplex) provider returns
+an engaged value from `VoiceConversation::duplex_reply_ready()` throughout the
+connection. The default `std::nullopt` keeps turn-based handling. The worker
+calls `AppendAudio` with each validated append, then checks the result.
+`false` keeps listening. `true` starts one ordinary response with the current
+session settings. The worker finishes `Respond` before applying the next
+event. The reader keeps accepting input within the socket queue limits.
+The provider owns its partial samples and must bound that buffer. The
+120-second cumulative turn limit applies to a single append here, subject
+to the smaller WebSocket message limit and any provider limit.
+
+Only a running `Respond` can observe `response.cancel`. Providers should
+bound work inside `AppendAudio` because that call has no cancellation
+callback. The client can clear partial audio but cannot retract audio that
+the model has processed. Invalid appends produce an error event and never
+start a response. An unsupported session update leaves the settings intact.
+
 `POST /v1/systemone` (`gufo serve decision`) answers one JSON decision
 request with the loaded model; a `model` field, when present, must name it.
 Malformed JSON and requests the model rejects return 400. Requests are

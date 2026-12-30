@@ -213,6 +213,9 @@ typedef struct GufoAsrModel {
                   const GufoAudioConversationSettings* settings,
                   const GufoAudioReplyEvents* events, GufoAudioReply* reply,
                   const GufoAudioModelOut* out);
+  /* Returns true for provider-driven duplex. In that case ready receives
+   * whether the most recent append produced a reply. */
+  bool (*duplex_reply_ready)(void* conversation, bool* ready);
 } GufoAsrModel;
 
 typedef enum GufoTtsVariant {
