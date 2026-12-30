@@ -13,7 +13,6 @@ gufo_extension_target(
     nemochonk_probe.cpp
     nemochonk_extension.cpp
     text/nemochonk_chat_template.cpp
-    text/nemochonk_copy_views.cpp
     text/nemochonk_gguf_meta.cpp
     text/nemochonk_gufo_adapter.cpp
     text/nemochonk_json.cpp
@@ -75,19 +74,6 @@ if(TARGET nemochonk_nano_text_test)
     NEMOCHONK_TEXT_GOLDENS_DIR="${GUFO_EXTENSION_BUILD_ROOT}/tests/text/goldens")
   add_test(NAME nemochonk_nano.text COMMAND nemochonk_nano_text_test)
   set_tests_properties(nemochonk_nano.text PROPERTIES
-    LABELS "cpu;nemochonk-nano")
-endif()
-
-# Prompt views for context copies (line numbers, rewritten texts); with
-# --model MODEL.gguf also the copies a rewritten reply finds.
-gufo_extension_target(
-  NAME nemochonk_nano_copy_views_test
-  SOURCES tests/text/nemochonk_copy_views_test.cpp
-  LINK_LIBRARIES gufo_nemochonk_nano
-)
-if(TARGET nemochonk_nano_copy_views_test)
-  add_test(NAME nemochonk_nano.copy_views COMMAND nemochonk_nano_copy_views_test)
-  set_tests_properties(nemochonk_nano.copy_views PROPERTIES
     LABELS "cpu;nemochonk-nano")
 endif()
 
@@ -262,6 +248,19 @@ gufo_extension_target(
 if(TARGET nemochonk_nano_waits_test)
   add_test(NAME nemochonk_nano.waits COMMAND nemochonk_nano_waits_test)
   set_tests_properties(nemochonk_nano.waits PROPERTIES
+    LABELS "gpu;hip;rdna35;nemochonk-nano;nemochonk-nano-gpu")
+endif()
+
+# GPU test: decode products with a BF16 matrix's 12-bit copy, bit for bit.
+# Random inputs, no model.
+gufo_extension_target(
+  NAME nemochonk_nano_dense_test
+  SOURCES tests/nemochonk_dense_test.cpp
+  LINK_LIBRARIES gufo_nemochonk_nano_hip hip::host
+)
+if(TARGET nemochonk_nano_dense_test)
+  add_test(NAME nemochonk_nano.dense COMMAND nemochonk_nano_dense_test)
+  set_tests_properties(nemochonk_nano.dense PROPERTIES
     LABELS "gpu;hip;rdna35;nemochonk-nano;nemochonk-nano-gpu")
 endif()
 

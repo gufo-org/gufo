@@ -22,6 +22,7 @@
 #include <gufo/ext/experimental/admission_query.hpp>
 #include <gufo/ext/experimental/buffer_sink.hpp>
 #include <gufo/ext/experimental/device_lora.hpp>
+#include <gufo/ext/experimental/prompt_views.hpp>
 #include <gufo/ext/experimental/state_memory.hpp>
 #include <gufo/ext/gguf_identity.hpp>
 #include <gufo/ext/gguf_reader.hpp>
@@ -70,6 +71,13 @@ constexpr std::size_t kSharedPassTokens = 2048;
 constexpr std::string_view kModelId = "inkling-2-mini";
 
 struct Inkling2PromptContext;
+
+/// Where copied proposals start: in the request's history, or in a view of
+/// its prompt (`view`).
+struct CopySource {
+  std::size_t start{0};
+  std::optional<speculative::ViewResume> view;
+};
 
 class Inkling2State final : public g::TextRunnerState {
 public:
@@ -139,6 +147,9 @@ public:
   std::vector<std::int32_t> history;
   bool history_ok{false};
   speculative::PromptLookup<std::int32_t> lookup;
+  /// The prompt's text as a reply writes it: numbered lines without their
+  /// numbers, and JSON-escaped for tool arguments.
+  speculative::ViewLookup views;
   CopyBackoff copy_backoff;
   /// Wide copies (a request decoding alone): `copy_run` when the last cycle's
   /// copied proposals were all kept (the next cycle copies first);
@@ -869,6 +880,10 @@ public:
       st.history.clear();
     st.lookup.Clear();
     st.lookup.BeginRequest();
+    if (st.history_ok && max_draft_ > 0)
+      StartPromptViews(st, c->tokens);
+    else
+      st.views.Clear();
   }
   [[nodiscard]] g::InitialOutputState InitialOutputState(
       const g::ChatRequest&) const override {
@@ -1359,15 +1374,68 @@ public:
     return m;
   }
 
+  /// Views of the request's prompt, built in the background while it prefills.
+  void StartPromptViews(Inkling2State& st,
+                        std::span<const std::int32_t> prompt) const {
+    speculative::ViewTokenizer tokenizer;
+    tokenizer.append = [tok = tok_](std::uint32_t id, std::string& text) {
+      if (id >= tok->VocabSize() || tok->IsSpecial(id))
+        return false;
+      text += tok->TokenBytes(id);
+      return true;
+    };
+    tokenizer.encode = [tok = tok_](std::string_view text,
+                                    std::vector<std::uint32_t>& ids) {
+      tok->EncodeOrdinary(text, &ids);
+    };
+    st.views.Build(
+        {reinterpret_cast<const std::uint32_t*>(prompt.data()), prompt.size()},
+        std::move(tokenizer));
+  }
+
+  /// Copied proposals from a view of the prompt that continues the reply plus
+  /// `tail` for more than `context` tokens, the length of the context's own
+  /// match. Returns their count, up to `limit`.
+  static int CopyView(const Inkling2State& st,
+                      std::span<const std::int32_t> tail, std::size_t minimum,
+                      std::size_t context, std::size_t limit,
+                      std::int32_t* drafts, CopySource* source) {
+    const auto reply = std::span<const std::int32_t>(st.history)
+                           .subspan(st.lookup.Save().request_start);
+    const auto copy =
+        st.views.Find(reply, tail, minimum, context, limit,
+                      st.block == Block::kTool || st.block == Block::kToolBody);
+    if (copy.match == 0)
+      return 0;
+    std::ranges::copy(copy.tokens, drafts);
+    *source = {.start = copy.start,
+               .view = speculative::ViewResume{.json = copy.json,
+                                               .start = copy.start}};
+    return static_cast<int>(copy.tokens.size());
+  }
+
+  /// Records a verified copy: `kept` of its `width` proposals.
+  static void ObserveCopy(Inkling2State& st, const CopySource& source,
+                          int width, int kept) {
+    const auto proposed = static_cast<std::size_t>(width);
+    const auto accepted = static_cast<std::size_t>(kept);
+    if (source.view)
+      st.views.Observe(*source.view, proposed, accepted);
+    else
+      st.lookup.Observe(source.start, proposed, accepted);
+    st.copy_backoff.Observe(width, kept);
+  }
+
   /// Copy drafts (prompt lookup): when the request's last tokens repeat an
   /// earlier stretch of its context (speculative::PromptLookup's rules: 12
   /// matching generated tokens, 24 for sampled requests, 5 where the last
   /// accepted copy left off), up to `limit` of the tokens that followed that
-  /// stretch are proposed in place of the drafter's. Called after the anchor
-  /// was committed. Returns the number of proposals; `start` is the index of
-  /// their source and `conf` their calibration bins.
+  /// stretch are proposed in place of the drafter's. A longer match in a view
+  /// of the prompt goes first. Called after the anchor was committed. Returns
+  /// the number of proposals; `source` is where they start and `conf` their
+  /// calibration bins.
   int ProposeCopy(Inkling2State& st, bool sampled, std::size_t limit,
-                  std::int32_t* drafts, float* conf, std::size_t* start) const {
+                  std::int32_t* drafts, float* conf, CopySource* source) const {
     using Lookup = speculative::PromptLookup<std::int32_t>;
     const std::size_t pos = st.session().position();
     // Sampled requests only: the drafter's coupled draw misses about a fifth
@@ -1385,6 +1453,12 @@ public:
     const std::size_t minimum =
         sampled ? Lookup::kSampledMinMatch : Lookup::kMinMatch;
     const auto m = st.lookup.Find(st.history, {}, minimum);
+    if (const int v =
+            CopyView(st, {}, minimum, m.length, limit, drafts, source);
+        v > 0) {
+      std::fill_n(conf, v, 0.95F);
+      return v;
+    }
     if (m.length == 0)
       return 0;
     const std::size_t have =
@@ -1398,7 +1472,7 @@ public:
       // an established match, or the shorter one that resumes a copy
       conf[n] = m.length >= minimum ? 0.95F : 0.85F;
     }
-    *start = m.start;
+    *source = {.start = m.start, .view = {}};
     return n;
   }
 
@@ -1406,17 +1480,23 @@ public:
   /// window, once kFarMinMatch generated tokens match it (greedy requests,
   /// before drafting). The drafter can't propose such a stretch (it reads
   /// only its window), so waiting for PromptLookup's 12-token match drafted
-  /// the start of every long-range copy at about one kept token a cycle.
+  /// the start of every long-range copy at about one kept token a cycle. A
+  /// view of the prompt needs PromptLookup's match and a longer one than here.
   /// Called after the anchor was committed and lookup.Step / Extend ran.
   int CopyFar(Inkling2State& st, std::size_t limit, std::int32_t* drafts,
-              std::size_t* start) const {
+              CopySource* source) const {
     if (limit == 0 || !st.copy_backoff.Copy())
       return 0;
     const std::size_t next = st.history.size();
     const std::size_t window = kDraftWindow;
-    const auto m = st.lookup.Find(
-        st.history, {}, kFarMinMatch,
-        [&](std::size_t source) { return next - source >= window; });
+    const auto m =
+        st.lookup.Find(st.history, {}, kFarMinMatch,
+                       [&](std::size_t from) { return next - from >= window; });
+    if (const int v =
+            CopyView(st, {}, speculative::PromptLookup<std::int32_t>::kMinMatch,
+                     m.length, limit, drafts, source);
+        v > 0)
+      return v;
     if (m.length == 0)
       return 0;
     const std::size_t have =
@@ -1428,7 +1508,7 @@ public:
         break;
       drafts[n] = t;
     }
-    *start = m.start;
+    *source = {.start = m.start, .view = {}};
     return n;
   }
   static constexpr std::size_t kFarMinMatch = 6;
@@ -1440,16 +1520,16 @@ public:
   /// never copied: 8 users copying a passage drafted it at ~20 tok/s each.
   int ProposeCopyGreedy(Inkling2State& st, std::size_t limit,
                         std::int32_t* drafts, float* conf,
-                        std::size_t* start) const {
+                        CopySource* source) const {
     const std::size_t pos = st.session().position();
     if (limit == 0 || !st.history_ok || st.history.size() != pos + 1 ||
         !st.lookup.Step(pos))
       return 0;
     st.lookup.Extend(st.history, false);
     const bool backing_off = st.copy_backoff.skip > 0;  // one skip per step
-    int n = CopyAfter(st, {}, limit, drafts, start);
+    int n = CopyAfter(st, {}, limit, drafts, source);
     if (n == 0 && has_drafter_ && !backing_off)
-      n = CopyFar(st, limit, drafts, start);
+      n = CopyFar(st, limit, drafts, source);
     for (int j = 0; j < n; ++j)
       conf[j] = 0.95F;  // the bin of an established copy
     return n;
@@ -1462,16 +1542,21 @@ public:
 
   /// Copied proposals that continue the request's context plus `tail` (the
   /// cycle's drafts after the committed anchor), up to `limit`, written to
-  /// `drafts`: speculative::PromptLookup's match rules (greedy requests).
-  /// Returns their count; `start` is the index of their source. Called
-  /// after the anchor was committed and lookup.Step / Extend ran.
+  /// `drafts`: speculative::PromptLookup's match rules (greedy requests); a
+  /// longer match in a view of the prompt goes first. Returns their count;
+  /// `source` is where they start. Called after the anchor was committed and
+  /// lookup.Step / Extend ran.
   int CopyAfter(Inkling2State& st, std::span<const std::int32_t> tail,
                 std::size_t limit, std::int32_t* drafts,
-                std::size_t* start) const {
+                CopySource* source) const {
     using Lookup = speculative::PromptLookup<std::int32_t>;
     if (limit == 0 || !st.copy_backoff.Copy())
       return 0;
     const auto m = st.lookup.Find(st.history, tail, Lookup::kMinMatch);
+    if (const int v = CopyView(st, tail, Lookup::kMinMatch, m.length, limit,
+                               drafts, source);
+        v > 0)
+      return v;
     if (m.length == 0)
       return 0;
     // A source that ends where the context does repeats it with period
@@ -1485,19 +1570,19 @@ public:
     const std::size_t indexed = st.lookup.IndexedTokens();
     const std::size_t have =
         indexed < history ? std::min(limit, indexed - m.start) : limit;
-    const auto source = [&](std::size_t i) {
+    const auto at = [&](std::size_t i) {
       return i < history                 ? st.history[i]
              : i < history + tail.size() ? tail[i - history]
                                          : drafts[i - history - tail.size()];
     };
     int n = 0;
     for (; static_cast<std::size_t>(n) < have; ++n) {
-      const std::int32_t t = source(m.start + static_cast<std::size_t>(n));
+      const std::int32_t t = at(m.start + static_cast<std::size_t>(n));
       if (tok_->IsStop(static_cast<g::TextRunnerToken>(t)))
         break;
       drafts[n] = t;
     }
-    *start = m.start;
+    *source = {.start = m.start, .view = {}};
     return n;
   }
 
@@ -1694,7 +1779,7 @@ public:
     // requests copy first within the drafter's width, and greedy ones append
     // a copy to the drafter's proposals when the context they extend
     // continues an earlier stretch.
-    std::size_t copy_start = 0;
+    CopySource copy_source;
     int copy_width = 0;   // copied proposals verified
     int draft_width = 0;  // the drafter's proposals before them
     bool copy_only = false;
@@ -1711,7 +1796,7 @@ public:
           st, {},
           std::min<std::size_t>(
               {static_cast<std::size_t>(CopyRows(st) - 1), budget, rows_room}),
-          drafts, &copy_start);
+          drafts, &copy_source);
       if (c > 0) {
         copy_width = c;
         copy_only = true;
@@ -1722,7 +1807,7 @@ public:
           st,
           std::min<std::size_t>(
               {static_cast<std::size_t>(kNarrowRows - 1), budget, rows_room}),
-          drafts, &copy_start);
+          drafts, &copy_source);
       if (c > 0) {
         copy_width = c;
         copy_only = true;
@@ -1733,7 +1818,7 @@ public:
           st, sampled,
           std::min<std::size_t>(
               {static_cast<std::size_t>(max_draft_), budget, rows_room}),
-          drafts, conf, &copy_start);
+          drafts, conf, &copy_source);
       if (c > 0) {
         const std::lock_guard lock(dsp_mutex_);
         copy_width = ChooseDraftWidth(conf, c, feedback.cal_copy_sampled_,
@@ -1780,7 +1865,7 @@ public:
         std::copy(drafts, drafts + width, tail);
         const int c = CopyAfter(st, std::span<const std::int32_t>(tail, width),
                                 cap - static_cast<std::size_t>(width),
-                                drafts + width, &copy_start);
+                                drafts + width, &copy_source);
         if (c > 0) {
           draft_width = width;
           copy_width = c;
@@ -1882,9 +1967,7 @@ public:
       const int copy_kept = std::max(0, kept - draft_width);
       step.lookup_tokens = static_cast<std::size_t>(copy_width);
       step.lookup_accepted_tokens = static_cast<std::size_t>(copy_kept);
-      st.lookup.Observe(copy_start, static_cast<std::size_t>(copy_width),
-                        static_cast<std::size_t>(copy_kept));
-      st.copy_backoff.Observe(copy_width, copy_kept);
+      ObserveCopy(st, copy_source, copy_width, copy_kept);
       const bool whole = kept == width;
       st.copy_run = whole && !step.stop;
       if (!whole) {
@@ -1941,7 +2024,7 @@ public:
       std::int32_t drafts[Engine::kMaxBatchVerifyRows] = {};
       float conf[Engine::kMaxBatchVerifyRows] = {};
       bool copied = false, sampled = false;  // proposals copied (prompt lookup)
-      std::size_t copy_start = 0;
+      CopySource copy_source;
     };
     std::vector<Lane> lanes;
     constexpr bool active = MayHaveAdapters;
@@ -2037,13 +2120,13 @@ public:
           // take every row left, the drafter's head reads none of them)
           l.n = l.sampled
                     ? ProposeCopy(*l.st, true, static_cast<std::size_t>(limit),
-                                  l.drafts, l.conf, &l.copy_start)
+                                  l.drafts, l.conf, &l.copy_source)
                     : ProposeCopyGreedy(
                           *l.st,
                           std::min<std::size_t>(
                               {l.budget, engine_->VerifyRows(*l.ss) - 1,
                                static_cast<std::size_t>(std::max(room, 0))}),
-                          l.drafts, l.conf, &l.copy_start);
+                          l.drafts, l.conf, &l.copy_source);
           if (l.n > 0) {
             l.copied = true;
             drafted = true;
@@ -2382,9 +2465,8 @@ public:
             if (l.copied && l.width > 0) {
               steps[l.i].lookup_tokens = static_cast<std::size_t>(l.width);
               steps[l.i].lookup_accepted_tokens = keep - 1;
-              l.st->lookup.Observe(l.copy_start,
-                                   static_cast<std::size_t>(l.width), keep - 1);
-              l.st->copy_backoff.Observe(l.width, static_cast<int>(keep) - 1);
+              ObserveCopy(*l.st, l.copy_source, l.width,
+                          static_cast<int>(keep) - 1);
             }
             const std::lock_guard lock(dsp_mutex_);
             DraftCalibration& cal = *cal_of(l);
@@ -2487,7 +2569,8 @@ private:
   }
 
   std::shared_ptr<Engine> engine_;
-  std::unique_ptr<::inkling2::text::Tokenizer> tok_;
+  /// Shared with the views' background builds (StartPromptViews).
+  std::shared_ptr<const ::inkling2::text::Tokenizer> tok_;
   std::uint32_t max_context_;
   cache::Identity identity_;
   bool durable_;

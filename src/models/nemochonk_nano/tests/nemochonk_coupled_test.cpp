@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "src/models/nemochonk_nano/nemochonk_config.hpp"
@@ -201,8 +202,9 @@ void Uniforms() {
 }
 
 /// CoupledDraftPick over MtpDraftTop-style candidates (best first, some
-/// outside the vocabulary or non-finite) picks the rule's token, and its
-/// second-best is the rule's pick without the best.
+/// outside the vocabulary or non-finite) picks the rule's token with the
+/// gaps sharpened, its second-best is the pick without the best, and their
+/// probabilities are the rule's own.
 void DraftPick() {
   bool same = true;
   for (std::uint32_t pos = 0; pos < 2000; ++pos) {
@@ -220,25 +222,32 @@ void DraftPick() {
     const auto key = c.expanded();
     int best = -1, alt = -1;
     float bs = -INFINITY, as = -INFINITY;
+    double z = 0.0, pb = 0.0, pa = 0.0;
     for (int i = 0; i < kCoupledDraftTop; ++i) {
       const float dd = lg[i] - lg[0];
       if (ids[i] >= 1000 || !(dd >= c.delta) || !(dd > -INFINITY))
         continue;
-      const float s =
-          dd / c.temperature +
+      const float g =
           hipk::CoupledGumbel(key, pos, static_cast<std::uint32_t>(ids[i]));
+      const double w = std::exp(static_cast<double>(dd / c.temperature + g));
+      const float s = kCoupledDraftSharpness * dd / c.temperature + g;
+      z += w;
       if (s > bs) {
         as = bs;
         alt = best;
+        pa = pb;
         bs = s;
         best = ids[i];
+        pb = w;
       } else if (s > as) {
         as = s;
         alt = ids[i];
+        pa = w;
       }
     }
-    same = same && d.best == best && d.alt == alt && d.p_best > 0.0f &&
-           d.p_best <= 1.0f && d.p_alt <= d.p_best;
+    same = same && d.best == best && d.alt == alt &&
+           std::abs(d.p_best - pb / z) < 1e-4 &&
+           std::abs(d.p_alt - pa / z) < 1e-4;
   }
   Expect(same, "CoupledDraftPick == the coupled rule over its candidates");
 }
@@ -503,7 +512,8 @@ void DeviceLists() {
 }  // namespace
 
 /// Filtered sampling: the distribution of a row's device list is the
-/// sampler's of the whole row, entry for entry, or not given.
+/// sampler's of the whole row, entry for entry, or not given; also when the
+/// values far from the maximum are only bounded from above.
 void FilteredRowsMatch() {
   int devices = 0;
   if (hipGetDeviceCount(&devices) != hipSuccess || devices == 0) {
@@ -527,17 +537,37 @@ void FilteredRowsMatch() {
         v = std::round(v * 2.0f) / 2.0f;
       host[r * kV + i] = v;
     }
-  float* dev = nullptr;
+  float *dev = nullptr, *bounds = nullptr;
   if (hipMalloc(&dev, host.size() * sizeof(float)) != hipSuccess ||
+      hipMalloc(&bounds, host.size() * sizeof(float)) != hipSuccess ||
       hipMemcpy(dev, host.data(), host.size() * sizeof(float),
                 hipMemcpyHostToDevice) != hipSuccess) {
     Expect(false, "device rows");
     return;
   }
   CoupledPicker pk;
-  int given = 0, all = 0;
+  int given = 0, all = 0, bound_given = 0, bound_all = 0;
   bool same = true;
-  for (const float t : {0.6f, 1.0f, 1.3f})
+  for (const float t : {0.6f, 1.0f, 1.3f}) {
+    gufo::sampling::SamplingConfig nucleus;
+    nucleus.temperature = t;
+    nucleus.top_k = 0;
+    nucleus.top_p = 0.95f;
+    const float margin = MakeFilteredRows(nucleus)->margin;
+    auto far = host;
+    for (int r = 0; r < kRows; ++r) {
+      float* row = far.data() + static_cast<std::size_t>(r) * kV;
+      const float least = *std::max_element(row, row + kUsed) + margin;
+      for (std::size_t i = 0; i < kV; ++i)
+        if (row[i] < least)
+          row[i] = std::min(row[i] + 4.0f * next(),
+                            std::nextafter(least, -INFINITY));
+    }
+    if (hipMemcpy(bounds, far.data(), far.size() * sizeof(float),
+                  hipMemcpyHostToDevice) != hipSuccess) {
+      Expect(false, "device bounds");
+      return;
+    }
     for (const int top_k : {0, 1, 5, 40})
       for (const float top_p : {1.0f, 0.95f, 0.5f, 0.0f})
         for (const float min_p : {0.0f, 0.005f, 0.05f})
@@ -552,22 +582,36 @@ void FilteredRowsMatch() {
             const auto rule = MakeFilteredRows(c);
             if (!rule)
               continue;
-            std::vector<hipk::NearRule> rules;
-            for (int r = 0; r < kRows; ++r)
-              rules.push_back({.row = static_cast<std::uint32_t>(r),
-                               .window = rule->window,
-                               .inv_t = rule->inv_t});
-            const auto* near = pk.Near(nullptr, dev, kUsed, rules);
-            for (int r = 0; r < kRows; ++r) {
-              ++all;
-              const auto got =
-                  FilteredDistribution(c, *rule, MakeListedRow(near[r]));
+            for (int r = 0; r < 2 * kRows; ++r) {
+              const bool bounded = r >= kRows;
+              // Read by a filter without bounds of its own (a batch's pass
+              // has one screen): only min-p stays in its window.
+              if (bounded && rule->margin == 0.0f &&
+                  (c.top_p < 1.0f || rule->window < margin || min_p == 0.0f))
+                break;
+              ++(bounded ? bound_all : all);
+              const auto at =
+                  rule->Rule(static_cast<std::uint32_t>(r % kRows), bounded);
+              const auto* near =
+                  pk.Near(nullptr, bounded ? bounds : dev, kUsed, {&at, 1});
+              const auto got = FilteredDistribution(
+                  c, *rule, MakeListedRow(*near, rule->Bounds(bounded)));
+              if (bounded && rule->margin == 0.0f) {
+                const auto exact = rule->Rule(at.row, false);
+                same = same && got.has_value() ==
+                                   FilteredDistribution(
+                                       c, *rule,
+                                       MakeListedRow(*pk.Near(
+                                           nullptr, dev, kUsed, {&exact, 1})))
+                                       .has_value();
+              }
               if (!got)
                 continue;
-              ++given;
+              ++(bounded ? bound_given : given);
               const auto want = gufo::sampling::SamplerState(c).Distribution(
                   std::span<const float>(
-                      host.data() + static_cast<std::size_t>(r) * kV, kUsed));
+                      host.data() + static_cast<std::size_t>(r % kRows) * kV,
+                      kUsed));
               const auto a = got->entries(), b = want.entries();
               same =
                   same && a.size() == b.size() &&
@@ -577,12 +621,15 @@ void FilteredRowsMatch() {
                              });
             }
           }
+  }
   (void)hipFree(dev);
-  char what[120];
+  (void)hipFree(bounds);
+  char what[160];
   std::snprintf(what, sizeof what,
-                "filtered lists == the sampler's whole rows (%d of %d given)",
-                given, all);
-  Expect(same && given > all / 2, what);
+                "filtered lists == the sampler's whole rows (%d of %d given, "
+                "with bounds %d of %d)",
+                given, all, bound_given, bound_all);
+  Expect(same && given > all / 2 && bound_given > bound_all / 4, what);
 }
 
 /// VerifyPlanner: rows follow the drafts' certainty and never pass
@@ -724,6 +771,21 @@ void Copies() {
   c = find(lng, 4, 15);
   Expect(c.match == 32 && c.tokens.size() == 15 && c.tokens[14] == 14,
          "copy: the longest match counted");
+  // A file read long ago: 40 tokens, others until `apart` tokens lie between
+  // them and their first 8 written again.
+  const auto far = [&](std::size_t apart) {
+    Tokens context;
+    for (int i = 0; i < 40; ++i)
+      context.push_back(i);
+    context.resize(apart, 99);
+    for (int i = 0; i < 8; ++i)
+      context.push_back(i);
+    return find(std::move(context), 8, 15);
+  };
+  c = far(100000);
+  Expect(c.match == 8 && c.tokens[0] == 8 && c.tokens[14] == 22,
+         "copy: from far back");
+  Expect(far(kCopyWindow).match == 0, "copy: before the window");
 }
 
 int main() {

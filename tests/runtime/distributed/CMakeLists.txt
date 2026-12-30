@@ -21,6 +21,12 @@ add_test(NAME distributed_tp_exchange_protocol_test
 set_tests_properties(distributed_tp_exchange_protocol_test PROPERTIES
   LABELS "distributed;cpu")
 
+add_executable(distributed_gpu_stop_watch_test gpu_stop_watch_test.cpp)
+target_include_directories(distributed_gpu_stop_watch_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(distributed_gpu_stop_watch_test PRIVATE gufo_distributed_host)
+add_test(NAME distributed_gpu_stop_watch_test COMMAND distributed_gpu_stop_watch_test)
+set_tests_properties(distributed_gpu_stop_watch_test PROPERTIES LABELS "distributed;cpu")
+
 # Two-rank TP=2 RDMA exchange bench (needs two hosts and an RDMA link). It
 # pairs over the authenticated TP=2 link, which is Linux only.
 if (ENGINE_ENABLE_HIP AND NOT WIN32)

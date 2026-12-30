@@ -214,7 +214,7 @@ bool Executor::EndStepReader(std::uint64_t key, std::string* error_msg) const {
   if (std::memcmp(plan.host.get(), plan.copied.get(), sizeof(StepPlan)) == 0)
     return true;
   // A graph of the same shape may still be reading the plan this replaces.
-  if (!Check(hipStreamSynchronize(stream_), "read-ahead plan", error_msg) ||
+  if (!Check(Synchronize(stream_), "read-ahead plan", error_msg) ||
       !Check(hipMemcpy(plan.device, plan.host.get(), sizeof(StepPlan),
                        hipMemcpyHostToDevice),
              "read-ahead plan", error_msg))

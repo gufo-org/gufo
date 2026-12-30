@@ -9,3 +9,6 @@ license.workspace = true
 [dependencies]
 gufo-ffi = { path = "../../platform/ffi" }
 png = "=0.18.1"
+# The versions the png crate already links.
+flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"] }
+simd-adler32 = { version = "=0.3.10", default-features = false }

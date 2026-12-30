@@ -25,7 +25,11 @@ namespace gufo::models::deepseek_v41_flash::lookup {
 /// their continuation at temperature and can displace useful neural drafts.
 /// Sampled requests index only their starting context: earlier parts of a
 /// freshly generated answer are especially poor sources for new prose/code.
-/// Greedy requests can also copy repetition within their current answer.
+/// Greedy requests can also copy repetition within their current answer, but
+/// beside a neural drafter a fresh copy from there needs the longer match too
+/// (Find's `own`): after 12 to 23 matching tokens, JSON and code continued as
+/// their own earlier text did for only 38 of 201 copied tokens, while returned
+/// files followed the prompt's text for all 252.
 ///
 /// Where the last verified copy left off, kResumeMinMatch tokens are
 /// enough: output that edits a line of the text it is copying rejoins it a
@@ -71,6 +75,8 @@ public:
   };
   static constexpr std::uint32_t kNoState =
       std::numeric_limits<std::uint32_t>::max();
+  static constexpr std::size_t kNoResume =
+      std::numeric_limits<std::size_t>::max();
 
   void Clear() {
     ClearIndex();
@@ -158,6 +164,8 @@ public:
   /// Best match for the context `committed` + `tail` among the indexed
   /// committed tokens, or a zero-length match. `tail` holds the uncommitted
   /// chain (anchor and drafts); `committed` must extend the indexed prefix.
+  /// Occurrences that continue at `own` or later, in the current answer, need
+  /// kSampledMinMatch tokens unless they resume a copy.
   /// With `agreed`, also reports how many tokens of the best match's
   /// continuation every competing occurrence (any other candidate matching
   /// at least half as long, gated or not) proposes too; without competitors
@@ -168,10 +176,11 @@ public:
                            std::span<const TokenId> tail,
                            std::size_t minimum = kMinMatch,
                            bool require_resume = false,
-                           std::size_t* agreed = nullptr) const {
+                           std::size_t* agreed = nullptr,
+                           std::size_t own = kNoResume) const {
     return Find(
         committed, tail, minimum, [](std::size_t) { return true; },
-        require_resume, agreed);
+        require_resume, agreed, own);
   }
 
   /// A backend may reject a source whose continuation crosses message framing.
@@ -183,7 +192,8 @@ public:
                            std::span<const TokenId> tail, std::size_t minimum,
                            AcceptSource accept_source,
                            bool require_resume = false,
-                           std::size_t* agreed = nullptr) const {
+                           std::size_t* agreed = nullptr,
+                           std::size_t own = kNoResume) const {
     const std::size_t context = committed.size() + tail.size();
     const std::size_t available =
         request_start_ == kNoResume
@@ -219,10 +229,12 @@ public:
       // Skipping a sampled neural proposal needs both an established copy
       // and a full match. The short resume gate only appends copies after
       // a neural proposal has already extended the context.
+      const std::size_t fresh =
+          end >= own ? std::max(minimum, kSampledMinMatch) : minimum;
       const bool allowed =
           require_resume
               ? resumes && length >= minimum
-              : length >= minimum || (resumes && length >= kResumeMinMatch);
+              : length >= fresh || (resumes && length >= kResumeMinMatch);
       if (end < prev_.size()) {
         candidates[candidate_count++] = {end, length};
         if (length > best.length && allowed && accept_source(end)) {
@@ -259,9 +271,6 @@ private:
 
   static constexpr std::uint32_t kNone =
       std::numeric_limits<std::uint32_t>::max();
-  static constexpr std::size_t kNoResume =
-      std::numeric_limits<std::size_t>::max();
-
   /// Key -> end of its most recent occurrence: open addressing with linear
   /// probing, at most half full. Clear() keeps the capacity, so a session
   /// re-indexing after a restore allocates nothing.

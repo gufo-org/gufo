@@ -90,11 +90,24 @@ stay F32. Checkpoints inside a pass are captured in place.
   values, then for all of them, then a second bit rule out rows, and the Q8
   head computes the rest. A row that reaches the maximum is missed with a
   probability of at most 2^-50.
+- Top-p without top-k needs the total mass of the row as well. There the screen
+  (up to 4 rows a pass) computes the logits within 15 temperatures of the
+  maximum and leaves an upper bound in place of every other one. The nucleus
+  is the sampler's if the exact mass and the bounded mass give the same one
+  (`FilteredDistribution`); otherwise the head computes the whole rows. All
+  262,144 bounds of a row hold at once except with a probability of 2^-32.
+  Top-k needs no bounds: the screen computes the logits within 11.5
+  temperatures of the maximum (or down to the min-p threshold), and the whole
+  head runs if they do not prove the choice.
 - Up to 4 rows, idle DRAM time reads the next launch's weights into the
   last-level cache (`hip/nemochonk_prefetch.*`). This needs a hardware queue
   of its own for the side stream. The engine checks that once at load, logs
   `event=side_stream concurrent=true` or `false`, and with `false` decodes
   without the read-ahead (`nemochonk_nano.stream_queues_*`).
+- Decode reads each weight once a pass, so its launches load them past the
+  last-level cache (`LoadOnce`): there the pass keeps its activations, row
+  logs and the weights read ahead. Launches whose blocks share weights (more
+  rows than a block takes) load them plainly.
 - Every per-session kernel sees the rows of its own session only, so batched
   results equal serial ones byte for byte (`nemochonk_nano_batch_check`).
 - A verification leaves the recurrent state as before its rows and logs each

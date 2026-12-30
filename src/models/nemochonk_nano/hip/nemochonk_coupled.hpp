@@ -87,6 +87,9 @@ inline constexpr double kNearMassError = 1e-4;
 struct NearRule {
   std::uint32_t row{0};
   float window{0.0f}, inv_t{0.0f};
+  /// Below 0: values further than this from the maximum are upper bounds
+  /// (ScreenHead's), so that `mass` is one too, and `least` leaves them out.
+  float exact{0.0f};
 };
 struct NearRules {
   NearRule r[kCoupledMaxRows]{};
@@ -94,10 +97,12 @@ struct NearRules {
 /// A logits row's values near its maximum: every i with x_i - max >= window,
 /// in no particular order (`count` past kNearCap: only some of them), and
 /// the row's softmax mass, sum exp((x_i - max) inv_t) (0 unless asked for),
-/// within a relative kNearMassError.
+/// within a relative kNearMassError; `least` is the mass of the values known
+/// exactly.
 struct NearRow {
   float max{0.0f};
   float mass{0.0f};
+  float least{0.0f};
   std::int32_t count{0};
   std::int32_t ids[kNearCap];
   float values[kNearCap];

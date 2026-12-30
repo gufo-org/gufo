@@ -141,12 +141,6 @@
       ],
       "role": "test"
     },
-    "nemochonk_nano_copy_views_test": {
-      "requires": [
-        "testing"
-      ],
-      "role": "test"
-    },
     "nemochonk_nano_tokenize": {
       "requires": [
         "testing"
@@ -251,6 +245,13 @@
       ],
       "role": "test"
     },
+    "nemochonk_nano_dense_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
     "nemochonk_nano_stream_kernels_test": {
       "requires": [
         "hip",
@@ -293,10 +294,6 @@
     {
       "target": "nemochonk_nano_text_test",
       "ctest": "nemochonk_nano\\.text"
-    },
-    {
-      "target": "nemochonk_nano_copy_views_test",
-      "ctest": "nemochonk_nano\\.copy_views"
     }
   ],
   "test_labels": [

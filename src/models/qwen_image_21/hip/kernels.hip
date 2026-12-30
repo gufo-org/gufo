@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <cfloat>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -15,6 +16,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <utility>
 
@@ -381,17 +383,31 @@ __global__ void PrepareModulation(const B* x, B* y, int count, bool gates) {
 
 // LayerNorm's original sum tree and BF16 boundary, followed by modulation.
 // Cache each lane's input so neither normalization nor the fused scale needs
-// another full activation read. The result is in PackDense16 layout.
-__global__ void NormModulation(const B* x, const B* mod, B* y, int rows) {
+// another full activation read. The result is in PackDense16 layout. Gated
+// first replaces x by residual + x * gate, which it also stores.
+template<bool Gated>
+__global__ void NormModulation(const B* x, const B* gate, const B* residual,
+                               B* sums, const B* mod, B* y, int rows) {
   constexpr int cols = 4096;
   const int lane = threadIdx.x;
   const int row = blockIdx.x;
   const auto offset = std::size_t(row) * cols;
   __shared__ float scratch[256];
-  float values[16], sum = 0;
+  float values[16], add[16], sum = 0;
+#pragma unroll
+  for (int i = 0; i < 16; ++i)
+    values[i] = float(x[offset + lane + i * 256]);
+  if constexpr (Gated)
+#pragma unroll
+    for (int i = 0; i < 16; ++i)
+      add[i] = float(residual[offset + lane + i * 256]);
 #pragma unroll
   for (int i = 0; i < 16; ++i) {
-    values[i] = float(x[offset + lane + i * 256]);
+    if constexpr (Gated) {
+      const B value(add[i] + Round(values[i] * float(gate[lane + i * 256])));
+      sums[offset + lane + i * 256] = value;
+      values[i] = float(value);
+    }
     sum += values[i];
   }
   const float mean = Sum(sum, scratch) / cols;
@@ -410,15 +426,6 @@ __global__ void NormModulation(const B* x, const B* mod, B* y, int rows) {
   for (int i = 0; i < 16; ++i)
     target[i * 16 * stride] =
         Bf16(Round(values[i] * inv) * float(mod[lane + i * 256]));
-}
-
-__global__ void Modulation(const B* x, const B* mod, const B* residual, B* y,
-                           int rows, int cols) {
-  const auto i =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (i >= static_cast<std::size_t>(rows) * cols)
-    return;
-  y[i] = Bf16(float(residual[i]) + Round(float(x[i]) * float(mod[i % cols])));
 }
 
 __global__ void Softmax(const float* scores, float* probabilities, int kv_rows,
@@ -445,14 +452,6 @@ __global__ void CopyColumns(const B* x, B* y, int rows, int in_cols, int start,
       static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < static_cast<std::size_t>(rows) * out_cols)
     y[i] = x[(i / out_cols) * in_cols + start + i % out_cols];
-}
-
-__global__ void Embedding(const B* w, B* y, const std::uint32_t* ids, int rows,
-                          int cols) {
-  const auto i =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (i < static_cast<std::size_t>(rows) * cols)
-    y[i] = w[static_cast<std::size_t>(ids[i / cols]) * cols + i % cols];
 }
 
 __global__ void Scatter(const B* values, B* y, const int* positions, int count,
@@ -539,6 +538,14 @@ __global__ void Position(const B* x, const B* table, B* y, int height,
   const float p2 = float(table[(y1 * 48 + x0) * 1152 + c]) * (dy * (1 - dx));
   const float p3 = float(table[(y1 * 48 + x1) * 1152 + c]) * (dy * dx);
   y[i] = Bf16(float(x[i]) + Round(p0 + p1 + p2 + p3));
+}
+
+__global__ void AddScaled(float* y, const float* x, std::size_t n,
+                          float scale) {
+  const auto i =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n)
+    y[i] = fmaf(scale, x[i], y[i]);
 }
 
 // ComfyUI weight_decompose: the row norm is taken before the update, with the
@@ -639,6 +646,11 @@ void LoraLowRank(hipblasHandle_t blas, float* weight, const float* up,
   BlasCheck(status);
 }
 
+void LoraDiff(float* weight, const float* diff, std::size_t count, float scale,
+              hipStream_t stream) {
+  AddScaled<<<Blocks(count), 256, 0, stream>>>(weight, diff, count, scale);
+}
+
 void LoraDora(float* weight, const float* delta, const float* magnitude,
               int rows, int cols, float strength, hipStream_t stream) {
   Dora<<<rows, 256, 0, stream>>>(weight, delta, magnitude, cols, strength);
@@ -697,11 +709,14 @@ struct Runtime::Pool {
     }
     (void)hipFree(p);
   }
+  // Weights arrive while activations are in the pool. As they stay, they take
+  // no block larger than they are.
   std::shared_ptr<void> Allocate(std::size_t bytes,
-                                 const std::shared_ptr<Pool>& self) {
+                                 const std::shared_ptr<Pool>& self,
+                                 bool weight) {
     void* p = nullptr;
     auto it = free.lower_bound(bytes);
-    if (it != free.end() && it->first <= bytes * 2) {
+    if (it != free.end() && it->first <= (weight ? bytes : bytes * 2)) {
       bytes = it->first;
       p = it->second;
       cached_bytes -= bytes;
@@ -721,12 +736,51 @@ struct Runtime::Pool {
   }
 };
 
+/// The weights of Runtime::Stream that are not resident yet.
+struct Runtime::WeightStream {
+  using Item = std::pair<std::string_view, const qwen_image_21::Weight*>;
+  struct Batch {
+    std::vector<std::pair<Item, StagedWeight>> weights;
+    std::size_t bytes{0};
+    std::uint64_t end{0};
+  };
+  std::deque<Item> waiting;
+  std::deque<Batch> batches;
+  // Last, as no worker may write to a batch that returned to the pool.
+  std::unique_ptr<gufo::hip::WeightUpload> files;
+  bool Staged(std::string_view name) const {
+    return std::ranges::any_of(batches, [&](const Batch& batch) {
+      return std::ranges::any_of(batch.weights, [&](const auto& weight) {
+        return weight.first.first == name;
+      });
+    });
+  }
+  bool Contains(std::string_view name) const {
+    return Staged(name) || std::ranges::any_of(waiting, [&](const Item& item) {
+             return item.first == name;
+           });
+  }
+};
+
 Runtime::Runtime(const Weights& weights)
     : pool_(std::make_shared<Pool>()), weights_(weights) {
   Check(hipStreamCreateWithFlags(&stream_, hipStreamNonBlocking));
   try {
     BlasCheck(hipblasCreate(&blas_));
     BlasCheck(hipblasSetStream(blas_, stream_));
+    // The first products take 0.4 s, as both libraries load their tables and
+    // kernels. Do not leave that to the first request.
+    gemm_loaded_ = std::async(std::launch::async, [this] { gemm_.Load(); });
+    constexpr int kSize = 64;
+    const float one = 1, zero = 0;
+    const auto values = Raw(kSize * kSize * 4), out = Raw(kSize * kSize * 4);
+    for (const auto type : {HIP_R_16BF, HIP_R_32F})
+      BlasCheck(hipblasGemmEx(
+          blas_, type == HIP_R_16BF ? HIPBLAS_OP_T : HIPBLAS_OP_N, HIPBLAS_OP_N,
+          kSize, 2, kSize, &one, values.data, type, kSize, values.data, type,
+          kSize, &zero, out.data, HIP_R_32F, kSize, HIPBLAS_COMPUTE_32F,
+          HIPBLAS_GEMM_DEFAULT));
+    Synchronize();
   } catch (...) {
     if (blas_)
       (void)hipblasDestroy(blas_);
@@ -737,6 +791,7 @@ Runtime::Runtime(const Weights& weights)
 
 Runtime::~Runtime() {
   (void)hipStreamSynchronize(stream_);
+  loading_.reset();
   for (std::size_t i = 0; i < staging_.size(); ++i) {
     if (staging_[i])
       (void)hipHostFree(staging_[i]);
@@ -788,29 +843,29 @@ void Runtime::CopyToDevice(void* device, const void* host, std::size_t bytes) {
   Check(hipMemcpyAsync(device, host, bytes, hipMemcpyHostToDevice, stream_));
 }
 
-Matrix Runtime::Raw(std::size_t bytes) {
+Matrix Runtime::Raw(std::size_t bytes, bool weight) {
   if (!bytes || bytes > (32ULL << 30))
     throw std::length_error("Qwen-Image tensor exceeds memory limit");
-  auto owner = pool_->Allocate(bytes, pool_);
+  auto owner = pool_->Allocate(bytes, pool_, weight);
   return {owner, static_cast<std::uint16_t*>(owner.get()), 1, 1};
 }
 
-Matrix Runtime::New(int rows, int cols) {
+Matrix Runtime::New(int rows, int cols, bool weight) {
   if (rows <= 0 || cols <= 0)
     throw std::logic_error("empty Qwen-Image tensor");
-  auto m = Raw(static_cast<std::size_t>(rows) * cols * 2);
+  auto m = Raw(static_cast<std::size_t>(rows) * cols * 2, weight);
   m.rows = rows;
   m.cols = cols;
   return m;
 }
 
-Matrix Runtime::NewPacked(int rows, int cols) {
+Matrix Runtime::NewPacked(int rows, int cols, bool weight) {
   if (rows <= 0 || cols <= 0)
     throw std::logic_error("empty Qwen-Image tensor");
   // Wide tiles read rows past the last fragment, and loads run ahead of their
   // products.
   constexpr std::size_t kReadAhead = 4096;
-  auto m = Raw(PaddedRows(rows) * cols * 2 + kReadAhead);
+  auto m = Raw(PaddedRows(rows) * cols * 2 + kReadAhead, weight);
   m.rows = rows;
   m.cols = cols;
   m.packed = true;
@@ -851,17 +906,22 @@ Matrix Runtime::UploadLimits(std::span<const int> limits) {
 Matrix Runtime::Weight(std::string_view name) {
   if (auto it = device_weights_.find(name); it != device_weights_.end())
     return it->second;
+  if (loading_ && loading_->Contains(name)) {
+    while (!device_weights_.contains(name))
+      StoreBatch();
+    return device_weights_.find(name)->second;
+  }
   // Load complete active components at once. Text-to-image never needs the
   // visual encoder.
   for (const std::string_view prefix :
-       {"transformer.", "text_encoder.model.language_model.",
+       {"transformer.", "text_encoder.model.language_model.layers.",
         "text_encoder.model.visual.", "vae.encoder.", "vae.decoder."}) {
     if (name.starts_with(prefix) &&
         std::ranges::find(prefetched_groups_, prefix) ==
             prefetched_groups_.end()) {
       // Without a readable file, fault the component in parallel instead of
       // serial faults during each HIP upload.
-      if (!UploadGroup(prefix))
+      if (!UploadMissing(prefix))
         weights_.Prefetch(prefix);
       prefetched_groups_.push_back(prefix);
       break;
@@ -883,78 +943,113 @@ Runtime::StagedWeight Runtime::Stage(const qwen_image_21::Weight& w) {
   const auto count = w.bytes / (w.bf16 ? 2 : 4);
   if (count / rows > static_cast<std::size_t>(std::numeric_limits<int>::max()))
     throw std::runtime_error("Qwen-Image weight exceeds matrix dimensions");
-  StagedWeight target{.m = New(rows, static_cast<int>(count / rows)),
+  StagedWeight target{.m = New(rows, static_cast<int>(count / rows), true),
                       .raw = {}};
   if (!w.bf16)
     target.raw = Raw(w.bytes);
   return target;
 }
 
-// Streams a component from its safetensors files through WeightUpload's
-// bounded pinned buffers. Copying through the mapping faults every page into
-// the process working set first; on Windows those pages stay resident, so a
-// 31 GB model exhausts a 32 GB host beside the GPU carve-out.
-bool Runtime::UploadGroup(std::string_view prefix) {
+// Weights stream from their safetensors files through WeightUpload's bounded
+// pinned buffers. Copying through the mapping faults every page into the
+// process working set first; on Windows those pages stay resident, so a 31 GB
+// model exhausts a 32 GB host beside the GPU carve-out.
+bool Runtime::Stream(std::span<const std::string_view> prefixes) {
+  // Names sort block 10 ahead of block 2.
+  const auto block = [](std::string_view name) {
+    int index = -1;
+    for (const std::string_view list : {"blocks.", "layers."})
+      if (const auto at = name.find(list); at != name.npos)
+        std::from_chars(name.data() + at + list.size(),
+                        name.data() + name.size(), index);
+    return index;
+  };
+  std::vector<WeightStream::Item> missing;
+  for (const auto prefix : prefixes) {
+    const auto first = static_cast<std::ptrdiff_t>(missing.size());
+    for (const auto& item : weights_.Group(prefix))
+      if (!device_weights_.contains(item.first) &&
+          !(loading_ && loading_->Contains(item.first)))
+        missing.push_back(item);
+    std::ranges::stable_sort(
+        missing.begin() + first, missing.end(), {},
+        [&](const WeightStream::Item& item) { return block(item.first); });
+  }
+  if (missing.empty())
+    return true;
+  if (!loading_) {
+    auto upload = std::make_unique<WeightStream>();
+    std::string error;
+    upload->files = gufo::hip::WeightUpload::Create(weights_.Files(), &error);
+    if (!upload->files)
+      return false;
+    loading_ = std::move(upload);
+  }
+  loading_->waiting.insert(loading_->waiting.end(), missing.begin(),
+                           missing.end());
+  // Pool blocks handed out below may still be read by queued kernels, and the
+  // uploader copies on its own streams.
+  Synchronize();
+  StageBatches();
+  return true;
+}
+
+// Hands the next weights to the uploader. The stream must be idle.
+void Runtime::StageBatches() {
   // Batches bound temporary device storage: the files stream into the later
   // ones while the GPU packs the first. Keeping an entire F32 component staged
   // needs three times its final BF16 size.
   constexpr std::size_t kBatches = 4, kBatchBytes = 128ULL << 20;
-  struct Batch {
-    std::vector<std::tuple<std::string_view, const qwen_image_21::Weight*,
-                           StagedWeight>>
-        weights;
-    std::size_t bytes{0};
-    std::uint64_t end{0};
-  };
-  std::deque<Batch> batches;
-  if (MissingBytes(prefix) == 0)
-    return true;
-  std::string error;
-  // Destroy the uploader before the batches on every failure, including
-  // allocations, so no worker can write to a destination returned to the
-  // pool.
-  auto uploader = std::move(uploader_);
-  if (!uploader)
-    uploader = gufo::hip::WeightUpload::Create(weights_.Files(), &error);
-  if (!uploader)
-    return false;
-  // Pool blocks handed out below may still be read by queued kernels, and the
-  // uploader copies on its own streams.
-  Synchronize();
-  const auto store = [&] {
-    if (!uploader->Wait(batches.front().end, &error))
-      throw std::runtime_error("Qwen-Image weight upload failed: " + error);
-    for (auto& [name, w, target] : batches.front().weights)
-      Store(name, *w, std::move(target));
-    Synchronize();
-    batches.pop_front();
-  };
-  for (const auto& [name, w] : weights_.Group(prefix)) {
-    if (device_weights_.contains(name))
-      continue;
+  auto& [waiting, batches, files] = *loading_;
+  while (!waiting.empty()) {
+    const auto [name, w] = waiting.front();
     const auto bytes = w->bf16 ? w->bytes : w->bytes + w->bytes / 2;
     // A tensor larger than the budget is uploaded alone.
     if (batches.empty() ||
         bytes > kBatchBytes - std::min(batches.back().bytes, kBatchBytes)) {
       if (batches.size() == kBatches)
-        store();
+        return;
       batches.emplace_back();
     }
     auto& batch = batches.back();
     auto target = Stage(*w);
     void* destination = target.raw.data ? target.raw.data : target.m.data;
-    batch.weights.emplace_back(name, w, std::move(target));
+    batch.weights.emplace_back(waiting.front(), std::move(target));
     batch.bytes += bytes;
-    const bool queued =
-        uploader->Copy(w->file, w->offset, w->bytes, destination, &error);
-    batch.end = uploader->Position();
-    if (!queued)
-      break;
+    waiting.pop_front();
+    // StoreBatch reports a failure.
+    (void)files->Copy(w->file, w->offset, w->bytes, destination, nullptr);
+    batch.end = files->Position();
   }
-  while (!batches.empty())
-    store();
-  uploader_ = std::move(uploader);
+}
+
+void Runtime::StoreBatch() {
+  std::string error;
+  auto& batch = loading_->batches.front();
+  if (!loading_->files->Wait(batch.end, &error))
+    throw std::runtime_error("Qwen-Image weight upload failed: " + error);
+  for (auto& [item, target] : batch.weights)
+    Store(item.first, *item.second, std::move(target));
+  Synchronize();
+  loading_->batches.pop_front();
+  StageBatches();
+}
+
+bool Runtime::Streaming() const {
+  return loading_ && !loading_->batches.empty();
+}
+
+bool Runtime::UploadMissing(std::string_view prefix) {
+  if (!Stream({&prefix, 1}))
+    return false;
+  for (const auto& [name, w] : weights_.Group(prefix))
+    Weight(name);
   return true;
+}
+
+void Runtime::FinishUploads() {
+  while (Streaming())
+    StoreBatch();
 }
 
 Matrix Runtime::Store(std::string_view name, const qwen_image_21::Weight& w,
@@ -982,7 +1077,7 @@ Matrix Runtime::Store(std::string_view name, const qwen_image_21::Weight& w,
        name.ends_with(".weight") &&
        !weights_.Contains(std::string(name.substr(0, name.size() - 7)) +
                           ".bias"))) {
-    auto packed = NewPacked(rows, m.cols);
+    auto packed = NewPacked(rows, m.cols, true);
     PackDense16(m.data, packed.data, rows, m.cols, stream_);
     m = std::move(packed);
   }
@@ -992,58 +1087,94 @@ Matrix Runtime::Store(std::string_view name, const qwen_image_21::Weight& w,
 }
 
 // Terms apply in order to an FP32 copy of the uploaded BF16 weight, which
-// rounds back to BF16 (a second rounding for an FP32 checkpoint tensor).
-// Adapter tensors are widened to FP32 on the host; the device scratch comes
-// from the buffer pool like any other temporary.
+// rounds back to BF16 (a second rounding for an FP32 checkpoint tensor). The
+// copy covers a few rows at a time, so that it stays in the cache. Adapter
+// tensors are widened to FP32 on the host; the device scratch comes from the
+// buffer pool like any other temporary.
 void Runtime::MergeLoras(Matrix& weight, std::span<const LoraTerm> terms) {
-  const auto upload = [&](const LoraTensor& tensor, std::size_t first,
-                          std::size_t count) {
-    const auto values = LoraFloats(tensor, first, count);
+  const auto upload = [&](const LoraTensor& tensor, int first, int rows,
+                          int cols) {
+    const auto count = static_cast<std::size_t>(rows) * cols;
+    const auto values =
+        LoraFloats(tensor, static_cast<std::size_t>(first) * cols, count);
     auto device = Raw(count * 4);
     UploadMapped(device.data, values.data(), count * 4);
     return device;
   };
-  const auto n = weight.size();
-  auto scratch = Raw(n * 4);
-  auto* w = reinterpret_cast<float*>(scratch.data);
-  Bf16ToFloat<<<Blocks(n), 256, 0, stream_>>>(Ptr(weight), w, n);
+  struct Factors {
+    Matrix diff, up, down, magnitude;
+  };
+  std::vector<Factors> uploaded;
+  bool dora = false;
   for (const auto& term : terms) {
     const auto& patch = *term.patch;
     if (patch.base_row < 0 || patch.base_row + patch.rows > weight.rows ||
         patch.cols != weight.cols)
       throw std::logic_error("LoRA patch shape mismatch: " + patch.target);
-    const auto first = static_cast<std::size_t>(patch.first_row);
-    // The patch covers rows [base_row, base_row + rows) of the weight.
-    const auto count = static_cast<std::size_t>(patch.rows) * patch.cols;
-    auto* rows = w + static_cast<std::size_t>(patch.base_row) * patch.cols;
+    auto& factors = uploaded.emplace_back();
     if (patch.diff.data) {
-      const auto diff = upload(patch.diff, first * patch.cols, count);
-      BlasCheck(hipblasSaxpy(blas_, static_cast<int>(count), &term.strength,
-                             reinterpret_cast<const float*>(diff.data), 1, rows,
-                             1));
+      factors.diff =
+          upload(patch.diff, patch.first_row, patch.rows, patch.cols);
       continue;
     }
-    const auto up = upload(patch.up, first * patch.rank,
-                           static_cast<std::size_t>(patch.rows) * patch.rank);
-    const auto down = upload(patch.down, 0,
-                             static_cast<std::size_t>(patch.rank) * patch.cols);
-    const auto* u = reinterpret_cast<const float*>(up.data);
-    const auto* d = reinterpret_cast<const float*>(down.data);
-    if (!patch.magnitude.data) {
-      LoraLowRank(blas_, rows, u, d, patch.rows, patch.cols, patch.rank,
-                  patch.scale * term.strength);
-      continue;
+    factors.up = upload(patch.up, patch.first_row, patch.rows, patch.rank);
+    factors.down = upload(patch.down, 0, patch.rank, patch.cols);
+    if (patch.magnitude.data) {
+      dora = true;
+      factors.magnitude =
+          upload(patch.magnitude, patch.first_row, patch.rows, 1);
     }
-    auto delta = Raw(count * 4);
-    auto* dw = reinterpret_cast<float*>(delta.data);
-    Check(hipMemsetAsync(dw, 0, count * 4, stream_));
-    LoraLowRank(blas_, dw, u, d, patch.rows, patch.cols, patch.rank,
-                patch.scale);
-    const auto magnitude = upload(patch.magnitude, first, patch.rows);
-    LoraDora(rows, dw, reinterpret_cast<const float*>(magnitude.data),
-             patch.rows, patch.cols, term.strength, stream_);
   }
-  FloatToBf16<<<Blocks(n), 256, 0, stream_>>>(w, Ptr(weight), n);
+  constexpr unsigned kScratchValues = 2 << 20;
+  const int cols = weight.cols;
+  const int step = std::min(
+      weight.rows, static_cast<int>(std::bit_floor(std::max(
+                       kScratchValues / static_cast<unsigned>(cols), 1U))));
+  const auto values = [](const Matrix& matrix, int row, int width) {
+    return reinterpret_cast<float*>(matrix.data) +
+           static_cast<std::size_t>(row) * width;
+  };
+  const auto scratch = Raw(static_cast<std::size_t>(step) * cols * 4);
+  const auto delta =
+      dora ? Raw(static_cast<std::size_t>(step) * cols * 4) : Matrix{};
+  for (int start = 0; start < weight.rows; start += step) {
+    const auto part = weight.Slice(start, std::min(step, weight.rows - start));
+    auto* w = values(scratch, 0, cols);
+    Bf16ToFloat<<<Blocks(part.size()), 256, 0, stream_>>>(Ptr(part), w,
+                                                          part.size());
+    for (std::size_t i = 0; i < terms.size(); ++i) {
+      const auto& patch = *terms[i].patch;
+      // The patch covers rows [base_row, base_row + rows) of the weight.
+      const int first = std::max(start, patch.base_row);
+      const int rows =
+          std::min(start + part.rows, patch.base_row + patch.rows) - first;
+      if (rows <= 0)
+        continue;
+      auto* target = values(scratch, first - start, cols);
+      const int source = first - patch.base_row;
+      const auto count = static_cast<std::size_t>(rows) * cols;
+      const auto& [diff, up, down, magnitude] = uploaded[i];
+      if (patch.diff.data) {
+        LoraDiff(target, values(diff, source, cols), count, terms[i].strength,
+                 stream_);
+        continue;
+      }
+      const auto* u = values(up, source, patch.rank);
+      const auto* d = values(down, 0, cols);
+      if (!patch.magnitude.data) {
+        LoraLowRank(blas_, target, u, d, rows, cols, patch.rank,
+                    patch.scale * terms[i].strength);
+        continue;
+      }
+      auto* dw = values(delta, 0, cols);
+      Check(hipMemsetAsync(dw, 0, count * 4, stream_));
+      LoraLowRank(blas_, dw, u, d, rows, cols, patch.rank, patch.scale);
+      LoraDora(target, dw, values(magnitude, source, 1), rows, cols,
+               terms[i].strength, stream_);
+    }
+    FloatToBf16<<<Blocks(part.size()), 256, 0, stream_>>>(w, Ptr(part),
+                                                          part.size());
+  }
   Check(hipGetLastError());
 }
 
@@ -1179,7 +1310,8 @@ std::size_t Runtime::CachedBytes() const {
 std::size_t Runtime::MissingBytes(std::string_view prefix) const {
   std::size_t bytes = 0;
   for (const auto& [name, w] : weights_.Group(prefix))
-    if (!device_weights_.contains(name))
+    if (!device_weights_.contains(name) &&
+        !(loading_ && loading_->Staged(name)))
       bytes += w->DeviceBytes();
   return bytes;
 }
@@ -1189,12 +1321,13 @@ void Runtime::SetCacheLimit(std::size_t bytes) {
 }
 
 void Runtime::EndUploads() {
-  uploader_.reset();
+  loading_.reset();
 }
 
 void Runtime::Trim() {
   Synchronize();
-  EndUploads();
+  if (!Streaming())
+    EndUploads();
   packed_source_ = {};
   packed_input_ = {};
   pool_->Clear();
@@ -1241,8 +1374,8 @@ void Runtime::Matmul(const Matrix& x, const Matrix& w, Matrix& output,
     accumulation = Raw(output.size() * 4);
     dst = accumulation.data;
   }
-  if (!gemm_.Run(w.data, x.data, dst, x.rows, w.rows, x.cols, bias != nullptr,
-                 stream_))
+  if (!LoadedGemm().Run(w.data, x.data, dst, x.rows, w.rows, x.cols,
+                        bias != nullptr, stream_))
     BlasCheck(hipblasGemmEx(blas_, HIPBLAS_OP_T, HIPBLAS_OP_N, w.rows, x.rows,
                             x.cols, &alpha, w.data, HIP_R_16BF, w.cols, x.data,
                             HIP_R_16BF, x.cols, &beta, dst,
@@ -1349,22 +1482,31 @@ Matrix Runtime::NormalizeModulate(const Matrix& x, const Matrix& mod,
                                   int part) {
   const auto* factors = ModulationPart(x, mod, part);
   auto out = NewPacked(x.rows, x.cols);
-  NormModulation<<<x.rows, 256, 0, stream_>>>(Ptr(x), factors, Ptr(out),
-                                              x.rows);
+  NormModulation<false><<<x.rows, 256, 0, stream_>>>(
+      Ptr(x), nullptr, nullptr, nullptr, factors, Ptr(out), x.rows);
   Check(hipGetLastError());
   return out;
 }
 
-Matrix Runtime::Modulate(const Matrix& x, const Matrix& mod, int part,
-                         const Matrix& residual) {
+Runtime::Hidden Runtime::AddModulated(const Matrix& x, const Matrix& gates,
+                                      int gate, const Matrix& residual,
+                                      const Matrix& mod, int part) {
+  const auto* gated = ModulationPart(x, gates, gate);
   const auto* factors = ModulationPart(x, mod, part);
-  if (residual.rows != x.rows || residual.cols != x.cols)
+  if (residual.packed || residual.rows != x.rows || residual.cols != x.cols)
     throw std::logic_error("Qwen-Image modulation shape mismatch");
-  auto out = New(x.rows, x.cols);
-  Modulation<<<Blocks(x.size()), 256, 0, stream_>>>(
-      Ptr(x), factors, Ptr(residual), Ptr(out), x.rows, x.cols);
+  Hidden out{New(x.rows, x.cols), NewPacked(x.rows, x.cols)};
+  NormModulation<true><<<x.rows, 256, 0, stream_>>>(
+      Ptr(x), gated, Ptr(residual), Ptr(out.values), factors, Ptr(out.input),
+      x.rows);
   Check(hipGetLastError());
   return out;
+}
+
+Gemm& Runtime::LoadedGemm() {
+  if (gemm_loaded_.valid())
+    gemm_loaded_.get();
+  return gemm_;
 }
 
 Matrix Runtime::Attention(const Matrix& q, const Matrix& k, const Matrix& v) {
@@ -1382,10 +1524,11 @@ Matrix Runtime::Attention(const Matrix& q, const Matrix& k, const Matrix& v) {
   for (int start = 0; start < q.rows; start += tile) {
     const int count = std::min(tile, q.rows - start);
     auto* queries = q.data + static_cast<std::size_t>(start) * dim;
-    if (!gemm_.RunBatched(k.data, queries, scores.data, count, k.rows, dim, 1,
-                          static_cast<std::int64_t>(k.rows) * dim,
-                          static_cast<std::int64_t>(q.rows) * dim,
-                          static_cast<std::int64_t>(k.rows) * count, stream_))
+    if (!LoadedGemm().RunBatched(
+            k.data, queries, scores.data, count, k.rows, dim, 1,
+            static_cast<std::int64_t>(k.rows) * dim,
+            static_cast<std::int64_t>(q.rows) * dim,
+            static_cast<std::int64_t>(k.rows) * count, stream_))
       BlasCheck(hipblasGemmEx(
           blas_, HIPBLAS_OP_T, HIPBLAS_OP_N, k.rows, count, dim, &alpha, k.data,
           HIP_R_16BF, dim, queries, HIP_R_16BF, dim, &beta, scores.data,
@@ -1445,19 +1588,39 @@ Matrix Runtime::Columns(const Matrix& x, int start, int count) {
   return out;
 }
 
-Matrix Runtime::Embed(const Matrix& weights,
+Matrix Runtime::Embed(std::string_view name,
                       std::span<const std::uint32_t> ids) {
+  const auto& table = weights_.Get(name);
+  if (table.shape.size() != 2)
+    throw std::logic_error("token embedding shape");
+  const int count = static_cast<int>(ids.size()), cols = table.shape[1];
+  const auto stride = table.bytes / table.shape[0];
   for (auto id : ids)
-    if (id >= static_cast<unsigned>(weights.rows))
+    if (id >= static_cast<unsigned>(table.shape[0]))
       throw std::logic_error("token ID range");
-  auto indices = Raw(ids.size() * 4);
-  CopyToDevice(indices.data, ids.data(), ids.size() * 4);
+  std::vector<std::byte> rows(ids.size() * stride);
+  // Rows of words that no prompt used yet come from the disk, page by page.
+  constexpr std::size_t kReaders = 8;
+  const auto read = [&](std::size_t first) {
+    for (auto i = first; i < ids.size(); i += kReaders)
+      std::memcpy(&rows[i * stride],
+                  static_cast<const std::byte*>(table.data) + ids[i] * stride,
+                  stride);
+  };
+  {
+    std::vector<std::jthread> readers;
+    for (std::size_t i = 1; i < std::min(kReaders, ids.size()); ++i)
+      readers.emplace_back(read, i);
+    read(0);
+  }
+  if (!table.bf16) {
+    std::vector<float> values(rows.size() / sizeof(float));
+    std::memcpy(values.data(), rows.data(), rows.size());
+    return Upload(values, count, cols);
+  }
+  auto out = New(count, cols);
+  CopyToDevice(out.data, rows.data(), rows.size());
   Synchronize();
-  auto out = New(static_cast<int>(ids.size()), weights.cols);
-  Embedding<<<Blocks(out.size()), 256, 0, stream_>>>(
-      Ptr(weights), Ptr(out), reinterpret_cast<std::uint32_t*>(indices.data),
-      out.rows, out.cols);
-  Check(hipGetLastError());
   return out;
 }
 
@@ -1506,7 +1669,9 @@ Matrix Runtime::Conv(const Matrix& x, int height, int width,
       gamma = Weight(options.norm + ".gamma");
     // Fragments read up to 64 pixels past a row, and loads run ahead.
     input = Raw((ImageBlockValues(height, width, x.cols) + 2048) * 2);
-    PackImage(x.data, gamma.data, input.data, height, width, x.cols, stream_);
+    if (!PackImage(x.data, gamma.data, input.data, height, width, x.cols,
+                   stream_))
+      throw std::logic_error("unsupported Qwen-Image convolution: " + name);
   } else {
     input = Pad(x, kConvolveRows);
   }

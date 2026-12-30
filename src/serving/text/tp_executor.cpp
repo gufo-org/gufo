@@ -147,6 +147,9 @@ void DigestTpCall(TpExecutionDigest& digest, const TpInstruction& instruction,
     digest.Add(prefill_prompt);
     // A runner may shape its passes by the prompt end.
     digest.Add(instruction.prompt_end);
+    for (const auto& [component, rows] : instruction.positions) {
+      digest.Add(rows);
+    }
   }
 }
 
@@ -412,8 +415,13 @@ void TpMirroredRunner::SendCacheOp(const TpInstruction& instruction) const {
   if (!failure_.empty()) {
     throw std::runtime_error("TP instruction channel failed: " + failure_);
   }
+  auto sent = instruction;
+  if (sent.op == TpInstructionOp::kStash && exposed_ &&
+      exposed_->state == sent.state) {
+    sent.count = exposed_->index + 1;
+  }
   std::string error;
-  if (!sink_->Send(0, instruction, nullptr, &error)) {
+  if (!sink_->Send(0, sent, nullptr, &error)) {
     FailLocked(error.empty() ? "send failed" : error);
     throw std::runtime_error("TP instruction send failed: " + failure_);
   }
@@ -1580,9 +1588,10 @@ void TpMirroredRunner::Record(
 
 TextRunnerDescriptor TpMirroredRunner::Descriptor() const {
   auto descriptor = inner_->Descriptor();
-  // An in-pass checkpoint would capture inside a call rank 1 cannot mirror
-  // yet; the pool then splits the pass at the boundary and captures there.
-  descriptor.capabilities.in_pass_checkpoint = false;
+  // Rank 1 must keep an in-pass checkpoint for the copies that follow the
+  // call; without that the pool splits the pass at the boundary.
+  descriptor.capabilities.in_pass_checkpoint &=
+      tp_ != nullptr && tp_->TpInPassCheckpoints();
   // Rolling back an interrupted prefill needs the call to stop mid-pass,
   // where rank 1 would be left inside an exchange; calls here always finish.
   descriptor.capabilities.prefill_rollback = false;
@@ -2039,9 +2048,41 @@ void TpMirroredRunner::PrepareBatchExecution(TextRunnerState& state) const {
   inner_->PrepareBatchExecution(Mirrored(state).inner());
 }
 
+std::optional<std::size_t> TpMirroredRunner::PrefillCheckpointBytes(
+    const TextRunnerState& state, std::span<const TextRunnerToken> prompt,
+    std::size_t offset, std::size_t max_input_tokens,
+    std::size_t boundary) const {
+  if (tp_ == nullptr || !tp_->TpInPassCheckpoints()) {
+    return std::nullopt;
+  }
+  return inner_->PrefillCheckpointBytes(Mirrored(state).inner(), prompt, offset,
+                                        max_input_tokens, boundary);
+}
+
 TextPrefillStep TpMirroredRunner::Prefill(
     TextRunnerState& state, std::span<const TextRunnerToken> prompt,
     std::size_t offset, std::size_t max_input_tokens) const {
+  return PrefillCall(state, prompt, offset, max_input_tokens, {}, {});
+}
+
+TextPrefillStep TpMirroredRunner::PrefillThrough(
+    TextRunnerState& state, std::span<const TextRunnerToken> prompt,
+    std::size_t offset, std::size_t max_input_tokens,
+    std::span<const std::size_t> boundaries,
+    const InPassConsumer& consume) const {
+  if (tp_ == nullptr || !tp_->TpInPassCheckpoints() || boundaries.empty() ||
+      !consume) {
+    throw std::logic_error("invalid TP in-pass checkpoint request");
+  }
+  return PrefillCall(state, prompt, offset, max_input_tokens, boundaries,
+                     consume);
+}
+
+TextPrefillStep TpMirroredRunner::PrefillCall(
+    TextRunnerState& state, std::span<const TextRunnerToken> prompt,
+    std::size_t offset, std::size_t max_input_tokens,
+    std::span<const std::size_t> boundaries,
+    const InPassConsumer& consume) const {
   const std::lock_guard<std::recursive_mutex> call_lock(call_mutex_);
   auto& mirrored = Mirrored(state);
   if (offset >= prompt.size() || max_input_tokens == 0) {
@@ -2066,9 +2107,10 @@ TextPrefillStep TpMirroredRunner::Prefill(
   // Whatever of the pass's shape the runner derives from this host (its free
   // memory) is rank 0's to choose: rank 1 runs the pass with the same plan.
   const auto plan =
-      tp_ != nullptr ? tp_->PlanPrefill(mirrored.inner(), prompt, offset, count)
-                     : std::nullopt;
-  const TpInstruction instruction{
+      tp_ != nullptr && boundaries.empty()
+          ? tp_->PlanPrefill(mirrored.inner(), prompt, offset, count)
+          : std::nullopt;
+  TpInstruction instruction{
       .op = TpInstructionOp::kPrefill,
       .state = mirrored.id(),
       .offset = ToWire(offset, "offset"),
@@ -2080,11 +2122,32 @@ TextPrefillStep TpMirroredRunner::Prefill(
                           ? ToWire(std::size_t{*plan} + 1, "prefill plan")
                           : 0};
   const bool lora_shared = LoraShared(state);
+  for (const auto boundary : boundaries) {
+    instruction.positions.emplace_back(0U, boundary);
+  }
+  // While rank 0 copies kept checkpoint `index`, its stashes name it, so
+  // rank 1 copies its half of the same one.
+  const auto expose = [&](std::size_t index) {
+    const auto set = [&](std::optional<Exposed> exposed) {
+      const std::lock_guard<std::mutex> lock(mutex_);
+      exposed_ = exposed;
+    };
+    struct Clear {
+      const decltype(set)& to;
+      ~Clear() { to(std::nullopt); }
+    } clear{set};
+    set(Exposed{mirrored.id(), static_cast<std::uint32_t>(index)});
+    consume(index);
+  };
   const auto sent = Send(mirrored.id(), instruction, prompt);
   TextPrefillStep step;
   try {
     CallScope scope(*this, sent.index, false, lora_shared);
     step = scope.Run([&] {
+      if (!boundaries.empty()) {
+        return inner_->PrefillThrough(mirrored.inner(), prompt, offset, count,
+                                      boundaries, expose);
+      }
       return plan.has_value()
                  ? tp_->PrefillPlanned(mirrored.inner(), prompt, offset, count,
                                        *plan)

@@ -122,6 +122,10 @@ struct Gemm::Impl {
 Gemm::Gemm() : impl_(std::make_unique<Impl>()) {}
 Gemm::~Gemm() = default;
 
+void Gemm::Load() {
+  (void)impl_->Resolve(64, 64, 64, true);
+}
+
 bool Gemm::Run(const void* weight, const void* input, void* output, int rows,
                int channels, int inner, bool float_output, hipStream_t stream,
                int rank) {

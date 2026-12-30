@@ -197,6 +197,9 @@ struct TpInstruction {
   /// kPrefill only: rank 0's prefill plan plus one, or zero for none
   /// (TpTextRunner::PlanPrefill), so rank 1 runs a pass of the same shape.
   std::uint32_t prefill_plan{0};
+  // kPrefill also uses `positions` (component zero): the boundaries whose
+  // checkpoints both ranks keep inside the pass. A kStash whose `count` is
+  // not zero reads kept checkpoint `count` - 1 instead of the live state.
 
   bool operator==(const TpInstruction&) const = default;
 };

@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <cstring>
+#include <gufo/ext/experimental/tp_communicator.hpp>
 #include <gufo/ext/snapshot_copy.hpp>
 #include <mutex>
 #include <optional>
@@ -198,6 +199,8 @@ public:
     TransferResult Wait() noexcept {
       const std::lock_guard lock(mutex);
       if (!result) {
+        const gufo::distributed::GpuWait wait(
+            owner->adapter.model_->TpCommunicator().get());
         result = completion->Wait();
         completion.reset();
         if (load && *result == TransferResult::kFailed)
@@ -344,9 +347,7 @@ std::size_t ContinuationAdapter::FullContextBackingBytes(std::uint32_t context,
   return kBackingReserve + (plan + 8) / 9 * 10;
 }
 cache::Capabilities ContinuationAdapter::GetCapabilities() const {
-  // A TP2 pair cannot capture inside its wide passes, so a grid capture
-  // there splits the pass and repeats its routed expert reads: grid
-  // captures keep to pass ends and halves.
+  // A TP2 pair's grid captures keep to pass ends and halves.
   return {.continuation = true,
           .persistent_encoding = true,
           .grid_on_pass_ends = model_->TpCommunicator() != nullptr};
@@ -410,8 +411,9 @@ Rows ContinuationAdapter::OptionalCaptureBoundary(const cache::Slot& slot,
                                                   Rows prompt) const {
   // Each pass decodes, and when streamed reads, every expert its rows route
   // to, so a pass split at a capture repeats that read.
+  // A pair keeps its positions where they were before it captured in passes.
   const auto& state = As(slot);
-  if (!state.IsValid() ||
+  if (!state.IsValid() || model_->TpCommunicator() != nullptr ||
       !ds41_decoder_in_pass_captures(ds41_session_decoder(state.Native())))
     return position;
   if (prompt < DS41_DECODER_REPLAY_ROWS)
@@ -436,6 +438,22 @@ void ContinuationAdapter::SetInPassCaptures(cache::Slot& slot,
                                 static_cast<std::uint32_t>(positions.size())))
     throw std::runtime_error("DeepSeek V4.1 in-pass captures are unavailable");
   state.captures.assign(boundaries.begin(), boundaries.end());
+}
+void ContinuationAdapter::ReadInPassCapture(cache::Slot& slot,
+                                            std::size_t index,
+                                            const std::function<void()>& read) {
+  auto& state = As(slot);
+  const auto i = static_cast<std::uint32_t>(index);
+  if (index >= state.captures.size() || !state.IsValid() ||
+      state.captures[index] > state.Tokens() ||
+      !ds41_decoder_capture_window(ds41_session_decoder(state.Native()), i, 0))
+    throw std::logic_error("DeepSeek V4.1 in-pass capture is not kept");
+  struct Hide {
+    State& state;
+    ~Hide() { state.capture.reset(); }
+  } hide{state};
+  state.capture = State::InPass{state.captures[index], i};
+  read();
 }
 void ContinuationAdapter::ConsumeInPassCaptures(
     cache::Slot& slot, const std::function<void(std::size_t)>& consume) {
@@ -543,8 +561,10 @@ cache::Completion ContinuationAdapter::Transfer(
     State& state, bool load, cache::Stream& stream,
     const std::function<void(gufo::hip::TransferStream&)>& submit) {
   auto& hip_stream = dynamic_cast<gufo::hip::TransferStream&>(stream);
-  if (!load)
+  if (!load) {
+    const gufo::distributed::GpuWait wait(model_->TpCommunicator().get());
     Check(hipStreamSynchronize(kExecutionStream));
+  }
   auto job = std::make_shared<State::Job>();
   job->owner = &state;
   job->load = load;

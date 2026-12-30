@@ -8,6 +8,7 @@
 // joins a TP2 pair: its rank and the connection its transport pairs over.
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -67,6 +68,24 @@ public:
       TextRunnerState&, std::span<const TextRunnerToken>, std::size_t,
       std::size_t, std::uint32_t /*plan*/) const {
     throw std::logic_error("runner has no prefill plan");
+  }
+
+  /// Whether a pair may capture checkpoints inside a prefill pass
+  /// (TextModelRunner::PrefillThrough). Such a runner has no prefill plan.
+  [[nodiscard]] virtual bool TpInPassCheckpoints() const { return false; }
+  /// The peer's PrefillThrough: keeps the checkpoints at `boundaries` for
+  /// ReadPrefillCapture instead of handing them to a consumer. They last
+  /// until the state's next prefill.
+  [[nodiscard]] virtual TextPrefillStep PrefillKeeping(
+      TextRunnerState&, std::span<const TextRunnerToken>, std::size_t,
+      std::size_t, std::span<const std::size_t> /*boundaries*/) const {
+    throw std::logic_error("runner keeps no in-pass checkpoints");
+  }
+  /// Runs `read` while the state's cache slot shows kept checkpoint `index`;
+  /// throws when it is not kept.
+  virtual void ReadPrefillCapture(TextRunnerState&, std::size_t /*index*/,
+                                  const std::function<void()>& /*read*/) const {
+    throw std::logic_error("runner keeps no in-pass checkpoints");
   }
 
   /// The plan of one multi-token decode step: the draft count the step would

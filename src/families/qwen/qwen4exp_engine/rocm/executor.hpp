@@ -47,6 +47,9 @@
 namespace gufo::models::qwen4exp {
 class Session;
 }  // namespace gufo::models::qwen4exp
+namespace gufo::distributed {
+class TpCommunicator;
+}  // namespace gufo::distributed
 namespace gufo::hip {
 class BufferSink;
 }  // namespace gufo::hip
@@ -437,6 +440,8 @@ public:
     /// After the stream has drained: false with the first failure of a
     /// queued exchange.
     std::function<bool(std::string*)> reduce_status;
+    /// Watches the GPU while Synchronize waits for it.
+    std::shared_ptr<gufo::distributed::TpCommunicator> communicator;
   };
 
   /// Target feature rows of the last pass (DFlash2): F16 [rows][5 x hidden],
@@ -491,6 +496,8 @@ public:
   /// them must not operate on it, nor read it: a pass may be recording a
   /// decode graph on it, or on the side stream it swaps in.
   [[nodiscard]] hipStream_t stream() const noexcept { return stream_; }
+  /// hipStreamSynchronize; a TP=2 rank's GPU that stops meanwhile is restarted.
+  [[nodiscard]] hipError_t Synchronize(hipStream_t stream) const;
   Executor(const Executor&) = delete;
   Executor& operator=(const Executor&) = delete;
 
@@ -1572,7 +1579,9 @@ private:
   [[nodiscard]] bool AllReduce(float* data, std::uint32_t rows,
                                std::string* error_msg) const;
   struct PinnedInputGuard;
-  /// hipStreamSynchronize, then the failure of any exchange it waited for.
+  /// As Synchronize, for the event `counts_ready_`.
+  [[nodiscard]] hipError_t SynchronizeCounts() const;
+  /// Synchronize, then the failure of any exchange it waited for.
   [[nodiscard]] bool Drained(const char* what, std::string* error_msg) const;
   /// Rank 0 alone adds a shared expert both ranks hold whole: the other
   /// clears its output rows.

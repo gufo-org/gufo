@@ -3,6 +3,7 @@
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/side_launch.hpp"
+#include "src/runtime/distributed/tp_communicator.hpp"
 
 namespace gufo::models::qwen4exp::rocm {
 
@@ -391,10 +392,15 @@ void Executor::RoutedHints(const DeviceTensor& w,
       RoutedTileCols(n_tokens, config().num_experts_used, w.experts));
 }
 
+hipError_t Executor::SynchronizeCounts() const {
+  const gufo::distributed::GpuWait wait(options_.communicator.get());
+  return hipEventSynchronize(counts_ready_);
+}
+
 bool Executor::WaitCounts(std::uint32_t n_tokens,
                           std::string* error_msg) const {
   return !ExpertMatrixRows(n_tokens) ||
-         Check(hipEventSynchronize(counts_ready_), "expert counts", error_msg);
+         Check(SynchronizeCounts(), "expert counts", error_msg);
 }
 
 bool Executor::RouteHints(std::uint32_t n_tokens, std::string* error_msg,
@@ -413,7 +419,7 @@ bool Executor::RouteHints(std::uint32_t n_tokens, std::string* error_msg,
   if (!ExpertMatrixRows(n_tokens)) {
     return true;
   }
-  if (!Check(hipEventSynchronize(counts_ready_), "expert counts", error_msg)) {
+  if (!Check(SynchronizeCounts(), "expert counts", error_msg)) {
     return false;
   }
   // The F16 expert GEMM launches one block per (expert, row tile of its
@@ -2562,8 +2568,13 @@ bool Executor::AllReduce(float* data, std::uint32_t rows,
   return true;
 }
 
+hipError_t Executor::Synchronize(hipStream_t stream) const {
+  const gufo::distributed::GpuWait wait(options_.communicator.get());
+  return hipStreamSynchronize(stream);
+}
+
 bool Executor::Drained(const char* what, std::string* error_msg) const {
-  return Check(hipStreamSynchronize(stream_), what, error_msg) &&
+  return Check(Synchronize(stream_), what, error_msg) &&
          (!options_.reduce_status || options_.reduce_status(error_msg));
 }
 

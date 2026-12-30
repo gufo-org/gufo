@@ -574,6 +574,7 @@ add_library(gufo_core STATIC
   src/runtime/lora/steering.cpp
   src/runtime/lora/adapter.cpp
   src/runtime/sampling/sampling.cpp
+  src/runtime/speculative/prompt_views.cpp
   src/runtime/hip/hipblaslt_plan_database.cpp
   src/runtime/quant/ggml_dequant.cpp
   src/runtime/quant/ggml_gemm.cpp
@@ -1861,6 +1862,21 @@ endfunction()
       set_tests_properties(distributed_rdma_link_stop_test PROPERTIES
         LABELS "distributed;hip;gpu;rdna35" TIMEOUT 60 ENVIRONMENT
         "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:platform_rdma_fake_verbs_current>;LD_PRELOAD=$<TARGET_FILE:platform_rdma_fake_verbs_current>;ASAN_OPTIONS=verify_asan_link_order=0")
+      # A GPU that stops with work pending, restarted by the exchange thread.
+      add_executable(distributed_gpu_stop_test
+        tests/runtime/distributed/gpu_stop_test.cpp)
+      set_source_files_properties(
+        tests/runtime/distributed/gpu_stop_test.cpp
+        PROPERTIES LANGUAGE HIP)
+      target_link_libraries(distributed_gpu_stop_test PRIVATE
+        gufo_distributed_hip hip::host ${CMAKE_DL_LIBS})
+      add_dependencies(distributed_gpu_stop_test
+        platform_rdma_fake_verbs_current)
+      add_test(NAME distributed_gpu_stop_test
+        COMMAND distributed_gpu_stop_test)
+      set_tests_properties(distributed_gpu_stop_test PROPERTIES
+        LABELS "distributed;hip;gpu;rdna35" TIMEOUT 60 ENVIRONMENT
+        "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:platform_rdma_fake_verbs_current>;LD_PRELOAD=$<TARGET_FILE:platform_rdma_fake_verbs_current>;ASAN_OPTIONS=verify_asan_link_order=0")
     endif()
   endif()
 
@@ -1890,9 +1906,9 @@ endfunction()
       set_tests_properties(persistent_deltanet_test PROPERTIES
         LABELS "hip;gpu;kernels;deltanet;speculative;qwen27b-gpu")
     endif()
-
-    add_subdirectory(tests/runtime/speculative)
   endif()
+
+  add_subdirectory(tests/runtime/speculative)
 endif()
 
 include(cmake/TargetGraph.cmake)

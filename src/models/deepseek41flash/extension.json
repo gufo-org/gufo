@@ -287,6 +287,12 @@
       ],
       "role": "test"
     },
+    "deepseek41flash_prompt_lookup_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
     "deepseek41flash_tp_dspark_test": {
       "requires": [
         "testing"
@@ -488,6 +494,10 @@
     {
       "target": "deepseek41flash_tp_plan_test",
       "ctest": "deepseek41flash\\.tp_plan"
+    },
+    {
+      "target": "deepseek41flash_prompt_lookup_test",
+      "ctest": "deepseek41flash\\.prompt_lookup"
     },
     {
       "target": "deepseek41flash_tp_dspark_test",

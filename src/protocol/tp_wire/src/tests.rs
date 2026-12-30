@@ -290,6 +290,30 @@ fn instructions() -> Vec<Command<'static>> {
                 ..Default::default()
             },
         ),
+        instruction(
+            1,
+            Instruction {
+                op: op::PREFILL,
+                count: 8,
+                prompt_size: 8,
+                positions: Cow::Borrowed(&[
+                    GufoTpPosition { component: 0, rows: 2 },
+                    GufoTpPosition { component: 0, rows: 6 },
+                ]),
+                ..Default::default()
+            },
+        ),
+        instruction(
+            0,
+            Instruction {
+                op: op::STASH,
+                component: 1,
+                count: 2,
+                end: 4,
+                key: 7,
+                ..Default::default()
+            },
+        ),
         instruction(1, Instruction { op: op::ADVANCE, token: 7, index: 2, ..Default::default() }),
         instruction(
             1,
@@ -553,6 +577,19 @@ fn instruction_validation_refuses_each_broken_rule() {
         ..Default::default()
     };
     let position: &'static [GufoTpPosition] = &[GufoTpPosition { component: 0, rows: 1 }];
+    let kept = |at: &[(u32, u64)]| {
+        let at = at.iter().map(|&(component, rows)| GufoTpPosition { component, rows }).collect();
+        i(
+            1,
+            Instruction {
+                op: op::PREFILL,
+                count: 8,
+                prompt_size: 8,
+                positions: Cow::Owned(at),
+                ..Default::default()
+            },
+        )
+    };
     let cases: Vec<(Command, &str)> = vec![
         (i(1, Instruction { op: op::ADVANCE, rng: 1, ..Default::default() }), "draw state"),
         (i(1, Instruction { op: op::ADVANCE, pending: 0, ..Default::default() }), "draw state"),
@@ -579,6 +616,10 @@ fn instruction_validation_refuses_each_broken_rule() {
             "transfer arguments",
         ),
         (i(0, Instruction { op: op::BEGIN_RESTORE, ..Default::default() }), "component positions"),
+        (kept(&[(0, 6), (0, 2)]), "component positions"),
+        (kept(&[(0, 8)]), "component positions"),
+        (kept(&[(0, 0)]), "component positions"),
+        (kept(&[(1, 2)]), "component positions"),
         (
             i(
                 0,

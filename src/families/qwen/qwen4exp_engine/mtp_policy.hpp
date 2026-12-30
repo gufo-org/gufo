@@ -336,9 +336,12 @@ public:
     stable_cycles_ = 0;
   }
 
+  /// `surplus` of the cycle's `rows` are copied ones beyond the planned width.
+  /// A cycle's time grows evenly with its rows, so they are taken off at the
+  /// rate the measured plain cycle gives; without one, nothing is learned.
   void Observe(std::size_t concurrency, std::uint32_t context,
-               std::uint32_t drafts, float ms,
-               bool same_drafts = true) noexcept {
+               std::uint32_t drafts, float ms, bool same_drafts = true,
+               std::size_t rows = 0, std::size_t surplus = 0) noexcept {
     if (concurrency == 0 || concurrency > kMaxDecodeSessions ||
         drafts > kMaxMtpDraftTokens || !std::isfinite(ms) || ms <= 0)
       return;
@@ -360,6 +363,15 @@ public:
       return;
     }
     cell.last_drafts = drafts;
+    if (surplus != 0) {
+      if (cell.samples[0] == 0 || rows <= concurrency) {
+        ++cell.cycles;
+        return;
+      }
+      const float extra = std::max(ms - cell.ms[0], 0.0F);
+      ms -= extra * static_cast<float>(surplus) /
+            static_cast<float>(rows - concurrency);
+    }
     auto& count = cell.samples[drafts];
     auto& estimate = cell.ms[drafts];
     // Drop first-use graph/allocation cost once a warmed sample arrives.

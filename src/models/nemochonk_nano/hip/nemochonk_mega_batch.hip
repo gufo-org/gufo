@@ -7,6 +7,7 @@
 
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels_common.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_mega_batch.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_sign_keep.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_waits.hpp"
 
 namespace gufo::models::nemochonk::hipk {
@@ -381,8 +382,9 @@ __device__ __forceinline__ void SignLookup(const float* lut, int plane,
 template<int kR>
 __global__ __launch_bounds__(kSThreads, 1) void SignChunkTopLanesKernel(
     const std::uint32_t* __restrict__ bits, const float* __restrict__ scale,
-    const std::int32_t* __restrict__ dims, int n, const float* __restrict__ x,
-    int ldx, int rows, int k, std::int32_t* __restrict__ ids, int ld_ids) {
+    const std::int32_t* __restrict__ dims, const float* __restrict__ spread,
+    int n, const float* __restrict__ x, int ldx, int rows, int k,
+    std::int32_t* __restrict__ ids, int ld_ids) {
   constexpr int kTable = kSLutFloats / 128 / kR;
   constexpr int kSlice = kTable < kSWords ? kTable : kSWords;
   static_assert(kR * kSlice * 128 <= kSLutFloats);
@@ -390,6 +392,7 @@ __global__ __launch_bounds__(kSThreads, 1) void SignChunkTopLanesKernel(
   __shared__ float s_v[kR][kSThreads / kWave];
   __shared__ int s_i[kR][kSThreads / kWave];
   __shared__ int s_pick[kR];
+  __shared__ float s_sums[2][kSignChunk / 64];
   const int tid = threadIdx.x;
   const int lane = tid % kWave, wave = tid / kWave;
   const int num_chunks = (n + 2 * kSThreads - 1) / (2 * kSThreads);
@@ -406,8 +409,26 @@ __global__ __launch_bounds__(kSThreads, 1) void SignChunkTopLanesKernel(
       acc0[r] = 0.0f;
       acc1[r] = 0.0f;
     }
-    for (int w0 = 0; w0 < kSWords; w0 += kSlice) {
-      const int nw = min(kSlice, kSWords - w0);
+    float scale0 = 0.0f, scale1 = 0.0f;
+    bool keep0[kR], keep1[kR], any0 = false, any1 = false;
+    for (int w0 = 0, nw; w0 < kSWords; w0 += nw) {
+      // The lead's words, then the rest's.
+      const bool lead = w0 < kSignLeadWords;
+      nw = min(kSlice, (lead ? kSignLeadWords : kSWords) - w0);
+      if (w0 == kSignLeadWords) {
+        scale0 = valid0 ? scale[r0] : 0.0f;
+        scale1 = valid1 ? scale[r1] : 0.0f;
+#pragma unroll
+        for (int r = 0; r < kR; ++r) {
+          const float a = scale0 * acc0[r], b = scale1 * acc1[r];
+          __syncthreads();  // the previous row's readers
+          const float least = SignThreshold(a, b, s_sums);
+          keep0[r] = valid0 && a >= least;
+          keep1[r] = valid1 && b >= least;
+          any0 = any0 || keep0[r];
+          any1 = any1 || keep1[r];
+        }
+      }
       __syncthreads();             // the previous slice's (or chunk's) readers
       const int plane = nw * 128;  // entries of a slice
       for (int e = tid; e < kR * plane; e += kSThreads) {
@@ -417,14 +438,31 @@ __global__ __launch_bounds__(kSThreads, 1) void SignChunkTopLanesKernel(
         const int ge = kR == 1 ? e : rem / 2;
         const int g = ge / 16, v = ge % 16;
         const float* xp = x + static_cast<std::size_t>(r < rows ? r : 0) * ldx;
-        const int4 c = reinterpret_cast<const int4*>(dims)[w0 * 8 + g];
-        float t = (v & 1) ? xp[c.x] : -xp[c.x];
-        t += (v & 2) ? xp[c.y] : -xp[c.y];
-        t += (v & 4) ? xp[c.z] : -xp[c.z];
-        t += (v & 8) ? xp[c.w] : -xp[c.w];
-        lut[e] = t;
+        lut[e] = SignEntry(
+            xp, reinterpret_cast<const int4*>(dims)[w0 * 8 + g],
+            reinterpret_cast<const float4*>(spread)[w0 * 8 + g], v);
       }
       __syncthreads();
+      if (!lead) {
+        const auto rest = [&](int slot, float (&acc)[kR]) {
+          const std::uint32_t* p =
+              bits + static_cast<std::size_t>(kSignLeadWords) * n +
+              static_cast<std::size_t>(slot) * kSignRestWords + w0 -
+              kSignLeadWords;
+          for (int w = 0; w < nw; ++w) {
+            const std::uint32_t word = p[w];
+#pragma unroll
+            for (int j = 0; j < 8; ++j)
+              SignLookup<kR>(lut, plane,
+                             w * 128 + j * 16 + ((word >> (4 * j)) & 15u), acc);
+          }
+        };
+        if (any0)
+          rest(r0, acc0);
+        if (any1)
+          rest(r1, acc1);
+        continue;
+      }
       for (int w = 0; w < nw; ++w) {
         const std::size_t woff = static_cast<std::size_t>(w0 + w) * n;
         const uint2 pair =
@@ -446,8 +484,8 @@ __global__ __launch_bounds__(kSThreads, 1) void SignChunkTopLanesKernel(
     float v0[kR], v1[kR];
 #pragma unroll
     for (int r = 0; r < kR; ++r) {
-      v0[r] = valid0 ? scale[r0] * acc0[r] : -INFINITY;
-      v1[r] = valid1 ? scale[r1] * acc1[r] : -INFINITY;
+      v0[r] = keep0[r] ? scale0 * acc0[r] : -INFINITY;
+      v1[r] = keep1[r] ? scale1 * acc1[r] : -INFINITY;
       if (v0[r] != v0[r])
         v0[r] = -INFINITY;
       if (v1[r] != v1[r])
@@ -529,7 +567,7 @@ void SignScoresChunkTopLanes(hipStream_t s, const SignMatrix& w, const float* x,
   const unsigned grid = (chunks + per - 1) / per;
   const auto run = [&]<int kR>() {
     SignChunkTopLanesKernel<kR><<<grid, kSThreads, 0, s>>>(
-        w.bits, w.scale, w.dims, w.n, x, ldx, lanes, k, ids, ld_ids);
+        w.bits, w.scale, w.dims, w.spread, w.n, x, ldx, lanes, k, ids, ld_ids);
   };
   if (lanes == 1)
     run.template operator()<1>();

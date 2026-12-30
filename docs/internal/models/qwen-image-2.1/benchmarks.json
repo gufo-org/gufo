@@ -43,9 +43,23 @@
       "schemaVersion": "1.0.0",
       "platform": "Gorgon Halo"
     },
-    "gfx1151-linux-strix-halo": {
+    "3315980f3527d74f75dda7a865840150602b385a964343b13a97d73a067d657e": {
+      "cppStandard": "C++20",
+      "cpuArchitecture": "x86_64",
+      "cpuLogicalCores": 32,
+      "cpuModel": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+      "cpuPhysicalCores": 16,
+      "cxxCompiler": "Clang 24.0.0",
       "gpuArchitecture": "gfx1151",
-      "osName": "Linux",
+      "gpuComputeUnits": 20,
+      "gpuDriver": "AMD display driver",
+      "gpuName": "AMD Radeon(TM) 8060S Graphics",
+      "gpuPciId": "unavailable",
+      "kernelRelease": "10.0.26300",
+      "memoryTotalBytes": 33981009920,
+      "memoryType": "LPDDR5X (Unified)",
+      "rocmVersion": "10.1.0",
+      "schemaVersion": "1.0.0",
       "platform": "Strix Halo"
     }
   },
@@ -247,169 +261,198 @@
       "date": "2026-12-24",
       "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02"
     },
-    "gufo-2026-12-24-722812fb-memory-base-strix-halo": {
+    "gufo-2026-12-30-1738cc78-loading": {
       "engine": "gufo",
-      "version": "722812fb931ed886d1a636b850e171bc348746c9",
-      "dirty": false,
-      "build": "nix-release",
+      "version": "1738cc78d719f122eea941963bf711d19098e246",
+      "dirty": true,
+      "patch_id": "c1d6132669fb33e699bcf9909ad7f7f2e36994a3",
+      "build": "windows-release",
       "command": [
-        "gufo",
+        "gufo.exe",
         "serve",
         "--port",
-        "57989",
+        "49883",
         "image",
         "--model",
-        "qwen-image-2.1",
+        "Qwen-Image-2.1-Turbo",
         "--served-model-name",
         "bench"
       ],
       "notes": [
-        "values copied from the Gorgon Halo run gufo-2026-12-24-722812fb-memory-base: a Strix Halo run gave matching numbers but was not recorded, so these are not its own readings; version, build and method are those of the Gorgon Halo run",
-        "prompt 'A watercolor owl perched on a mossy branch at dawn, soft light through a pine forest', seed 42, 40 steps, one image per request over HTTP; 1 warm-up then 1 timed per size",
-        "peak of the server's anonymous and shared resident memory plus the device-global memory in use over the value before the server started, sampled every 100 ms during the request; file-backed pages (mapped weights) are left out, and host memory the device also maps may be counted twice"
-      ],
-      "date": "2026-12-24",
-      "host": "gfx1151-linux-strix-halo"
-    },
-    "gufo-2026-12-24-722812fb-single-request-base-strix-halo": {
-      "engine": "gufo",
-      "version": "722812fb931ed886d1a636b850e171bc348746c9",
-      "dirty": false,
-      "build": "nix-release",
-      "command": [
-        "gufo",
-        "serve",
-        "--port",
-        "57989",
-        "image",
-        "--model",
-        "qwen-image-2.1",
-        "--served-model-name",
-        "bench"
-      ],
-      "notes": [
-        "values copied from the Gorgon Halo run gufo-2026-12-24-722812fb-single-request-base: a Strix Halo run gave matching numbers but was not recorded, so these are not its own readings; version, build and method are those of the Gorgon Halo run",
-        "prompt 'A watercolor owl perched on a mossy branch at dawn, soft light through a pine forest', seed 42, 40 steps, one image per request over HTTP; 1 warm-up then 1 timed per size",
-        "stage times from the server's request log line; total is client wall time"
-      ],
-      "date": "2026-12-24",
-      "host": "gfx1151-linux-strix-halo"
-    },
-    "gufo-2026-12-24-722812fb-memory-turbo-strix-halo": {
-      "engine": "gufo",
-      "version": "722812fb931ed886d1a636b850e171bc348746c9",
-      "dirty": false,
-      "build": "nix-release",
-      "command": [
-        "gufo",
-        "serve",
-        "--port",
-        "41491",
-        "image",
-        "--model",
-        "qwen-image-2.1-turbo",
-        "--served-model-name",
-        "bench"
-      ],
-      "notes": [
-        "values copied from the Gorgon Halo run gufo-2026-12-24-722812fb-memory-turbo: a Strix Halo run gave matching numbers but was not recorded, so these are not its own readings; version, build and method are those of the Gorgon Halo run",
-        "prompt 'A watercolor owl perched on a mossy branch at dawn, soft light through a pine forest', seed 42, 8 steps, one image per request over HTTP; 1 warm-up then 3 timed per size",
-        "peak of the server's anonymous and shared resident memory plus the device-global memory in use over the value before the server started, sampled every 100 ms during the request; file-backed pages (mapped weights) are left out, and host memory the device also maps may be counted twice"
-      ],
-      "date": "2026-12-24",
-      "host": "gfx1151-linux-strix-halo"
-    },
-    "gufo-2026-12-24-722812fb-single-request-turbo-strix-halo": {
-      "engine": "gufo",
-      "version": "722812fb931ed886d1a636b850e171bc348746c9",
-      "dirty": false,
-      "build": "nix-release",
-      "command": [
-        "gufo",
-        "serve",
-        "--port",
-        "41491",
-        "image",
-        "--model",
-        "qwen-image-2.1-turbo",
-        "--served-model-name",
-        "bench"
-      ],
-      "notes": [
-        "values copied from the Gorgon Halo run gufo-2026-12-24-722812fb-single-request-turbo: a Strix Halo run gave matching numbers but was not recorded, so these are not its own readings; version, build and method are those of the Gorgon Halo run",
-        "prompt 'A watercolor owl perched on a mossy branch at dawn, soft light through a pine forest', seed 42, 8 steps, one image per request over HTTP; 1 warm-up then 3 timed per size",
-        "stage times from the server's request log line; total is client wall time"
-      ],
-      "date": "2026-12-24",
-      "host": "gfx1151-linux-strix-halo"
-    },
-    "gufo-2026-12-24-722812fb-loading-strix-halo": {
-      "engine": "gufo",
-      "version": "722812fb931ed886d1a636b850e171bc348746c9",
-      "dirty": false,
-      "build": "nix-release",
-      "command": [
-        "gufo",
-        "serve",
-        "--port",
-        "52629",
-        "image",
-        "--model",
-        "qwen-image-2.1-turbo",
-        "--served-model-name",
-        "bench"
-      ],
-      "notes": [
-        "values copied from the Gorgon Halo run gufo-2026-12-24-722812fb-loading: a Strix Halo run gave matching numbers but was not recorded, so these are not its own readings; version, build and method are those of the Gorgon Halo run",
         "file cache dropped before each launch; readiness = HTTP 200 on /ready"
       ],
-      "date": "2026-12-24",
-      "host": "gfx1151-linux-strix-halo"
+      "date": "2026-12-30",
+      "host": "3315980f3527d74f75dda7a865840150602b385a964343b13a97d73a067d657e"
     },
-    "gufo-2026-12-24-722812fb-single-request-base-extra-strix-halo": {
+    "gufo-2026-12-30-1738cc78-memory-turbo": {
       "engine": "gufo",
-      "version": "722812fb931ed886d1a636b850e171bc348746c9",
+      "version": "1738cc78d719f122eea941963bf711d19098e246",
       "dirty": true,
-      "build": "nix-release",
+      "patch_id": "a272c06203bc989482ce60b2b1b5f86f529668fe",
+      "build": "windows-release",
       "command": [
-        "gufo",
+        "gufo.exe",
         "serve",
         "--port",
-        "47347",
+        "59404",
         "image",
         "--model",
-        "qwen-image-2.1",
+        "Qwen-Image-2.1-Turbo",
         "--served-model-name",
         "bench"
       ],
       "notes": [
-        "values copied from the Gorgon Halo run gufo-2026-12-24-722812fb-single-request-base-extra: a Strix Halo run gave matching numbers but was not recorded, so these are not its own readings; version, build and method are those of the Gorgon Halo run",
+        "prompt 'A watercolor owl perched on a mossy branch at dawn, soft light through a pine forest', seed 42, 8 steps, one image per request over HTTP; 1 warm-up then 3 timed per size",
+        "peak of the server's anonymous and shared resident memory plus the device-global memory in use over the value before the server started, sampled every 100 ms during the request; file-backed pages (mapped weights) are left out, and host memory the device also maps may be counted twice",
+        "on Windows, the resident memory is the private working set, and the device-global memory the dedicated and shared usage of the GPU Adapter Memory counters"
+      ],
+      "date": "2026-12-30",
+      "host": "3315980f3527d74f75dda7a865840150602b385a964343b13a97d73a067d657e"
+    },
+    "gufo-2026-12-30-1738cc78-single-request-turbo": {
+      "engine": "gufo",
+      "version": "1738cc78d719f122eea941963bf711d19098e246",
+      "dirty": true,
+      "patch_id": "a272c06203bc989482ce60b2b1b5f86f529668fe",
+      "build": "windows-release",
+      "command": [
+        "gufo.exe",
+        "serve",
+        "--port",
+        "59404",
+        "image",
+        "--model",
+        "Qwen-Image-2.1-Turbo",
+        "--served-model-name",
+        "bench"
+      ],
+      "notes": [
+        "prompt 'A watercolor owl perched on a mossy branch at dawn, soft light through a pine forest', seed 42, 8 steps, one image per request over HTTP; 1 warm-up then 3 timed per size",
+        "stage times from the server's request log line; total is client wall time"
+      ],
+      "date": "2026-12-30",
+      "host": "3315980f3527d74f75dda7a865840150602b385a964343b13a97d73a067d657e"
+    },
+    "gufo-2026-12-30-1738cc78-memory-base": {
+      "engine": "gufo",
+      "version": "1738cc78d719f122eea941963bf711d19098e246",
+      "dirty": true,
+      "patch_id": "a272c06203bc989482ce60b2b1b5f86f529668fe",
+      "build": "windows-release",
+      "command": [
+        "gufo.exe",
+        "serve",
+        "--port",
+        "63983",
+        "image",
+        "--model",
+        "Qwen-Image-2.1",
+        "--served-model-name",
+        "bench"
+      ],
+      "notes": [
+        "prompt 'A watercolor owl perched on a mossy branch at dawn, soft light through a pine forest', seed 42, 40 steps, one image per request over HTTP; 1 warm-up then 1 timed per size",
+        "peak of the server's anonymous and shared resident memory plus the device-global memory in use over the value before the server started, sampled every 100 ms during the request; file-backed pages (mapped weights) are left out, and host memory the device also maps may be counted twice",
+        "on Windows, the resident memory is the private working set, and the device-global memory the dedicated and shared usage of the GPU Adapter Memory counters"
+      ],
+      "date": "2026-12-30",
+      "host": "3315980f3527d74f75dda7a865840150602b385a964343b13a97d73a067d657e"
+    },
+    "gufo-2026-12-30-1738cc78-single-request-base": {
+      "engine": "gufo",
+      "version": "1738cc78d719f122eea941963bf711d19098e246",
+      "dirty": true,
+      "patch_id": "a272c06203bc989482ce60b2b1b5f86f529668fe",
+      "build": "windows-release",
+      "command": [
+        "gufo.exe",
+        "serve",
+        "--port",
+        "63983",
+        "image",
+        "--model",
+        "Qwen-Image-2.1",
+        "--served-model-name",
+        "bench"
+      ],
+      "notes": [
+        "prompt 'A watercolor owl perched on a mossy branch at dawn, soft light through a pine forest', seed 42, 40 steps, one image per request over HTTP; 1 warm-up then 1 timed per size",
+        "stage times from the server's request log line; total is client wall time"
+      ],
+      "date": "2026-12-30",
+      "host": "3315980f3527d74f75dda7a865840150602b385a964343b13a97d73a067d657e"
+    },
+    "gufo-2026-12-30-1738cc78-single-request-base-extra": {
+      "engine": "gufo",
+      "version": "1738cc78d719f122eea941963bf711d19098e246",
+      "dirty": true,
+      "patch_id": "a272c06203bc989482ce60b2b1b5f86f529668fe",
+      "date": "2026-12-30",
+      "build": "windows-release",
+      "command": [
+        "gufo.exe",
+        "serve",
+        "--port",
+        "59345",
+        "image",
+        "--model",
+        "Qwen-Image-2.1",
+        "--served-model-name",
+        "bench"
+      ],
+      "notes": [
         "1 warm-up then 3 timed requests per row, median, seed 42, one image per request over HTTP",
         "a 256x256 generation with another prompt ran before each request, so no request reuses the previous one's conditioning",
         "stage times from the server's request log line; total is client wall time",
         "one-reference edit: turbo-editing-input.png, prompt 'Make the cup blue and add a steaming teapot next to it'"
       ],
-      "date": "2026-12-24",
-      "host": "gfx1151-linux-strix-halo"
+      "host": "3315980f3527d74f75dda7a865840150602b385a964343b13a97d73a067d657e"
     },
-    "gufo-2026-12-24-722812fb-single-request-turbo-extra-strix-halo": {
+    "gufo-2026-12-30-1738cc78-two-step-control-extra": {
       "engine": "gufo",
-      "version": "722812fb931ed886d1a636b850e171bc348746c9",
+      "version": "1738cc78d719f122eea941963bf711d19098e246",
       "dirty": true,
-      "build": "nix-release",
+      "patch_id": "a272c06203bc989482ce60b2b1b5f86f529668fe",
+      "date": "2026-12-30",
+      "build": "windows-release",
       "command": [
-        "gufo",
+        "gufo.exe",
         "serve",
         "--port",
-        "45137",
+        "59345",
         "image",
         "--model",
-        "qwen-image-2.1-turbo",
+        "Qwen-Image-2.1",
         "--served-model-name",
         "bench"
       ],
       "notes": [
-        "values copied from the Gorgon Halo run gufo-2026-12-24-722812fb-single-request-turbo-extra: a Strix Halo run gave matching numbers but was not recorded, so these are not its own readings; version, build and method are those of the Gorgon Halo run",
+        "1 warm-up then 3 timed requests per row, median, seed 42, one image per request over HTTP",
+        "a 256x256 generation with another prompt ran before each request, so no request reuses the previous one's conditioning",
+        "stage times from the server's request log line; total is client wall time",
+        "generation prompt 'A watercolor owl perched on a mossy branch at dawn, soft light through a pine forest'"
+      ],
+      "host": "3315980f3527d74f75dda7a865840150602b385a964343b13a97d73a067d657e"
+    },
+    "gufo-2026-12-30-1738cc78-single-request-turbo-extra": {
+      "engine": "gufo",
+      "version": "1738cc78d719f122eea941963bf711d19098e246",
+      "dirty": true,
+      "patch_id": "a272c06203bc989482ce60b2b1b5f86f529668fe",
+      "date": "2026-12-30",
+      "build": "windows-release",
+      "command": [
+        "gufo.exe",
+        "serve",
+        "--port",
+        "59380",
+        "image",
+        "--model",
+        "Qwen-Image-2.1-Turbo",
+        "--served-model-name",
+        "bench"
+      ],
+      "notes": [
         "1 warm-up then 3 timed requests per row, median, seed 42, one image per request over HTTP",
         "a 256x256 generation with another prompt ran before each request, so no request reuses the previous one's conditioning",
         "stage times from the server's request log line; total is client wall time",
@@ -417,34 +460,7 @@
         "original-plus-mask edit: turbo-editing-input.png and turbo-editing-mask.png as two references, prompt 'Add a small green plant in the area marked white in the second image; keep everything else unchanged'",
         "generation prompt 'A watercolor owl perched on a mossy branch at dawn, soft light through a pine forest'"
       ],
-      "date": "2026-12-24",
-      "host": "gfx1151-linux-strix-halo"
-    },
-    "gufo-2026-12-24-722812fb-two-step-control-extra-strix-halo": {
-      "engine": "gufo",
-      "version": "722812fb931ed886d1a636b850e171bc348746c9",
-      "dirty": true,
-      "build": "nix-release",
-      "command": [
-        "gufo",
-        "serve",
-        "--port",
-        "47347",
-        "image",
-        "--model",
-        "qwen-image-2.1",
-        "--served-model-name",
-        "bench"
-      ],
-      "notes": [
-        "values copied from the Gorgon Halo run gufo-2026-12-24-722812fb-two-step-control-extra: a Strix Halo run gave matching numbers but was not recorded, so these are not its own readings; version, build and method are those of the Gorgon Halo run",
-        "1 warm-up then 3 timed requests per row, median, seed 42, one image per request over HTTP",
-        "a 256x256 generation with another prompt ran before each request, so no request reuses the previous one's conditioning",
-        "stage times from the server's request log line; total is client wall time",
-        "generation prompt 'A watercolor owl perched on a mossy branch at dawn, soft light through a pine forest'"
-      ],
-      "date": "2026-12-24",
-      "host": "gfx1151-linux-strix-halo"
+      "host": "3315980f3527d74f75dda7a865840150602b385a964343b13a97d73a067d657e"
     }
   },
   "suites": [
@@ -711,23 +727,23 @@
           "status": "measured",
           "metrics": {
             "wall_s": {
-              "value": 3.108718,
+              "value": 2.920915,
               "digits": 2
             },
             "prompt_encode_s": {
-              "value": 0.007799,
+              "value": 0.005612,
               "digits": 3
             },
             "denoise_s": {
-              "value": 2.91776,
+              "value": 2.7778,
               "digits": 3
             },
             "vae_s": {
-              "value": 0.151448,
+              "value": 0.12777,
               "digits": 3
             }
           },
-          "run": "gufo-2026-12-24-722812fb-single-request-turbo-strix-halo"
+          "run": "gufo-2026-12-30-1738cc78-single-request-turbo"
         },
         {
           "engine": "gufo",
@@ -740,23 +756,23 @@
           "status": "measured",
           "metrics": {
             "wall_s": {
-              "value": 13.694312,
+              "value": 13.137838,
               "digits": 2
             },
             "prompt_encode_s": {
-              "value": 0.010873,
+              "value": 0.007265,
               "digits": 3
             },
             "denoise_s": {
-              "value": 13.0772,
+              "value": 12.5984,
               "digits": 3
             },
             "vae_s": {
-              "value": 0.529175,
+              "value": 0.490882,
               "digits": 3
             }
           },
-          "run": "gufo-2026-12-24-722812fb-single-request-turbo-strix-halo"
+          "run": "gufo-2026-12-30-1738cc78-single-request-turbo"
         },
         {
           "engine": "gufo",
@@ -769,23 +785,23 @@
           "status": "measured",
           "metrics": {
             "wall_s": {
-              "value": 26.238795,
+              "value": 25.030067,
               "digits": 2
             },
             "prompt_encode_s": {
-              "value": 0.016597,
+              "value": 0.008516,
               "digits": 3
             },
             "denoise_s": {
-              "value": 25.0936,
+              "value": 24.0546,
               "digits": 3
             },
             "vae_s": {
-              "value": 1.02558,
+              "value": 0.919981,
               "digits": 3
             }
           },
-          "run": "gufo-2026-12-24-722812fb-single-request-turbo-strix-halo"
+          "run": "gufo-2026-12-30-1738cc78-single-request-turbo"
         },
         {
           "engine": "gufo",
@@ -798,23 +814,23 @@
           "status": "measured",
           "metrics": {
             "wall_s": {
-              "value": 21.728373,
+              "value": 20.725724,
               "digits": 2
             },
             "prompt_encode_s": {
-              "value": 0.01553,
+              "value": 0.007858,
               "digits": 3
             },
             "denoise_s": {
-              "value": 20.7778,
+              "value": 19.9083,
               "digits": 3
             },
             "vae_s": {
-              "value": 0.840288,
+              "value": 0.762409,
               "digits": 3
             }
           },
-          "run": "gufo-2026-12-24-722812fb-single-request-turbo-strix-halo"
+          "run": "gufo-2026-12-30-1738cc78-single-request-turbo"
         },
         {
           "engine": "gufo",
@@ -827,23 +843,23 @@
           "status": "measured",
           "metrics": {
             "wall_s": {
-              "value": 21.754917,
+              "value": 20.743168,
               "digits": 2
             },
             "prompt_encode_s": {
-              "value": 0.0151,
+              "value": 0.009264,
               "digits": 3
             },
             "denoise_s": {
-              "value": 20.7964,
+              "value": 19.9139,
               "digits": 3
             },
             "vae_s": {
-              "value": 0.850998,
+              "value": 0.773322,
               "digits": 3
             }
           },
-          "run": "gufo-2026-12-24-722812fb-single-request-turbo-strix-halo"
+          "run": "gufo-2026-12-30-1738cc78-single-request-turbo"
         },
         {
           "engine": "gufo",
@@ -856,23 +872,23 @@
           "status": "measured",
           "metrics": {
             "wall_s": {
-              "value": 18.129462,
+              "value": 17.373346,
               "digits": 2
             },
             "prompt_encode_s": {
-              "value": 0.824472,
+              "value": 0.821359,
               "digits": 3
             },
             "denoise_s": {
-              "value": 16.7015,
+              "value": 16.0264,
               "digits": 3
             },
             "vae_s": {
-              "value": 0.530697,
+              "value": 0.490275,
               "digits": 3
             }
           },
-          "run": "gufo-2026-12-24-722812fb-single-request-turbo-extra-strix-halo"
+          "run": "gufo-2026-12-30-1738cc78-single-request-turbo-extra"
         },
         {
           "engine": "gufo",
@@ -885,23 +901,23 @@
           "status": "measured",
           "metrics": {
             "wall_s": {
-              "value": 22.986466,
+              "value": 21.897088,
               "digits": 2
             },
             "prompt_encode_s": {
-              "value": 1.57749,
+              "value": 1.56183,
               "digits": 3
             },
             "denoise_s": {
-              "value": 20.7793,
+              "value": 19.8028,
               "digits": 3
             },
             "vae_s": {
-              "value": 0.531324,
+              "value": 0.491163,
               "digits": 3
             }
           },
-          "run": "gufo-2026-12-24-722812fb-single-request-turbo-extra-strix-halo"
+          "run": "gufo-2026-12-30-1738cc78-single-request-turbo-extra"
         },
         {
           "engine": "gufo",
@@ -914,23 +930,23 @@
           "status": "measured",
           "metrics": {
             "wall_s": {
-              "value": 31.628707,
+              "value": 29.91343,
               "digits": 2
             },
             "prompt_encode_s": {
-              "value": 0.083253,
+              "value": 0.083318,
               "digits": 3
             },
             "denoise_s": {
-              "value": 30.3216,
+              "value": 28.7518,
               "digits": 3
             },
             "vae_s": {
-              "value": 1.10835,
+              "value": 1.02366,
               "digits": 3
             }
           },
-          "run": "gufo-2026-12-24-722812fb-single-request-turbo-extra-strix-halo"
+          "run": "gufo-2026-12-30-1738cc78-single-request-turbo-extra"
         }
       ]
     },
@@ -1139,23 +1155,23 @@
           "status": "measured",
           "metrics": {
             "wall_s": {
-              "value": 14.998931,
+              "value": 14.710525,
               "digits": 2
             },
             "prompt_encode_s": {
-              "value": 0.0068,
+              "value": 0.005907,
               "digits": 3
             },
             "denoise_s": {
-              "value": 14.8092,
+              "value": 14.5462,
               "digits": 3
             },
             "vae_s": {
-              "value": 0.151591,
+              "value": 0.137375,
               "digits": 3
             }
           },
-          "run": "gufo-2026-12-24-722812fb-single-request-base-strix-halo"
+          "run": "gufo-2026-12-30-1738cc78-single-request-base"
         },
         {
           "engine": "gufo",
@@ -1168,23 +1184,23 @@
           "status": "measured",
           "metrics": {
             "wall_s": {
-              "value": 66.176142,
+              "value": 64.099018,
               "digits": 2
             },
             "prompt_encode_s": {
-              "value": 0.011062,
+              "value": 0.008628,
               "digits": 3
             },
             "denoise_s": {
-              "value": 65.5592,
+              "value": 63.5631,
               "digits": 3
             },
             "vae_s": {
-              "value": 0.529631,
+              "value": 0.488381,
               "digits": 3
             }
           },
-          "run": "gufo-2026-12-24-722812fb-single-request-base-strix-halo"
+          "run": "gufo-2026-12-30-1738cc78-single-request-base"
         },
         {
           "engine": "gufo",
@@ -1197,23 +1213,23 @@
           "status": "measured",
           "metrics": {
             "wall_s": {
-              "value": 126.972263,
+              "value": 121.752373,
               "digits": 2
             },
             "prompt_encode_s": {
-              "value": 0.016213,
+              "value": 0.008192,
               "digits": 3
             },
             "denoise_s": {
-              "value": 125.825,
+              "value": 120.773,
               "digits": 3
             },
             "vae_s": {
-              "value": 1.02761,
+              "value": 0.92106,
               "digits": 3
             }
           },
-          "run": "gufo-2026-12-24-722812fb-single-request-base-strix-halo"
+          "run": "gufo-2026-12-30-1738cc78-single-request-base"
         },
         {
           "engine": "gufo",
@@ -1226,23 +1242,23 @@
           "status": "measured",
           "metrics": {
             "wall_s": {
-              "value": 105.169307,
+              "value": 100.628354,
               "digits": 2
             },
             "prompt_encode_s": {
-              "value": 0.015627,
+              "value": 0.005609,
               "digits": 3
             },
             "denoise_s": {
-              "value": 104.217,
+              "value": 99.8099,
               "digits": 3
             },
             "vae_s": {
-              "value": 0.841497,
+              "value": 0.76531,
               "digits": 3
             }
           },
-          "run": "gufo-2026-12-24-722812fb-single-request-base-strix-halo"
+          "run": "gufo-2026-12-30-1738cc78-single-request-base"
         },
         {
           "engine": "gufo",
@@ -1255,23 +1271,23 @@
           "status": "measured",
           "metrics": {
             "wall_s": {
-              "value": 105.295568,
+              "value": 100.65904,
               "digits": 2
             },
             "prompt_encode_s": {
-              "value": 0.014545,
+              "value": 0.007961,
               "digits": 3
             },
             "denoise_s": {
-              "value": 104.337,
+              "value": 99.8337,
               "digits": 3
             },
             "vae_s": {
-              "value": 0.850113,
+              "value": 0.769148,
               "digits": 3
             }
           },
-          "run": "gufo-2026-12-24-722812fb-single-request-base-strix-halo"
+          "run": "gufo-2026-12-30-1738cc78-single-request-base"
         },
         {
           "engine": "gufo",
@@ -1284,23 +1300,23 @@
           "status": "measured",
           "metrics": {
             "wall_s": {
-              "value": 78.502281,
+              "value": 75.246496,
               "digits": 2
             },
             "prompt_encode_s": {
-              "value": 0.781894,
+              "value": 0.819608,
               "digits": 3
             },
             "denoise_s": {
-              "value": 77.1177,
+              "value": 73.8974,
               "digits": 3
             },
             "vae_s": {
-              "value": 0.532024,
+              "value": 0.494414,
               "digits": 3
             }
           },
-          "run": "gufo-2026-12-24-722812fb-single-request-base-extra-strix-halo"
+          "run": "gufo-2026-12-30-1738cc78-single-request-base-extra"
         }
       ]
     },
@@ -1365,23 +1381,23 @@
           "status": "measured",
           "metrics": {
             "wall_s": {
-              "value": 3.942614,
+              "value": 3.779958,
               "digits": 2
             },
             "prompt_encode_s": {
-              "value": 0.080482,
+              "value": 0.085076,
               "digits": 3
             },
             "denoise_s": {
-              "value": 3.26549,
+              "value": 3.16451,
               "digits": 3
             },
             "vae_s": {
-              "value": 0.531616,
+              "value": 0.490442,
               "digits": 3
             }
           },
-          "run": "gufo-2026-12-24-722812fb-two-step-control-extra-strix-halo"
+          "run": "gufo-2026-12-30-1738cc78-two-step-control-extra"
         }
       ]
     },
@@ -1433,11 +1449,11 @@
           "status": "measured",
           "metrics": {
             "load_ready_s": {
-              "value": 0.262476,
+              "value": 0.798438,
               "digits": 2
             }
           },
-          "run": "gufo-2026-12-24-722812fb-loading-strix-halo"
+          "run": "gufo-2026-12-30-1738cc78-loading"
         },
         {
           "engine": "gufo",
@@ -1447,11 +1463,11 @@
           "status": "measured",
           "metrics": {
             "load_ready_s": {
-              "value": 0.254753,
+              "value": 0.798002,
               "digits": 2
             }
           },
-          "run": "gufo-2026-12-24-722812fb-loading-strix-halo"
+          "run": "gufo-2026-12-30-1738cc78-loading"
         }
       ]
     },
@@ -1547,10 +1563,10 @@
           "status": "measured",
           "metrics": {
             "peak_resident_bytes": {
-              "value": 32705810432
+              "value": 32460120064
             }
           },
-          "run": "gufo-2026-12-24-722812fb-memory-turbo-strix-halo"
+          "run": "gufo-2026-12-30-1738cc78-memory-turbo"
         },
         {
           "engine": "gufo",
@@ -1561,10 +1577,10 @@
           "status": "measured",
           "metrics": {
             "peak_resident_bytes": {
-              "value": 35439284224
+              "value": 37328846848
             }
           },
-          "run": "gufo-2026-12-24-722812fb-memory-turbo-strix-halo"
+          "run": "gufo-2026-12-30-1738cc78-memory-turbo"
         },
         {
           "engine": "gufo",
@@ -1575,10 +1591,10 @@
           "status": "measured",
           "metrics": {
             "peak_resident_bytes": {
-              "value": 38080176128
+              "value": 44032667648
             }
           },
-          "run": "gufo-2026-12-24-722812fb-memory-turbo-strix-halo"
+          "run": "gufo-2026-12-30-1738cc78-memory-turbo"
         },
         {
           "engine": "gufo",
@@ -1589,10 +1605,10 @@
           "status": "measured",
           "metrics": {
             "peak_resident_bytes": {
-              "value": 37176754176
+              "value": 44068466688
             }
           },
-          "run": "gufo-2026-12-24-722812fb-memory-turbo-strix-halo"
+          "run": "gufo-2026-12-30-1738cc78-memory-turbo"
         },
         {
           "engine": "gufo",
@@ -1603,10 +1619,10 @@
           "status": "measured",
           "metrics": {
             "peak_resident_bytes": {
-              "value": 37176754176
+              "value": 44080214016
             }
           },
-          "run": "gufo-2026-12-24-722812fb-memory-turbo-strix-halo"
+          "run": "gufo-2026-12-30-1738cc78-memory-turbo"
         }
       ]
     },
@@ -1702,10 +1718,10 @@
           "status": "measured",
           "metrics": {
             "peak_resident_bytes": {
-              "value": 33020428288
+              "value": 31904759808
             }
           },
-          "run": "gufo-2026-12-24-722812fb-memory-base-strix-halo"
+          "run": "gufo-2026-12-30-1738cc78-memory-base"
         },
         {
           "engine": "gufo",
@@ -1716,10 +1732,10 @@
           "status": "measured",
           "metrics": {
             "peak_resident_bytes": {
-              "value": 35745460224
+              "value": 35502346240
             }
           },
-          "run": "gufo-2026-12-24-722812fb-memory-base-strix-halo"
+          "run": "gufo-2026-12-30-1738cc78-memory-base"
         },
         {
           "engine": "gufo",
@@ -1730,10 +1746,10 @@
           "status": "measured",
           "metrics": {
             "peak_resident_bytes": {
-              "value": 38386434048
+              "value": 40134270976
             }
           },
-          "run": "gufo-2026-12-24-722812fb-memory-base-strix-halo"
+          "run": "gufo-2026-12-30-1738cc78-memory-base"
         },
         {
           "engine": "gufo",
@@ -1744,10 +1760,10 @@
           "status": "measured",
           "metrics": {
             "peak_resident_bytes": {
-              "value": 37483020288
+              "value": 40228184064
             }
           },
-          "run": "gufo-2026-12-24-722812fb-memory-base-strix-halo"
+          "run": "gufo-2026-12-30-1738cc78-memory-base"
         },
         {
           "engine": "gufo",
@@ -1758,10 +1774,10 @@
           "status": "measured",
           "metrics": {
             "peak_resident_bytes": {
-              "value": 37483028480
+              "value": 40214749184
             }
           },
-          "run": "gufo-2026-12-24-722812fb-memory-base-strix-halo"
+          "run": "gufo-2026-12-30-1738cc78-memory-base"
         }
       ]
     }

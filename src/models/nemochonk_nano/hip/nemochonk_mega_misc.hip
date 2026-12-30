@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <stdexcept>
 
+#include "src/models/nemochonk_nano/hip/nemochonk_load_once.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_mega_misc.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_waits.hpp"
 
@@ -724,17 +725,20 @@ __device__ __forceinline__ void SplitBlock(AttnLds& L, int sp, int t, int cnt,
     return reinterpret_cast<const __half*>(reinterpret_cast<const char*>(base) +
                                            off);
   };
+  // One token's keys are read by no other block.
+  const auto cached = [&](const __half* base, int key) {
+    const auto* p = reinterpret_cast<const uint4*>(at(base, key, col_d));
+    return rows == 1 ? LoadOnce(p) : *p;
+  };
   uint4 kreg[kKeyPasses];
 #pragma unroll
   for (int r = 0; r < kKeyPasses; ++r)
-    kreg[r] = *reinterpret_cast<const uint4*>(
-        at(kc, key_s[row_k + r * (kAttnThreads / 32)], col_d));
+    kreg[r] = cached(kc, key_s[row_k + r * (kAttnThreads / 32)]);
   // Values the same way: to LDS (over the keys) once the dots are done.
   uint4 vreg[kKeyPasses];
 #pragma unroll
   for (int r = 0; r < kKeyPasses; ++r)
-    vreg[r] = *reinterpret_cast<const uint4*>(
-        at(vc, key_s[row_k + r * (kAttnThreads / 32)], col_d));
+    vreg[r] = cached(vc, key_s[row_k + r * (kAttnThreads / 32)]);
 #pragma unroll
   for (int r = 0; r < kKeyPasses; ++r)
     *reinterpret_cast<uint4*>(&ks[row_k + r * (kAttnThreads / 32)][col_d]) =

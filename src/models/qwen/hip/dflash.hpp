@@ -6,11 +6,13 @@
 #include <cstdint>
 #include <functional>
 #include <gufo/ext/draft_backend.hpp>
+#include <gufo/ext/experimental/prompt_views.hpp>
 #include <gufo/ext/families/qwen/draft_vocab/draft_vocab.hpp>
 #include <gufo/ext/families/qwen/text/tokenizer.hpp>
 #include <gufo/ext/gguf_reader.hpp>
 #include <gufo/ext/prompt_lookup.hpp>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -122,6 +124,10 @@ public:
   [[nodiscard]] const tokenization::QwenTokenizer& GetTokenizer()
       const noexcept {
     return target_model_->GetTokenizer();
+  }
+  [[nodiscard]] const std::shared_ptr<const tokenization::QwenTokenizer>&
+  SharedTokenizer() const noexcept {
+    return target_model_->SharedTokenizer();
   }
   [[nodiscard]] std::size_t GetPackedWeightBytes() const noexcept {
     return packed_weight_bytes_;
@@ -399,6 +405,7 @@ public:
       CheckContinuation();
       controller_.Reset();
       lookup_.BeginRequest();
+      views_.Clear();
       ResetCopyWidth();
     } catch (...) {
       if (continuation_hooks_)
@@ -446,9 +453,12 @@ private:
       bool wide = false);
   [[nodiscard]] static std::vector<speculative::DraftProposal> ProposeEach(
       std::span<const speculative::DraftProposalRequest> requests);
+  /// `views`: also copies from views of the prompt. They are built in the
+  /// background, so a request whose proposals must replay leaves them out.
   [[nodiscard]] std::optional<speculative::DraftProposal> TryLookup(
       std::span<const tokenization::TokenId> tokens, std::uint32_t position,
-      std::uint32_t limit, bool sampled, std::uint32_t cap);
+      std::uint32_t limit, bool sampled, std::uint32_t cap, bool views);
+  void StartPromptViews(std::span<const tokenization::TokenId> prompt);
   [[nodiscard]] std::optional<speculative::DraftProposal> TryGrammarDraft(
       std::uint32_t position, std::uint32_t limit, bool sampled,
       const sampling::SamplerState* sampler, std::size_t minimum);
@@ -476,6 +486,11 @@ private:
   std::array<tokenization::TokenId, 3> lookup_boundaries_{};
   speculative::PromptLookup<tokenization::TokenId> lookup_;
   std::size_t lookup_start_{0};
+  /// The prompt's text as a reply writes it (numbered lines without their
+  /// numbers, a JSON string's content), and where the pending copy starts in
+  /// it; without a value the copy starts at lookup_start_.
+  speculative::ViewLookup views_;
+  std::optional<speculative::ViewResume> lookup_view_;
   bool lookup_proposal_{false};
   bool grammar_proposal_{false};
   /// The pending copy may verify wider than an ordinary block.

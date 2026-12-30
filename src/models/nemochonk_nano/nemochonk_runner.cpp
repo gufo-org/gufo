@@ -104,7 +104,7 @@ public:
   CancellationCheck cancelled;
   /// The screen margin of the request's next decode logits, from its last
   /// token selection (NemoChonkDecodeScreen); none: whole logits.
-  std::optional<float> decode_screen;
+  std::optional<HeadScreen> decode_screen;
   void Invalidate() noexcept override {
     pending.reset();
     decode_screen.reset();
@@ -140,17 +140,22 @@ private:
   NemoChonkCacheAdapter* adapter_;
 };
 
-/// The screen margin of a sampled verification under `sampler`: with
-/// penalties, a grammar, a forced token, top-p, min_keep or logprobs every
-/// logit can matter (none); otherwise min-p keeps only tokens within
-/// T ln(min_p) of the maximum (the sampler's threshold, in f64), with slack
-/// for its rounding.
-std::optional<float> NemoChonkSampledScreen(
+/// The screen of a sampled verification under `sampler`: with penalties, a
+/// grammar, a forced token or logprobs every logit can matter (none); top-p
+/// without top-k reads the far ones only as mass, so upper bounds serve;
+/// top-k reads its list's window, and whole rows when that proves no choice;
+/// otherwise min-p keeps only tokens within T ln(min_p) of the maximum (the
+/// sampler's threshold, in f64), with slack for its rounding.
+std::optional<HeadScreen> NemoChonkSampledScreen(
     const sampling::SamplerState& sampler) {
   const auto& c = sampler.config();
-  if (c.temperature <= 0.0F || c.logprobs || c.min_p <= 0.0F ||
-      c.top_p < 1.0F || c.min_keep > 1 || c.penalties_enabled() ||
+  if (c.temperature <= 0.0F || c.logprobs || c.penalties_enabled() ||
       c.constraint != nullptr || sampler.ForcedToken())
+    return std::nullopt;
+  if (const auto f = MakeFilteredRows(c))
+    return f->margin < 0.0F ? HeadScreen(f->margin, /*b=*/true)
+                            : HeadScreen(f->window);
+  if (c.min_p <= 0.0F || c.top_p < 1.0F || c.min_keep > 1)
     return std::nullopt;
   const float d = c.temperature * std::log(c.min_p);
   if (!std::isfinite(d))
@@ -223,14 +228,14 @@ sampling::SamplerState CoupledVerifierSampler(
 /// The screen margin a decode's logits can have for `sampler`: greedy
 /// without logprobs, a grammar, penalties or a forced token reads only the
 /// maximum (0); sampling as NemoChonkSampledScreen.
-std::optional<float> NemoChonkDecodeScreen(
+std::optional<HeadScreen> NemoChonkDecodeScreen(
     const sampling::SamplerState& sampler) {
   const auto& c = sampler.config();
   if (c.temperature == 0.0F)
     return c.logprobs || c.penalties_enabled() || c.constraint != nullptr ||
                    sampler.ForcedToken()
                ? std::nullopt
-               : std::optional<float>(0.0F);
+               : std::optional<HeadScreen>(0.0F);
   return NemoChonkSampledScreen(sampler);
 }
 
@@ -747,7 +752,7 @@ public:
     st.decode_screen.reset();
     if (st.verifier)
       st.verifier->BeginRequest();
-    StartCopyViews(st, prefix);
+    StartPromptViews(st, prefix);
   }
 
   /// Reclaim wide scratch left by a prompt that stopped between passes.
@@ -859,8 +864,8 @@ public:
     ids.reserve(advances.size());
     failures.reserve(advances.size());
     std::array<bool, Engine::kMaxDecodeBatch> lora_failed{};
-    // One margin for the pass: the widest the sessions need.
-    std::optional<float> screen = 0.0F;
+    // One screen for the pass: the widest the sessions need.
+    std::optional<HeadScreen> screen = 0.0F;
     const auto fail = [](const g::TextRunnerAdvance& a) {
       if (a.failure == nullptr)
         throw;
@@ -878,10 +883,7 @@ public:
         sessions.push_back(&session);
         ids.push_back(static_cast<std::int32_t>(a.token));
         failures.push_back(a.failure);
-        screen =
-            screen && st.decode_screen
-                ? std::optional<float>(std::min(*screen, *st.decode_screen))
-                : std::nullopt;
+        screen = WiderScreen(screen, st.decode_screen);
       } catch (...) {
         fail(a);
       }
@@ -1208,19 +1210,32 @@ private:
   /// Views of `prompt` for the session's context copies (MTP drafting), built
   /// in the background; the slot keeps those of its latest prompt. Only an
   /// optimization: without them the drafting is what it was.
-  void StartCopyViews(NemoChonkState& st,
-                      std::span<const g::TextRunnerToken> prompt) const {
+  void StartPromptViews(NemoChonkState& st,
+                        std::span<const g::TextRunnerToken> prompt) const {
     if (!spec_ || prompt.empty())
       return;
     auto& slot = st.slot();
-    if (const auto views = slot.copy_views(); views && views->IsOf(prompt))
+    if (const auto views = slot.prompt_views(); views && views->IsOf(prompt))
       return;
-    std::shared_ptr<const nt::CopyViews> views;
+    speculative::ViewTokenizer tokenizer;
+    tokenizer.append = [tok = tok_](std::uint32_t id, std::string& text) {
+      // Images' tokens lie past the vocabulary.
+      if (id >= tok->VocabSize() || tok->IsSpecial(id))
+        return false;
+      text += tok->TokenBytes(id);
+      return true;
+    };
+    tokenizer.encode = [tok = tok_](std::string_view text,
+                                    std::vector<std::uint32_t>& ids) {
+      tok->EncodeOrdinary(text, &ids);
+    };
+    std::shared_ptr<const speculative::PromptViews> views;
     try {
-      views = std::make_shared<nt::CopyViews>(prompt, tok_);
+      views = std::make_shared<speculative::PromptViews>(prompt,
+                                                         std::move(tokenizer));
     } catch (const std::exception&) {
     }
-    slot.SetCopyViews(std::move(views));
+    slot.SetPromptViews(std::move(views));
   }
 
   /// One engine pass from the session's position. Logits only for the
@@ -1234,7 +1249,7 @@ private:
       const InPassConsumer& consume) const {
     auto& st = Require(state);
     auto& session = st.session();
-    StartCopyViews(st, prompt);
+    StartPromptViews(st, prompt);
     if (offset != session.position())
       throw std::logic_error(
           "NemoChonk prefill offset does not match the session position");
@@ -1378,21 +1393,34 @@ private:
     // maximum: whole ones unless the sampler's filters keep no others.
     if (logits == st.session().logits() && st.session().logits_screened()) {
       const auto need = NemoChonkSampledScreen(sampler);
-      if (!need || st.session().logits_margin() > *need)
+      if (!need || st.session().logits_margin() > need->margin ||
+          (need->bounds && !st.session().logits_bounded()))
         e.FullLogits(st.session());
     }
     if (const auto f = MakeFilteredRows(sampler.config());
         f && !sampler.config().logprobs) {
-      const hipk::NearRule rule{.window = f->window, .inv_t = f->inv_t};
-      const auto listed = MakeListedRow(*picker_->Near(
-          e.stream(), logits, static_cast<std::uint32_t>(tok_->VocabSize()),
-          {&rule, 1}));
-      if (const auto target =
-              FilteredDistribution(sampler.config(), *f, listed))
-        return Selection(st,
-                         static_cast<g::TextRunnerToken>(
-                             target->Sample(sampler.mutable_rng_state())),
-                         {});
+      // From the exact values and the others' bounds, when those prove the
+      // choice, then from the whole row.
+      for (;;) {
+        const bool screened =
+            logits == st.session().logits() && st.session().logits_screened();
+        const bool bounded = f->Bounds(screened);
+        const auto rule = f->Rule(0, bounded);
+        const auto listed = MakeListedRow(
+            *picker_->Near(e.stream(), logits,
+                           static_cast<std::uint32_t>(tok_->VocabSize()),
+                           {&rule, 1}),
+            bounded);
+        if (const auto target =
+                FilteredDistribution(sampler.config(), *f, listed))
+          return Selection(st,
+                           static_cast<g::TextRunnerToken>(
+                               target->Sample(sampler.mutable_rng_state())),
+                           {});
+        if (!screened)
+          break;
+        e.FullLogits(st.session());
+      }
     }
     const auto host = HostLogits(st, logits);
     const auto token = static_cast<g::TextRunnerToken>(sampler.Sample(host));
@@ -1563,7 +1591,7 @@ private:
 
   std::shared_ptr<EngineAccess> access_;
   mutable hip::ResidentLoraFactors factors_;
-  /// Shared with the threads that build prompt views (CopyViews).
+  /// Shared with the threads that build prompt views (PromptViews).
   std::shared_ptr<const nt::Tokenizer> tok_;
   std::uint32_t max_context_;
   cache::Identity identity_;
