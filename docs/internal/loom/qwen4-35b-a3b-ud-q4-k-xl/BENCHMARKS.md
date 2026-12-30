@@ -2,6 +2,7 @@
 
 Gufo's core loom extension serving [`loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom`](https://huggingface.co/loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom) at revision `da36484`, compared with llama.cpp on the package's GGUF.
 Gufo measured on Strix Halo (gfx1151) on December 24, 2026, greedy, one warmed sample per point. The autoregressive and memory tables run without the package's drafter (`--speculative off`); the MTP and loading tables serve the package as it is. llama.cpp was not run, so its cells read **TODO**. Loading starts from cold model files.
+Gufo's Loom code was checked again on December 30, 2026, without a new measurement: since these runs it changed only for `--cache-disk` ([#2685](https://github.com/gufo-org/gufo/pull/2685)), which they don't use.
 
 ## Single user, autoregressive
 
