@@ -5965,14 +5965,14 @@ extern "C" int ds41_v41_indexer_score(const float* q, ds41_fp4_rows keys,
                                       float* score, uint64_t score_stride,
                                       uint32_t pos0, uint32_t n, uint32_t ratio,
                                       uint32_t heads, uint32_t head_dim,
-                                      ds41_v41_ticket* ticket) {
+                                      ds41_v41_ticket* ticket, bool wide) {
   if (heads > 64)
     return 1;
   const uint32_t len = max_comp_len(pos0, n, ratio);
   if (len == 0)
     return 0;
-  if (head_dim == 128 && heads == kScoreHeads && n <= kScoreSmallTokens &&
-      len >= kScoreTileMinKeys) {
+  if (head_dim == 128 && heads == kScoreHeads && !wide &&
+      n <= kScoreSmallTokens && len >= kScoreTileMinKeys) {
     const auto kernel = n == 1   ? indexer_score_tiles_kernel<false, 1>
                         : n == 2 ? indexer_score_tiles_kernel<false, 2>
                         : n == 3 ? indexer_score_tiles_kernel<false, 3>
@@ -5983,7 +5983,8 @@ extern "C" int ds41_v41_indexer_score(const float* q, ds41_fp4_rows keys,
                          score_stride, pos0, ratio, nullptr, 0u);
     return launch_ok("indexer score");
   }
-  if (head_dim == 128 && heads == kScoreHeads && n <= kScoreSmallTokens) {
+  if (head_dim == 128 && heads == kScoreHeads && !wide &&
+      n <= kScoreSmallTokens) {
     ds41_launch_steps_on(ticket, indexer_score_small_kernel<false>,
                          dim3((len + kScoreKeys - 1) / kScoreKeys, n),
                          dim3(256), q, keys, w, w_scale, score, score_stride,
@@ -6010,13 +6011,13 @@ extern "C" int ds41_v41_indexer_score_masked(
     const float* q, ds41_fp4_rows keys, const float* w, float w_scale,
     float* score, uint64_t score_stride, const uint32_t* mask,
     uint64_t mask_stride, uint32_t pos0, uint32_t n, uint32_t ratio,
-    uint32_t heads, uint32_t head_dim, ds41_v41_ticket* ticket) {
+    uint32_t heads, uint32_t head_dim, ds41_v41_ticket* ticket, bool wide) {
   if (heads > 64)
     return 1;
   const uint32_t len = max_comp_len(pos0, n, ratio);
   if (len == 0)
     return 0;
-  if (head_dim == 128 && heads <= 32 && n > kScoreSmallTokens) {
+  if (head_dim == 128 && heads <= 32 && (wide || n > kScoreSmallTokens)) {
     indexer_score_wmma_kernel<true>
         <<<dim3((len + kScoreWmmaRows - 1) / kScoreWmmaRows,
                 (n + kScoreWmmaTokens - 1) / kScoreWmmaTokens),
@@ -6025,7 +6026,7 @@ extern "C" int ds41_v41_indexer_score_masked(
     return launch_ok("indexer score masked");
   }
   return ds41_v41_indexer_score(q, keys, w, w_scale, score, score_stride, pos0,
-                                n, ratio, heads, head_dim, ticket) ||
+                                n, ratio, heads, head_dim, ticket, wide) ||
          ds41_v41_apply_mask(score, score_stride, mask, mask_stride, pos0, n,
                              ratio, 8, ticket);
 }

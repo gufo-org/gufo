@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "ds41_v41.h"
+#include "runtime/tp_plan.h"
 
 namespace {
 
@@ -578,6 +579,90 @@ std::size_t Chain(uint32_t pos, uint32_t n, uint32_t ratio, bool masked,
   return ok ? 0 : 1;
 }
 
+/* The last `few` of n tokens, scored as rows of a longer batch (`wide`): the
+ * bits that they have in one group of all n, dense and masked. The kernels for
+ * a few rows must differ somewhere, or this shows nothing. A ticket takes a
+ * few rows and no more. */
+std::size_t WideScores(uint32_t pos, uint32_t n, uint32_t few,
+                       std::mt19937& rng) {
+  constexpr uint32_t heads = 32, dim = 128, block = 8;
+  const uint32_t len = pos + n, words = ((len + 7) / block + 31) / 32;
+  std::normal_distribution<float> normal;
+  std::vector<float> q(n * heads * dim), w(n * heads);
+  for (auto* values : {&q, &w})
+    for (auto& v : *values)
+      v = normal(rng);
+  std::vector<uint8_t> codes((size_t)len * dim / 2), scales(len * dim / 32);
+  for (auto& c : codes)
+    c = (uint8_t)rng();
+  for (auto& scale : scales)
+    scale = (uint8_t)(120 + rng() % 12);
+  std::vector<uint32_t> mask(n * words);
+  for (auto& bits : mask)
+    bits = rng() | rng();
+  float *dq = Device(q), *dw = Device(w);
+  const ds41_fp4_rows keys{Device(codes), Device(scales)};
+  uint32_t* const dm = Device(mask);
+  const std::vector<float> unset((size_t)n * len, 7.0f);
+  float* score = Device(unset);
+  ds41_v41_ticket ticket{Device(std::vector<uint32_t>{0}), 0};
+  bool ok = dq && dw && keys.codes && keys.scales && dm && score && ticket.done;
+  const uint32_t t0 = n - few;
+  const auto run = [&](bool masked, uint32_t from, bool wide) {
+    std::vector<float> got((size_t)few * len);
+    const float* const fq = dq + (size_t)from * heads * dim;
+    const float* const fw = dw + (size_t)from * heads;
+    float* const out = score + (size_t)from * len;
+    ok = ok &&
+         (masked ? ds41_v41_indexer_score_masked(
+                       fq, keys, fw, 0.125f, out, len, dm + from * words, words,
+                       pos + from, n - from, 1, heads, dim, nullptr, wide)
+                 : ds41_v41_indexer_score(fq, keys, fw, 0.125f, out, len,
+                                          pos + from, n - from, 1, heads, dim,
+                                          nullptr, wide)) == 0 &&
+         hipDeviceSynchronize() == hipSuccess &&
+         hipMemcpy(got.data(), score + (size_t)t0 * len,
+                   got.size() * sizeof(float),
+                   hipMemcpyDeviceToHost) == hipSuccess;
+    return got;
+  };
+  std::size_t bad = 0;
+  for (const bool masked : {false, true}) {
+    const auto all = run(masked, 0, false), wide = run(masked, t0, true),
+               narrow = run(masked, t0, false);
+    std::size_t differ = 0, other = 0, seen = 0;
+    double most = 0.0, gap = 0.0;
+    for (uint32_t t = 0; ok && t < few; ++t)
+      for (uint32_t j = 0; j < pos + t0 + t + 1; ++j) {
+        const std::size_t i = (size_t)t * len + j;
+        ++seen;
+        differ += std::memcmp(&all[i], &wide[i], sizeof(float)) != 0;
+        other += std::memcmp(&all[i], &narrow[i], sizeof(float)) != 0;
+        if (std::isfinite(all[i]) && std::isfinite(narrow[i])) {
+          most = std::max(most, std::fabs((double)narrow[i]));
+          gap = std::max(gap, std::fabs((double)all[i] - narrow[i]));
+        }
+      }
+    std::printf(
+        "wide scores pos %6u, last %u of %u%s: %zu of %zu differ, "
+        "%zu with the kernels for a few rows (by up to %.1e of the largest)\n",
+        pos, few, n, masked ? ", masked" : "", differ, seen, other, gap / most);
+    bad += differ != 0 || other == 0;
+  }
+  for (uint32_t rows = 1; ok && rows <= 9; ++rows) {
+    const bool takes =
+        ds41_v41_indexer_score(dq, keys, dw, 0.125f, score, len, pos, rows, 1,
+                               heads, dim, &ticket) == 0;
+    bad += takes != ds41_scores_beside(rows, false, 8);
+  }
+  ok = ok && hipDeviceSynchronize() == hipSuccess;
+  for (const void* p : {(const void*)dq, (const void*)dw, (const void*)dm,
+                        (const void*)keys.codes, (const void*)keys.scales,
+                        (const void*)score, (const void*)ticket.done})
+    (void)hipFree(const_cast<void*>(p));
+  return ok ? bad : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -641,6 +726,12 @@ int main(int argc, char** argv) {
     bad += Chain(3000, n, 1, true, 2048, rng);
     bad += Chain(20000, n, 1, true, 2048, rng);
     bad += Chain(12001, n, 2, false, 300, rng);
+  }
+  /* Few keys, enough for the tile kernels, and past the kept blocks. */
+  for (const uint32_t few : {1u, 2u, 3u, 4u}) {
+    bad += WideScores(700, 40, few, rng);
+    bad += WideScores(6000, 16 + few, few, rng);
+    bad += WideScores(20000, 33, few, rng);
   }
   std::printf("%s\n", bad ? "FAIL" : "PASS");
   return bad ? 1 : 0;

@@ -632,12 +632,14 @@ int ds41_v41_index_keys(const float* x, const float* weight, uint32_t rows,
  * j < (pos0 + t + 1) / ratio compressed rows (FP4 index-K rows); rows have
  * score_stride floats. With a ticket, here and in the mask and top-k below,
  * the launches are unordered and run one behind the other after the ticket's
- * steps; returns 1 for a batch whose kernels cannot. */
+ * steps; returns 1 for a batch whose kernels cannot. `wide`: up to four rows
+ * also take the matrix cores' kernel for more, as rows of a longer batch. */
 int ds41_v41_indexer_score(const float* q, ds41_fp4_rows keys, const float* w,
                            float w_scale, float* score, uint64_t score_stride,
                            uint32_t pos0, uint32_t n, uint32_t ratio,
                            uint32_t heads, uint32_t head_dim,
-                           ds41_v41_ticket* ticket = nullptr);
+                           ds41_v41_ticket* ticket = nullptr,
+                           bool wide = false);
 /* Masked WMMA indexer scoring for candidate-filtered layers (block size 8):
  * skips zero-mask tiles/waves and writes -inf for masked-out positions. */
 int ds41_v41_indexer_score_masked(const float* q, ds41_fp4_rows keys,
@@ -646,7 +648,8 @@ int ds41_v41_indexer_score_masked(const float* q, ds41_fp4_rows keys,
                                   uint64_t mask_stride, uint32_t pos0,
                                   uint32_t n, uint32_t ratio, uint32_t heads,
                                   uint32_t head_dim,
-                                  ds41_v41_ticket* ticket = nullptr);
+                                  ds41_v41_ticket* ticket = nullptr,
+                                  bool wide = false);
 /* Small-batch (1-4 rows), 32-head, D128 scores restricted to 8-row
  * candidate blocks. The mask must select min(candidate_stride, visible
  * blocks) blocks. Scratch holds n * candidate_stride uint32 block ids.

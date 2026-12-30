@@ -1446,7 +1446,7 @@ RowShare row_share(const ds41_decoder* d, uint32_t n, bool whole) {
   const ds41_tp* tp = d->engine->tp;
   if (!tp || whole || n < kOverlapRows || n <= d->decode_rows)
     return {.first = 0, .count = n, .split = n, .all = true};
-  const uint32_t split = (n / 2 + 127) / 128 * 128;
+  const uint32_t split = ds41_tp_pass_split(n);
   return {.first = tp->rank == 0 ? 0 : split,
           .count = tp->rank == 0 ? split : n - split,
           .split = split,
@@ -2323,18 +2323,20 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
                  d->iw + f * DS41_N_INDEXER_HEAD, mine.count)))
       return false;
     const bool scored = each([&](ds41_decoder* e, uint32_t m) {
-      const uint32_t n = mine.all ? m : mine.first + mine.count;
+      const uint32_t pass = m, end = mine.all ? m : mine.first + mine.count;
       const LayerState& source = e->layer[e->comp_layer];
       // Verification retains the FP32 score/reduction used by serial decode.
       // Prefill may use the wider WMMA scorer; grouping by at most four rows
       // also keeps compact candidate rescoring active for wider verifications.
       const uint32_t score_rows =
           e->spec_eval ? std::min(e->score_rows, kScoreFewRows) : e->score_rows;
-      for (uint32_t t0 = mine.first; t0 < n; t0 += score_rows) {
-        const uint32_t m = std::min(score_rows, n - t0);
+      for (uint32_t t0 = mine.first, m = 0; t0 < end; t0 += m) {
+        const ds41_score_group group =
+            ds41_next_score_group(t0, end, pass, score_rows);
+        m = group.rows;
         const uint32_t p0 = e->pos + t0;
         uint32_t* mask = e->candidates + t0 * e->mask_words;
-        const bool compact = il > DS41_CANDIDATE_SOURCE_LAYER && m <= 4 &&
+        const bool compact = il > DS41_CANDIDATE_SOURCE_LAYER && group.few &&
                              p0 / ratio >= DS41_CANDIDATE_TOPK_BLOCKS *
                                                DS41_CANDIDATE_BLOCK_SIZE;
         if (compact) {
@@ -2353,15 +2355,16 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
                   {source.index_k, source.index_scale},
                   e->iw + (uint64_t)t0 * DS41_N_INDEXER_HEAD, w_scale,
                   e->scores, e->score_stride, mask, e->mask_words, p0, m, ratio,
-                  DS41_N_INDEXER_HEAD, DS41_N_INDEXER_HEAD_DIM, chain))
+                  DS41_N_INDEXER_HEAD, DS41_N_INDEXER_HEAD_DIM, chain,
+                  !group.few))
             return false;
         } else {
-          if (ds41_v41_indexer_score(e->iq + (uint64_t)t0 * kIndexQDim,
-                                     {source.index_k, source.index_scale},
-                                     e->iw + (uint64_t)t0 * DS41_N_INDEXER_HEAD,
-                                     w_scale, e->scores, e->score_stride, p0, m,
-                                     ratio, DS41_N_INDEXER_HEAD,
-                                     DS41_N_INDEXER_HEAD_DIM, chain))
+          if (ds41_v41_indexer_score(
+                  e->iq + (uint64_t)t0 * kIndexQDim,
+                  {source.index_k, source.index_scale},
+                  e->iw + (uint64_t)t0 * DS41_N_INDEXER_HEAD, w_scale,
+                  e->scores, e->score_stride, p0, m, ratio, DS41_N_INDEXER_HEAD,
+                  DS41_N_INDEXER_HEAD_DIM, chain, !group.few))
             return false;
           if (il == DS41_CANDIDATE_SOURCE_LAYER) {
             if (ds41_v41_candidate_mask(e->scores, e->score_stride, mask,

@@ -506,11 +506,12 @@ double QkvNormCase(uint32_t pos0, uint32_t n, std::mt19937& rng) {
   return worst;
 }
 
-/* The narrow BF16 kernel (up to 64 tokens) against the wide one: each token's
- * outputs do not depend on the batch, so the first n tokens of a 128-token
- * batch must match an n-token batch bit for bit. */
+/* The narrow BF16 kernels (up to 64 tokens, and below 512 for few weight rows)
+ * against the wide one: each token's outputs do not depend on the batch, so the
+ * first n tokens of a 640-token batch must match an n-token batch bit for bit.
+ * A TP2 rank's share of a pass can be on the other side of 512 tokens. */
 bool Bf16NarrowCase(uint32_t rows, uint32_t k, uint32_t n, std::mt19937& rng) {
-  constexpr uint32_t kWide = 128;
+  constexpr uint32_t kWide = 640;
   std::normal_distribution<float> normal;
   std::vector<uint16_t> w((std::size_t)rows * k);
   std::vector<float> x((std::size_t)kWide * k);
@@ -1146,7 +1147,8 @@ int main(int argc, char** argv) {
   }
   const uint32_t narrow_shapes[][2] = {{384, 5120}, {512, 5120}, {4096, 1280}};
   for (const auto& shape : narrow_shapes)
-    for (const uint32_t n : {16u, 17u, 20u, 31u, 32u, 33u, 48u, 64u}) {
+    for (const uint32_t n :
+         {16u, 17u, 20u, 31u, 32u, 33u, 48u, 64u, 65u, 129u, 256u, 511u}) {
       const bool same = Bf16NarrowCase(shape[0], shape[1], n, rng);
       if (!same)
         std::printf(
