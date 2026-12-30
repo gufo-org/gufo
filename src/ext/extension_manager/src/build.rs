@@ -32,7 +32,7 @@ pub fn build(
     target: &Target,
 ) -> Result<()> {
     let (build, name) = (target.build, target.name.as_bytes());
-    remove_tree(build)?;
+    fs::remove_all(build)?;
     let profile = sdk.profile();
     let directories = [b"-DGUFO_EXTENSION_DIRS=", fs::bytes(target.source)].concat();
     let modules = [b"-DGUFO_EXTENSION_MODULES=", name].concat();
@@ -62,21 +62,5 @@ pub fn build(
         fs::create_directories(parent)?;
     }
     fs::copy_file(&built, target.module)?;
-    remove_tree(build)
-}
-
-/// `fs::remove_all` with brief retries. On Windows a handle can outlive the
-/// process that opened it by a moment — an antivirus minifilter finishing a
-/// scan of a just-built binary, a package helper still shutting down — and a
-/// build tree that outlives the install is only wasted disk, so wait out the
-/// lock before failing.
-fn remove_tree(path: &Path) -> Result<()> {
-    for attempt in 0..50 {
-        match fs::remove_all(path) {
-            Ok(()) => return Ok(()),
-            Err(error) if attempt == 49 => return Err(error),
-            Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
-        }
-    }
-    unreachable!()
+    fs::remove_all(build)
 }
