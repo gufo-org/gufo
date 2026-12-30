@@ -71,8 +71,6 @@ explains how to put several behind one URL.
 
 As of December 2026, peak memory measured on Strix Halo, with the weights
 each model page recommends. A machine needs this much free memory per model.
-Some rows are copied from Gorgon Halo runs; each model's benchmark card names
-them.
 
 | Model | Class | Peak memory | Measured with |
 | --- | --- | ---: | --- |
