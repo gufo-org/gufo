@@ -941,11 +941,12 @@ struct ds41_decoder : Activations {
   /* Orders a resident decode layer's router, route plan and routed gate/up,
    * which run beside the shared expert. */
   ds41_v41_ticket route_ticket{};
-  /* The attention's output (on a TP2 rank, also the FFN's) comes from a launch
-   * the ticket counts, the last one so far. */
+  /* On a TP2 rank: the attention's or the FFN's output comes from an exchange
+   * the ticket counts, the last launch so far, and an ordinary launch follows
+   * the half's mix. */
   bool out_chained = false;
-  /* The FFN's and the next attention's input come from unordered expands: the
-   * ticket right after each, for the launches that read it. */
+  /* On a TP2 rank the FFN's and the next attention's input come from unordered
+   * expands: the ticket right after each, for the launches that read it. */
   ds41_v41_ticket ffn_ready{};
   ds41_v41_ticket attn_ready{};
   /* The mix hc_mix left for start_mix; n = 0 for none. */
@@ -2288,10 +2289,6 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
         gemv_slices(wo_a->type, DS41_N_OUT_GROUP * DS41_N_LORA_O, kGroupDim);
     /* One token's o_a and o_b of one type share a launch. */
     const void* wo_b_dev = dev(d, wo_b);
-    /* The expand after it waits for its rows alone: a chain's workgroups end
-     * some microseconds after their last store. */
-    ds41_v41_ticket* const chained =
-        d->route_ticket.done && !d->lora ? &d->route_ticket : nullptr;
     if (n == 1 && !tp && wo_b_dev && wo_b->type == wo_a->type &&
         wo_b->dim[0] == oa_rows) {
       const uint32_t b_rows = (uint32_t)(wo_b->elements / wo_b->dim[0]);
@@ -2300,12 +2297,12 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
           kGroupDim, DS41_N_LORA_O, slices_a, wo_b_dev, d->attn_out, b_rows,
           gemv_slices(wo_b->type, (uint32_t)ds41_tensor_full_rows(wo_b),
                       oa_rows),
-          chained, attended);
-      if (rc >= 0) {
-        /* A mix still to start would not be ahead of an ordinary launch. */
-        d->out_chained = rc == 0 && chained && d->mix.n == 0;
+          nullptr, attended);
+      /* The expand that follows also reads this half's mix, an unordered
+       * launch that counts no steps: out_chained stays false, so that the
+       * expand is an ordinary launch and waits for both. */
+      if (rc >= 0)
         return rc == 0;
-      }
     }
     if (ds41_v41_gemv((int)wo_a->type, wo_a_dev, d->o, oa, oa_rows, kGroupDim,
                       DS41_N_LORA_O, slices_a, n, qd, oa_rows, attended))
@@ -2903,14 +2900,10 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
       beside && d->router_stream && d->routes_ready && d->engine->expert_store;
   const bool beside_router =
       beside && !d->engine->expert_store && d->route_ticket.done;
-  /* One token's shared expert, router and mix wait for the expand alone, not
-   * for the launch ahead of it to retire. Every other path's first launch is
-   * an ordinary one. */
   const ds41_v41_ticket ready = std::exchange(d->ffn_ready, {});
-  const ds41_v41_ticket* const after =
-      beside_router && n == 1 && ready.done ? &ready : nullptr;
-  /* A pair's router, routes and plan wait for each other the same way, and
-   * beside them its shared expert for its input. */
+  /* A pair's router and shared expert wait for the expand alone, not for the
+   * launch ahead of it to retire, and its routes and plan for each other the
+   * same way. Every other path's first launch is an ordinary one. */
   const ds41_v41_ticket* const input =
       tp && fused_router && small && !d->tracing && ready.done &&
               !(il + 1 == DS41_N_LAYER && d->last_ffn_rows < n)
@@ -2948,14 +2941,12 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
                  d->xn, d->router, f32(d, l->ffn_exp_probs_b), d->route_ids,
                  d->route_w, n_expert(d), DS41_N_EMBD, used,
                  DS41_EXPERT_WEIGHT_SCALE, n, stream, ranked, ranks, ticket,
-                 input ? input : after,
-                 landing ? landing->count : nullptr) == 0 &&
+                 input, landing ? landing->count : nullptr) == 0 &&
              (!ticket || !grouped ||
               ds41_v41_expert_plan(d->route_ids, (uint32_t)rows, d->expert_plan,
                                    ticket) == 0);
     };
-    if (beside_router ? !shared_moe(d, l, n, nullptr, false, route, after)
-                      : !route())
+    if (beside_router ? !shared_moe(d, l, n, nullptr, false, route) : !route())
       return false;
     if (side_router && !landing &&
         hipEventRecord(d->routes_ready, stream) != hipSuccess)

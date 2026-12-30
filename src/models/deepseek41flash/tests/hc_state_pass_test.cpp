@@ -6,12 +6,14 @@
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <random>
+#include <thread>
 #include <vector>
 
 #include "ds41_v41.h"
@@ -279,6 +281,67 @@ bool OverlappedMixCase(uint32_t n, std::mt19937& rng) {
   std::printf("overlapped mixes n=%u: %d of %d outputs differ\n", n, wrong,
               2 * kRounds);
   return ok && wrong == 0;
+}
+
+/* The close of a decode step's attention half reads the post, comb and pre of
+ * an unordered mix that counts no steps, so it must be an ordinary launch: one
+ * behind a ticket would not wait for the mix. A step that the host counts late
+ * holds the mix back, and the close must still give the bits it gives behind
+ * an ordinary mix. */
+bool HeldMixCase(std::mt19937& rng) {
+  constexpr uint32_t n = 1;
+  const float eps = 1e-6f, hc_eps = 1e-6f;
+  const uint32_t iters = 20;
+  const std::size_t state = (std::size_t)n * kHc * kDim,
+                    out = (std::size_t)n * kDim,
+                    coefficients = (std::size_t)n * (2 * kHc + kHc * kHc);
+  float* const h = Device(Random(state, -2.0f, 2.0f, rng));
+  float* const y = Device(Random(out, -2.0f, 2.0f, rng));
+  float* const fn =
+      Device(Random((std::size_t)kMix * kHc * kDim, -0.05f, 0.05f, rng));
+  float* const scale = Device(Random(3, 0.5f, 1.5f, rng));
+  float* const base = Device(Random(kMix, -0.5f, 0.5f, rng));
+  float* const norm_w = Device(Random(kDim, 0.5f, 1.5f, rng));
+  float* const mixes = Device(std::vector<float>((std::size_t)n * kMix));
+  /* Coefficients that an earlier mix left, unlike this one's. */
+  float* const pre = Device(Random(coefficients, 2.0f, 3.0f, rng));
+  float* const next = Device(std::vector<float>(state));
+  float* const xn = Device(std::vector<float>(out));
+  uint32_t* gate = nullptr;
+  bool ok = h && y && fn && scale && base && norm_w && mixes && pre && next &&
+            xn &&
+            hipHostMalloc(&gate, sizeof(uint32_t), hipHostMallocCoherent) ==
+                hipSuccess;
+  if (ok)
+    __atomic_store_n(gate, 0u, __ATOMIC_RELEASE);
+  float* const post = pre + (std::size_t)n * kHc;
+  float* const comb = post + (std::size_t)n * kHc;
+  const auto mix = [&](const ds41_v41_ticket* after) {
+    return ds41_v41_hc_mix(fn, h, scale, base, mixes, pre, post, comb, kHc,
+                           kDim, eps, iters, hc_eps, n, nullptr, after ? 1 : 0,
+                           after) == 0;
+  };
+  const auto close = [&] {
+    return ds41_v41_hc_expand_collapse_norm(y, h, post, comb, next, pre, norm_w,
+                                            xn, kHc, kDim, eps, n) == 0;
+  };
+  const ds41_v41_ticket held{gate, 1};
+  ok = ok && hipDeviceSynchronize() == hipSuccess && mix(&held) && close();
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  if (gate)
+    __atomic_store_n(gate, 1u, __ATOMIC_RELEASE);
+  ok = ok && hipDeviceSynchronize() == hipSuccess;
+  const auto held_state = Host(next, state), held_xn = Host(xn, out);
+  ok = ok && mix(nullptr) && close() && hipDeviceSynchronize() == hipSuccess;
+  const auto want_state = Host(next, state), want_xn = Host(xn, out);
+  const bool same = held_state == want_state && held_xn == want_xn;
+  std::printf("hc close behind a held-back mix %s\n", !ok    ? "launch failed"
+                                                      : same ? "identical"
+                                                             : "FAIL");
+  for (float* p : {h, y, fn, scale, base, norm_w, mixes, pre, next, xn})
+    (void)hipFree(p);
+  (void)hipHostFree(gate);
+  return ok && same;
 }
 
 bool ExpandCollapseCase(uint32_t n, int rows, std::mt19937& rng) {
@@ -637,6 +700,7 @@ int main(int argc, char** argv) {
       ok = Case(n, rows, rng) && ok;
   for (uint32_t n : {16u, 37u})
     ok = DeferredCase(n, rng) && ok;
+  ok = HeldMixCase(rng) && ok;
   for (uint32_t n : {2u, 5u, 6u, 9u, 16u, 17u, 20u, 40u})
     ok = MixCase(n, rng) && ok;
   for (uint32_t n : {1u, 5u, 16u})
