@@ -61,10 +61,23 @@ run — see the individual commit messages.
 
 All idempotent and marker-logged (`/root/*.log`, `STEP|`/`EXIT` lines).
 
+- XRT (NPU runtime): no distribution package exists — built from source per the
+  repo's own `docs/install/source.md` and `.devops/nix/xrt` (rev parsed from
+  `default.nix`, `XRT_NPU=ON`, `XRT_ALVEO=OFF`, no DKMS, prefix
+  `/opt/xilinx/xrt`). The amdxdna plugin is skipped on purpose: only the NPU
+  extension links XRT and the GPU run does not need it — the docs state
+  "gufo starts without XRT and runs on the GPU".
+- Configure prerequisites added on the target while iterating: ninja-build,
+  libicu-dev, pkg-config, libwebp-dev, libssl-dev, uuid-dev, python3 (+ yaml,
+  markdown, jinja2, pybind11 for XRT's build tooling).
+
 ## Milestones & Gitea rule
 
-- M0 toolchain ready on cpp-01 [in progress] → M1 build green → M2 hardware
-  gates green → M3 diagnose correct + final report.
+- M0 toolchain ready on cpp-01 — **done 2026-12-30**: `amdrocm-core-dev10.1-gfx1103`
+  installed; `hipcc --offload-arch=gfx1103` compiled a minimal kernel that then
+  **executed on the passthrough GPU** (`PROBE_RUN rc=0`). → M1 build green
+  [chain running: XRT + gpu-test configure/build] → M2 hardware gates green →
+  M3 diagnose correct + final report.
 - Rule (Dieter, 2026-12-30): after every milestone, document the changes and
   push them to Gitea.
 
