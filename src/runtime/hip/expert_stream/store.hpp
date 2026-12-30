@@ -19,6 +19,10 @@
 #include "src/platform/os/mapped_file.hpp"
 #include "src/runtime/cache/expert_cache.hpp"
 
+namespace gufo::distributed {
+class TpCommunicator;
+}
+
 namespace gufo::expert_stream {
 
 /* Most pieces per expert: gate/up/down are three, a fused gate_up two, and a
@@ -124,6 +128,10 @@ struct Policy {
   std::string trace_path;
   /* Prefix of log lines and errors. */
   std::string log_tag = "experts";
+  /* On a rank of a pair, its communicator, which outlives the store: it
+   * restarts a GPU that stops while Prepare waits for the routes
+   * (distributed::GpuWait). */
+  distributed::TpCommunicator* communicator = nullptr;
 };
 
 struct Stats {
