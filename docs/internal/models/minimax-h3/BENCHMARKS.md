@@ -1,23 +1,28 @@
 # MiniMax H3 benchmarks and memory
 
 Strix Halo (Ryzen AI Max+ 395, 128 GiB), Linux 7.3.9, ROCm 10.1, `performance` power
-profile, BF16 checkpoint. Measured 2026-12-24 with the Nix release build of main
-`40a9e7e06`, over HTTP. [Windows results](#windows) are separate.
+profile, BF16 checkpoint. Measured 2026-12-30 with the Nix release build of main
+`f5b6dfb1c`, over HTTP. [Windows results](#windows) are separate.
 
 ## Five-second clips
 
 <!-- bench:single-request -->
 | Preset | Prompt (s) | Denoising (s) | Denoising step (s) | VAE (s) | Audio decode (s) | Total (s) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| exact, 512x512 | 10.10 | 598.86 | 12.22 | 58.56 | 0.39 | 669.92 |
-| exact-1344x768 | 3.40 | 4,123.86 | 84.16 | 183.62 | 0.40 | 4,317.44 |
-| fast | 10.12 | 56.27 | 5.63 | 24.51 | 0.39 | 92.91 |
+| exact, 512x512 | 10.44 | 575.79 | 11.75 | 58.17 | 0.39 | 646.83 |
+| exact-1344x768 | 3.35 | 3,861.63 | 78.81 | 178.67 | 0.39 | 4,049.70 |
+| fast | 10.55 | 52.76 | 5.28 | 24.37 | 0.39 | 89.63 |
 <!-- /bench -->
 
 Each row is one `POST /v1/videos` job of 124 frames with sound, seed 42, timed once,
 from the request to the `completed` status. A one-second job with another prompt ran
 first on the same server, so the weights are loaded and the prompt is new. The time
-outside the listed stages, at most 6.2 s, is mostly muxing and denoiser setup.
+outside the listed stages, at most 5.7 s, is mostly muxing and denoiser setup.
+
+The December 24 rows of main `40a9e7e06` were 92.91 s (`fast`), 669.92 s (`exact`) and
+4,317.44 s (`exact-1344x768`). The new ones are 3.6%, 3.4% and 6.2% lower. The gain is in
+the denoising steps (-6.2%, -3.8% and -6.4%), from the kernel changes of #2502. Peak
+memory is within 1%.
 
 - **Step** is one transformer pass. The `exact` presets run 49. `fast` runs 10 for its
   19 steps, with 45 of the 50 blocks at 384×384, and is approximate.
@@ -25,8 +30,15 @@ outside the listed stages, at most 6.2 s, is mostly muxing and denoiser setup.
   loads the transformer: about 19 s more.
 - A new prompt reads the text encoder from its files again. That is nearly all of the
   prompt time, which is why it varies between 3 and 10 s whatever the preset.
-- The GPU edge stayed at or below 77 °C, and no other build, server or benchmark ran.
+- The GPU edge stayed at or below 71 °C, and no other build, server or benchmark ran.
 - The same request, sent twice to one server, returned the same bytes.
+
+With a Turbo LoRA ([larryvrh v4, step 600 EMA](https://huggingface.co/larryvrh/MiniMax-H3-Turbo-Lora)),
+the `turbo` preset makes the same length at 512×512 in 156 s as the first job of a server
+and 124 s as the second, which had the same prompt. Its six steps take 11.4 s each.
+
+After `DELETE` on a running `exact-1344x768` job, in the middle of a step, the next job
+started 2.3 s later. The GPU counted as idle after 5.3 s.
 
 One worker runs jobs, with one queued job, so a second request waits for the first.
 
@@ -49,8 +61,13 @@ Diffusers code there, in FP32 for the VAEs and in BF16 for the rest.
 
 PyTorch attends to 1,024 queries at a time to bound its memory, and its 880 s
 include reading the weights of each block, so that row is no fair comparison of
-kernels. No complete video with references was timed. The rows a reference adds
-cost time in every step: 7,168 for the image, 7,203 for the clip.
+kernels. The rows a reference adds cost time in every step: 7,168 for the image,
+7,203 for the clip.
+
+One complete video was timed on 2026-12-30, over HTTP as the first job of a server:
+five seconds at 512×512 with 25 steps, following a 1024×1024 image, a 2.1-second clip at
+768×768 and 7.5 seconds of sound. It took 1,337.6 s: 46.2 s for the prompt and the
+references, 48.6 s per step and 57.1 s for the VisualVAE.
 
 Peak GPU memory is 5.0 GiB while the references are encoded, 4.3 GiB for the
 prompt and 38.2 GiB for the transformer.
@@ -63,7 +80,7 @@ server only reads metadata here; the weights load with the first job.
 <!-- bench:loading -->
 | Variant | Ready (s) |
 | --- | ---: |
-| BF16 | 0.10 |
+| BF16 | 0.15 |
 <!-- /bench -->
 
 ## Peak memory
@@ -76,9 +93,9 @@ may be counted twice. It includes the weights the server keeps between jobs.
 <!-- bench:memory -->
 | Preset | Peak memory (GiB) |
 | --- | ---: |
-| exact, 512x512 | 49.18 |
-| exact-1344x768 | 51.44 |
-| fast | 45.03 |
+| exact, 512x512 | 49.20 |
+| exact-1344x768 | 51.03 |
+| fast | 45.05 |
 <!-- /bench -->
 
 ## Windows
@@ -118,7 +135,7 @@ including value packing. Block controls use one process run per shape, without l
 
 One denoiser evaluation at 1344×768×124, with six text rows and zero initial latents,
 took 91.00 s with these kernels and kept at most 40.01 GiB. A step of the complete clip
-above takes 84.16 s. See [quality evidence](QUALITY.md#full-resolution-kernel-qualification),
+above takes 78.81 s. See [quality evidence](QUALITY.md#full-resolution-kernel-qualification),
 the [measurement record](artifacts/full-resolution-kernels.json), and the
 [short-attention record](artifacts/native-attention.json).
 
