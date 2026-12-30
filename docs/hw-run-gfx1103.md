@@ -137,6 +137,22 @@ runner's marketing-name awk prints the last word ("Graphics"); diagnose reports
 metadata); the runner's PE-test find misses the extension tree (run manually;
 a deeper find is a candidate improvement).
 
+## Final report — gfx1103 hardware run (2026-12-30)
+
+**Verdict: the gfx1103 (Radeon 780M) port is validated on real hardware.**
+
+- Hardware: cpp-01 = pve91 LXC 819102, GMKtec box, AMD Ryzen 7 H 255 +
+  Radeon 780M (gfx1103, 12 CUs), GPU passthrough, 62 GiB shared memory (GTT).
+- Toolchain: system ROCm 10.1 (`amdrocm-core-dev10.1-gfx1103`, pin-matched to
+  the flake — no toolchain drift); the nix path is parked as a fallback.
+- M0: minimal HIP kernel compiled for gfx1103 and executed on the GPU.
+- M1: full gpu-test build (1808 targets) + XRT NPU runtime green (~20 min);
+  environment SSoT: `scripts/hw/gufo-hw-build-chain.sh`.
+- M2: kernel-bench, analytic prompt-encoder and `gufo diagnose` all rc=0;
+  diagnose names the GPU correctly (gfx1103, verdict [supported]).
+- Reproduce: `scripts/hw/gufo-hw-check.sh --run` (P1–P4) + the build chain;
+  the loader fix (`/etc/ld.so.conf.d/zz-rocm-core101.conf`) is in M2.
+
 ## Milestones & Gitea rule
 
 - M0 toolchain ready on cpp-01 — **done 2026-12-30**: `amdrocm-core-dev10.1-gfx1103`
@@ -147,7 +163,8 @@ a deeper find is a candidate improvement).
 - M2 hardware gates green on cpp-01 — **done 2026-12-30**: kernel-bench,
   analytic PE and `gufo diagnose` (naming correct) all rc=0 on the
   passthrough 780M (details above).
-  → M3 final report (diagnose correctness already covered by M2).
+- M3 final report — **done 2026-12-30**: run summary above; the gfx1103
+  port is validated on real hardware (diagnose correctness covered by M2).
 - Rule (Dieter, 2026-12-30): after every milestone, document the changes and
   push them to Gitea.
 
