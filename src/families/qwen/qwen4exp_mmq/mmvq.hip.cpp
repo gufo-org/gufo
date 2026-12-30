@@ -2685,6 +2685,10 @@ void mul_mat_vec_q8_dispatch(const void* weights, const void* gate,
     }
     return;
   }
+  if (!gate && is_gfx1151_wave32() &&
+      mul_mat_vec_q8_stay_dispatch(weights, input, output, k, rows,
+                                   input_stride, tokens, stream, progress))
+    return;
   switch (tokens) {
     case 1:
       launch_q8<1>(weights, gate, input, output, k, rows, input_stride, stream,

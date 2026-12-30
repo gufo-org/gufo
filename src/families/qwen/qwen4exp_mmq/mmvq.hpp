@@ -117,27 +117,44 @@ void mul_mat_vec_moe_gated(const void* gate, const void* up, ggml_type type,
 
 bool is_gfx1151_wave32();
 
-// The eight routed Q8_0 experts of each of one to eight Qwen4-35B-A3B token
-// rows in one launch (gfx1151): mul_mat_vec_moe_gated's SwiGLU rows and
-// mul_mat_vec_moe_dispatch's down rows by slot, bit for bit. y holds the
-// quantized down input, 16 blocks per slot; the kMoeFusedQ8State zeroed bytes
-// of counters are left zero again.
-constexpr int kMoeFusedQ8Slots = 8;
-constexpr int kMoeFusedQ8Hidden = 2048;
-constexpr int kMoeFusedQ8Ff = 512;
-constexpr int kMoeFusedQ8Rows = 8;
-constexpr int kMoeFusedQ8State = 512;
-void mul_mat_vec_moe_fused_q8_dispatch(const void* gate, const void* up,
-                                      const void* down,
-                                      const block_q8_1* input,
-                                      const int32_t* ids, float* gate_out,
-                                      float* down_out, block_q8_1* y,
-                                      uint32_t* counters, int tokens,
-                                      hipStream_t stream);
-// The word of `counters` that counts the launch's weights up to `total`, which
-// covers eight different experts per token.
-const uint32_t* moe_fused_q8_taken(const uint32_t* counters, int tokens,
-                                  uint32_t* total);
+// mul_mat_vec_q8_dispatch without a gate, bit for bit, with waves that stay for
+// the whole launch (gfx1151). False, with nothing launched, for a shape or
+// width it is no faster at. `progress` counts the rows claimed.
+bool mul_mat_vec_q8_stay_dispatch(const void* weights, const block_q8_1* input,
+                                  float* output, int columns, int rows,
+                                  int stride, int tokens, hipStream_t stream,
+                                  qwen4exp_mmq_progress* progress);
+
+// The routed experts of each of one to eight token rows in one launch
+// (gfx1151): mul_mat_vec_moe_gated's SwiGLU rows and mul_mat_vec_moe_dispatch's
+// down rows by slot, bit for bit. moe_fused_covers: for the shapes and formats
+// of Qwen4-35B-A3B's and Flash-Next's experts. y holds the quantized down
+// input, rows / 32 blocks per slot; the kMoeFusedState zeroed bytes of counters
+// are left zero again.
+constexpr int kMoeFusedState = 512;
+// shared_*: one token's Q8_0 shared expert the same way, mul_mat_vec_q8's gated
+// rows and its down rows bit for bit. Neither may run beside the other: each
+// needs all of its blocks to run at once.
+bool shared_fused_covers(int ff, int hidden);
+void mul_mat_vec_shared_fused_dispatch(const void* gate, const void* up,
+                                       const void* down,
+                                       const block_q8_1* input, float* gate_out,
+                                       float* down_out, block_q8_1* y,
+                                       uint32_t* counters, int ff, int hidden,
+                                       hipStream_t stream);
+bool moe_fused_covers(int gate_type, int down_type, int rows, int hidden,
+                      int experts_used, int tokens);
+void mul_mat_vec_moe_fused_dispatch(int gate_type, int down_type,
+                                   const void* gate, const void* up,
+                                   const void* down, const block_q8_1* input,
+                                   const int32_t* ids, float* gate_out,
+                                   float* down_out, block_q8_1* y,
+                                   uint32_t* counters, int rows, int hidden,
+                                   int experts_used, int tokens,
+                                   hipStream_t stream);
+// The word of `counters` that counts the bytes of weights the launch has
+// taken, up to those of experts_used different experts per token.
+const uint32_t* moe_fused_taken(const uint32_t* counters);
 
 // Rows over MMVQ_MAX_BATCH_SIZE: experts shared by 2..8 rows read their
 // weights once; experts a single row uses take one wave32 per four rows. Both

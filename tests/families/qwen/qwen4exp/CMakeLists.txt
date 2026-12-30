@@ -384,6 +384,8 @@ target_link_libraries(qwen4exp_decode_attn_bench PRIVATE qwen4exp_test_hip)
 add_executable(qwen4exp_routed_gemm_bench EXCLUDE_FROM_ALL routed_gemm_bench.cpp)
 target_link_libraries(qwen4exp_routed_gemm_bench PRIVATE qwen4exp_test_hip)
 
+add_executable(qwen4exp_moe_fused_bench EXCLUDE_FROM_ALL moe_fused_bench.cpp)
+target_link_libraries(qwen4exp_moe_fused_bench PRIVATE qwen4exp_test_hip)
 
 # gpu_probe under each model's name: logits against the F32 oracle, MTP audits
 # and cost calibration, launched through the model's own Ops().

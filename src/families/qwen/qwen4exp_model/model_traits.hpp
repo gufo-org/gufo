@@ -172,12 +172,6 @@ public:
   [[nodiscard]] virtual bool bf16_prefill_residual() const noexcept {
     return false;
   }
-  /// Whether a decode step whose weights run as stored (Q8_0 projections and
-  /// mixers) reads them ahead through a StepReader: measured per model against
-  /// the launches' own read-ahead.
-  [[nodiscard]] virtual bool reads_stored_steps() const noexcept {
-    return false;
-  }
 
   /// Accepts a validated trunk or draft Config. Default: its geometry is
   /// geometry(). Config::FromGguf admits every known geometry; this is

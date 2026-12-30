@@ -405,10 +405,22 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
   // The trunk layers apply the plan's updates. LoraAt skips the draft block
   // (Layer::kMtp), so MTP's catch-up at the end of this pass takes none.
   const PassLora pass_lora{*this, plan, true};
+  const bool reads_step = graph && reads_steps_ && plan == nullptr &&
+                          default_stages_ && n <= kVecBatch;
+  // The reader of a single row hands over often enough to get a stream of its
+  // own in so short a graph (kStepReaderHandovers).
+  bool ple_started = false;
   if (first_layer > 0) {
     const auto prefix = [&] {
-      return ForwardBody(session, n, 0, false, speculative, sparse, start_pos,
-                         graph_pool_grid, 0, first_layer, error_msg);
+      if (!ForwardBody(session, n, 0, false, speculative, sparse, start_pos,
+                       graph_pool_grid, 0, first_layer, error_msg))
+        return false;
+      if (step_reader_.active()) {
+        const auto [key_rows, bytes] = executor_detail::DecodeWeights(
+            model_->layers()[first_layer].ple_key, n);
+        step_reader_.Reads(key_rows, std::min(bytes, kPlePrefetchBytes));
+      }
+      return true;
     };
     // A single layer before PLE is cheaper to enqueue directly on Halo.
     // Keep the split and pool grid: the long suffix still replays and
@@ -416,6 +428,11 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
     const bool direct_prefix = halo_mtp_ && default_stages_ && !plan &&
                                session.mtp_enabled_ && speculative &&
                                first_layer == 1;
+    ple_started = reads_step && n == 1 && !direct_prefix;
+    if (ple_started) {
+      read_step_ = n;
+      read_start_ = speculative ? 0 : kStepPrefetchInputBytes;
+    }
     constexpr std::uint64_t kPrefixKey = std::uint64_t{1} << 35;
     if (!Run(session, key | kPrefixKey, !direct_prefix, prefix, error_msg,
              false, !direct_prefix)) {
@@ -442,9 +459,14 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
     if (plan != nullptr)
       submission.emplace(*plan, stream_);
     step_prefetch_ = graph && decode_prefetch_ && !speculative && n == 1;
-    if (graph && reads_steps_ && plan == nullptr && default_stages_ &&
-        n <= kVecBatch)
+    if (reads_step) {
       read_step_ = n;
+      read_start_ = ple_started ? kPlePrefetchBytes : 0;
+    }
+    step_started_ = step_prefetch_ && screen && read_step_ == 1 &&
+                            model_->head_sketch() != nullptr
+                        ? kHeadPrefetchBytes
+                        : 0;
     struct ScreenScope {
       const Executor* executor;
       ~ScreenScope() { executor->screen_selections_ = nullptr; }

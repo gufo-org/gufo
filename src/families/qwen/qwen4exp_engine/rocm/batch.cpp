@@ -821,7 +821,7 @@ bool Executor::DenseC12(const DeviceTensor& w, const float* x, float* out,
     n = std::min(group, rows - r0);
     if (!SmallGemmC12(c12, x + static_cast<std::size_t>(r0) * w.cols,
                       out + static_cast<std::size_t>(r0) * w.rows, n, w.rows,
-                      w.cols, stream_))
+                      w.cols, stream_, {}, r0 + n < rows))
       return false;
   }
   return true;

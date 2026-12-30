@@ -373,6 +373,23 @@ void C12Case(std::uint32_t m, std::uint32_t k, bool bf16, bool ranged = false) {
       ++failures;
     }
   }
+  // A full launch with another one of the pass behind it (`again`) loads its
+  // weights another way, for the same bits.
+  if (k != q::kC12NarrowK || bf16) {
+    Device ref(std::size_t{8} * m * sizeof(float));
+    Device got(std::size_t{8} * m * sizeof(float));
+    if (!q::SmallGemmC12(c12, dx.as<float>(), got.as<float>(), 8, m, k, nullptr,
+                         {}, true))
+      throw std::runtime_error("SmallGemmC12 rejected a slice of " + what);
+    q::SmallGemm(dw.get(), type, dx.as<float>(), ref.as<float>(), 8, m, k,
+                 nullptr);
+    CheckHip(hipDeviceSynchronize(), "c12 slice");
+    if (got.Download() != ref.Download()) {
+      std::fprintf(stderr, "FAIL %s: C12 slice and SmallGemm differ\n",
+                   what.c_str());
+      ++failures;
+    }
+  }
   // Nine to sixteen rows in one launch (two tokens per wave) against the
   // same rows in launches of eight and the rest.
   if (k != q::kC12NarrowK && k != q::kC12MixerK) {
@@ -397,6 +414,16 @@ void C12Case(std::uint32_t m, std::uint32_t k, bool bf16, bool ranged = false) {
         std::fprintf(stderr,
                      "FAIL %s n=%u: C12 wide and split launches differ\n",
                      what.c_str(), n);
+        ++failures;
+      }
+      if (n < 16)
+        continue;
+      if (!q::SmallGemmC12(c12, dwx.as<float>(), got.as<float>(), n, m, k,
+                           nullptr, {}, true))
+        throw std::runtime_error("SmallGemmC12 rejected a wide slice " + what);
+      CheckHip(hipDeviceSynchronize(), "c12 wide slice");
+      if (got.Download() != ref.Download()) {
+        std::fprintf(stderr, "FAIL %s: C12 wide slice differs\n", what.c_str());
         ++failures;
       }
     }
