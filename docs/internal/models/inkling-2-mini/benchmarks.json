@@ -39,7 +39,7 @@
       "schemaVersion": "1.0.0",
       "platform": "Strix Halo"
     },
-    "cda136116f4fca72721272984bc524af7b4f09ae1d952c2f6b54b99c6bf1b69a": {
+    "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02": {
       "cppStandard": "C++20",
       "cpuArchitecture": "x86_64",
       "cpuLogicalCores": 32,
@@ -51,49 +51,16 @@
       "gpuDriver": "amdgpu",
       "gpuName": "AMD Radeon 8065S",
       "gpuPciId": "1002:1586",
-      "kernelRelease": "7.3.7",
-      "memoryTotalBytes": 201730834432,
+      "kernelRelease": "7.3.9",
+      "memoryTotalBytes": 201728774144,
       "memoryType": "LPDDR5X (Unified)",
       "rocmVersion": "10.1.0",
       "schemaVersion": "1.0.0",
       "platform": "Gorgon Halo"
     },
-    "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0": {
-      "cppStandard": "C++20",
-      "cpuArchitecture": "x86_64",
-      "cpuLogicalCores": 32,
-      "cpuModel": "AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S",
-      "cpuPhysicalCores": 16,
-      "cxxCompiler": "GCC 16.2.0",
+    "gfx1151-linux-strix-halo": {
       "gpuArchitecture": "gfx1151",
-      "gpuComputeUnits": 40,
-      "gpuDriver": "amdgpu",
-      "gpuName": "AMD Radeon 8065S",
-      "gpuPciId": "1002:1586",
-      "kernelRelease": "7.3.7",
-      "memoryTotalBytes": 201730826240,
-      "memoryType": "LPDDR5X (Unified)",
-      "rocmVersion": "10.1.0",
-      "schemaVersion": "1.0.0",
-      "platform": "Gorgon Halo"
-    },
-    "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6": {
-      "cppStandard": "C++20",
-      "cpuArchitecture": "x86_64",
-      "cpuLogicalCores": 32,
-      "cpuModel": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
-      "cpuPhysicalCores": 16,
-      "cxxCompiler": "GCC 16.2.0",
-      "gpuArchitecture": "gfx1151",
-      "gpuComputeUnits": 40,
-      "gpuDriver": "amdgpu",
-      "gpuName": "AMD Radeon 8060S Graphics",
-      "gpuPciId": "1002:1586",
-      "kernelRelease": "7.3.7",
-      "memoryTotalBytes": 134304509952,
-      "memoryType": "LPDDR5X (Unified)",
-      "rocmVersion": "10.1.0",
-      "schemaVersion": "1.0.0",
+      "osName": "Linux",
       "platform": "Strix Halo"
     }
   },
@@ -312,109 +279,18 @@
         "synthetic text: 1.306 tokens/word, template overhead 14 tokens"
       ]
     },
-    "gufo-2026-12-18-04e41f8a-gorgon-halo-multi-ar-ar": {
+    "gufo-2026-12-30-a925c950-single-ar": {
       "engine": "gufo",
-      "version": "04e41f8a19711afbdd72d73dd238cd007fe07e8c",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
       "dirty": false,
       "build": "nix-release",
-      "date": "2026-12-18",
-      "host": "cda136116f4fca72721272984bc524af7b4f09ae1d952c2f6b54b99c6bf1b69a",
-      "notes": [
-        "gufo serve --port 49535 --sessions 1 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
-        "fresh server per concurrency level"
-      ]
-    },
-    "gufo-2026-12-18-04e41f8a-gorgon-halo-multi-ar-ar-2": {
-      "engine": "gufo",
-      "version": "04e41f8a19711afbdd72d73dd238cd007fe07e8c",
-      "dirty": false,
-      "build": "nix-release",
-      "date": "2026-12-18",
-      "host": "cda136116f4fca72721272984bc524af7b4f09ae1d952c2f6b54b99c6bf1b69a",
-      "notes": [
-        "gufo serve --port 39431 --sessions 2 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
-        "fresh server per concurrency level"
-      ]
-    },
-    "gufo-2026-12-18-04e41f8a-gorgon-halo-multi-ar-ar-3": {
-      "engine": "gufo",
-      "version": "04e41f8a19711afbdd72d73dd238cd007fe07e8c",
-      "dirty": false,
-      "build": "nix-release",
-      "date": "2026-12-18",
-      "host": "cda136116f4fca72721272984bc524af7b4f09ae1d952c2f6b54b99c6bf1b69a",
-      "notes": [
-        "gufo serve --port 42169 --sessions 4 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
-        "fresh server per concurrency level"
-      ]
-    },
-    "gufo-2026-12-18-04e41f8a-gorgon-halo-multi-ar-ar-4": {
-      "engine": "gufo",
-      "version": "04e41f8a19711afbdd72d73dd238cd007fe07e8c",
-      "dirty": false,
-      "build": "nix-release",
-      "date": "2026-12-18",
-      "host": "cda136116f4fca72721272984bc524af7b4f09ae1d952c2f6b54b99c6bf1b69a",
-      "notes": [
-        "gufo serve --port 37307 --sessions 6 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
-        "fresh server per concurrency level"
-      ]
-    },
-    "gufo-2026-12-18-04e41f8a-gorgon-halo-multi-ar-ar-5": {
-      "engine": "gufo",
-      "version": "04e41f8a19711afbdd72d73dd238cd007fe07e8c",
-      "dirty": false,
-      "build": "nix-release",
-      "date": "2026-12-18",
-      "host": "cda136116f4fca72721272984bc524af7b4f09ae1d952c2f6b54b99c6bf1b69a",
-      "notes": [
-        "gufo serve --port 37955 --sessions 8 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
-        "fresh server per concurrency level"
-      ]
-    },
-    "gufo-2026-12-18-04e41f8a-gorgon-halo-memory": {
-      "engine": "gufo",
-      "version": "04e41f8a19711afbdd72d73dd238cd007fe07e8c",
-      "dirty": false,
-      "build": "nix-release",
-      "date": "2026-12-18",
-      "host": "cda136116f4fca72721272984bc524af7b4f09ae1d952c2f6b54b99c6bf1b69a",
+      "date": "2026-12-30",
+      "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02",
       "command": [
         "gufo",
         "serve",
         "--port",
-        "46399",
-        "--sessions",
-        "1",
-        "llm",
-        "--model",
-        "Inkling-2-Mini-UD-Q4_K_XL.gguf",
-        "--context",
-        "133121",
-        "--served-model-name",
-        "bench",
-        "--think",
-        "off",
-        "--max-pending-per-client",
-        "8"
-      ],
-      "notes": [
-        "peak device-global hipMemGetInfo used bytes (total - free), sampled every 250 ms during the request; idle_gib is the same counter before the server started",
-        "server mode: ar"
-      ]
-    },
-    "gufo-2026-12-19-f87cc9d2-single-ar-2": {
-      "engine": "gufo",
-      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
-      "dirty": false,
-      "build": "nix-release",
-      "date": "2026-12-19",
-      "host": "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0",
-      "command": [
-        "gufo",
-        "serve",
-        "--port",
-        "36677",
+        "54215",
         "--sessions",
         "1",
         "llm",
@@ -431,23 +307,22 @@
       ],
       "notes": [
         "pp2048/tg128; depth is a cached conversation prefix of synthetic text, one text cut at every depth (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
-        "synthetic text: 1.310 tokens/word, template overhead 14 tokens",
-        "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)",
-        "not measured, d1000000: depth 1000000: cached prefix outside tolerance after 4 attempts"
+        "synthetic text: 1.311 tokens/word, template overhead 14 tokens",
+        "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)"
       ]
     },
-    "gufo-2026-12-19-f87cc9d2-single-drafter-2": {
+    "gufo-2026-12-30-a925c950-single-drafter": {
       "engine": "gufo",
-      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
       "dirty": false,
       "build": "nix-release",
-      "date": "2026-12-19",
-      "host": "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0",
+      "date": "2026-12-30",
+      "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02",
       "command": [
         "gufo",
         "serve",
         "--port",
-        "35109",
+        "34725",
         "--sessions",
         "1",
         "llm",
@@ -468,23 +343,22 @@
       ],
       "notes": [
         "pp2048/tg128; depth is a cached conversation prefix of synthetic text, one text cut at every depth (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
-        "synthetic text: 1.310 tokens/word, template overhead 14 tokens",
-        "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)",
-        "not measured, d1000000: depth 1000000: cached prefix outside tolerance after 4 attempts"
+        "synthetic text: 1.311 tokens/word, template overhead 14 tokens",
+        "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)"
       ]
     },
-    "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2": {
+    "gufo-2026-12-30-a925c950-single-drafter-repetition": {
       "engine": "gufo",
-      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
       "dirty": false,
       "build": "nix-release",
-      "date": "2026-12-19",
-      "host": "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0",
+      "date": "2026-12-30",
+      "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02",
       "command": [
         "gufo",
         "serve",
         "--port",
-        "35109",
+        "34725",
         "--sessions",
         "1",
         "llm",
@@ -505,154 +379,243 @@
       ],
       "notes": [
         "pp2048/tg128; depth is a cached conversation prefix of synthetic text, one text cut at every depth (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
-        "synthetic text: 1.310 tokens/word, template overhead 14 tokens",
-        "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)",
-        "not measured, d1000000: serving stream ended without [DONE]"
+        "synthetic text: 1.311 tokens/word, template overhead 14 tokens",
+        "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)"
       ]
     },
-    "gufo-2026-12-24-b6f963cf-single-ar": {
+    "gufo-2026-12-30-a925c950-multi-ar-ar": {
       "engine": "gufo",
-      "version": "b6f963cf06f2471e47ee3556064f6c4348e44061",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
       "dirty": false,
       "build": "nix-release",
-      "date": "2026-12-24",
-      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6",
-      "command": [
-        "gufo",
-        "serve",
-        "--port",
-        "39731",
-        "--sessions",
-        "1",
-        "llm",
-        "--model",
-        "Inkling-2-Mini-UD-Q4_K_XL.gguf",
-        "--context",
-        "1048576",
-        "--served-model-name",
-        "bench",
-        "--think",
-        "off",
-        "--max-pending-per-client",
-        "8"
-      ],
+      "date": "2026-12-30",
+      "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02",
       "notes": [
-        "pp2048/tg128; depth is a cached conversation prefix of synthetic text, one text cut at every depth (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
-        "synthetic text: 1.310 tokens/word, template overhead 14 tokens",
-        "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)",
-        "not measured, d1000000: stopped by hand; the server keeps at most 749,568 cached prefix tokens"
-      ]
-    },
-    "gufo-2026-12-24-b6f963cf-single-ar-2": {
-      "engine": "gufo",
-      "version": "b6f963cf06f2471e47ee3556064f6c4348e44061",
-      "dirty": false,
-      "build": "nix-release",
-      "date": "2026-12-24",
-      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6",
-      "command": [
-        "gufo",
-        "serve",
-        "--port",
-        "47687",
-        "--sessions",
-        "1",
-        "llm",
-        "--model",
-        "Inkling-2-Mini-UD-Q4_K_XL.gguf",
-        "--context",
-        "134400",
-        "--served-model-name",
-        "bench",
-        "--think",
-        "off",
-        "--max-pending-per-client",
-        "8"
-      ],
-      "notes": [
-        "pp2048/tg128; depth is a cached conversation prefix of synthetic text, one text cut at every depth (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
-        "synthetic text: 1.309 tokens/word, template overhead 14 tokens",
-        "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)",
-        "repeat of depth 32,768 on its own server: the sweep measured 2107.05 prefill and 34.27 decode there; two repeats gave 2070.27 / 39.69 (recorded) and 2083.04 / 39.77"
-      ]
-    },
-    "gufo-2026-12-24-b6f963cf-multi-ar-ar": {
-      "engine": "gufo",
-      "version": "b6f963cf06f2471e47ee3556064f6c4348e44061",
-      "dirty": false,
-      "build": "nix-release",
-      "date": "2026-12-24",
-      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6",
-      "notes": [
-        "gufo serve --port 49971 --sessions 8 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "gufo serve --port 59865 --sessions 8 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
         "one server for every concurrency level",
         "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
       ]
     },
-    "gufo-2026-12-24-b6f963cf-multi-ar-ar-2": {
+    "gufo-2026-12-30-a925c950-multi-ar-ar-2": {
       "engine": "gufo",
-      "version": "b6f963cf06f2471e47ee3556064f6c4348e44061",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
       "dirty": false,
       "build": "nix-release",
-      "date": "2026-12-24",
-      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6",
+      "date": "2026-12-30",
+      "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02",
       "notes": [
-        "gufo serve --port 49971 --sessions 8 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "gufo serve --port 59865 --sessions 8 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
         "one server for every concurrency level",
         "warm-up: 1 discarded round(s) of C2 on this server before timing, each prepared like the timed cohort"
       ]
     },
-    "gufo-2026-12-24-b6f963cf-multi-ar-ar-3": {
+    "gufo-2026-12-30-a925c950-multi-ar-ar-3": {
       "engine": "gufo",
-      "version": "b6f963cf06f2471e47ee3556064f6c4348e44061",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
       "dirty": false,
       "build": "nix-release",
-      "date": "2026-12-24",
-      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6",
+      "date": "2026-12-30",
+      "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02",
       "notes": [
-        "gufo serve --port 49971 --sessions 8 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "gufo serve --port 59865 --sessions 8 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
         "one server for every concurrency level",
         "warm-up: 1 discarded round(s) of C4 on this server before timing, each prepared like the timed cohort"
       ]
     },
-    "gufo-2026-12-24-b6f963cf-multi-ar-ar-4": {
+    "gufo-2026-12-30-a925c950-multi-ar-ar-4": {
       "engine": "gufo",
-      "version": "b6f963cf06f2471e47ee3556064f6c4348e44061",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
       "dirty": false,
       "build": "nix-release",
-      "date": "2026-12-24",
-      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6",
+      "date": "2026-12-30",
+      "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02",
       "notes": [
-        "gufo serve --port 49971 --sessions 8 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "gufo serve --port 59865 --sessions 8 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
         "one server for every concurrency level",
         "warm-up: 1 discarded round(s) of C6 on this server before timing, each prepared like the timed cohort"
       ]
     },
-    "gufo-2026-12-24-b6f963cf-multi-ar-ar-5": {
+    "gufo-2026-12-30-a925c950-multi-ar-ar-5": {
       "engine": "gufo",
-      "version": "b6f963cf06f2471e47ee3556064f6c4348e44061",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
       "dirty": false,
       "build": "nix-release",
-      "date": "2026-12-24",
-      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6",
+      "date": "2026-12-30",
+      "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02",
       "notes": [
-        "gufo serve --port 49971 --sessions 8 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "gufo serve --port 59865 --sessions 8 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
         "one server for every concurrency level",
         "warm-up: 1 discarded round(s) of C8 on this server before timing, each prepared like the timed cohort"
       ]
     },
-    "gufo-2026-12-24-b6f963cf-memory": {
+    "gufo-2026-12-30-a925c950-multi-mixed-ar": {
       "engine": "gufo",
-      "version": "b6f963cf06f2471e47ee3556064f6c4348e44061",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
       "dirty": false,
       "build": "nix-release",
-      "date": "2026-12-24",
-      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6",
+      "date": "2026-12-30",
+      "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02",
+      "notes": [
+        "gufo serve --port 37981 --sessions 1 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-repetition-ar": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02",
+      "notes": [
+        "gufo serve --port 46855 --sessions 1 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-mixed-dflash2": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02",
+      "notes": [
+        "gufo serve --port 49003 --sessions 1 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-mixed-dflash2-2": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02",
+      "notes": [
+        "gufo serve --port 34749 --sessions 2 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C2 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-mixed-dflash2-3": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02",
+      "notes": [
+        "gufo serve --port 55761 --sessions 4 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C4 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-mixed-dflash2-4": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02",
+      "notes": [
+        "gufo serve --port 59563 --sessions 6 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C6 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-mixed-dflash2-5": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02",
+      "notes": [
+        "gufo serve --port 38091 --sessions 8 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C8 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-repetition-dflash2": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02",
+      "notes": [
+        "gufo serve --port 52737 --sessions 1 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-repetition-dflash2-2": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02",
+      "notes": [
+        "gufo serve --port 59397 --sessions 2 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C2 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-repetition-dflash2-3": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02",
+      "notes": [
+        "gufo serve --port 47275 --sessions 4 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C4 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-repetition-dflash2-4": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02",
+      "notes": [
+        "gufo serve --port 40107 --sessions 6 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C6 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-repetition-dflash2-5": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02",
+      "notes": [
+        "gufo serve --port 52213 --sessions 8 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C8 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-memory": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02",
       "command": [
         "gufo",
         "serve",
         "--port",
-        "39615",
+        "60335",
         "--sessions",
         "1",
         "llm",
@@ -672,18 +635,18 @@
         "server mode: ar"
       ]
     },
-    "gufo-2026-12-24-b6f963cf-loading": {
+    "gufo-2026-12-30-a925c950-loading": {
       "engine": "gufo",
-      "version": "b6f963cf06f2471e47ee3556064f6c4348e44061",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
       "dirty": false,
       "build": "nix-release",
-      "date": "2026-12-24",
-      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6",
+      "date": "2026-12-30",
+      "host": "a8efbf7aaabddd518fde03cffa55e2952c3be94b316fd9d3e198522319cfca02",
       "command": [
         "gufo",
         "serve",
         "--port",
-        "39769",
+        "40119",
         "--sessions",
         "1",
         "llm",
@@ -707,174 +670,51 @@
         "readiness = HTTP 200 on /ready"
       ]
     },
-    "gufo-2026-12-24-b6f963cf-multi-mixed-ar": {
+    "gufo-2026-12-30-a925c950-single-ar-strix-halo": {
       "engine": "gufo",
-      "version": "b6f963cf06f2471e47ee3556064f6c4348e44061",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
       "dirty": false,
       "build": "nix-release",
-      "date": "2026-12-24",
-      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6",
-      "notes": [
-        "gufo serve --port 58593 --sessions 1 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
-        "one server for every concurrency level",
-        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
-      ]
-    },
-    "gufo-2026-12-24-b6f963cf-multi-repetition-ar": {
-      "engine": "gufo",
-      "version": "b6f963cf06f2471e47ee3556064f6c4348e44061",
-      "dirty": false,
-      "build": "nix-release",
-      "date": "2026-12-24",
-      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6",
-      "notes": [
-        "gufo serve --port 53697 --sessions 1 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
-        "one server for every concurrency level",
-        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
-      ]
-    },
-    "gufo-2026-12-24-b6f963cf-multi-mixed-dflash2": {
-      "engine": "gufo",
-      "version": "b6f963cf06f2471e47ee3556064f6c4348e44061",
-      "dirty": false,
-      "build": "nix-release",
-      "date": "2026-12-24",
-      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6",
-      "notes": [
-        "gufo serve --port 56071 --sessions 1 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
-        "fresh server per concurrency level",
-        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
-      ]
-    },
-    "gufo-2026-12-24-b6f963cf-multi-mixed-dflash2-2": {
-      "engine": "gufo",
-      "version": "b6f963cf06f2471e47ee3556064f6c4348e44061",
-      "dirty": false,
-      "build": "nix-release",
-      "date": "2026-12-24",
-      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6",
-      "notes": [
-        "gufo serve --port 50011 --sessions 2 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
-        "fresh server per concurrency level",
-        "warm-up: 1 discarded round(s) of C2 on this server before timing, each prepared like the timed cohort"
-      ]
-    },
-    "gufo-2026-12-24-b6f963cf-multi-mixed-dflash2-3": {
-      "engine": "gufo",
-      "version": "b6f963cf06f2471e47ee3556064f6c4348e44061",
-      "dirty": false,
-      "build": "nix-release",
-      "date": "2026-12-24",
-      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6",
-      "notes": [
-        "gufo serve --port 34717 --sessions 4 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
-        "fresh server per concurrency level",
-        "warm-up: 1 discarded round(s) of C4 on this server before timing, each prepared like the timed cohort"
-      ]
-    },
-    "gufo-2026-12-24-b6f963cf-multi-mixed-dflash2-4": {
-      "engine": "gufo",
-      "version": "b6f963cf06f2471e47ee3556064f6c4348e44061",
-      "dirty": false,
-      "build": "nix-release",
-      "date": "2026-12-24",
-      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6",
-      "notes": [
-        "gufo serve --port 35557 --sessions 6 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
-        "fresh server per concurrency level",
-        "warm-up: 1 discarded round(s) of C6 on this server before timing, each prepared like the timed cohort"
-      ]
-    },
-    "gufo-2026-12-24-b6f963cf-multi-mixed-dflash2-5": {
-      "engine": "gufo",
-      "version": "b6f963cf06f2471e47ee3556064f6c4348e44061",
-      "dirty": false,
-      "build": "nix-release",
-      "date": "2026-12-24",
-      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6",
-      "notes": [
-        "gufo serve --port 33067 --sessions 8 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
-        "fresh server per concurrency level",
-        "warm-up: 1 discarded round(s) of C8 on this server before timing, each prepared like the timed cohort"
-      ]
-    },
-    "gufo-2026-12-24-b6f963cf-multi-repetition-dflash2": {
-      "engine": "gufo",
-      "version": "b6f963cf06f2471e47ee3556064f6c4348e44061",
-      "dirty": false,
-      "build": "nix-release",
-      "date": "2026-12-24",
-      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6",
-      "notes": [
-        "gufo serve --port 59873 --sessions 1 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
-        "fresh server per concurrency level",
-        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
-      ]
-    },
-    "gufo-2026-12-24-b6f963cf-multi-repetition-dflash2-2": {
-      "engine": "gufo",
-      "version": "b6f963cf06f2471e47ee3556064f6c4348e44061",
-      "dirty": false,
-      "build": "nix-release",
-      "date": "2026-12-24",
-      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6",
-      "notes": [
-        "gufo serve --port 40281 --sessions 2 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
-        "fresh server per concurrency level",
-        "warm-up: 1 discarded round(s) of C2 on this server before timing, each prepared like the timed cohort"
-      ]
-    },
-    "gufo-2026-12-24-b6f963cf-multi-repetition-dflash2-3": {
-      "engine": "gufo",
-      "version": "b6f963cf06f2471e47ee3556064f6c4348e44061",
-      "dirty": false,
-      "build": "nix-release",
-      "date": "2026-12-24",
-      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6",
-      "notes": [
-        "gufo serve --port 53905 --sessions 4 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
-        "fresh server per concurrency level",
-        "warm-up: 1 discarded round(s) of C4 on this server before timing, each prepared like the timed cohort"
-      ]
-    },
-    "gufo-2026-12-24-b6f963cf-multi-repetition-dflash2-4": {
-      "engine": "gufo",
-      "version": "b6f963cf06f2471e47ee3556064f6c4348e44061",
-      "dirty": false,
-      "build": "nix-release",
-      "date": "2026-12-24",
-      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6",
-      "notes": [
-        "gufo serve --port 43805 --sessions 6 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
-        "fresh server per concurrency level",
-        "warm-up: 1 discarded round(s) of C6 on this server before timing, each prepared like the timed cohort"
-      ]
-    },
-    "gufo-2026-12-24-b6f963cf-multi-repetition-dflash2-5": {
-      "engine": "gufo",
-      "version": "b6f963cf06f2471e47ee3556064f6c4348e44061",
-      "dirty": false,
-      "build": "nix-release",
-      "date": "2026-12-24",
-      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6",
-      "notes": [
-        "gufo serve --port 45719 --sessions 8 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
-        "fresh server per concurrency level",
-        "warm-up: 1 discarded round(s) of C8 on this server before timing, each prepared like the timed cohort"
-      ]
-    },
-    "gufo-2026-12-24-b6f963cf-single-drafter": {
-      "engine": "gufo",
-      "version": "b6f963cf06f2471e47ee3556064f6c4348e44061",
-      "dirty": false,
-      "build": "nix-release",
-      "date": "2026-12-24",
-      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6",
+      "date": "2026-12-30",
+      "host": "gfx1151-linux-strix-halo",
       "command": [
         "gufo",
         "serve",
         "--port",
-        "54491",
+        "54215",
+        "--sessions",
+        "1",
+        "llm",
+        "--model",
+        "Inkling-2-Mini-UD-Q4_K_XL.gguf",
+        "--context",
+        "1048576",
+        "--served-model-name",
+        "bench",
+        "--think",
+        "off",
+        "--max-pending-per-client",
+        "8"
+      ],
+      "notes": [
+        "values copied from the Gorgon Halo run gufo-2026-12-30-a925c950-single-ar, not measured on Strix Halo; version, build and method are those of the Gorgon Halo run",
+        "pp2048/tg128; depth is a cached conversation prefix of synthetic text, one text cut at every depth (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
+        "synthetic text: 1.311 tokens/word, template overhead 14 tokens",
+        "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-single-drafter-strix-halo": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "gfx1151-linux-strix-halo",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "34725",
         "--sessions",
         "1",
         "llm",
@@ -894,23 +734,24 @@
         "Inkling-2-Mini-DFlash2-Q4_K_M.gguf"
       ],
       "notes": [
+        "values copied from the Gorgon Halo run gufo-2026-12-30-a925c950-single-drafter, not measured on Strix Halo; version, build and method are those of the Gorgon Halo run",
         "pp2048/tg128; depth is a cached conversation prefix of synthetic text, one text cut at every depth (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
         "synthetic text: 1.311 tokens/word, template overhead 14 tokens",
         "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)"
       ]
     },
-    "gufo-2026-12-24-b6f963cf-single-drafter-repetition": {
+    "gufo-2026-12-30-a925c950-single-drafter-repetition-strix-halo": {
       "engine": "gufo",
-      "version": "b6f963cf06f2471e47ee3556064f6c4348e44061",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
       "dirty": false,
       "build": "nix-release",
-      "date": "2026-12-24",
-      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6",
+      "date": "2026-12-30",
+      "host": "gfx1151-linux-strix-halo",
       "command": [
         "gufo",
         "serve",
         "--port",
-        "54491",
+        "34725",
         "--sessions",
         "1",
         "llm",
@@ -930,9 +771,316 @@
         "Inkling-2-Mini-DFlash2-Q4_K_M.gguf"
       ],
       "notes": [
+        "values copied from the Gorgon Halo run gufo-2026-12-30-a925c950-single-drafter-repetition, not measured on Strix Halo; version, build and method are those of the Gorgon Halo run",
         "pp2048/tg128; depth is a cached conversation prefix of synthetic text, one text cut at every depth (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
         "synthetic text: 1.311 tokens/word, template overhead 14 tokens",
         "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-ar-ar-strix-halo": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "gfx1151-linux-strix-halo",
+      "notes": [
+        "values copied from the Gorgon Halo run gufo-2026-12-30-a925c950-multi-ar-ar, not measured on Strix Halo; version, build and method are those of the Gorgon Halo run",
+        "gufo serve --port 59865 --sessions 8 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-ar-ar-2-strix-halo": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "gfx1151-linux-strix-halo",
+      "notes": [
+        "values copied from the Gorgon Halo run gufo-2026-12-30-a925c950-multi-ar-ar-2, not measured on Strix Halo; version, build and method are those of the Gorgon Halo run",
+        "gufo serve --port 59865 --sessions 8 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C2 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-ar-ar-3-strix-halo": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "gfx1151-linux-strix-halo",
+      "notes": [
+        "values copied from the Gorgon Halo run gufo-2026-12-30-a925c950-multi-ar-ar-3, not measured on Strix Halo; version, build and method are those of the Gorgon Halo run",
+        "gufo serve --port 59865 --sessions 8 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C4 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-ar-ar-4-strix-halo": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "gfx1151-linux-strix-halo",
+      "notes": [
+        "values copied from the Gorgon Halo run gufo-2026-12-30-a925c950-multi-ar-ar-4, not measured on Strix Halo; version, build and method are those of the Gorgon Halo run",
+        "gufo serve --port 59865 --sessions 8 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C6 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-ar-ar-5-strix-halo": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "gfx1151-linux-strix-halo",
+      "notes": [
+        "values copied from the Gorgon Halo run gufo-2026-12-30-a925c950-multi-ar-ar-5, not measured on Strix Halo; version, build and method are those of the Gorgon Halo run",
+        "gufo serve --port 59865 --sessions 8 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C8 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-mixed-ar-strix-halo": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "gfx1151-linux-strix-halo",
+      "notes": [
+        "values copied from the Gorgon Halo run gufo-2026-12-30-a925c950-multi-mixed-ar, not measured on Strix Halo; version, build and method are those of the Gorgon Halo run",
+        "gufo serve --port 37981 --sessions 1 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-mixed-dflash2-strix-halo": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "gfx1151-linux-strix-halo",
+      "notes": [
+        "values copied from the Gorgon Halo run gufo-2026-12-30-a925c950-multi-mixed-dflash2, not measured on Strix Halo; version, build and method are those of the Gorgon Halo run",
+        "gufo serve --port 49003 --sessions 1 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-repetition-ar-strix-halo": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "gfx1151-linux-strix-halo",
+      "notes": [
+        "values copied from the Gorgon Halo run gufo-2026-12-30-a925c950-multi-repetition-ar, not measured on Strix Halo; version, build and method are those of the Gorgon Halo run",
+        "gufo serve --port 46855 --sessions 1 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-repetition-dflash2-strix-halo": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "gfx1151-linux-strix-halo",
+      "notes": [
+        "values copied from the Gorgon Halo run gufo-2026-12-30-a925c950-multi-repetition-dflash2, not measured on Strix Halo; version, build and method are those of the Gorgon Halo run",
+        "gufo serve --port 52737 --sessions 1 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-mixed-dflash2-2-strix-halo": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "gfx1151-linux-strix-halo",
+      "notes": [
+        "values copied from the Gorgon Halo run gufo-2026-12-30-a925c950-multi-mixed-dflash2-2, not measured on Strix Halo; version, build and method are those of the Gorgon Halo run",
+        "gufo serve --port 34749 --sessions 2 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C2 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-repetition-dflash2-2-strix-halo": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "gfx1151-linux-strix-halo",
+      "notes": [
+        "values copied from the Gorgon Halo run gufo-2026-12-30-a925c950-multi-repetition-dflash2-2, not measured on Strix Halo; version, build and method are those of the Gorgon Halo run",
+        "gufo serve --port 59397 --sessions 2 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C2 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-mixed-dflash2-3-strix-halo": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "gfx1151-linux-strix-halo",
+      "notes": [
+        "values copied from the Gorgon Halo run gufo-2026-12-30-a925c950-multi-mixed-dflash2-3, not measured on Strix Halo; version, build and method are those of the Gorgon Halo run",
+        "gufo serve --port 55761 --sessions 4 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C4 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-repetition-dflash2-3-strix-halo": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "gfx1151-linux-strix-halo",
+      "notes": [
+        "values copied from the Gorgon Halo run gufo-2026-12-30-a925c950-multi-repetition-dflash2-3, not measured on Strix Halo; version, build and method are those of the Gorgon Halo run",
+        "gufo serve --port 47275 --sessions 4 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C4 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-mixed-dflash2-4-strix-halo": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "gfx1151-linux-strix-halo",
+      "notes": [
+        "values copied from the Gorgon Halo run gufo-2026-12-30-a925c950-multi-mixed-dflash2-4, not measured on Strix Halo; version, build and method are those of the Gorgon Halo run",
+        "gufo serve --port 59563 --sessions 6 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C6 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-repetition-dflash2-4-strix-halo": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "gfx1151-linux-strix-halo",
+      "notes": [
+        "values copied from the Gorgon Halo run gufo-2026-12-30-a925c950-multi-repetition-dflash2-4, not measured on Strix Halo; version, build and method are those of the Gorgon Halo run",
+        "gufo serve --port 40107 --sessions 6 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C6 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-mixed-dflash2-5-strix-halo": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "gfx1151-linux-strix-halo",
+      "notes": [
+        "values copied from the Gorgon Halo run gufo-2026-12-30-a925c950-multi-mixed-dflash2-5, not measured on Strix Halo; version, build and method are those of the Gorgon Halo run",
+        "gufo serve --port 38091 --sessions 8 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C8 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-multi-repetition-dflash2-5-strix-halo": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "gfx1151-linux-strix-halo",
+      "notes": [
+        "values copied from the Gorgon Halo run gufo-2026-12-30-a925c950-multi-repetition-dflash2-5, not measured on Strix Halo; version, build and method are those of the Gorgon Halo run",
+        "gufo serve --port 52213 --sessions 8 llm --model Inkling-2-Mini-UD-Q4_K_XL.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dflash2 --dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C8 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-loading-strix-halo": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "gfx1151-linux-strix-halo",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "40119",
+        "--sessions",
+        "1",
+        "llm",
+        "--model",
+        "Inkling-2-Mini-UD-Q4_K_XL.gguf",
+        "--context",
+        "262144",
+        "--served-model-name",
+        "bench",
+        "--think",
+        "off",
+        "--max-pending-per-client",
+        "8",
+        "--speculative",
+        "dflash2",
+        "--dflash-model",
+        "Inkling-2-Mini-DFlash2-Q4_K_M.gguf"
+      ],
+      "notes": [
+        "values copied from the Gorgon Halo run gufo-2026-12-30-a925c950-loading, not measured on Strix Halo; version, build and method are those of the Gorgon Halo run",
+        "file cache reset before each launch with the supplied --drop-caches command",
+        "readiness = HTTP 200 on /ready"
+      ]
+    },
+    "gufo-2026-12-30-a925c950-memory-strix-halo": {
+      "engine": "gufo",
+      "version": "a925c950db0fb3cacd952f21e4c5ad52efa8349c",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-30",
+      "host": "gfx1151-linux-strix-halo",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "60335",
+        "--sessions",
+        "1",
+        "llm",
+        "--model",
+        "Inkling-2-Mini-UD-Q4_K_XL.gguf",
+        "--context",
+        "133121",
+        "--served-model-name",
+        "bench",
+        "--think",
+        "off",
+        "--max-pending-per-client",
+        "8"
+      ],
+      "notes": [
+        "values copied from the Gorgon Halo run gufo-2026-12-30-a925c950-memory, not measured on Strix Halo; version, build and method are those of the Gorgon Halo run",
+        "peak device-global hipMemGetInfo used bytes (total - free), sampled every 250 ms during the request; idle_gib is the same counter before the server started",
+        "server mode: ar"
       ]
     }
   },
@@ -961,35 +1109,15 @@
             "depth": 4096
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-ar-2",
+          "run": "gufo-2026-12-30-a925c950-single-ar",
           "metrics": {
             "prefill_tok_s": {
-              "value": 2751.74,
+              "value": 2879.2,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 49.55,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 4096
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-single-ar",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 2663.55,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 48.21,
+              "value": 49.5,
               "sd": null,
               "n": 1
             }
@@ -1001,35 +1129,15 @@
             "depth": 8192
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-ar-2",
+          "run": "gufo-2026-12-30-a925c950-single-ar",
           "metrics": {
             "prefill_tok_s": {
-              "value": 2654.62,
+              "value": 2778.36,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 48.09,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 8192
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-single-ar",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 2550.24,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 46.76,
+              "value": 47.97,
               "sd": null,
               "n": 1
             }
@@ -1041,35 +1149,15 @@
             "depth": 12288
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-ar-2",
+          "run": "gufo-2026-12-30-a925c950-single-ar",
           "metrics": {
             "prefill_tok_s": {
-              "value": 2582.72,
+              "value": 2674.18,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 46.75,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 12288
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-single-ar",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 2453.34,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 45.45,
+              "value": 46.66,
               "sd": null,
               "n": 1
             }
@@ -1081,35 +1169,15 @@
             "depth": 16384
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-ar-2",
+          "run": "gufo-2026-12-30-a925c950-single-ar",
           "metrics": {
             "prefill_tok_s": {
-              "value": 2504.32,
+              "value": 2614.28,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 45.37,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 16384
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-single-ar",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 2378.14,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 44.1,
+              "value": 45.24,
               "sd": null,
               "n": 1
             }
@@ -1121,35 +1189,15 @@
             "depth": 32768
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-ar-2",
+          "run": "gufo-2026-12-30-a925c950-single-ar",
           "metrics": {
             "prefill_tok_s": {
-              "value": 2239.47,
+              "value": 2314.81,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 41.02,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 32768
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-single-ar-2",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 2070.27,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 39.69,
+              "value": 40.95,
               "sd": null,
               "n": 1
             }
@@ -1161,35 +1209,15 @@
             "depth": 65536
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-ar-2",
+          "run": "gufo-2026-12-30-a925c950-single-ar",
           "metrics": {
             "prefill_tok_s": {
-              "value": 1810.36,
+              "value": 1845.72,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 34.46,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 65536
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-single-ar",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 1719.86,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 33.41,
+              "value": 34.39,
               "sd": null,
               "n": 1
             }
@@ -1201,35 +1229,15 @@
             "depth": 131072
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-ar-2",
+          "run": "gufo-2026-12-30-a925c950-single-ar",
           "metrics": {
             "prefill_tok_s": {
-              "value": 1335.31,
+              "value": 1355.1,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 26.12,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 131072
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-single-ar",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 1236.88,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 25.22,
+              "value": 26.08,
               "sd": null,
               "n": 1
             }
@@ -1241,35 +1249,15 @@
             "depth": 262144
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-ar-2",
+          "run": "gufo-2026-12-30-a925c950-single-ar",
           "metrics": {
             "prefill_tok_s": {
-              "value": 876.84,
+              "value": 890.46,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 17.6,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 262144
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-single-ar",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 795.63,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 16.99,
+              "value": 17.58,
               "sd": null,
               "n": 1
             }
@@ -1281,35 +1269,15 @@
             "depth": 524288
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-ar-2",
+          "run": "gufo-2026-12-30-a925c950-single-ar",
           "metrics": {
             "prefill_tok_s": {
-              "value": 517.96,
+              "value": 530.19,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 10.7,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 524288
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-single-ar",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 474.77,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 10.28,
+              "value": 10.69,
               "sd": null,
               "n": 1
             }
@@ -1470,6 +1438,186 @@
             },
             "decode_tok_s": {
               "value": 7.74,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 4096
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-single-ar-strix-halo",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 2879.2,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 49.5,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 8192
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-single-ar-strix-halo",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 2778.36,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 47.97,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 12288
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-single-ar-strix-halo",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 2674.18,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 46.66,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 16384
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-single-ar-strix-halo",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 2614.28,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 45.24,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 32768
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-single-ar-strix-halo",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 2314.81,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 40.95,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 65536
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-single-ar-strix-halo",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1845.72,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 34.39,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 131072
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-single-ar-strix-halo",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1355.1,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 26.08,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 262144
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-single-ar-strix-halo",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 890.46,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 17.58,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 524288
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-single-ar-strix-halo",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 530.19,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 10.69,
               "sd": null,
               "n": 1
             }
@@ -2025,36 +2173,15 @@
             "workload": "mixed"
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-2",
+          "run": "gufo-2026-12-30-a925c950-single-drafter",
           "metrics": {
             "prefill_tok_s": {
-              "value": 2712.97,
+              "value": 2821.99,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 73.41,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 4096,
-            "workload": "mixed"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-single-drafter",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 2592.86,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 69.09,
+              "value": 75.27,
               "sd": null,
               "n": 1
             }
@@ -2067,15 +2194,372 @@
             "workload": "repetitive"
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
+          "run": "gufo-2026-12-30-a925c950-single-drafter-repetition",
           "metrics": {
             "prefill_tok_s": {
-              "value": 2725.36,
+              "value": 2772.51,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 77.01,
+              "value": 78.29,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 8192,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-single-drafter",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 2634.17,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 73.0,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 8192,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 2626.69,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 80.19,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 12288,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-single-drafter",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 2579.57,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 81.43,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 12288,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 2606.76,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 76.04,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 16384,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-single-drafter",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 2452.67,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 75.99,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 16384,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 2503.97,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 71.34,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 32768,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-single-drafter",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 2171.76,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 68.41,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 32768,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 2235.83,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 66.48,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 65536,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-single-drafter",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1792.97,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 64.79,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 65536,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1854.09,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 65.21,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 131072,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-single-drafter",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1328.54,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 51.81,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 131072,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1373.27,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 52.48,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 262144,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-single-drafter",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 879.22,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 35.59,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 262144,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 878.16,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 38.19,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 524288,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-single-drafter",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 523.48,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 26.22,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 524288,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 531.37,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 26.16,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 4096,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-single-drafter-strix-halo",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 2821.99,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 75.27,
               "sd": null,
               "n": 1
             }
@@ -2088,15 +2572,15 @@
             "workload": "repetitive"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-single-drafter-repetition",
+          "run": "gufo-2026-12-30-a925c950-single-drafter-repetition-strix-halo",
           "metrics": {
             "prefill_tok_s": {
-              "value": 2587.61,
+              "value": 2772.51,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 75.3,
+              "value": 78.29,
               "sd": null,
               "n": 1
             }
@@ -2109,36 +2593,15 @@
             "workload": "mixed"
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-2",
+          "run": "gufo-2026-12-30-a925c950-single-drafter-strix-halo",
           "metrics": {
             "prefill_tok_s": {
-              "value": 2606.69,
+              "value": 2634.17,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 72.63,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 8192,
-            "workload": "mixed"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-single-drafter",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 2434.92,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 71.28,
+              "value": 73.0,
               "sd": null,
               "n": 1
             }
@@ -2151,36 +2614,15 @@
             "workload": "repetitive"
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
+          "run": "gufo-2026-12-30-a925c950-single-drafter-repetition-strix-halo",
           "metrics": {
             "prefill_tok_s": {
-              "value": 2569.85,
+              "value": 2626.69,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 67.74,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 8192,
-            "workload": "repetitive"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-single-drafter-repetition",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 2439.0,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 66.6,
+              "value": 80.19,
               "sd": null,
               "n": 1
             }
@@ -2193,36 +2635,15 @@
             "workload": "mixed"
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-2",
+          "run": "gufo-2026-12-30-a925c950-single-drafter-strix-halo",
           "metrics": {
             "prefill_tok_s": {
-              "value": 2525.7,
+              "value": 2579.57,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 78.14,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 12288,
-            "workload": "mixed"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-single-drafter",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 2325.81,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 76.67,
+              "value": 81.43,
               "sd": null,
               "n": 1
             }
@@ -2235,36 +2656,15 @@
             "workload": "repetitive"
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
+          "run": "gufo-2026-12-30-a925c950-single-drafter-repetition-strix-halo",
           "metrics": {
             "prefill_tok_s": {
-              "value": 2488.72,
+              "value": 2606.76,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 78.32,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 12288,
-            "workload": "repetitive"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-single-drafter-repetition",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 2353.65,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 79.64,
+              "value": 76.04,
               "sd": null,
               "n": 1
             }
@@ -2277,36 +2677,15 @@
             "workload": "mixed"
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-2",
+          "run": "gufo-2026-12-30-a925c950-single-drafter-strix-halo",
           "metrics": {
             "prefill_tok_s": {
-              "value": 2398.14,
+              "value": 2452.67,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 69.86,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 16384,
-            "workload": "mixed"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-single-drafter",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 2255.54,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 68.91,
+              "value": 75.99,
               "sd": null,
               "n": 1
             }
@@ -2319,36 +2698,15 @@
             "workload": "repetitive"
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
+          "run": "gufo-2026-12-30-a925c950-single-drafter-repetition-strix-halo",
           "metrics": {
             "prefill_tok_s": {
-              "value": 2411.58,
+              "value": 2503.97,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 66.04,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 16384,
-            "workload": "repetitive"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-single-drafter-repetition",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 2281.57,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 66.43,
+              "value": 71.34,
               "sd": null,
               "n": 1
             }
@@ -2361,36 +2719,15 @@
             "workload": "mixed"
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-2",
+          "run": "gufo-2026-12-30-a925c950-single-drafter-strix-halo",
           "metrics": {
             "prefill_tok_s": {
-              "value": 2129.77,
+              "value": 2171.76,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 66.82,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 32768,
-            "workload": "mixed"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-single-drafter",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 2039.18,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 63.34,
+              "value": 68.41,
               "sd": null,
               "n": 1
             }
@@ -2403,36 +2740,15 @@
             "workload": "repetitive"
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
+          "run": "gufo-2026-12-30-a925c950-single-drafter-repetition-strix-halo",
           "metrics": {
             "prefill_tok_s": {
-              "value": 2186.75,
+              "value": 2235.83,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 65.31,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 32768,
-            "workload": "repetitive"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-single-drafter-repetition",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 2049.78,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 64.48,
+              "value": 66.48,
               "sd": null,
               "n": 1
             }
@@ -2445,36 +2761,15 @@
             "workload": "mixed"
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-2",
+          "run": "gufo-2026-12-30-a925c950-single-drafter-strix-halo",
           "metrics": {
             "prefill_tok_s": {
-              "value": 1764.36,
+              "value": 1792.97,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 61.5,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 65536,
-            "workload": "mixed"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-single-drafter",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 1664.44,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 60.63,
+              "value": 64.79,
               "sd": null,
               "n": 1
             }
@@ -2487,36 +2782,15 @@
             "workload": "repetitive"
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
+          "run": "gufo-2026-12-30-a925c950-single-drafter-repetition-strix-halo",
           "metrics": {
             "prefill_tok_s": {
-              "value": 1814.09,
+              "value": 1854.09,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 61.38,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 65536,
-            "workload": "repetitive"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-single-drafter-repetition",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 1674.94,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 60.53,
+              "value": 65.21,
               "sd": null,
               "n": 1
             }
@@ -2529,36 +2803,15 @@
             "workload": "mixed"
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-2",
+          "run": "gufo-2026-12-30-a925c950-single-drafter-strix-halo",
           "metrics": {
             "prefill_tok_s": {
-              "value": 1313.75,
+              "value": 1328.54,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 56.5,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 131072,
-            "workload": "mixed"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-single-drafter",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 1204.33,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 54.94,
+              "value": 51.81,
               "sd": null,
               "n": 1
             }
@@ -2571,36 +2824,15 @@
             "workload": "repetitive"
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
+          "run": "gufo-2026-12-30-a925c950-single-drafter-repetition-strix-halo",
           "metrics": {
             "prefill_tok_s": {
-              "value": 1341.81,
+              "value": 1373.27,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 52.9,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 131072,
-            "workload": "repetitive"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-single-drafter-repetition",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 1207.98,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 51.93,
+              "value": 52.48,
               "sd": null,
               "n": 1
             }
@@ -2613,36 +2845,15 @@
             "workload": "mixed"
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-2",
+          "run": "gufo-2026-12-30-a925c950-single-drafter-strix-halo",
           "metrics": {
             "prefill_tok_s": {
-              "value": 864.73,
+              "value": 879.22,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 37.63,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 262144,
-            "workload": "mixed"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-single-drafter",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 784.8,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 35.96,
+              "value": 35.59,
               "sd": null,
               "n": 1
             }
@@ -2655,36 +2866,15 @@
             "workload": "repetitive"
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
+          "run": "gufo-2026-12-30-a925c950-single-drafter-repetition-strix-halo",
           "metrics": {
             "prefill_tok_s": {
-              "value": 875.33,
+              "value": 878.16,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 39.01,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 262144,
-            "workload": "repetitive"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-single-drafter-repetition",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 789.72,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 38.15,
+              "value": 38.19,
               "sd": null,
               "n": 1
             }
@@ -2697,36 +2887,15 @@
             "workload": "mixed"
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-2",
+          "run": "gufo-2026-12-30-a925c950-single-drafter-strix-halo",
           "metrics": {
             "prefill_tok_s": {
-              "value": 516.99,
+              "value": 523.48,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 22.85,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 524288,
-            "workload": "mixed"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-single-drafter",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 462.81,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 22.29,
+              "value": 26.22,
               "sd": null,
               "n": 1
             }
@@ -2739,36 +2908,15 @@
             "workload": "repetitive"
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
+          "run": "gufo-2026-12-30-a925c950-single-drafter-repetition-strix-halo",
           "metrics": {
             "prefill_tok_s": {
-              "value": 526.83,
+              "value": 531.37,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 25.81,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 524288,
-            "workload": "repetitive"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-single-drafter-repetition",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 466.44,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 25.64,
+              "value": 26.16,
               "sd": null,
               "n": 1
             }
@@ -2799,24 +2947,10 @@
             "concurrency": 1
           },
           "status": "measured",
-          "run": "gufo-2026-12-18-04e41f8a-gorgon-halo-multi-ar-ar",
+          "run": "gufo-2026-12-30-a925c950-multi-ar-ar",
           "metrics": {
             "aggregate_decode_tok_s": {
-              "value": 51.18385509706028,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 1
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-multi-ar-ar",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 49.67050929898464,
+              "value": 51.0852539781107,
               "n": 1
             }
           }
@@ -2827,24 +2961,10 @@
             "concurrency": 2
           },
           "status": "measured",
-          "run": "gufo-2026-12-18-04e41f8a-gorgon-halo-multi-ar-ar-2",
+          "run": "gufo-2026-12-30-a925c950-multi-ar-ar-2",
           "metrics": {
             "aggregate_decode_tok_s": {
-              "value": 87.32533772052781,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 2
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-multi-ar-ar-2",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 86.00283158296054,
+              "value": 88.71158179912447,
               "n": 1
             }
           }
@@ -2855,24 +2975,10 @@
             "concurrency": 4
           },
           "status": "measured",
-          "run": "gufo-2026-12-18-04e41f8a-gorgon-halo-multi-ar-ar-3",
+          "run": "gufo-2026-12-30-a925c950-multi-ar-ar-3",
           "metrics": {
             "aggregate_decode_tok_s": {
-              "value": 121.35869137285378,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 4
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-multi-ar-ar-3",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 119.63069485014081,
+              "value": 122.52552926673206,
               "n": 1
             }
           }
@@ -2883,24 +2989,10 @@
             "concurrency": 6
           },
           "status": "measured",
-          "run": "gufo-2026-12-18-04e41f8a-gorgon-halo-multi-ar-ar-4",
+          "run": "gufo-2026-12-30-a925c950-multi-ar-ar-4",
           "metrics": {
             "aggregate_decode_tok_s": {
-              "value": 136.3016024644103,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 6
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-multi-ar-ar-4",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 133.72972426477983,
+              "value": 138.83814744818835,
               "n": 1
             }
           }
@@ -2911,24 +3003,10 @@
             "concurrency": 8
           },
           "status": "measured",
-          "run": "gufo-2026-12-18-04e41f8a-gorgon-halo-multi-ar-ar-5",
+          "run": "gufo-2026-12-30-a925c950-multi-ar-ar-5",
           "metrics": {
             "aggregate_decode_tok_s": {
-              "value": 193.73537589035686,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 8
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-multi-ar-ar-5",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 190.7838338186802,
+              "value": 197.1233102936038,
               "n": 1
             }
           }
@@ -2999,6 +3077,76 @@
           "metrics": {
             "aggregate_decode_tok_s": {
               "value": 68.32936120934129,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-multi-ar-ar-strix-halo",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 51.0852539781107,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-multi-ar-ar-2-strix-halo",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 88.71158179912447,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-multi-ar-ar-3-strix-halo",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 122.52552926673206,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-multi-ar-ar-4-strix-halo",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 138.83814744818835,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-multi-ar-ar-5-strix-halo",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 197.1233102936038,
               "n": 1
             }
           }
@@ -3358,10 +3506,10 @@
             "mode": "ar"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-multi-mixed-ar",
+          "run": "gufo-2026-12-30-a925c950-multi-mixed-ar",
           "metrics": {
             "aggregate_decode_tok_s": {
-              "value": 49.67177563942861,
+              "value": 51.14697065715236,
               "n": 1
             }
           }
@@ -3374,10 +3522,10 @@
             "mode": "drafter"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-multi-mixed-dflash2",
+          "run": "gufo-2026-12-30-a925c950-multi-mixed-dflash2",
           "metrics": {
             "aggregate_decode_tok_s": {
-              "value": 73.8427085015809,
+              "value": 76.06620610512222,
               "n": 1
             }
           }
@@ -3390,10 +3538,10 @@
             "mode": "ar"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-multi-repetition-ar",
+          "run": "gufo-2026-12-30-a925c950-multi-repetition-ar",
           "metrics": {
             "aggregate_decode_tok_s": {
-              "value": 49.66318696257566,
+              "value": 51.14766435952901,
               "n": 1
             }
           }
@@ -3406,10 +3554,10 @@
             "mode": "drafter"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-multi-repetition-dflash2",
+          "run": "gufo-2026-12-30-a925c950-multi-repetition-dflash2",
           "metrics": {
             "aggregate_decode_tok_s": {
-              "value": 78.27669774630925,
+              "value": 82.19999865769972,
               "n": 1
             }
           }
@@ -3422,10 +3570,10 @@
             "mode": "drafter"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-multi-mixed-dflash2-2",
+          "run": "gufo-2026-12-30-a925c950-multi-mixed-dflash2-2",
           "metrics": {
             "aggregate_decode_tok_s": {
-              "value": 102.09631647529997,
+              "value": 105.58669812176379,
               "n": 1
             }
           }
@@ -3438,10 +3586,10 @@
             "mode": "drafter"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-multi-repetition-dflash2-2",
+          "run": "gufo-2026-12-30-a925c950-multi-repetition-dflash2-2",
           "metrics": {
             "aggregate_decode_tok_s": {
-              "value": 112.12002280048164,
+              "value": 115.4920344938728,
               "n": 1
             }
           }
@@ -3454,10 +3602,10 @@
             "mode": "drafter"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-multi-mixed-dflash2-3",
+          "run": "gufo-2026-12-30-a925c950-multi-mixed-dflash2-3",
           "metrics": {
             "aggregate_decode_tok_s": {
-              "value": 146.45255736371936,
+              "value": 148.8984588537739,
               "n": 1
             }
           }
@@ -3470,10 +3618,10 @@
             "mode": "drafter"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-multi-repetition-dflash2-3",
+          "run": "gufo-2026-12-30-a925c950-multi-repetition-dflash2-3",
           "metrics": {
             "aggregate_decode_tok_s": {
-              "value": 158.54980688526126,
+              "value": 166.05827702859247,
               "n": 1
             }
           }
@@ -3486,10 +3634,10 @@
             "mode": "drafter"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-multi-mixed-dflash2-4",
+          "run": "gufo-2026-12-30-a925c950-multi-mixed-dflash2-4",
           "metrics": {
             "aggregate_decode_tok_s": {
-              "value": 180.85425298048986,
+              "value": 174.16350643101865,
               "n": 1
             }
           }
@@ -3502,10 +3650,10 @@
             "mode": "drafter"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-multi-repetition-dflash2-4",
+          "run": "gufo-2026-12-30-a925c950-multi-repetition-dflash2-4",
           "metrics": {
             "aggregate_decode_tok_s": {
-              "value": 193.78105660475086,
+              "value": 199.2216445281158,
               "n": 1
             }
           }
@@ -3518,10 +3666,10 @@
             "mode": "drafter"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-multi-mixed-dflash2-5",
+          "run": "gufo-2026-12-30-a925c950-multi-mixed-dflash2-5",
           "metrics": {
             "aggregate_decode_tok_s": {
-              "value": 198.42645830724283,
+              "value": 196.65085646201194,
               "n": 1
             }
           }
@@ -3534,10 +3682,202 @@
             "mode": "drafter"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-multi-repetition-dflash2-5",
+          "run": "gufo-2026-12-30-a925c950-multi-repetition-dflash2-5",
           "metrics": {
             "aggregate_decode_tok_s": {
-              "value": 200.99525286523036,
+              "value": 209.17030872765807,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "mixed",
+            "mode": "ar"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-multi-mixed-ar-strix-halo",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 51.14697065715236,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-multi-mixed-dflash2-strix-halo",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 76.06620610512222,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "repetitive",
+            "mode": "ar"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-multi-repetition-ar-strix-halo",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 51.14766435952901,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-multi-repetition-dflash2-strix-halo",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 82.19999865769972,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-multi-mixed-dflash2-2-strix-halo",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 105.58669812176379,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-multi-repetition-dflash2-2-strix-halo",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 115.4920344938728,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-multi-mixed-dflash2-3-strix-halo",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 148.8984588537739,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-multi-repetition-dflash2-3-strix-halo",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 166.05827702859247,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-multi-mixed-dflash2-4-strix-halo",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 174.16350643101865,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-multi-repetition-dflash2-4-strix-halo",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 199.2216445281158,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-multi-mixed-dflash2-5-strix-halo",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 196.65085646201194,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-multi-repetition-dflash2-5-strix-halo",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 209.17030872765807,
               "n": 1
             }
           }
@@ -3565,10 +3905,10 @@
             "model_variant": "default"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-loading",
+          "run": "gufo-2026-12-30-a925c950-loading",
           "metrics": {
             "load_ready_s": {
-              "value": 4.344,
+              "value": 8.094,
               "sd": null,
               "n": 1
             }
@@ -3582,6 +3922,21 @@
           "status": "unsupported",
           "reason": "Matched loading needs the DSpark drafter on both sides; llama.cpp 4c92c5bfb cannot load it.",
           "declared": true
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "model_variant": "default"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-loading-strix-halo",
+          "metrics": {
+            "load_ready_s": {
+              "value": 8.094,
+              "sd": null,
+              "n": 1
+            }
+          }
         }
       ]
     },
@@ -3607,23 +3962,10 @@
             "workload": "16K prefix, pp4096 + tg128"
           },
           "status": "measured",
-          "run": "gufo-2026-12-18-04e41f8a-gorgon-halo-memory",
+          "run": "gufo-2026-12-30-a925c950-memory",
           "metrics": {
             "peak_device_memory_bytes": {
-              "value": 32190779883.52
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "workload": "16K prefix, pp4096 + tg128"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-memory",
-          "metrics": {
-            "peak_device_memory_bytes": {
-              "value": 34542274478.08
+              "value": 31922344427.52
             }
           }
         },
@@ -3633,23 +3975,10 @@
             "workload": "pp2048 + tg128"
           },
           "status": "measured",
-          "run": "gufo-2026-12-18-04e41f8a-gorgon-halo-memory",
+          "run": "gufo-2026-12-30-a925c950-memory",
           "metrics": {
             "peak_device_memory_bytes": {
               "value": 30429843292.16
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "workload": "pp2048 + tg128"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-24-b6f963cf-memory",
-          "metrics": {
-            "peak_device_memory_bytes": {
-              "value": 33049773342.72
             }
           }
         },
@@ -3676,6 +4005,32 @@
           "metrics": {
             "peak_device_memory_bytes": {
               "value": 39696235233.28
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "workload": "16K prefix, pp4096 + tg128"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-memory-strix-halo",
+          "metrics": {
+            "peak_device_memory_bytes": {
+              "value": 31922344427.52
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "workload": "pp2048 + tg128"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-30-a925c950-memory-strix-halo",
+          "metrics": {
+            "peak_device_memory_bytes": {
+              "value": 30429843292.16
             }
           }
         }
