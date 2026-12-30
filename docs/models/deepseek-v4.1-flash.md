@@ -74,12 +74,12 @@ gufo serve llm --model $M --stream-experts --sessions 1
 ```
 
 `gufo serve` [downloads](README.md#model-files) a model that isn't installed; install
-these beforehand to rewrite the files before the first start. The model ID also loads
-the DSpark drafter and the image projector. Add
-`--cache-disk ./cache` to keep prompt-cache checkpoints across restarts, and
-[`--lora`](../lora.md) for GGUF text adapters. With **DSpark** the drafter proposes
-tokens and the model keeps only the ones it agrees with; **AR**
-(`--speculative off`) produces one token per step.
+these beforehand to rewrite the files before the first start. The model ID also loads the
+DSpark drafter and the image projector. Add `--cache-disk ./cache` to keep prompt-cache
+checkpoints across restarts, and [`--lora`](../lora.md) for GGUF text adapters. With
+**DSpark** the drafter proposes tokens and the model keeps only the ones it agrees with;
+**AR** (`--speculative off`) produces one token per step. Both modes repeat a seeded
+request's text beside other requests, except at [some prompt lengths](https://github.com/gufo-org/gufo/issues/2723).
 
 ## Thinking
 

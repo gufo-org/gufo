@@ -81,6 +81,8 @@ struct ds41_session {
   /* The last token a speculative step emitted, not evaluated yet: the next
    * step's anchor, or evaluated by ds41_session_flush before a plain step. */
   int next = -1;
+  /* The request's last selection was drawn by key. */
+  bool drew_by_key = false;
   /* Rows of a verification: the anchor and up to 15 copied tokens. Every row
    * of a speculative evaluation keeps single-token numerics. */
   static constexpr uint32_t kVerifyRows = DS41_DECODER_MAX_SPECULATIVE;
@@ -658,6 +660,7 @@ void ds41_session_begin_request(ds41_session* s) {
   s->policy.trial = 0;
   s->policy.trial_steps = ds41_session::kTrialFirst;
   s->lookup.BeginRequest();
+  s->drew_by_key = false;
   reset_think_close_cache(s);
   s->next = -1;
 }
@@ -902,6 +905,12 @@ struct Cycle {
   bool keyed = false, select = false;
   float temperature = 0.0f;
   ds41_v41_draws draws{};
+  /* Drawing by key ended with the last selection or ends in this block: a
+   * grammar or a reasoning budget took over. Blocks of keyed draws may end
+   * anywhere, and later draws depend on what is proposed. So the first
+   * selection of the sampler's own ends a cycle, in the middle of a block or as
+   * a plain step, and proposals start at the token after it. */
+  bool took_over = false;
   /* A drafter pass this cycle waits for (draft), its learned width policy,
    * whether a learned cycle drafted, and the drafter's outputs. */
   bool draft = false, learned = false, drafted = false;
@@ -948,6 +957,7 @@ int prepare(Cycle& c, char* error, size_t capacity) {
                       ? sampler->draw_temperature(sampler->ctx)
                       : 0.0f;
   c.keyed = c.temperature > 0.0f;
+  c.took_over = s->next >= 0 && s->drew_by_key && !c.keyed;
   c.select = c.keyed || !sampler || sampler->try_accept_argmax;
   c.stochastic = !c.keyed && sampler && sampler->verify && sampler->draws &&
                  sampler->retain;
@@ -961,6 +971,7 @@ int prepare(Cycle& c, char* error, size_t capacity) {
       return 1;
     }
     int anchor = -1;
+    s->drew_by_key = c.keyed;
     if (c.keyed) {
       const uint64_t key = sampler->rng(sampler->ctx);
       if (ds41_session_draw(s, c.temperature, key, key, &anchor) == 0) {
@@ -1006,7 +1017,7 @@ int prepare(Cycle& c, char* error, size_t capacity) {
    * in the current request (strictly before `</think>`), keeping the live
    * answer excluded. Requests that draw by key copy as greedy ones do: what
    * they copy cannot change what they draw. */
-  if (s->lookup.Step(c.first)) {
+  if (!c.took_over && s->lookup.Step(c.first)) {
     using Lookup = gufo::models::deepseek_v41_flash::lookup::PromptLookup<int>;
     const bool sampled = sampler && !sampler->unmodified_argmax && !c.keyed;
     if (sampled) {
@@ -1034,7 +1045,12 @@ int prepare(Cycle& c, char* error, size_t capacity) {
         s->lookup.Find(s->tokens, std::span<const int>(&anchor, 1),
                        sampled ? Lookup::kSampledMinMatch : Lookup::kMinMatch,
                        false, &agreed, own);
-    const uint32_t cap = std::min(c.cap, room);
+    /* As sampled drafts, a sampled request's copies keep their own width: with
+     * a batch's share a draft could take the place of part of a copy, and the
+     * two consume draws differently. */
+    const uint32_t cap = c.stochastic
+                             ? std::min(ds41_session::kVerifyRows - 1, room)
+                             : std::min(c.cap, room);
     if (match.length != 0) {
       c.copy_start = match.start;
       while (c.copied < std::min<size_t>(cap, agreed)) {
@@ -1053,7 +1069,7 @@ int prepare(Cycle& c, char* error, size_t capacity) {
   /* Without a copy, the drafter (if any) proposes the block: c.tail rows,
    * drafted with the batch's other cycles (finish_draft). */
   c.tail = c.copied;
-  if (c.copied == 0 && s->dspark) {
+  if (c.copied == 0 && !c.took_over && s->dspark) {
     /* Sampled proposals keep their own width: the draws a block consumes
      * depend on it, and seeded outputs must not depend on the batch. */
     const uint32_t limit =
@@ -1410,6 +1426,7 @@ int finish_cycle(Cycle& c, char* error, size_t capacity,
       record(sampler, row, n_vocab, *token);
     } else {
       *token = sampler->sample(sampler->ctx, row, n_vocab);
+      c.took_over = true;
     }
     return true;
   };
@@ -1450,7 +1467,7 @@ int finish_cycle(Cycle& c, char* error, size_t capacity,
       }
     }
     positional += argmax == block[i];
-    if (drawn != block[i] || ends(drawn) || block[i] == stop)
+    if (drawn != block[i] || ends(drawn) || block[i] == stop || c.took_over)
       next = drawn;
     else
       accepted++;
@@ -1490,7 +1507,8 @@ int finish_cycle(Cycle& c, char* error, size_t capacity,
       return 1;
     }
   } else if (next < 0 &&
-             !device_draw(s, sampler, m - 1, nullptr, &next, &bonus_argmax)) {
+             (c.took_over ||
+              !device_draw(s, sampler, m - 1, nullptr, &next, &bonus_argmax))) {
     const int32_t top = c.argmax[m - 1];
     if (!sampler || (sampler->try_accept_argmax && top >= 0 &&
                      sampler->try_accept_argmax(sampler->ctx, top))) {
@@ -1521,6 +1539,9 @@ int finish_cycle(Cycle& c, char* error, size_t capacity,
     emit(block[i]);
   emit(next);
   s->next = ends(next) ? -1 : next;
+  s->drew_by_key = c.keyed && !c.took_over;
+  if (c.took_over)
+    s->lookup.ForgetCopy();
   const auto t2 = std::chrono::steady_clock::now();
   auto& p = s->policy;
   if (c.drafted)
@@ -1547,7 +1568,8 @@ int finish_cycle(Cycle& c, char* error, size_t capacity,
   st.full_blocks += accepted == m;
   st.steps++;
   if (c.copied != 0) {
-    s->lookup.Observe(c.copy_start, c.copied, accepted - 1);
+    if (!c.took_over)
+      s->lookup.Observe(c.copy_start, c.copied, accepted - 1);
     st.lookup_cycles++;
     st.lookup_copied += c.copied;
     st.lookup_accepted += accepted - 1;
@@ -1615,7 +1637,7 @@ int finish(Cycle& c, char* error, size_t capacity,
  * shares of the sessions after it and takes the rest, so a session gets at
  * least its even share and the rows earlier ones left. A batch of more than
  * DS41_DECODER_MAX_JOINT / 2 sessions verifies anchors only. Sampled drafts
- * are not capped and may need a second group. */
+ * and copies are not capped and may need further groups. */
 int ds41_sessions_dspark_step_batch(const ds41_session_dspark_batch_item* items,
                                     size_t count, char* error,
                                     size_t capacity) {
@@ -1644,9 +1666,21 @@ int ds41_sessions_dspark_step_batch(const ds41_session_dspark_batch_item* items,
   for (Cycle& c : cycles)
     if (!c.done && c.draft)
       drafting.push_back(&c);
-  for (size_t i = 0; i < drafting.size(); i += DS41_DSPARK_MAX_BATCH) {
-    const uint32_t n =
-        (uint32_t)std::min<size_t>(DS41_DSPARK_MAX_BATCH, drafting.size() - i);
+  /* More than 16 drafter rows run in FP16, which rounds the proposals' masses
+   * differently than a session's own pass. A sampled block is accepted against
+   * those masses, so with one in the batch a pass keeps to the exact kernels:
+   * seeded outputs must not depend on the batch. */
+  constexpr uint32_t kExactJobs =
+      std::min(DS41_V41_EXPERT_PLAN_COLS, DS41_V41_GEMV_MAX_TOKENS) /
+      DS41_DSPARK_BLOCK;
+  static_assert(kExactJobs >= 1 && kExactJobs <= DS41_DSPARK_MAX_BATCH);
+  const uint32_t most =
+      std::any_of(drafting.begin(), drafting.end(),
+                  [](const Cycle* c) { return c->stochastic; })
+          ? kExactJobs
+          : DS41_DSPARK_MAX_BATCH;
+  for (size_t i = 0; i < drafting.size(); i += most) {
+    const uint32_t n = (uint32_t)std::min<size_t>(most, drafting.size() - i);
     ds41_dspark_draft_request requests[DS41_DSPARK_MAX_BATCH];
     for (uint32_t j = 0; j < n; j++)
       requests[j] = draft_request(*drafting[i + j], n == 1);

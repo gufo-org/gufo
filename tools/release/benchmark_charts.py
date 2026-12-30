@@ -94,33 +94,41 @@ def label_width(page: Page, gain: dict) -> float:
 
 
 def overview(models: list[dict], path: Path) -> Path | None:
-    shown = [(m, gains(m)) for m in models if gains(m)]
+    # Results of two machines get their own group below the model's other ones.
+    shown = [(m, pair, [g for g in gains(m) if g["pair"] == pair])
+             for m in models for pair in sorted({g["pair"] for g in gains(m)})]
     if not shown:
         return None
     row, gap = 34, 14
-    page = Page(100 + sum(row * len(g) + gap for _, g in shown) + 24)
+    # The line below the name of a model on two machines needs more room than one row.
+    heights = [max(row * len(g), 42 if pair else 0) + gap for _, pair, g in shown]
+    page = Page(100 + sum(heights) + 24)
     page.text(MARGIN, 42, "What got faster in this release", 24, BOLD)
-    platforms = " and ".join(sorted({m["platform"] for m, _ in shown}))
+    platforms = " and ".join(sorted({m["platform"] for m, _, _ in shown}))
     page.text(MARGIN, 66, f"Compared with the previous release, measured on {platforms}."
-              + (" Text models run with their drafter." if any(m["drafter"] for m, _ in shown) else ""), color=INK_3)
+              + (" Text models run with their drafter." if any(m["drafter"] for m, _, _ in shown) else ""), color=INK_3)
     # The columns follow the longest model name, and the bars leave room for their labels.
-    second = max(214, 68 + max(page.width(m["name"], 14.5, SEMIBOLD) for m, _ in shown))
+    second = max(214, 68 + max(max(page.width(m["name"], 14.5, SEMIBOLD), page.width(pair, 11, SANS))
+                               for m, pair, _ in shown))
     zero = second + 356
     scale = min(min(330, WIDTH - MARGIN - zero - 18 - label_width(page, g)) / g["best"]["gain"]
-                for _, found in shown for g in found)
+                for _, _, found in shown for g in found)
     page.text(second, 88, "Benchmark", 10.5, color=INK_4)
     page.text(zero - 8, 88, "Best case, before → now", 10.5, color=INK_4, align="right")
     page.text(zero + 8, 88, "Median gain, with the range across context sizes", 10.5, color=INK_4)
     y = 100
-    for model, found in shown:
+    for (model, pair, found), height in zip(shown, heights):
         color = color_of(model)
         page.line([MARGIN, WIDTH - MARGIN], [y, y], LINE)
+        end = y + height
         y += gap / 2
         page.box(MARGIN, y + 10, 14, 14, color)
         page.text(52, y + 22.5, model["name"], 14.5, SEMIBOLD)
+        if pair:
+            page.text(52, y + 37, pair[0].upper() + pair[1:], 11, color=INK_3)
         for gain in found:
             best = gain["best"]
-            page.text(second, y + 22, gain["name"], color=INK_2)
+            page.text(second, y + 22, gain["label"], color=INK_2)
             where = f" at {size(best)}" if size(best) else ""
             page.text(zero - 8, y + 22, f"{number(best['old'])} → {number(best['new'])} {best['unit']}{where}", 11,
                       MONO, INK_4, "right")
@@ -133,7 +141,7 @@ def overview(models: list[dict], path: Path) -> Path | None:
             x += page.text(x, y + 23, amount, 16, BOLD, FOREST) + 8
             page.text(x, y + 23, spread, color=INK_2)
             y += row
-        y += gap / 2
+        y = end
     page.line([zero, zero], [104, y - 4], LINE_STRONG)
     page.line([MARGIN, WIDTH - MARGIN], [y, y], LINE)
     return page.save(path)
@@ -197,8 +205,10 @@ def model_chart(model: dict, path: Path) -> Path:
     color = color_of(model)
     curved = [len(b["curve"]) >= 3 for b in model["benchmarks"]]
     panels = list(zip(model["benchmarks"], curved))
-    pairs = [panels[i:i + 2] for i in range(0, len(panels), 2)]
-    heights = [max(262 if is_curve else 56 + 48 * len(b["points"]) for b, is_curve in pair) for pair in pairs]
+    # Results of two machines start on a new row.
+    groups = [[p for p in panels if bool(p[0]["pair"]) == pair] for pair in (False, True)]
+    rows = [group[i:i + 2] for group in groups for i in range(0, len(group), 2)]
+    heights = [max(262 if is_curve else 56 + 48 * len(b["points"]) for b, is_curve in row) for row in rows]
     page = Page(52 + sum(heights) + 8)
     page.text(MARGIN, 31, model["name"], 16, BOLD)
     for x, name, ink in ((WIDTH - 330, "Previous release", INK_3), (WIDTH - 170, "This release", color)):
@@ -208,8 +218,8 @@ def model_chart(model: dict, path: Path) -> Path:
             page.box(x, 20, 24, 12, LINE_STRONG if ink == INK_3 else ink)
         page.text(x + 32, 30, name, 11, MONO, INK_2)
     y = 52
-    for pair, height in zip(pairs, heights):
-        for column, (benchmark, is_curve) in enumerate(pair):
+    for row, height in zip(rows, heights):
+        for column, (benchmark, is_curve) in enumerate(row):
             (draw_curve if is_curve else draw_bars)(page, 34 + column * WIDTH / 2, y, benchmark, color)
         y += height
     return page.save(path)

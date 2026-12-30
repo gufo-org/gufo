@@ -701,6 +701,63 @@ def check_sampling_ranges(client, model, checks):
             checks[f"range_{endpoint}_neutral_{index}"] = {"fields": fields, "text": text_of(actual)}
 
 
+def check_seeded_drafts(client, model, checks, width):
+    """Free text leaves many tokens open, so a neighbour's effect on a draft or a copy shows."""
+    source = "\n".join(
+        f"def step_{n}(state, value):\n    total = state.get('field_{n}', {n * 7 % 13})"
+        f" + value * {n * 5 % 11 + 1}\n    state['field_{n}'] = total\n    return total\n"
+        for n in range(12))
+    # Repeats the prompt's functions, which copies serve, between free sentences.
+    copying = ("Go through this file. For each function, first repeat the function exactly, "
+               "then write one surprising, poetic sentence about it (style {}).\n\n" + source)
+    prompts = [
+        ("Write a short story about a lighthouse keeper who finds a letter in a bottle.",
+         dict(temperature=1, top_p=.95, seed=11), {"top_k": 0, "min_p": 0}),
+        (copying.format("B"), dict(temperature=1.1, top_p=.97, seed=21),
+         {"top_k": 0, "min_p": 0}),
+        ("Explain how a refrigerator works to a curious twelve year old.",
+         dict(temperature=1, top_p=1, seed=15), {"top_k": 0, "min_p": .05}),
+        (copying.format("C"), dict(temperature=1.1, top_p=.97, seed=22),
+         {"top_k": 0, "min_p": 0})]
+    copies = [dict(model=model, max_completion_tokens=200, **sampler,
+                   messages=[{"role": "user", "content": prompt}],
+                   extra_body={**extra, "chat_template_kwargs": {"enable_thinking": False}})
+              for prompt, sampler, extra in (prompts[n % 4] for n in range(width))]
+    # At temperature alone a token is drawn by its key, until the call's grammar
+    # takes over in the middle of the reply.
+    note = {"type": "object", "required": ["title", "body", "tags"], "properties": {
+        "title": {"type": "string"}, "body": {"type": "string"},
+        "tags": {"type": "array", "items": {"type": "string"}}}}
+    subjects = ("growing tomatoes", "an old lighthouse", "learning to sail", "a night train")
+    calls = [dict(model=model, max_completion_tokens=300, temperature=1, top_p=1, seed=60 + n,
+                  tools=[{"type": "function", "function": {
+                      "name": "save_note", "description": "Saves a note", "parameters": note}}],
+                  messages=[{"role": "user", "content":
+                             "Say in one short sentence what you will do, then call the tool "
+                             f"save_note once. The note is about {subjects[n % 4]}; the body has "
+                             "about 60 words of your own."}],
+                  extra_body={"top_k": 0, "min_p": 0,
+                              "chat_template_kwargs": {"enable_thinking": False}})
+             for n in range(width)]
+    def signature(result):
+        return result["text"], result["finish"], [call["function"] for call in result["tools"]]
+    for name, requests in (("drafts", copies), ("tool_calls", calls)):
+        alone = [chat_result(client, request) for request in requests]
+        start = threading.Barrier(width)
+        def simultaneous(request, start=start):
+            start.wait(timeout=30)
+            return chat_result(client, request)
+        with ThreadPoolExecutor(width) as pool:
+            together = list(pool.map(simultaneous, requests))
+        checks[f"batch_c{width}_seeded_{name}"] = {"alone": alone, "together": together}
+        assert max(row["usage"]["gufo"]["physical_execution_width"]
+                   for row in together) == width, together
+        differing = [index for index, (row, reference) in enumerate(zip(together, alone))
+                     if signature(row) != signature(reference)]
+        assert not differing, (name, differing, together, alone)
+    assert 2 * sum(row["finish"] == "tool_calls" for row in alone) >= width, alone
+
+
 def check_batches(client, model, checks, width, vision=False, speculative="off"):
     """Different endpoints/samplers/grammars share a physical batch without state leakage."""
     cases = []
@@ -752,14 +809,8 @@ def check_batches(client, model, checks, width, vision=False, speculative="off")
         def signature(result):
             return result["text"], result["reasoning"], result["finish"], [
                 call["function"] for call in result["tools"]]
-        if speculative == "dspark" and body["temperature"] > 0:
-            # Filtered DSpark C>1 uses p/q proposals, while C1 uses a point
-            # mass. Both preserve p, but their same-seed traces can differ.
-            # Test exact cache replay with the same C1 execution configuration.
-            repeated = chat_result(client, body, True)
-            assert signature(replay) == signature(repeated), (replay, repeated)
-        else:
-            assert signature(row) == signature(replay), (row, replay)
+        # Sampled drafts included: a seeded reply is the one it has alone.
+        assert signature(row) == signature(replay), (row, replay)
         assert replay["usage"]["cached_tokens"] > 0, replay
         if index % 3 == 1:
             assert row["tools"] and all(
@@ -769,6 +820,8 @@ def check_batches(client, model, checks, width, vision=False, speculative="off")
         elif index % 3 == 2:
             assert json.loads(row["text"]) == {"value": values[index]}, row
     checks[f"batch_c{width}_independent_samplers_and_grammars"] = first
+    if speculative == "dspark" and width > 1:
+        check_seeded_drafts(client, model, checks, width)
 
     def cross_endpoint(index):
         # Each endpoint must retain its own seeded output when mixed with the
@@ -777,22 +830,17 @@ def check_batches(client, model, checks, width, vision=False, speculative="off")
             value = chat_result(client, cases[0], True)
             return (value["text"], value["reasoning"], value["finish"])
         if index % 3 == 1:
-            request = dict(model=model, input="Count from one to twenty.", temperature=.7,
-                           top_p=1 if speculative == "dspark" else .85,
+            request = dict(model=model, input="Count from one to twenty.", temperature=.7, top_p=.85,
                            max_output_tokens=24, store=False,
-                           reasoning={"effort": "none"}, extra_body={
-                               "seed": 101 + index,
-                               **({"top_k": 0} if speculative == "dspark" else {})})
+                           reasoning={"effort": "none"}, extra_body={"seed": 101 + index})
             with client.responses.create(**request, stream=True) as stream:
                 events = list(stream)
             check_events(events, False)
             response = events[-1].response
             return response.output_text, response.status
         result = completion_result(client, dict(
-            model=model, prompt="One, two, three,", temperature=.7,
-            top_p=1 if speculative == "dspark" else .85, seed=101 + index,
-            max_tokens=24, extra_body=(
-                {"top_k": 0} if speculative == "dspark" else {})), True)
+            model=model, prompt="One, two, three,", temperature=.7, top_p=.85,
+            seed=101 + index, max_tokens=24), True)
         return result["text"], result["finish"]
     indices = range(max(3, width))
     expected = [cross_endpoint(index) for index in indices]
