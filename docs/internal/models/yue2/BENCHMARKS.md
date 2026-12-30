@@ -1,27 +1,29 @@
 # YuE2 benchmarks
 
-Gufo measured on Strix Halo (gfx1151) under Linux on December 24, 2026 (`c8e9575c`, Nix release build). There is no reference engine yet.
+**The rows for Strix Halo are the Gorgon Halo values, copied.** They were measured on Gorgon Halo only (Ryzen AI Max+ PRO 495, Radeon 8065S, about 187 GiB of unified memory, Linux 7.3.9, ROCm 10.1, `performance` power profile) on December 30, 2026, with the Nix release build of main `a925c950`. The next Strix Halo run replaces them. There is no reference engine yet.
+
+The last Strix Halo run (December 24, 2026, Linux 7.3.7, `c8e9575c`) took 23.75 s for the song instead of 22.30 s: 12.25 s instead of 11.83 s for the semantic stage, 10.53 s instead of 9.54 s for the acoustic stage and 0.81 s instead of 0.77 s for the decoder. It was ready after 2.3 s instead of 4.1 s and held 12.5 GiB instead of 12.4 GiB. The hosts and versions differ, so this is no measurement of the platforms alone.
 
 ## One fixed song
 
-Upstream `examples/song.json` with `examples/score.abc` (227 score tokens, 357-token prefix, 1091 codec tokens), seed 831001: a 43.6 s song. Median of five requests to `gufo serve audio-generation` after one warm-up; the total is the client's time.
+Upstream `examples/song.json` with `examples/score.abc` (227 score tokens, 357-token prefix, 1091 codec tokens), seed 831001: a 43.6 s song. Median of three requests to `gufo serve audio-generation` after one warm-up; the total is the client's time.
 
 <!-- bench:single-request -->
 | Workload | Semantic (s) | Acoustic (s) | Audio decode (s) | Total (s) |
 | --- | ---: | ---: | ---: | ---: |
-| examples/song.json with examples/score.abc | 12.25 ± 0.01 | 10.53 ± 0.01 | 0.81 ± 0.01 | 23.75 ± 0.01 |
+| examples/song.json with examples/score.abc | 11.83 ± 0.00 | 9.54 ± 0.01 | 0.77 ± 0.00 | 22.30 ± 0.00 |
 <!-- /bench -->
 
-That is 0.54x real time. The five totals lie within 0.04 s, and all seven songs, warm-up and memory run included, have the same audio bytes. Against [December 12](#2026-12-12-merge-with-main), with the same request and token counts, the semantic stage is 0.3 s faster (12.58 to 12.25 s), the acoustic stage 0.1 to 0.2 s slower (10.36-10.39 to 10.53 s, about 1.5%), and the server's own total goes from 23.99-24.03 to 23.71 s.
+That is 0.51x real time. The three totals lie within 0.01 s, and all four songs, the warm-up included, have the same audio bytes.
 
 ## Loading time
 
-Cold start until the server answers `/ready`, median of three starts, with the model files dropped from the page cache before each.
+Cold start until the server answers `/ready`, median of three starts, with the model files dropped from the page cache before each. The three took 5.6, 3.8 and 4.1 s; they read the weights from the drive, whose speed varies on this host.
 
 <!-- bench:loading -->
 | Variant | Ready (s) |
 | --- | ---: |
-| BF16 | 2.33 ± 0.23 |
+| BF16 | 4.06 ± 1.00 |
 <!-- /bench -->
 
 ## Peak resident memory
@@ -31,7 +33,29 @@ Host memory (anonymous and shared) plus device memory of the server, over the me
 <!-- bench:memory -->
 | Workload | Peak memory (GiB) |
 | --- | ---: |
-| examples/song.json with examples/score.abc | 12.50 |
+| examples/song.json with examples/score.abc | 12.40 |
+<!-- /bench -->
+
+## Gorgon Halo
+
+The measured values that the tables above copy (Radeon 8065S).
+
+<!-- bench:single-request@gorgon-halo -->
+| Workload | Semantic (s) | Acoustic (s) | Audio decode (s) | Total (s) |
+| --- | ---: | ---: | ---: | ---: |
+| examples/song.json with examples/score.abc | 11.83 ± 0.00 | 9.54 ± 0.01 | 0.77 ± 0.00 | 22.30 ± 0.00 |
+<!-- /bench -->
+
+<!-- bench:loading@gorgon-halo -->
+| Variant | Ready (s) |
+| --- | ---: |
+| BF16 | 4.06 ± 1.00 |
+<!-- /bench -->
+
+<!-- bench:memory@gorgon-halo -->
+| Workload | Peak memory (GiB) |
+| --- | ---: |
+| examples/song.json with examples/score.abc | 12.40 |
 <!-- /bench -->
 
 ## Earlier measurements
