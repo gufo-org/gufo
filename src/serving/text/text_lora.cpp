@@ -54,6 +54,25 @@ TextLoraRegistry::TextLoraRegistry(ext::TextModelRunner& runner,
     entries_.push_back({file.path, std::move(registered)});
   }
   defaults_ = Resolve(scales);
+  crypto::Sha256Hasher identity;
+  constexpr std::string_view kDomain = "gufo-tp-lora-v1\n";
+  identity.Update(
+      {reinterpret_cast<const std::uint8_t*>(kDomain.data()), kDomain.size()});
+  std::vector<std::uint8_t> words;
+  Append32(words, static_cast<std::uint32_t>(entries_.size()));
+  identity.Update(words);
+  for (std::size_t id = 0; id < entries_.size(); ++id) {
+    const auto& reg = entries_[id].registration;
+    const float scale = scales[id].scale == 0.0f ? 0.0f : scales[id].scale;
+    words.clear();
+    Append32(words, static_cast<std::uint32_t>(reg.kind));
+    Append32(words, std::bit_cast<std::uint32_t>(scale));
+    identity.Update(words);
+    identity.Update(
+        {reinterpret_cast<const std::uint8_t*>(reg.fingerprint.data()),
+         reg.fingerprint.size()});
+  }
+  startup_identity_ = identity.Finish();
   // Log only once every initial scale is accepted.
   for (const auto& [id, scale] : scales) {
     const auto& [path, reg] = entries_[id];
@@ -143,6 +162,10 @@ LoraSnapshot TextLoraRegistry::Admit(
     return {};
   std::lock_guard lock(mutex_);
   return defaults_;
+}
+LoraSnapshot TextLoraRegistry::ResolveExplicit(
+    std::span<const ext::TextLoraScale> input) const {
+  return Resolve(input);
 }
 void TextLoraRegistry::Replace(std::span<const ext::TextLoraScale> input) {
   auto next = Resolve(input);

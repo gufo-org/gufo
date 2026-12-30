@@ -405,7 +405,6 @@ std::optional<ServeResult> TextLaunch::Run() {
       .draft_tokens_given = config_.draft_tokens_given,
       .min_draft_tokens_given = config_.min_draft_tokens_given,
       .draft_policy_given = config_.draft_policy_given,
-      .lora_given = config_.lora.Requested() || config_.lora.init_without_apply,
 #if defined(GUFO_HAS_TP2)
       .tp_supported = true,
 #else

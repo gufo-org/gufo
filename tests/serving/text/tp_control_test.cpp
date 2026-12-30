@@ -596,9 +596,9 @@ void TamperedFrame(const TpControlConfig& rank0_config,
   options.port = gufo::net::LocalPort(listener);
   // Rank 0's hello and proof, its configuration frame (header, payload and
   // tag), then the command frame: flip a byte inside the command's payload.
-  // The configuration payload is nine u32 fields, the 32-byte model identity
-  // and the disk tier's capacity.
-  constexpr std::size_t kConfigPayload = 9 * 4 + 32 + 8;
+  // The configuration payload is eleven u32 fields, the 32-byte model
+  // identity, the 32-byte LoRA identity and the disk tier's capacity.
+  constexpr std::size_t kConfigPayload = 11 * 4 + 32 + 32 + 8;
   constexpr std::size_t kConfigFrame =
       GUFO_TP_HEADER_BYTES + kConfigPayload + 32;
   Tamperer tamperer(options.port, GUFO_TP_HELLO_BYTES + GUFO_TP_PROOF_BYTES +
@@ -866,6 +866,16 @@ int main() {
           "TP C1 command carries the reasoning budget and its initial "
           "output state exactly");
     }
+
+    // A request's resolved LoRA selection survives with its ids and scales.
+    TpControlCommand adapted = command;
+    adapted.sequence = 14;
+    adapted.lora = {{.id = 0, .scale = 0.75F}, {.id = 3, .scale = -1.25F}};
+    Require(server->SendCommand(adapted, &server_error), server_error);
+    TpControlCommand got_adapted;
+    Require(client->ReceiveCommand(&got_adapted, &client_error), client_error);
+    Require(got_adapted.lora == adapted.lora && got.lora.empty(),
+            "TP C1 command carries LoRA selections exactly");
   }
 
   // An instruction is one model call for rank 1 to execute within the request
@@ -1016,6 +1026,16 @@ int main() {
        .kind = TpControlCommandKind::kInstruction,
        .instruction = {
            .op = TpInstructionOp::kPromptContext, .index = 20, .state = 3}});
+  round_trip(
+      {.sequence = command.sequence,
+       .kind = TpControlCommandKind::kInstruction,
+       .instruction = {
+           .op = TpInstructionOp::kInstallLora, .index = 21, .state = 3}});
+  round_trip(
+      {.sequence = 0,
+       .kind = TpControlCommandKind::kInstruction,
+       .instruction = {
+           .op = TpInstructionOp::kInstallLora, .index = 22, .state = 3}});
   const TpControlResponse ack{.instruction_index = 17,
                               .sequence = command.sequence,
                               .error = "restore failed",
@@ -1059,6 +1079,11 @@ int main() {
             bad.instruction = {.op = TpInstructionOp::kPromptContext,
                                .token = 4};
           }));
+  refuses("a LoRA install with a token", with([](auto& bad) {
+            bad.instruction = {.op = TpInstructionOp::kInstallLora, .token = 4};
+          }));
+  refuses("a LoRA list on an instruction",
+          with([](auto& bad) { bad.lora = {{.id = 0, .scale = 1.0F}}; }));
   refuses("a sampling configuration",
           with([](auto& bad) { bad.sampling.temperature = 0.5F; }));
   refuses("logprobs on an instruction",
@@ -1256,6 +1281,17 @@ int main() {
                   [](auto& bad) { bad.cache_prefix_tokens = 4; });
   invalid_request("an oversized client id",
                   [](auto& bad) { bad.client_id.assign(4097, 'x'); });
+  invalid_request("a zero LoRA scale",
+                  [](auto& bad) { bad.lora = {{.id = 0, .scale = 0.0F}}; });
+  invalid_request("a nonfinite LoRA scale", [](auto& bad) {
+    bad.lora = {{.id = 0, .scale = std::numeric_limits<float>::infinity()}};
+  });
+  invalid_request("duplicate LoRA ids", [](auto& bad) {
+    bad.lora = {{.id = 1, .scale = 1.0F}, {.id = 1, .scale = 0.5F}};
+  });
+  invalid_request("unsorted LoRA ids", [](auto& bad) {
+    bad.lora = {{.id = 2, .scale = 1.0F}, {.id = 1, .scale = 0.5F}};
+  });
   {
     TpControlCommand too_long = command;
     too_long.sequence = 19;
@@ -1322,6 +1358,40 @@ int main() {
   refuses_mismatch("different model files", [](TpControlConfig& config) {
     config.model_identity[31] ^= 1;
   });
+  refuses_mismatch("LoRA adapters",
+                   [](TpControlConfig& config) { config.lora_count = 1; });
+  {
+    std::shared_ptr<TpControlChannel> mismatch_server, mismatch_client;
+    MakePair(&mismatch_server, &mismatch_client);
+    Require(mismatch_server != nullptr && mismatch_client != nullptr,
+            "TP control LoRA identity mismatch pair connects");
+    TpControlConfig mismatch_rank0 = rank0;
+    TpControlConfig mismatch_rank1 = rank1;
+    mismatch_rank0.lora_count = 1;
+    mismatch_rank1.lora_count = 1;
+    mismatch_rank0.lora_identity.fill(0x2a);
+    mismatch_rank1.lora_identity.fill(0x2a);
+    mismatch_rank1.lora_identity[31] ^= 1;
+    bool mismatch_server_handshake = false;
+    bool mismatch_client_handshake = false;
+    std::thread mismatch_server_thread([&] {
+      mismatch_server_handshake =
+          mismatch_server->Handshake(mismatch_rank0, &server_error);
+    });
+    std::thread mismatch_client_thread([&] {
+      mismatch_client_handshake =
+          mismatch_client->Handshake(mismatch_rank1, &client_error);
+    });
+    mismatch_server_thread.join();
+    mismatch_client_thread.join();
+    Require(!mismatch_server_handshake && !mismatch_client_handshake,
+            "TP control rejects a LoRA identity mismatch");
+    Require(
+        server_error.find("different LoRA adapters") != std::string::npos &&
+            client_error.find("different LoRA adapters") != std::string::npos,
+        "TP control names the LoRA identity mismatch: " + server_error + " / " +
+            client_error);
+  }
 
   PairingGuards();
 

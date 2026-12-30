@@ -1,5 +1,50 @@
 # Qwen3.8 Flash-Next experiments
 
+## One launch for the experts and a reader for every step (December 30, 2026)
+
+UD-Q4_K_XL, ROCm 10.1, gfx1151, against `main` at `1738cc78d`; the same changes
+serve Qwen4 35B-A3B, whose numbers are in [its table](../qwen4-35b-a3b/EXPERIMENTS.md).
+The kernels' outputs match the old ones bit for bit in the operator tests, and
+greedy and seeded texts are the same with one user and with four. The machine read about 5% slower that
+night than in earlier records (older builds measured the same as `main`), so
+compare the columns, not the dates.
+
+Served, one request at a time, the builds in the order main, new, new, main:
+
+| Drafter | `main`, greedy | New | | `main`, sampled with a seed | New | |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| MTP | 73.5 tok/s | 74.8 | +1.8% | 67.6 | 68.9 | +1.9% |
+| DFlash2 | 73.3 tok/s | 74.8 | +2.1% | 70.1 | 71.7 | +2.3% |
+
+Without a drafter `gufo bench` gives 36.9 → 38.5 tok/s (tg256).
+
+Four users at once gain 0.6 to 1.1% with MTP.
+
+A one-row step reads 5.86 GB. It did so at 211 GB/s and now does at 225, by the
+memory controller's counters; a kernel that only reads reaches 207 to 218 there.
+More speed without a drafter has to come from reading less.
+
+| Experiment | Outcome |
+| --- | --- |
+| Gate, up and down rows of the routed experts in one launch, for K-quants and Q5_1 too ([`moe_fused.hip.cpp`](../../../../src/families/qwen/qwen4exp_mmq/moe_fused.hip.cpp)): waves stay for the whole launch and always have the next rows loading | **Retained** for one to eight rows with a Q8_0 down projection, and to five with a K-quant or Q5_1 one: wider passes share most experts and spend their time in the products, where separate launches are up to 15% faster. One launch was rejected before (158 against 153 µs), when it had a wave per row. |
+| Blocks of that launch | At most two per workgroup processor less the reader's four; more would only start when others end. The first version hung then, with 48 blocks, and with 40 beside the reader: the waves of the down projection waited for gate rows of blocks that had not started. |
+| Two processes decoding at once, first version | Rejected: a UD-Q4 server with DFlash2 and a UD-Q8 decoder of Qwen4 stopped for good, both, until one was ended. Each had some blocks of an expert launch on the GPU, and they waited for the rest, which had no room. Earlier runs of 1,800 tokens had passed. |
+| Expert launches that need no block but the running ones ([`moe_fused.hip.cpp`](../../../../src/families/qwen/qwen4exp_mmq/moe_fused.hip.cpp)) | **Retained**: a block sets a bit when it starts, and blocks that are done with their gate rows also do those of blocks without one. `routed_wmma_ops` runs the launches with 36 of 40 places taken: the first version waits in nine of ten cases, this one in none. One process keeps its speed (within 0.2%). Letting blocks take single groups from slower ones cost 0.3 to 1.0%: they did so in every launch. The driver can still take started blocks off the GPU ([`group_wait.hpp`](../../../../src/families/qwen/hip_common/group_wait.hpp)), as with the mixers. |
+| A reader's window of 14 MiB beside another process | **Retained**: two UD-Q4 processes of Qwen4 decoded 1,600 tokens each at 77.2 to 81.2 tok/s together in 16 runs. With 28 MiB each, three of 15 runs fell to about 70, probably because two such windows overflow the 32 MiB cache; without a reader (`main`) six runs gave 73.7 to 76.7. The step's last stage keeps the whole window: nothing moves the step on behind it, so a small one stopped the reader for 128 graphs (−1 to −2% alone). |
+| Dense Q8_0 projections with waves that stay ([`dense_fused.hip.cpp`](../../../../src/families/qwen/qwen4exp_mmq/dense_fused.hip.cpp)) | **Retained** where they beat a wave per row: up to eight rows at 2,048 and 2,560 columns, three at 4,096, two at 6,144. |
+| Nontemporal loads in projections, mixers and experts | **Retained**: the 32 MiB cache then belongs to the weights read ahead. Experts with plain loads read 6.35 GB per token instead of 5.86 and decode at 35.4 tok/s instead of 38.4. |
+| Distances of the reader for one row | **Retained**: 28 MiB ahead, 16 beside the experts, and nothing nearer than 4. 20 and 24 MiB lose 0.8% and 0.4%; 8 and 12 MiB beside the experts 7%; 2 MiB near the step reads weights twice (+65 MB per token) and loses 1%. |
+| The reader of several rows going on beside the experts, as one row's does | **Retained** while a layer's experts read less than 64 MiB: Qwen4 UD-Q4 gains 0.5% with either drafter. With more of them the 16 MiB read ahead don't survive: five-row passes here, about 145 MB per layer, lose 1.8%. The reader counts their bytes instead and waits for the last ones, as before. |
+| A reader for the first of a step's two graphs, which also loads the start of the second's | **Retained** for one row, +0.1 to 0.2%. With several rows it cost DFlash2 3% although no launch got slower: HIP runs a graph without five levels of forks on one stream, so the reader started behind the step, gave up, and sat out the next 128 graphs too. One row's reader makes those forks itself (`kStepReaderHandovers`). |
+| The shared expert's three projections in one launch ([`moe_fused.hip.cpp`](../../../../src/families/qwen/qwen4exp_mmq/moe_fused.hip.cpp)) on the main stream, which leaves the side stream to the reader | **Retained** for one row of Q8_0 weights: +0.3% here, +0.7% for Qwen4 UD-Q4. |
+| A small kernel instead of `hipMemcpyAsync` for the tokens and the control block | Rejected: level without a drafter and within 0.1% with MTP. |
+| The head's launch counted, so that the reader loads the head's sketch before it and the start of the next step behind it | **Retained**, +0.1 to 0.3%. From 16 to 25 MiB read ahead of the next step, and with 12 to 40 blocks, the speed is within 0.2%. |
+| Mixers whose up rows load at once instead of after the down rows' loads | **Retained**, +0.2 to 0.4% on every file. That order was right when both came from DRAM. Four other waits between the parts of a mixer lose 0 to 1%. |
+| The reader pausing while a mixer runs | Rejected: mixers get 20 to 30% shorter (56 → 37 µs behind the experts) and the step 3% longer. |
+| Mixer weights left to a mixer that has started | Rejected: 38.38 → 38.25. The same bytes are read either way. |
+| More reading waves or deeper reads beside mixers | Rejected: −0.2 to −2%. Four blocks of seven waves with one 8 KiB piece each is the best from both sides. |
+| Reader loads in inline assembly | Fixed: the compiler can't know that their registers are written later. The loads and the wait for them are now one block; apart, a register could be reused in between and a wave read from a wrong address. |
+
 ## Sampled prose with DFlash2 (December 29, 2026)
 
 UD-Q4_K_XL with incoai's Q4_K_M drafter, ROCm 10.1, gfx1151 (Gorgon Halo),
@@ -23,7 +68,7 @@ page cache.
 
 | Experiment | Outcome |
 | --- | --- |
-| The step's reader ([`step_reader.hpp`](../../../../src/families/qwen/qwen4exp_engine/rocm/step_reader.hpp)) for weights that run as stored: each long launch stores its stage and counts its blocks, so the reader knows where in a launch the step is | **Retained** (`ModelTraits::reads_stored_steps`): 37.99 → 38.53 tok/s without a drafter, passes of one to four rows 1.5–3% shorter. Qwen4 UD-Q4 keeps its own read-ahead. |
+| The step's reader ([`step_reader.hpp`](../../../../src/families/qwen/qwen4exp_engine/rocm/step_reader.hpp)) for weights that run as stored: each long launch stores its stage and counts its blocks, so the reader knows where in a launch the step is | **Retained** : 37.99 → 38.53 tok/s without a drafter, passes of one to four rows 1.5–3% shorter. Qwen4 UD-Q4 kept its own read-ahead until December 30. |
 | The count as an argument every launch tests | Rejected: launches without a reader paid for it too, 0.45% of a Qwen4 UD-Q4 step. The argument's type now selects the kernel, and those launches run `main`'s. |
 | The drafter's shortlist from the target head's sketch instead of a Q2_K copy of the head | **Retained**: shortlist and rescoring of seven rows 628 → 446 µs, 208 MB less GPU memory. Over 977 recorded proposals the exact best row is in the 16 candidates 99.9% of the time (Q2_K 99.8%), and they miss 0.66% of the probability (0.55%). |
 | The sketch's input for those estimates | **Retained**: rounded to the nearest of 15 levels, clipped at 2.75 deviations. The screen's input without its lowest bit takes as long and misses 1.02%; with that bit it misses 0.69% and takes 29 µs more, as its bit planes leave the scalar cache. Clips from 2.25 to 3.25 miss 0.64–0.68%. |

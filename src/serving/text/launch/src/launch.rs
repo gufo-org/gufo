@@ -93,8 +93,7 @@ pub fn launch(
         draft.model_path = options.model;
     }
     let tp = &options.tp;
-    tp.check(options.lora_given, options.host, options.port)
-        .map_err(|error| usage(&[error.as_bytes()]))?;
+    tp.check(options.host, options.port).map_err(|error| usage(&[error.as_bytes()]))?;
     if check_only {
         return Err(Exit::CHECKED);
     }

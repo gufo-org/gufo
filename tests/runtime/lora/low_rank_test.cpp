@@ -1414,6 +1414,262 @@ void CheckPlanIdentity() {
   check(TextLayout::Dense, 16, 512, 1, "gufo-device-lora-f16-v2");
   check(TextLayout::ExpertStack, 16, 512, 1, "gufo-device-lora-f16-v3");
 }
+
+// Output-row slicing for TP=2: each rank uploads only its contiguous slice of
+// B (equal or uneven, dense or expert stack), keeps the full tensor's FitsHalf
+// precision and numerics tag, and matches the unsliced update bit-for-bit.
+void CheckOutputRowSlicing(const std::filesystem::path& dir) {
+  using gufo::lora::TextLayout;
+  using gufo::lora::TextSite;
+  constexpr auto f32 = gufo::core::GgmlType::kF32;
+  constexpr std::uint32_t kIn = 16, kOut = 128, kExperts = 4, kRank = 8;
+  const auto fill = [](std::size_t n, int seed) {
+    std::vector<float> v(n);
+    for (std::size_t i = 0; i < n; ++i) {
+      const int q = static_cast<int>((i * 13 + seed * 7) % 15) - 7;
+      v[i] = static_cast<float>(q) * 0.125F;
+    }
+    return v;
+  };
+  const auto a_dense = fill(kIn * kRank, 1);
+  const auto b_dense = fill(kOut * kRank, 2);
+  const auto a_exp = fill(kExperts * kIn * kRank, 3);
+  const auto b_exp = fill(kExperts * kOut * kRank, 4);
+  const gufo::test_fixture::FactorFixture factors[] = {
+      {"dense.weight.lora_a", {kIn, kRank}, f32, {}, a_dense},
+      {"dense.weight.lora_b", {kRank, kOut}, f32, {}, b_dense},
+      {"exp.weight.lora_a", {kIn, kRank, kExperts}, f32, {}, a_exp},
+      {"exp.weight.lora_b", {kRank, kOut, kExperts}, f32, {}, b_exp}};
+  const auto path = dir / "sliced.gguf";
+  gufo::test_fixture::WriteTextLora(
+      path, gufo::test_fixture::TextLoraMetadata("test"), factors);
+
+  const auto make_sites = [](bool sliced, std::uint64_t first,
+                             std::uint64_t count) {
+    return std::vector<TextSite>{{"dense.weight", 0, TextLayout::Dense, kIn,
+                                  kOut, 1, sliced, first, count},
+                                 {"exp.weight", 1, TextLayout::ExpertStack, kIn,
+                                  kOut, kExperts, sliced, first, count}};
+  };
+  // Invalid slice bounds must be rejected.
+  {
+    bool rejected = false;
+    try {
+      (void)gufo::hip::RegisterDeviceLora(gufo::hip::DeviceLoraModel{},
+                                          path.string(), "test",
+                                          make_sites(true, 100, 32));
+    } catch (const std::invalid_argument&) {
+      rejected = true;
+    }
+    if (!rejected)
+      throw std::runtime_error("out-of-bounds output slice was not rejected");
+  }
+
+  const auto install_plan = [&](const gufo::hip::DeviceLoraModel& model,
+                                const gufo::ext::TextLoraRegistration& reg,
+                                DeviceBuffer<float>& scratch) {
+    auto sel = std::make_shared<const gufo::ext::TextLoraSelection>(
+        1, gufo::ext::TextLoraTerm{reg.handle, 1.0F, {0.75F, -0.5F}});
+    std::unique_ptr<gufo::hip::DeviceLoraPlan> plan, retired;
+    gufo::hip::DeviceLoraPlan::Install(plan, retired, model, 2, sel,
+                                       {scratch.data(), scratch.size()});
+    return plan;
+  };
+  const auto bits_equal = [](std::span<const float> a,
+                             std::span<const float> b) {
+    if (a.size() != b.size())
+      return false;
+    for (std::size_t i = 0; i < a.size(); ++i)
+      if (std::bit_cast<std::uint32_t>(a[i]) !=
+          std::bit_cast<std::uint32_t>(b[i]))
+        return false;
+    return true;
+  };
+
+  const gufo::hip::DeviceLoraModel model_full;
+  const auto reg_full = gufo::hip::RegisterDeviceLora(
+      model_full, path.string(), "test", make_sites(false, 0, 0));
+  DeviceBuffer<float> scratch_full(gufo::hip::kLoraScratchFloats);
+  const auto plan_full = install_plan(model_full, reg_full, scratch_full);
+
+  // Equal split (64 + 64), uneven split (80 + 48), and empty slice (128 + 0).
+  for (const std::uint64_t split :
+       {std::uint64_t{64}, std::uint64_t{80}, std::uint64_t{128}}) {
+    const gufo::hip::DeviceLoraModel model0, model1;
+    const auto reg0 = gufo::hip::RegisterDeviceLora(
+        model0, path.string(), "test", make_sites(true, 0, split));
+    const auto reg1 = gufo::hip::RegisterDeviceLora(
+        model1, path.string(), "test", make_sites(true, split, kOut - split));
+    DeviceBuffer<float> scratch0(gufo::hip::kLoraScratchFloats);
+    DeviceBuffer<float> scratch1(gufo::hip::kLoraScratchFloats);
+    const auto plan0 = install_plan(model0, reg0, scratch0);
+    const auto plan1 = install_plan(model1, reg1, scratch1);
+
+    // Dense SmallRows (4 rows) and Matrix (20 rows), FP32 and FP16 inputs.
+    for (const auto [rows, regime] : {std::pair{4U, LowRankRegime::SmallRows},
+                                      std::pair{20U, LowRankRegime::Matrix}}) {
+      const auto x_host = fill(rows * kIn, 5);
+      std::vector<__half> x16_host(x_host.size());
+      for (std::size_t i = 0; i < x_host.size(); ++i)
+        x16_host[i] = __float2half(x_host[i]);
+      const auto base_host = fill(rows * kOut, 6);
+      std::vector<float> base0(rows * split), base1(rows * (kOut - split));
+      for (std::uint32_t r = 0; r < rows; ++r) {
+        std::copy_n(&base_host[r * kOut], split, &base0[r * split]);
+        std::copy_n(&base_host[r * kOut + split], kOut - split,
+                    &base1[r * (kOut - split)]);
+      }
+      for (const bool x_half : {false, true}) {
+        DeviceBuffer<float> x_dev(x_host);
+        DeviceBuffer<__half> x16_dev(x16_host);
+        DeviceBuffer<float> y_full(base_host);
+        DeviceBuffer<float> y0(base0);
+        DeviceBuffer<float> y1(base1.empty() ? std::vector<float>{0.0F}
+                                             : base1);
+        const auto run_dense = [&](const gufo::hip::DeviceLoraPlan& plan,
+                                   float* y) {
+          const gufo::hip::DeviceLoraPlan::Submission sub{plan, nullptr};
+          if (x_half)
+            plan.AddFp16(0, x16_dev.data(), y, rows, regime, nullptr);
+          else
+            plan.Add(0, x_dev.data(), y, rows, regime, nullptr);
+        };
+        run_dense(*plan_full, y_full.data());
+        run_dense(*plan0, y0.data());
+        run_dense(*plan1, y1.data());
+        HIP_CHECK(hipStreamSynchronize(nullptr));
+        const auto got_full = y_full.CopyToHost();
+        const auto got0 = y0.CopyToHost();
+        const auto got1 = y1.CopyToHost();
+        std::vector<float> joined(rows * kOut);
+        for (std::uint32_t r = 0; r < rows; ++r) {
+          std::copy_n(&got0[r * split], split, &joined[r * kOut]);
+          if (kOut > split)
+            std::copy_n(&got1[r * (kOut - split)], kOut - split,
+                        &joined[r * kOut + split]);
+        }
+        if (!bits_equal(got_full, joined))
+          throw std::runtime_error("sliced dense LoRA output differs");
+      }
+    }
+
+    // ExpertStack AddIndexed (12 pairs) and AddSum (6 rows x group 2).
+    constexpr std::uint32_t kRows = 6, kGroup = 2, kPairs = kRows * kGroup;
+    const std::vector<int> experts_host{0, 3, 2, -1, 1, 2, 3, 0, -1, 1, 0, 2};
+    const auto xe_host = fill(kPairs * kIn, 7);
+    std::vector<__half> xe16_host(xe_host.size());
+    for (std::size_t i = 0; i < xe_host.size(); ++i)
+      xe16_host[i] = __float2half(xe_host[i]);
+    DeviceBuffer<int> experts_dev(experts_host);
+    DeviceBuffer<float> xe_dev(xe_host);
+    DeviceBuffer<__half> xe16_dev(xe16_host);
+    {
+      const auto base_host = fill(kPairs * kOut, 8);
+      std::vector<float> base0(kPairs * split), base1(kPairs * (kOut - split));
+      for (std::uint32_t r = 0; r < kPairs; ++r) {
+        std::copy_n(&base_host[r * kOut], split, &base0[r * split]);
+        std::copy_n(&base_host[r * kOut + split], kOut - split,
+                    &base1[r * (kOut - split)]);
+      }
+      DeviceBuffer<float> y_full(base_host);
+      DeviceBuffer<float> y0(base0);
+      DeviceBuffer<float> y1(base1.empty() ? std::vector<float>{0.0F} : base1);
+      const gufo::hip::LowRankRoutes routes{.experts = experts_dev.data(),
+                                            .weights = nullptr,
+                                            .compact_to_pair = nullptr};
+      for (const auto [p, y] : {std::pair{plan_full.get(), y_full.data()},
+                                std::pair{plan0.get(), y0.data()},
+                                std::pair{plan1.get(), y1.data()}}) {
+        const gufo::hip::DeviceLoraPlan::Submission sub{*p, nullptr};
+        p->AddIndexed(1, xe_dev.data(), y, kPairs, routes, nullptr);
+      }
+      HIP_CHECK(hipStreamSynchronize(nullptr));
+      const auto got_full = y_full.CopyToHost();
+      const auto got0 = y0.CopyToHost();
+      const auto got1 = y1.CopyToHost();
+      std::vector<float> joined(kPairs * kOut);
+      for (std::uint32_t r = 0; r < kPairs; ++r) {
+        std::copy_n(&got0[r * split], split, &joined[r * kOut]);
+        if (kOut > split)
+          std::copy_n(&got1[r * (kOut - split)], kOut - split,
+                      &joined[r * kOut + split]);
+      }
+      if (!bits_equal(got_full, joined))
+        throw std::runtime_error("sliced indexed LoRA output differs");
+    }
+    for (const bool x_half : {false, true}) {
+      const auto base_host = fill(kRows * kOut, 9);
+      std::vector<float> base0(kRows * split), base1(kRows * (kOut - split));
+      for (std::uint32_t r = 0; r < kRows; ++r) {
+        std::copy_n(&base_host[r * kOut], split, &base0[r * split]);
+        std::copy_n(&base_host[r * kOut + split], kOut - split,
+                    &base1[r * (kOut - split)]);
+      }
+      DeviceBuffer<float> y_full(base_host);
+      DeviceBuffer<float> y0(base0);
+      DeviceBuffer<float> y1(base1.empty() ? std::vector<float>{0.0F} : base1);
+      for (const auto [p, y] : {std::pair{plan_full.get(), y_full.data()},
+                                std::pair{plan0.get(), y0.data()},
+                                std::pair{plan1.get(), y1.data()}}) {
+        const gufo::hip::DeviceLoraPlan::Submission sub{*p, nullptr};
+        p->AddSum(1,
+                  x_half ? static_cast<const void*>(xe16_dev.data())
+                         : static_cast<const void*>(xe_dev.data()),
+                  x_half, y, kRows, kGroup, experts_dev.data(), nullptr);
+      }
+      HIP_CHECK(hipStreamSynchronize(nullptr));
+      const auto got_full = y_full.CopyToHost();
+      const auto got0 = y0.CopyToHost();
+      const auto got1 = y1.CopyToHost();
+      std::vector<float> joined(kRows * kOut);
+      for (std::uint32_t r = 0; r < kRows; ++r) {
+        std::copy_n(&got0[r * split], split, &joined[r * kOut]);
+        if (kOut > split)
+          std::copy_n(&got1[r * (kOut - split)], kOut - split,
+                      &joined[r * kOut + split]);
+      }
+      if (!bits_equal(got_full, joined))
+        throw std::runtime_error("sliced sum LoRA output differs");
+    }
+  }
+
+  // FitsHalf parity across ranks: an overflow value only in rank 1's slice
+  // must force F32 storage and identical numerics tags on BOTH ranks.
+  {
+    std::vector<float> b_mixed(kOut * kRank, 1.0F);
+    b_mixed[100 * kRank] = 65536.0F;
+    const gufo::test_fixture::FactorFixture mixed[] = {
+        {"dense.weight.lora_a", {kIn, kRank}, f32, {}, a_dense},
+        {"dense.weight.lora_b", {kRank, kOut}, f32, {}, b_mixed}};
+    const auto mixed_path = dir / "sliced_mixed_precision.gguf";
+    gufo::test_fixture::WriteTextLora(
+        mixed_path, gufo::test_fixture::TextLoraMetadata("test"), mixed);
+    const auto site = [](bool sliced, std::uint64_t first,
+                         std::uint64_t count) {
+      return std::vector<TextSite>{{"dense.weight", 0, TextLayout::Dense, kIn,
+                                    kOut, 1, sliced, first, count}};
+    };
+    const auto r_full = gufo::hip::RegisterDeviceLora(
+        gufo::hip::DeviceLoraModel{}, mixed_path.string(), "test",
+        site(false, 0, 0));
+    const auto r0 = gufo::hip::RegisterDeviceLora(gufo::hip::DeviceLoraModel{},
+                                                  mixed_path.string(), "test",
+                                                  site(true, 0, 64));
+    const auto r1 = gufo::hip::RegisterDeviceLora(gufo::hip::DeviceLoraModel{},
+                                                  mixed_path.string(), "test",
+                                                  site(true, 64, 64));
+    const auto& d_full =
+        static_cast<const gufo::hip::DeviceLoraAdapter&>(*r_full.handle);
+    const auto& d0 =
+        static_cast<const gufo::hip::DeviceLoraAdapter&>(*r0.handle);
+    const auto& d1 =
+        static_cast<const gufo::hip::DeviceLoraAdapter&>(*r1.handle);
+    if (d_full.pairs[0].b.half || d0.pairs[0].b.half || d1.pairs[0].b.half ||
+        d0.numerics != d_full.numerics || d1.numerics != d_full.numerics)
+      throw std::runtime_error(
+          "sliced LoRA ranks disagreed on FitsHalf precision or numerics");
+  }
+}
 }  // namespace
 
 int main() {
@@ -1442,6 +1698,7 @@ int main() {
   CheckFactorPacking(dir.path());
   CheckFactorStorage(dir.path());
   CheckPlanIdentity();
+  CheckOutputRowSlicing(dir.path());
   CheckOracleUnderDaz(dir.path());
   CheckUploadStaging(dir.path());
 }

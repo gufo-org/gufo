@@ -52,7 +52,7 @@ impl TpOptions<'_> {
 
     /// The usage error, if any. Rank 0's HTTP `host` and `port` must not take
     /// one of the pair's ports.
-    pub fn check(&self, lora_given: bool, host: &[u8], port: i32) -> Result<(), String> {
+    pub fn check(&self, host: &[u8], port: i32) -> Result<(), String> {
         let refuse = |error: &str| Err(error.to_owned());
         if self.world_size == 1 {
             // Any other option, even one given with its default value, means
@@ -91,9 +91,6 @@ impl TpOptions<'_> {
         }
         if self.gid_index.is_some_and(|index| index > 255) {
             return refuse("--tp-gid-index must be at most 255");
-        }
-        if lora_given {
-            return refuse("TP=2 does not serve LoRA adapters yet");
         }
         Ok(())
     }

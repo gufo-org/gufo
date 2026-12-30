@@ -406,7 +406,8 @@ template <int tokens>
 void LaunchScreen(const uint8_t* w, const void* sketch, const block_q8_1* x,
                   float* out, ScreenScratch* scratch, int rows, int k,
                   const Selection* selections, const unsigned* masks,
-                  Entry* kept, int input_stride, hipStream_t stream) {
+                  Entry* kept, int input_stride, hipStream_t stream,
+                  qwen4exp_mmq_progress* progress) {
   const int blocks = k / QK8_0;
   const size_t lds = static_cast<size_t>(tokens) * blocks *
                      (2 * sizeof(int4) + sizeof(float4));
@@ -421,7 +422,7 @@ void LaunchScreen(const uint8_t* w, const void* sketch, const block_q8_1* x,
   if (sketch != nullptr)
     qwen4exp_sketch::LaunchScreen<tokens>(sketch, x, out, scratch, rows, k,
                                           selections, masks, input_stride,
-                                          stream);
+                                          stream, progress);
   else if (blocks <= 64)
     screen.template operator()<2>();
   else if (blocks <= 96)
@@ -561,7 +562,7 @@ extern "C" int qwen4exp_mmq_q8_0p_screen_head_preq(
     void* scratch, int M,
     int N, int K, const qwen4exp_mmq_screen_selection* selections,
     const unsigned* masks, qwen4exp_mmq_screen_entry* kept,
-    hipStream_t stream) {
+    hipStream_t stream, qwen4exp_mmq_progress* progress) {
   if (!qwen4exp_mmq::PlanarShape(W, M, K) || X_q8 == nullptr ||
       bounds == nullptr || scratch == nullptr || selections == nullptr ||
       masks == nullptr || kept == nullptr || N < 1 ||
@@ -576,7 +577,7 @@ extern "C" int qwen4exp_mmq_q8_0p_screen_head_preq(
   case n:                                                                  \
     qwen4exp_mmq::LaunchScreen<n>(w, sketch, x, bounds, s, M, K,           \
                                   selections, masks, kept, input_stride,   \
-                                  stream);                                 \
+                                  stream, progress); \
     break;
     GUFO_SCREEN_CASE(1)
     GUFO_SCREEN_CASE(2)

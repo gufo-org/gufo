@@ -26,4 +26,10 @@ namespace gufo::models::qwen4exp::rocm::testing {
 /// of a decode step's mixers do.
 void EvictCaches(const void* data, std::size_t bytes, hipStream_t stream);
 
+/// Fills the room of `blocks` workgroups, two per workgroup processor, until
+/// the host clears `*hold` or `ticks` of 10 ns have passed. Each adds one to
+/// `*started`; both words are coherent host memory.
+void OccupyGpu(int blocks, const std::uint32_t* hold, std::uint32_t* started,
+               std::uint64_t ticks, hipStream_t stream);
+
 }  // namespace gufo::models::qwen4exp::rocm::testing

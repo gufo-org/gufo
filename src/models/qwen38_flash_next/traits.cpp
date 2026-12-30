@@ -105,9 +105,6 @@ constexpr qwen4exp::Dflash2PolicyTable kDflash2Policy{
 
 class FlashNextTraits final : public qwen4exp::ModelTraits {
 public:
-  [[nodiscard]] bool reads_stored_steps() const noexcept override {
-    return true;
-  }
   [[nodiscard]] const qwen4exp::Geometry& geometry() const noexcept override {
     return qwen4exp::kFlashNextGeometry;
   }

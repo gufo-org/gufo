@@ -562,10 +562,11 @@ inline constexpr std::uint32_t kC12MixerK = 256;
 
 /// SmallGemm of an F16 projection's 12.25-bit copy, one to eight token rows:
 /// the same outputs at fewer bytes read. Returns false (launching nothing)
-/// for other widths and shapes.
+/// for other widths and shapes. `again`: the next launch multiplies the pass's
+/// further rows with the same weights.
 bool SmallGemmC12(const C12Weights& w, const float* x, float* out,
                   std::uint32_t n_tokens, std::uint32_t m, std::uint32_t k,
-                  hipStream_t stream, StepMark mark = {});
+                  hipStream_t stream, StepMark mark = {}, bool again = false);
 /// Encodes BF16 rows of `cols` (whole kC12ChunkK chunks, or one narrower
 /// chunk) in C12Weights' layout at `out`. A block whose exponents span more
 /// than 16 values, or whose base falls outside [kC12MinBase, kC12MaxBase],

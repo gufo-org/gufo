@@ -70,6 +70,7 @@ add_library(gufo_qwen_qwen4exp_engine STATIC EXCLUDE_FROM_ALL
   rocm/executor_passes.cpp
   rocm/executor_prefetch.cpp
   rocm/executor_screen.cpp
+  rocm/executor_shared_expert.cpp
   rocm/stages.cpp
   rocm/step_reader.cpp
   runner.cpp

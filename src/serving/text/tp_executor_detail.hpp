@@ -1,6 +1,7 @@
 #ifndef GUFO_SERVING_TEXT_TP_EXECUTOR_DETAIL_HPP_
 #define GUFO_SERVING_TEXT_TP_EXECUTOR_DETAIL_HPP_
 
+#include <bit>
 #include <cstdio>
 #include <exception>
 #include <limits>
@@ -17,6 +18,7 @@
 #include "src/formats/json/cpp/json.hpp"
 #include "src/runtime/cache/disk.hpp"
 #include "src/runtime/constraint/constraint_error.hpp"
+#include "src/runtime/lora/lora_leases.hpp"
 #include "src/serving/text/response_format.hpp"
 #include "src/serving/text/tp_executor.hpp"
 
@@ -58,6 +60,8 @@ inline void SetError(std::string* error, std::string message) {
       return "load-stashed";
     case TpInstructionOp::kDecodeBatch:
       return "batched decode";
+    case TpInstructionOp::kInstallLora:
+      return "lora";
     case TpInstructionOp::kEnd:
       return "end";
     case TpInstructionOp::kNone:
@@ -113,6 +117,32 @@ inline void DigestTpContext(
   }
 }
 
+/// Both ranks record which LoRA selection a state was bound to, so a request
+/// whose adapter terms reached rank 1 differently fails the agreement check.
+inline void DigestTpLora(
+    TpExecutionDigest& digest,
+    const std::shared_ptr<const ext::TextLoraSelection>& selection) {
+  if (selection == nullptr || selection->empty()) {
+    digest.Add(0);
+    return;
+  }
+  digest.Add(selection->size());
+  const auto tag = hip::PlanTags(*selection).cache;
+  digest.Add(tag.size());
+  for (const char ch : tag) {
+    digest.Add(static_cast<std::uint8_t>(ch));
+  }
+  for (const auto& term : *selection) {
+    const float scale = term.scale == 0.0f ? 0.0f : term.scale;
+    digest.Add(std::bit_cast<std::uint32_t>(scale));
+    digest.Add(term.multipliers.size());
+    for (const float multiplier : term.multipliers) {
+      const float canonical = multiplier == 0.0f ? 0.0f : multiplier;
+      digest.Add(std::bit_cast<std::uint32_t>(canonical));
+    }
+  }
+}
+
 /// A rank's component descriptors, as rank 1 reports them when the pair forms.
 [[nodiscard]] inline std::vector<std::byte> EncodeDescriptors(
     std::span<const cache::ComponentDescriptor> components) {
@@ -144,12 +174,13 @@ inline void DigestTpContext(
 }
 
 /// Why a batch member's failure breaks the pair, or empty when it does not:
-/// only a constraint's runtime failure under a constraint both ranks hold is
-/// met at the same point on both. Any other may be this rank's alone, and the
-/// peer may wait in an exchange this rank never makes.
+/// a constraint's runtime failure under a constraint both ranks hold, or
+/// nonfinite logits from an adapted forward both ranks ran, is met at the same
+/// point on both. Any other may be this rank's alone, and the peer may wait in
+/// an exchange this rank never makes.
 [[nodiscard]] inline std::string UnsharedMemberFailure(
     std::size_t member, const std::exception_ptr& failure,
-    bool constraint_shared) {
+    bool constraint_shared, bool lora_shared = false) {
   if (!failure)
     return {};
   std::string what = "unknown error";
@@ -157,6 +188,10 @@ inline void DigestTpContext(
     std::rethrow_exception(failure);
   } catch (const sampling::ConstraintRuntimeError& error) {
     if (constraint_shared)
+      return {};
+    what = error.what();
+  } catch (const sampling::NonfiniteLogits& error) {
+    if (lora_shared)
       return {};
     what = error.what();
   } catch (const std::exception& error) {

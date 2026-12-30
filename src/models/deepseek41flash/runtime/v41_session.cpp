@@ -1024,8 +1024,11 @@ int prepare(Cycle& c, char* error, size_t capacity) {
     /* A copy displaces a drafter's block, so with one a fresh copy from the
      * current answer needs the longer match. Without one it displaces nothing:
      * short matches gain there, also when few of their tokens are right. */
-    const size_t own = s->dspark || s->tp_dspark ? sampled_lookup_source_end(s)
-                                                 : Lookup::kNoResume;
+    const Lookup::Own own{
+        .start = s->dspark || s->tp_dspark ? sampled_lookup_source_end(s)
+                                           : Lookup::kNoResume,
+        .loops = !sampled,
+    };
     size_t agreed = 0;
     const auto match =
         s->lookup.Find(s->tokens, std::span<const int>(&anchor, 1),
@@ -1040,7 +1043,12 @@ int prepare(Cycle& c, char* error, size_t capacity) {
     if (match.length != 0) {
       c.copy_start = match.start;
       while (c.copied < std::min<size_t>(cap, agreed)) {
-        const int token = s->tokens[match.start + c.copied];
+        /* A loop's copy goes round it; its last token is the anchor. */
+        const size_t source =
+            match.start +
+            (match.period != 0 ? c.copied % match.period : c.copied);
+        const int token =
+            source < s->tokens.size() ? s->tokens[source] : anchor;
         c.block[1 + c.copied++] = token;
         if (ds41_token_is_stop(s->engine, token))
           break;

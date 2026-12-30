@@ -64,6 +64,9 @@ ext::TextLoraRegistration RegisterDeviceLora(
     if (!std::in_range<std::uint32_t>(site.inputs) ||
         !std::in_range<std::uint32_t>(site.outputs) ||
         !std::in_range<std::uint32_t>(site.experts) ||
+        (site.output_sliced &&
+         (site.output_first > site.outputs ||
+          site.output_count > site.outputs - site.output_first)) ||
         (site.layout != lora::TextLayout::Embedding && site.inputs % 4 != 0))
       throw std::invalid_argument(path + ": " + site.name +
                                   ": unsupported HIP factor dimensions");
@@ -88,10 +91,42 @@ ext::TextLoraRegistration UploadDeviceLora(
   };
   std::vector<Placement> placements;
   std::size_t bytes = 0;
-  for (const auto& pair : parsed.pairs) {
+  for (auto& pair : parsed.pairs) {
     const auto& site = sites[pair.declaration];
-    for (const auto* factor : {&pair.a, &pair.b}) {
-      const bool half = FitsHalf(*factor);
+    if (site.output_sliced &&
+        (site.output_first > site.outputs ||
+         site.output_count > site.outputs - site.output_first))
+      throw std::invalid_argument(path + ": " + site.name +
+                                  ": invalid output slice");
+    // Decide F16 vs F32 on the full B factor before slicing so every TP rank
+    // chooses the same precision and cache numerics tag as a single machine.
+    const bool factor_half[2] = {FitsHalf(pair.a), FitsHalf(pair.b)};
+    if (site.output_sliced) {
+      const std::size_t experts =
+          site.layout == lora::TextLayout::ExpertStack ? site.experts : 1;
+      const std::size_t full_expert =
+          static_cast<std::size_t>(site.outputs) * pair.rank;
+      const std::size_t slice_expert =
+          static_cast<std::size_t>(site.output_count) * pair.rank;
+      const std::size_t slice_offset =
+          static_cast<std::size_t>(site.output_first) * pair.rank;
+      if (pair.b.size() != experts * full_expert)
+        throw std::invalid_argument(path + ": " + site.name +
+                                    ": unexpected B factor element count");
+      if (slice_expert > 0) {
+        for (std::size_t e = 0; e < experts; ++e) {
+          const float* src = pair.b.data() + e * full_expert + slice_offset;
+          float* dst = pair.b.data() + e * slice_expert;
+          if (dst != src)
+            std::memmove(dst, src, slice_expert * sizeof(float));
+        }
+      }
+      pair.b.resize(experts * slice_expert);
+    }
+    const std::vector<float>* factors[2] = {&pair.a, &pair.b};
+    for (int i = 0; i < 2; ++i) {
+      const auto* factor = factors[i];
+      const bool half = factor_half[i];
       const std::size_t start = (bytes + 15) / 16 * 16,
                         width = half ? sizeof(__half) : sizeof(float);
       if (start < bytes || factor->size() > (SIZE_MAX - start) / width)
@@ -114,6 +149,8 @@ ext::TextLoraRegistration UploadDeviceLora(
   for (auto& pair : parsed.pairs)
     for (auto* factor : {&pair.a, &pair.b}) {
       const auto [offset, half] = placements[next++];
+      if (factor->empty())
+        continue;
       const auto raw = std::as_writable_bytes(std::span{*factor});
       if (half)
         for (std::size_t i = 0; i < factor->size(); ++i) {
@@ -141,10 +178,11 @@ ext::TextLoraRegistration UploadDeviceLora(
   for (std::size_t p = 0; p < parsed.pairs.size(); ++p) {
     const auto& pair = parsed.pairs[p];
     const auto& site = sites[pair.declaration];
+    const auto outputs = static_cast<std::uint32_t>(
+        site.output_sliced ? site.output_count : site.outputs);
     device->pairs.push_back(
         {stored(placements[2 * p]), stored(placements[2 * p + 1]), site.id,
-         static_cast<std::uint32_t>(site.inputs),
-         static_cast<std::uint32_t>(site.outputs), pair.rank});
+         static_cast<std::uint32_t>(site.inputs), outputs, pair.rank});
     const auto& stored_pair = device->pairs.back();
     if (stored_pair.a.half && stored_pair.b.half &&
         TileShape(stored_pair.inputs, pair.rank)) {

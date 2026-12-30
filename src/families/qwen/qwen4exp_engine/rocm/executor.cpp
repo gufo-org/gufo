@@ -1137,8 +1137,8 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
   // (issue #1107), the prefetch would too.
   e->decode_prefetch_ = e->decode_overlap_;
   // Strix Point has no cache behind L2 to read a step's weights into.
-  e->reads_steps_ = e->decode_prefetch_ && e->halo_wave32_ &&
-                    StepReaderCovers(model, e->options_.reads_stored_steps);
+  e->reads_steps_ =
+      e->decode_prefetch_ && e->halo_wave32_ && StepReaderCovers(model);
   return e;
 }
 

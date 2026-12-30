@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <mutex>
 
 #include "gufo/ext/text.hpp"
@@ -26,8 +27,17 @@ public:
   TextLoraRegistry(ext::TextModelRunner&, const ext::TextLoraOptions&);
   std::size_t size() const { return entries_.size(); }
   LoraSnapshot Admit(std::span<const ext::TextLoraScale>) const;
+  // Resolves an explicit per-request selection without falling back to the
+  // registry's mutable defaults (an empty span resolves to stock).
+  LoraSnapshot ResolveExplicit(std::span<const ext::TextLoraScale>) const;
   void Replace(std::span<const ext::TextLoraScale>);
   std::vector<LoraListing> List() const;
+  // SHA-256 digest of registered adapters' count, order, kinds, content
+  // fingerprints and initial scales (all zeros when no adapters are loaded).
+  [[nodiscard]] const std::array<std::uint8_t, 32>& StartupIdentity()
+      const noexcept {
+    return startup_identity_;
+  }
 
 private:
   LoraSnapshot Resolve(std::span<const ext::TextLoraScale>) const;
@@ -36,6 +46,7 @@ private:
     ext::TextLoraRegistration registration;
   };
   std::vector<Entry> entries_;
+  std::array<std::uint8_t, 32> startup_identity_{};
   mutable std::mutex mutex_;
   LoraSnapshot defaults_;
 };
@@ -79,6 +90,10 @@ public:
   const std::vector<std::uint8_t>& Selection() const {
     static const std::vector<std::uint8_t> stock;
     return inputs_ ? inputs_->selection : stock;
+  }
+  [[nodiscard]] std::span<const ext::TextLoraScale> Scales() const noexcept {
+    return selection_ ? std::span<const ext::TextLoraScale>(selection_->scales)
+                      : std::span<const ext::TextLoraScale>{};
   }
 
 private:

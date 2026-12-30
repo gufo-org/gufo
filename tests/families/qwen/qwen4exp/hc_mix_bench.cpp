@@ -5,12 +5,17 @@
 // rotate through `copies` sets (~7 MB each), well past the 32 MiB MALL.
 //
 // hc_mix_bench [mixers] [copies] [replays] [hidden] [moe] [next_bytes] [c12]
+//              [cached]
 //
 // A nonzero `moe` runs the fused MoE epilogue first and `next_bytes` loads
 // that much of another weight copy into the cache, as decode steps do.
 //
 // `hidden` picks the geometry: 2560 (Flash-Next, rank 320, the default) or
 // 2048 (Qwen4-35B-A3B, rank 256).
+//
+// A nonzero `cached` times only the fused mixer of that many tokens (1, 2, 4
+// or 8), with every copy read into the MALL first, as the step reader does:
+// `mixers` and `copies` of 4 and 4 fit.
 //
 // Prints the median over alternating rounds of each graph's median
 // microseconds per mixer for 1, 2, 4 and 8 tokens.
@@ -175,6 +180,7 @@ int main(int argc, char** argv) {
         argc > 6 ? std::size_t(std::atoll(argv[6])) / 16 * 16 : 0;
     // The projections' format: Q8_0, or BF16 in 12.25 bits.
     const bool c12 = argc > 7 && std::atoi(argv[7]) != 0;
+    const std::uint32_t cached = argc > 8 ? std::atoi(argv[8]) : 0;
     constexpr std::uint32_t kSlots = 8;
     const std::uint32_t kDim = kHidden * kStreams;
     hipStream_t stream = nullptr;
@@ -223,6 +229,8 @@ int main(int argc, char** argv) {
     void* evicting = Device(kEvictBytes);
     std::printf("tokens  five-launch_us  fused_us  speedup  cold_us\n");
     for (const std::uint32_t n : {1U, 2U, 4U, 8U}) {
+      if (cached != 0 && cached != n)
+        continue;
       const auto old_exec = Capture(stream, [&] {
         for (int m = 0; m < mixers; ++m) {
           const int c = m % copies;
@@ -283,7 +291,23 @@ int main(int argc, char** argv) {
             throw std::runtime_error("fused mixer rejected");
         }
       };
-      const auto fused_exec = Capture(stream, [&] { fused(false); });
+      // As behind the step reader, whose plain loads put the weights in the
+      // last-level cache.
+      const auto touch = [&] {
+        const std::size_t rows = std::size_t{kRank} * kDim;
+        for (int c = 0; c < copies; ++c)
+          for (void* w :
+               {c12 ? down12[c].rows : down[c], c12 ? up12[c].rows : up[c]})
+            q::testing::EvictCaches(
+                w, rows / 32 * (c12 ? q::kC12BlockBytes : 34) / 4096 * 4096,
+                stream);
+      };
+      const auto touch_exec = Capture(stream, touch);
+      const auto fused_exec = Capture(stream, [&] {
+        if (cached != 0)
+          touch();
+        fused(false);
+      });
       const auto cold_exec = Capture(stream, [&] { fused(true); });
       const auto evict_exec = Capture(stream, [&] {
         for (int m = 0; m < mixers; ++m)
@@ -292,12 +316,14 @@ int main(int argc, char** argv) {
       // Alternating rounds share whatever else loads the memory system.
       std::vector<double> old_rounds, fused_rounds, cold_rounds;
       for (int round = 0; round < 7; ++round) {
-        cold_rounds.push_back(
-            MedianMicros(cold_exec, stream, replays, mixers) -
-            MedianMicros(evict_exec, stream, replays, mixers));
-        old_rounds.push_back(MedianMicros(old_exec, stream, replays, mixers));
-        fused_rounds.push_back(
-            MedianMicros(fused_exec, stream, replays, mixers));
+        const auto time = [&](hipGraphExec_t exec) {
+          return MedianMicros(exec, stream, replays, mixers);
+        };
+        fused_rounds.push_back(time(fused_exec) -
+                               (cached != 0 ? time(touch_exec) : 0.0));
+        cold_rounds.push_back(cached != 0 ? 0.0
+                                          : time(cold_exec) - time(evict_exec));
+        old_rounds.push_back(cached != 0 ? 0.0 : time(old_exec));
       }
       std::sort(old_rounds.begin(), old_rounds.end());
       std::sort(cold_rounds.begin(), cold_rounds.end());
@@ -320,6 +346,7 @@ int main(int argc, char** argv) {
       (void)hipGraphExecDestroy(fused_exec);
       (void)hipGraphExecDestroy(cold_exec);
       (void)hipGraphExecDestroy(evict_exec);
+      (void)hipGraphExecDestroy(touch_exec);
     }
     return 0;
   } catch (const std::exception& error) {

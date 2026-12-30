@@ -9,14 +9,19 @@ TEST_CASE("RunnerForwardsPromptsAndProbes") {
   const auto& runner = *direct.runner;
   Require(runner.RenderPrompt(ChatRequest{}) == "toy rendered prompt",
           "TP runner forwards rendered prompts");
-  std::string lora_refusal;
-  try {
-    (void)direct.runner->TextLora()->Register("adapter.gguf");
-  } catch (const std::invalid_argument& exception) {
-    lora_refusal = exception.what();
+  Require(direct.runner->TextLora() == nullptr,
+          "TP runner exposes no LoRA capability when the wrapped runner has "
+          "none");
+  {
+    auto adaptable = std::make_shared<ToyRunner>(ToyOptions{.lora = true});
+    Direct adapted(adaptable);
+    Require(adapted.runner->TextLora() != nullptr,
+            "TP runner forwards LoRA capability when the wrapped runner "
+            "supports it");
+    const auto reg = adapted.runner->TextLora()->Register("/a/adapter.gguf");
+    Require(reg.handle != nullptr && reg.fingerprint.size() == 64,
+            "TP runner forwards LoRA registration to wrapped runner");
   }
-  Require(lora_refusal.find("TP2") != std::string::npos,
-          "a LoRA refusal names TP2: " + lora_refusal);
   using Status = TextModelRunner::DeviceProbeStatus;
   for (const auto status : {Status::kUsable, Status::kPending, Status::kLost}) {
     toy->probe_status = status;
