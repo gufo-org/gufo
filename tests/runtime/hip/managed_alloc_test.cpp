@@ -14,6 +14,8 @@ namespace {
 constexpr std::uint64_t kGiB = 1ull << 30;
 std::uint64_t heap_free = 0;
 std::uint64_t managed = 0;
+bool heap_taken = false;
+std::uint64_t heap_asked = 0;
 std::byte storage;
 int failures = 0;
 
@@ -32,9 +34,10 @@ hipError_t hipMemGetInfo(std::size_t* free, std::size_t* total) {
   return hipSuccess;
 }
 hipError_t hipMalloc(void** pointer, std::size_t bytes) {
-  if (bytes > heap_free)
+  if (heap_taken || bytes > heap_free)
     return hipErrorOutOfMemory;
   heap_free -= bytes;
+  heap_asked = bytes;
   *pointer = &storage;
   return hipSuccess;
 }
@@ -129,5 +132,31 @@ int main() {
   Expect(hip::AllocateDevice(&pointer, kGiB) == hipSuccess &&
              hip::ManagedBytes() == 39 * kGiB,
          "state that finds the heap short is counted");
+
+  // A session's rollback row: freed while other sessions run, so it must not
+  // share a huge page with its neighbour.
+  constexpr std::uint64_t kRow = 5985792;
+  managed = 0;
+  Expect(hip::AllocateDevice(&pointer, kRow) == hipSuccess &&
+             managed == 6 << 20 && hip::ManagedBytes() == 39 * kGiB + (6 << 20),
+         "state in managed memory takes whole huge pages");
+  managed = 0;
+  Expect(hip::AllocateDevice(&pointer, 4096) == hipSuccess && managed == 4096,
+         "a small buffer takes no whole huge page");
+  managed = 0;
+  heap_free = hip::kDispatchReserve + 8 * kGiB;
+  Expect(hip::AllocateDevice(&pointer, kRow) == hipSuccess && managed == 0 &&
+             heap_asked == kRow,
+         "the heap is asked for the bytes alone");
+  // The heap reads free, then another process takes it.
+  heap_taken = true;
+  Expect(
+      hip::AllocateDevice(&pointer, kRow) == hipSuccess && managed == 6 << 20,
+      "state that the heap refuses takes whole huge pages");
+  // Weights stay for the server's life, and there are thousands of them.
+  managed = 0;
+  Expect(
+      managed_weights.Allocate(&pointer, kRow) == hipSuccess && managed == kRow,
+      "weights take only their pages");
   return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }
