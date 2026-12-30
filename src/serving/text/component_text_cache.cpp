@@ -2958,6 +2958,7 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
                 "cache",
                 "schema=component-cache-v1 event=disk_restore tokens=" +
                     std::to_string(candidate.boundary) +
+                    " checkpoint_id=" + std::to_string(id.value) +
                     " bytes=" + std::to_string(timing.bytes) + " pieces=" +
                     std::to_string(timing.pieces) + " stream_acquire_ms=" +
                     std::to_string(timing.stream_acquire_ns / 1e6) +

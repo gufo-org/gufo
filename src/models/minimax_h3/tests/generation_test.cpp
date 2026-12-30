@@ -97,6 +97,9 @@ void TestDurations() {
   // Expected frame counts from the pinned Diffusers align_num_frames rule.
   for (const auto& [seconds, frames] :
        std::vector<std::pair<std::string_view, int>>{{"1", 22},
+                                                     {"4", 107},
+                                                     {"4.02", 107},
+                                                     {"4.48", 124},
                                                      {"5", 124},
                                                      {"6", 158},
                                                      {"7", 175},
@@ -107,7 +110,9 @@ void TestDurations() {
                                                      {"12", 294},
                                                      {"13", 328},
                                                      {"14", 345},
-                                                     {"14.375", 345}}) {
+                                                     {"14.375", 345},
+                                                     {"14.376", 345},
+                                                     {"15", 362}}) {
     Check(h3::ResolveDurationFrames(seconds) == frames,
           "duration uses the official 24-fps VAE grid");
     auto parameters = h3::ResolveGenerationPreset("exact-1344x768");
@@ -116,7 +121,7 @@ void TestDurations() {
     Check(h3::ValidateGenerationParameters(*parameters, &error), error);
   }
   for (const auto seconds :
-       {"", "0", "2", "4.99", "14.376", "15", "16", "nan", "inf", "5x"}) {
+       {"", "0", "2", "3.99", "15.01", "16", "nan", "inf", "5x"}) {
     Check(!h3::ResolveDurationFrames(seconds),
           "invalid or over-limit aligned duration is rejected");
   }
@@ -321,6 +326,47 @@ void TestKeyframeCanvas() {
         "keyframe canvases below the vision minimum are rejected");
 }
 
+void TestAspectRatio() {
+  // The shapes MiniMax lists, at the released 768-pixel budget; expected sizes
+  // from the pinned Diffusers resolve_canvas_size.
+  struct Case {
+    const char* ratio;
+    int width;
+    int height;
+  };
+  constexpr Case kCases[] = {
+      {"21:9", 1536, 672}, {"16:9", 1344, 768}, {"4:3", 1024, 768},
+      {"1:1", 768, 768},   {"3:4", 768, 1024},  {"9:16", 768, 1344},
+  };
+  std::string error;
+  for (const Case& test : kCases) {
+    auto parameters = h3::ResolveGenerationPreset("exact-1344x768", &error);
+    parameters->aspect_ratio = test.ratio;
+    const auto resolved = h3::ResolveAspectRatioParameters(*parameters, &error);
+    Check(resolved.has_value() && resolved->internal_width == test.width &&
+              resolved->internal_height == test.height &&
+              resolved->output_width == test.width &&
+              resolved->output_height == test.height,
+          std::string("released canvas for ") + test.ratio);
+    Check(h3::ValidateGenerationParameters(*parameters, &error), error);
+    Check(h3::GenerationParametersJson(*parameters, 1, "")
+                  .find(std::string("\"aspect_ratio\": \"") + test.ratio) !=
+              std::string::npos,
+          "the parameter report names the aspect ratio");
+  }
+  auto parameters = h3::ResolveGenerationPreset("exact", &error);
+  const auto unchanged = h3::ResolveAspectRatioParameters(*parameters, &error);
+  Check(unchanged.has_value() && unchanged->internal_width == 512 &&
+            unchanged->internal_height == 512,
+        "without an aspect ratio the preset's canvas stays");
+  for (const char* ratio : {"16", "16:", ":9", "16:9x", "0:1", "-16:9", "5:1",
+                            "1:5", "16x9", "99999999999:1"}) {
+    parameters->aspect_ratio = ratio;
+    Check(!h3::ValidateGenerationParameters(*parameters, &error),
+          std::string("invalid aspect ratio is rejected: ") + ratio);
+  }
+}
+
 void TestAtomicFrames() {
   const std::filesystem::path root =
       std::filesystem::temp_directory_path() /
@@ -434,6 +480,7 @@ int main() {
   TestGateRankedBlocks();
   TestPresetsAndReports();
   TestKeyframeCanvas();
+  TestAspectRatio();
   TestAtomicFrames();
   TestAtomicLatents();
 #if !defined(ENGINE_ENABLE_HIP)

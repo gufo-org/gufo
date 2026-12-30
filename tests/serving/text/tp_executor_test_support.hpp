@@ -134,6 +134,8 @@ struct ToyOptions {
   /// PlanPrefill reports `prefill_chunk` as the pass width, which
   /// PrefillPlanned applies.
   bool plan_prefill{false};
+  /// Capture checkpoints inside a prefill pass, on a pair too.
+  bool in_pass{false};
   /// Prefill continues a prompt exactly only from multiples of this.
   std::size_t prefill_alignment{1};
   /// Widest batched plan offered; one offers only serial steps. With `mtp`,
@@ -240,6 +242,8 @@ public:
   void SetCancellationCheck(const CancellationCheck&) override;
 
   std::vector<TextRunnerToken> tokens;
+  /// Boundaries the last PrefillKeeping kept.
+  std::vector<std::size_t> kept;
   bool has_logits{false};
   /// The bound context's shade, zero without one.
   std::uint8_t shade{0};
@@ -312,7 +316,9 @@ public:
                           .batched_multi_token_decode_max_width =
                               options_.mtp ? options_.width : 0,
                           .prefix_reuse = options_.cache,
+                          .in_pass_checkpoint = options_.in_pass,
                           .prefill_alignment = options_.prefill_alignment,
+                          .max_in_pass_checkpoints = 4,
                       },
             .scheduling = {.pass_tokens = 512}};
   }
@@ -496,6 +502,54 @@ public:
       std::size_t offset, std::size_t max_input_tokens,
       std::uint32_t plan) const override {
     return PrefillPass(state, prompt, offset, max_input_tokens, plan);
+  }
+  [[nodiscard]] bool TpInPassCheckpoints() const override {
+    return options_.in_pass;
+  }
+  [[nodiscard]] std::optional<std::size_t> PrefillCheckpointBytes(
+      const TextRunnerState&, std::span<const TextRunnerToken> prompt,
+      std::size_t offset, std::size_t max_input_tokens,
+      std::size_t boundary) const override {
+    const auto end =
+        offset + std::min({max_input_tokens, prompt.size() - offset,
+                           options_.prefill_chunk});
+    return options_.in_pass && boundary > offset && boundary < end
+               ? std::optional<std::size_t>(0)
+               : std::nullopt;
+  }
+  [[nodiscard]] TextPrefillStep PrefillThrough(
+      TextRunnerState& state, std::span<const TextRunnerToken> prompt,
+      std::size_t offset, std::size_t max_input_tokens,
+      std::span<const std::size_t> boundaries,
+      const InPassConsumer& consume) const override {
+    const auto step =
+        PrefillKeeping(state, prompt, offset, max_input_tokens, boundaries);
+    for (std::size_t i = 0; i < boundaries.size(); ++i)
+      ReadPrefillCapture(state, i, [&] { consume(i); });
+    return step;
+  }
+  [[nodiscard]] TextPrefillStep PrefillKeeping(
+      TextRunnerState& state, std::span<const TextRunnerToken> prompt,
+      std::size_t offset, std::size_t max_input_tokens,
+      std::span<const std::size_t> boundaries) const override {
+    Toy(state).kept.assign(boundaries.begin(), boundaries.end());
+    for (const auto boundary : boundaries)
+      Record("keep " + std::to_string(boundary));
+    return PrefillPass(state, prompt, offset, max_input_tokens,
+                       options_.prefill_chunk);
+  }
+  /// Shows the slot as it was at the boundary, then as it is now again.
+  void ReadPrefillCapture(TextRunnerState& state, std::size_t index,
+                          const std::function<void()>& read) const override {
+    auto& toy = Toy(state);
+    const auto rows = std::span<const TextRunnerToken>(toy.tokens);
+    const auto show = [&](std::span<const TextRunnerToken> shown) {
+      (void)toy.adapter.FakeAdapter::Invalidate(toy.slot);
+      toy.adapter.Append(toy.slot, shown, shown);
+    };
+    show(rows.first(toy.kept.at(index)));
+    read();
+    show(rows);
   }
   [[nodiscard]] TextPrefillStep PrefillPass(
       TextRunnerState& state, std::span<const TextRunnerToken> prompt,
@@ -872,12 +926,14 @@ public:
     return runner1_->CommittedBacking();
   }
   /// Waits until rank 1's store, with every write and unlink done, is as
-  /// `done` asks: rank 0's notices arrive asynchronously.
+  /// `done` asks: rank 0's notices arrive asynchronously. They follow a
+  /// syncfs, which waits for everything the host has yet to write: over 10 s
+  /// on a CI runner that has just built the tree.
   void WaitForPeerStore(
       const std::function<bool(const gufo::cache::TpPeerStore::Stats&)>& done,
       const std::string& what) {
     const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        std::chrono::steady_clock::now() + std::chrono::seconds(40);
     while (std::chrono::steady_clock::now() < deadline) {
       if (executor_->FlushPeerStore(std::chrono::seconds(1)) &&
           done(PeerStore())) {

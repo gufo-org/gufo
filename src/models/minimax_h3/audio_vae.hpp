@@ -1,6 +1,7 @@
 #ifndef GUFO_MODELS_MINIMAX_H3_AUDIO_VAE_HPP_
 #define GUFO_MODELS_MINIMAX_H3_AUDIO_VAE_HPP_
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -16,6 +17,13 @@ inline constexpr int kH3AudioVaeLatentChannels = 32;
 inline constexpr int kH3AudioVaeStereoChannels = 2;
 inline constexpr int kH3AudioVaeSampleRate = 32000;
 inline constexpr int kH3AudioVaeHopLength = 800;
+
+// Per-channel statistics of the AudioVAE's latents, from its config.
+[[nodiscard]] bool ReadAudioLatentNormalization(
+    const ModelInventory& inventory,
+    std::array<float, kH3AudioVaeLatentChannels>* mean,
+    std::array<float, kH3AudioVaeLatentChannels>* deviation,
+    std::string* error = nullptr);
 
 struct AudioWaveform {
   int channels{0};

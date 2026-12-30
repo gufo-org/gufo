@@ -177,6 +177,51 @@ int main() {
               ds41_tp_engram_decode_columns(0, 500, 24) == 12,
           "similar drives share a small pass");
   }
+  {
+    /* Steps that may score behind a ticket: a prompt pass's one group and each
+     * group of a verification must be of few rows. */
+    bool prompt = true, verification = true;
+    for (std::uint32_t n = 1; n <= 9; ++n) {
+      prompt = prompt && ds41_scores_beside(n, false, 8) == (n <= 4);
+      verification = verification && ds41_scores_beside(n, true, 8) == (n <= 8);
+      for (std::uint32_t t0 = 0; t0 < n;) {
+        const auto group = ds41_next_score_group(t0, n, n, 4);
+        verification = verification && group.few && group.rows >= 1 &&
+                       group.rows <= kScoreFewRows;
+        t0 += group.rows;
+      }
+      prompt = prompt && ds41_next_score_group(0, n, n, 480).few == (n <= 4) &&
+               ds41_next_score_group(0, n, n, 480).rows == n;
+    }
+    Check(prompt, "a prompt step of 5 to 8 rows scores as an ordinary launch");
+    Check(verification, "a verification scores in groups of few rows");
+  }
+  {
+    /* A rank's rows take the score kernels of the undivided pass, at every
+     * length and at the group sizes of several contexts. */
+    std::size_t other = 0, uncovered = 0, long_groups = 0;
+    for (const std::uint32_t limit : {48u, 112u, 240u, 480u, 992u, 1984u})
+      for (std::uint32_t n = 1; n <= 8192; ++n) {
+        const std::uint32_t last = (n - 1) / limit * limit;
+        const bool short_last = n - last <= kScoreFewRows;
+        const std::uint32_t split = n >= 512 ? ds41_tp_pass_split(n) : n;
+        std::uint32_t next = 0;
+        for (const std::uint32_t end : {split, n})
+          for (std::uint32_t t0 = next; t0 < end; next = t0) {
+            const auto group = ds41_next_score_group(t0, end, n, limit);
+            if (group.rows == 0)
+              break;
+            long_groups += group.rows > limit;
+            /* No group holds rows of both kinds. */
+            other += group.few != (short_last && t0 >= last) ||
+                     group.few != (short_last && t0 + group.rows > last);
+            t0 += group.rows;
+          }
+        uncovered += next != n;
+      }
+    Check(other == 0, "a divided pass scores each row as the undivided one");
+    Check(uncovered == 0 && long_groups == 0, "the groups cover the pass");
+  }
   if (failures == 0) {
     std::printf("tp_plan_test: ok\n");
   }

@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "src/models/minimax_h3/runtime.hpp"
+#include "src/models/minimax_h3/attention.hip.hpp"
 #include "src/models/minimax_h3/vision_tower.hpp"
 #include "src/models/minimax_h3/weight_loader.hpp"
 
@@ -137,15 +138,6 @@ __device__ __forceinline__ std::uint16_t F2B(float value) {
 }
 __device__ __forceinline__ float RoundB(float value) {
   return B2F(F2B(value));
-}
-
-__global__ void Bf16ToFloatKernel(const std::uint16_t* input, float* output,
-                                  std::size_t n) {
-  const std::size_t i =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (i < n) {
-    output[i] = B2F(input[i]);
-  }
 }
 
 // Linear epilogue: f32 GEMM result plus f32 bias, one bf16 conversion
@@ -294,91 +286,6 @@ __global__ void PositionKernel(const std::uint16_t* input,
       B2F(table[(static_cast<std::size_t>(y1) * 48U + x1) * kHidden + c]) *
       (dy * dx);
   output[i] = F2B(B2F(input[i]) + RoundB(p0 + p1 + p2 + p3));
-}
-
-// token-major [rows][heads*dim] <-> head-major [heads][rows][dim]
-__global__ void HeadLayoutKernel(const std::uint16_t* input,
-                                 std::uint16_t* output, std::uint32_t rows,
-                                 std::uint32_t row_stride) {
-  const std::size_t i =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (i >= static_cast<std::size_t>(rows) * kHeads * kHeadDim) {
-    return;
-  }
-  const std::uint32_t row = static_cast<std::uint32_t>(i / (kHeads * kHeadDim));
-  const std::uint32_t rest =
-      static_cast<std::uint32_t>(i % (kHeads * kHeadDim));
-  const std::uint32_t head = rest / kHeadDim;
-  const std::uint32_t d = rest % kHeadDim;
-  output[static_cast<std::size_t>(head) * rows * kHeadDim +
-         static_cast<std::size_t>(row) * kHeadDim + d] =
-      input[static_cast<std::size_t>(row) * row_stride + rest];
-}
-
-// Attention tile output: head-major f32 tile [heads][count][dim] for query
-// rows [start, start+count) -> bf16 token-major rows of [rows][heads*dim].
-__global__ void TileOutKernel(const float* tile, std::uint16_t* destination,
-                              std::uint32_t rows_total, std::uint32_t start,
-                              std::uint32_t count) {
-  (void)rows_total;
-  const std::size_t i =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (i >= static_cast<std::size_t>(count) * kHeads * kHeadDim) {
-    return;
-  }
-  const std::uint32_t head = static_cast<std::uint32_t>(i / (count * kHeadDim));
-  const std::uint32_t rest = static_cast<std::uint32_t>(i % (count * kHeadDim));
-  const std::uint32_t row = rest / kHeadDim;
-  const std::uint32_t d = rest % kHeadDim;
-  destination[(static_cast<std::size_t>(start + row) * kHeads + head) *
-                  kHeadDim +
-              d] = F2B(tile[i]);
-}
-
-// Row-parallel softmax over f32 score rows with the 1/sqrt(dim) scale baked
-// in. Rows live in a [heads][tile][rows_total] score buffer; blockIdx.x
-// enumerates head-major (head * count + local_query_row).
-__global__ void SoftmaxKernel(const float* scores, float* probabilities,
-                              std::uint32_t columns, std::uint32_t count,
-                              std::uint32_t tile, float scale) {
-  __shared__ float scratch[256];
-  const std::uint32_t head = blockIdx.x / count;
-  const std::uint32_t local = blockIdx.x % count;
-  const std::size_t offset =
-      (static_cast<std::size_t>(head) * tile + local) * columns;
-  float maximum = -INFINITY;
-  for (std::uint32_t i = threadIdx.x; i < columns; i += blockDim.x) {
-    maximum = fmaxf(maximum, scores[offset + i] * scale);
-  }
-  scratch[threadIdx.x] = maximum;
-  __syncthreads();
-  for (unsigned stride = blockDim.x / 2U; stride != 0U; stride >>= 1U) {
-    if (threadIdx.x < stride) {
-      scratch[threadIdx.x] =
-          fmaxf(scratch[threadIdx.x], scratch[threadIdx.x + stride]);
-    }
-    __syncthreads();
-  }
-  maximum = scratch[0];
-  __syncthreads();
-  float sum = 0.0F;
-  for (std::uint32_t i = threadIdx.x; i < columns; i += blockDim.x) {
-    sum += expf(scores[offset + i] * scale - maximum);
-  }
-  scratch[threadIdx.x] = sum;
-  __syncthreads();
-  for (unsigned stride = blockDim.x / 2U; stride != 0U; stride >>= 1U) {
-    if (threadIdx.x < stride) {
-      scratch[threadIdx.x] += scratch[threadIdx.x + stride];
-    }
-    __syncthreads();
-  }
-  sum = scratch[0];
-  __syncthreads();
-  for (std::uint32_t i = threadIdx.x; i < columns; i += blockDim.x) {
-    probabilities[offset + i] =
-        expf(scores[offset + i] * scale - maximum) / sum;
-  }
 }
 
 constexpr unsigned kThreads = 256U;
@@ -545,79 +452,6 @@ public:
     return true;
   }
 
-  // S[h] = Q[h] K[h]^T with bf16 in, f32 out (row-major per head).
-  bool Scores(const std::uint16_t* key_major, std::size_t key_stride,
-              const std::uint16_t* query_major, std::size_t query_stride,
-              float* scores, std::size_t scores_stride,
-              std::uint32_t query_rows, std::uint32_t key_rows,
-              std::uint32_t dim, std::uint32_t heads, hipStream_t stream,
-              std::string* error) {
-    constexpr float alpha = 1.0F;
-    constexpr float beta = 0.0F;
-    if (rocblas_set_stream(handle_, stream) != rocblas_status_success) {
-      vt::Fail(error, "MiniMax H3 vision tower set stream failed");
-      return false;
-    }
-    const rocblas_status status = rocblas_gemm_strided_batched_ex(
-        handle_, rocblas_operation_transpose, rocblas_operation_none,
-        static_cast<rocblas_int>(key_rows),
-        static_cast<rocblas_int>(query_rows), static_cast<rocblas_int>(dim),
-        &alpha, key_major, rocblas_datatype_bf16_r,
-        static_cast<rocblas_int>(dim), static_cast<rocblas_stride>(key_stride),
-        query_major, rocblas_datatype_bf16_r, static_cast<rocblas_int>(dim),
-        static_cast<rocblas_stride>(query_stride), &beta, scores,
-        rocblas_datatype_f32_r, static_cast<rocblas_int>(key_rows),
-        static_cast<rocblas_stride>(scores_stride), scores,
-        rocblas_datatype_f32_r, static_cast<rocblas_int>(key_rows),
-        static_cast<rocblas_stride>(scores_stride),
-        static_cast<rocblas_int>(heads), rocblas_datatype_f32_r,
-        rocblas_gemm_algo_standard, 0, 0);
-    if (status != rocblas_status_success) {
-      vt::Fail(error, "MiniMax H3 vision tower score GEMM failed: " +
-                          std::to_string(static_cast<int>(status)));
-      return false;
-    }
-    return true;
-  }
-
-  // O[h] = P[h] V[h], f32 in and out. Probabilities live in a
-  // [heads][tile][key_rows] buffer (p_batch_stride elements per head); the
-  // output is a contiguous [heads][query_rows][dim] tile.
-  bool Values(const float* v_head_major, const float* probabilities,
-              float* output_head_major, std::uint32_t query_rows,
-              std::uint32_t key_rows, std::uint32_t dim, std::uint32_t heads,
-              std::size_t p_batch_stride, hipStream_t stream,
-              std::string* error) {
-    constexpr float alpha = 1.0F;
-    constexpr float beta = 0.0F;
-    if (rocblas_set_stream(handle_, stream) != rocblas_status_success) {
-      vt::Fail(error, "MiniMax H3 vision tower set stream failed");
-      return false;
-    }
-    // Row-major O[m=q][n=d] = P[m][k] V[k][n] as column-major:
-    // O_cm(d,q) = V_cm(d,k) P_cm(k,q) with V head-major contiguous.
-    const rocblas_status status = rocblas_gemm_strided_batched_ex(
-        handle_, rocblas_operation_none, rocblas_operation_none,
-        static_cast<rocblas_int>(dim), static_cast<rocblas_int>(query_rows),
-        static_cast<rocblas_int>(key_rows), &alpha, v_head_major,
-        rocblas_datatype_f32_r, static_cast<rocblas_int>(dim),
-        static_cast<rocblas_stride>(key_rows) * dim, probabilities,
-        rocblas_datatype_f32_r, static_cast<rocblas_int>(key_rows),
-        static_cast<rocblas_stride>(p_batch_stride), &beta, output_head_major,
-        rocblas_datatype_f32_r, static_cast<rocblas_int>(dim),
-        static_cast<rocblas_stride>(query_rows) * dim, output_head_major,
-        rocblas_datatype_f32_r, static_cast<rocblas_int>(dim),
-        static_cast<rocblas_stride>(query_rows) * dim,
-        static_cast<rocblas_int>(heads), rocblas_datatype_f32_r,
-        rocblas_gemm_algo_standard, 0, 0);
-    if (status != rocblas_status_success) {
-      vt::Fail(error, "MiniMax H3 vision tower value GEMM failed: " +
-                          std::to_string(static_cast<int>(status)));
-      return false;
-    }
-    return true;
-  }
-
 private:
   rocblas_handle handle_{nullptr};
 };
@@ -695,10 +529,8 @@ bool EncodeOneVision(const VisionTowerWeights& weights,
   // buffers, no cross-role swaps: x is the running residual, y is LayerNorm
   // output, qkv the attention projection, mlp the 4304-wide intermediate,
   // merge_out the 5120-wide merged tokens.
-  Buffer pixel_device, x, y, qkv, mlp, merge_out, attn_out, head_q, head_k,
-      head_v, v_float;
-  Buffer probabilities, scores, out_head, rope;
-  const std::size_t tile = rows < 1024U ? rows : 1024U;
+  Buffer pixel_device, x, y, qkv, mlp, merge_out, attn_out, attention_scratch,
+      rope;
   const std::size_t hidden_bytes =
       static_cast<std::size_t>(rows) * kHidden * 2U;
   const std::size_t merged_out_bytes = merged * kOut * 2U;
@@ -709,14 +541,8 @@ bool EncodeOneVision(const VisionTowerWeights& weights,
                     error) ||
       !merge_out.Allocate(merged_out_bytes, error) ||
       !attn_out.Allocate(hidden_bytes, error) ||
-      !head_q.Allocate(qkv.bytes(), error) ||
-      !head_k.Allocate(qkv.bytes(), error) ||
-      !head_v.Allocate(qkv.bytes(), error) ||
-      !v_float.Allocate(static_cast<std::size_t>(rows) * kQkv * 4U, error) ||
-      !scores.Allocate(static_cast<std::size_t>(kHeads) * tile * rows * 4U,
-                       error) ||
-      !probabilities.Allocate(scores.bytes(), error) ||
-      !out_head.Allocate(static_cast<std::size_t>(rows) * kQkv * 4U, error) ||
+      !attention_scratch.Allocate(
+          dit_ops::VisionAttentionScratch(rows) * 2U, error) ||
       !rope.Allocate(frequencies.size() * sizeof(float), error)) {
     cleanup();
     return false;
@@ -738,8 +564,6 @@ bool EncodeOneVision(const VisionTowerWeights& weights,
     cleanup();
     return false;
   }
-
-  const float attention_scale = 1.0F / std::sqrt(static_cast<float>(kHeadDim));
 
   // patch_embed Linear + pos_embed.
   auto linear = [&](const std::uint16_t* weight, const std::uint16_t* bias,
@@ -802,54 +626,11 @@ bool EncodeOneVision(const VisionTowerWeights& weights,
       if (!Checked("rotary", error)) {
         return false;
       }
-      // Full head-major transposes of the three qkv regions.
-      HeadLayoutKernel<<<Grid(static_cast<std::size_t>(rows) * kQkv), kThreads,
-                         0, stream>>>(qkv.As<std::uint16_t>(),
-                                      head_q.As<std::uint16_t>(), rows, kQkv);
-      HeadLayoutKernel<<<Grid(static_cast<std::size_t>(rows) * kQkv), kThreads,
-                         0, stream>>>(qkv.As<std::uint16_t>() + kHidden,
-                                      head_k.As<std::uint16_t>(), rows, kQkv);
-      HeadLayoutKernel<<<Grid(static_cast<std::size_t>(rows) * kQkv), kThreads,
-                         0, stream>>>(qkv.As<std::uint16_t>() + kHidden * 2U,
-                                      head_v.As<std::uint16_t>(), rows, kQkv);
-      if (!Checked("head layout", error)) {
+      dit_ops::LaunchVisionWmmaAttention(
+          qkv.As<std::uint16_t>(), attn_out.As<std::uint16_t>(),
+          attention_scratch.As<std::uint16_t>(), rows, stream);
+      if (!Checked("attention", error)) {
         return false;
-      }
-      Bf16ToFloatKernel<<<Grid(static_cast<std::size_t>(rows) * kQkv), kThreads,
-                          0, stream>>>(head_v.As<std::uint16_t>(),
-                                       v_float.As<float>(),
-                                       static_cast<std::size_t>(rows) * kQkv);
-      if (!Checked("v convert", error)) {
-        return false;
-      }
-      for (std::uint32_t start = 0; start < rows; start += tile) {
-        const std::uint32_t count = rows - start < tile ? rows - start : tile;
-        if (!roc.Scores(head_k.As<std::uint16_t>(), rows * kHeadDim,
-                        head_q.As<std::uint16_t>() +
-                            static_cast<std::size_t>(start) * kHeadDim,
-                        rows * kHeadDim, scores.As<float>(),
-                        static_cast<std::size_t>(tile) * rows, count, rows,
-                        kHeadDim, kHeads, stream, error)) {
-          return false;
-        }
-        SoftmaxKernel<<<kHeads * count, kThreads, 0, stream>>>(
-            scores.As<float>(), probabilities.As<float>(), rows, count, tile,
-            attention_scale);
-        if (!Checked("softmax", error)) {
-          return false;
-        }
-        if (!roc.Values(v_float.As<float>(), probabilities.As<float>(),
-                        out_head.As<float>(), count, rows, kHeadDim, kHeads,
-                        static_cast<std::size_t>(tile) * rows, stream, error)) {
-          return false;
-        }
-        TileOutKernel<<<Grid(static_cast<std::size_t>(count) * kQkv), kThreads,
-                        0, stream>>>(out_head.As<float>(),
-                                     attn_out.As<std::uint16_t>(), rows, start,
-                                     count);
-        if (!Checked("attention tile", error)) {
-          return false;
-        }
       }
       if (!linear(b.proj_w.As<std::uint16_t>(), b.proj_b.As<std::uint16_t>(),
                   attn_out.As<std::uint16_t>(), kHidden, kHidden, rows,

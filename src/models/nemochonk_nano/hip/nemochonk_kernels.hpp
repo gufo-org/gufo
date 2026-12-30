@@ -109,7 +109,23 @@ struct DenseMatrix {
   bool bf16{false};
   int n{0};
   int k{0};
+  /// The same values in 12 bits each, for the decode GEMVs (PackDense12);
+  /// null when they are not held.
+  const std::uint32_t* packed{nullptr};
 };
+
+/// 12-bit values: a sign, a 4-bit exponent and the BF16 mantissa, relative to
+/// the row's largest exponent. Exponent 0 marks a value too small for that:
+/// its mantissa bits index the row's kFar exact values. Behind the rows
+/// (k * 3 / 8 words each): [n][kFar] far values, then [n] row scales.
+inline constexpr int kDense12Far = 128;
+[[nodiscard]] constexpr std::size_t Dense12Words(int n, int k) {
+  return static_cast<std::size_t>(n) * (k / 8 * 3 + kDense12Far + 1);
+}
+/// Packs the BF16 matrix `w` (k a multiple of 256) into `out`; sets *misses
+/// when a row has more than kDense12Far far values or one that is not finite.
+void PackDense12(hipStream_t s, const DenseMatrix& w, std::uint32_t* out,
+                 int* misses);
 
 enum class Epilogue : int {
   kStore = 0,  // y = W x
@@ -412,12 +428,17 @@ void Attention(hipStream_t s, const float* q, int ldq, const __half* k_cache,
 void RouterSelect(hipStream_t s, const float* logits, const float* bias,
                   float scale, std::int32_t* ids, float* weights, int rows);
 
+/// Maximum number of (row, slot) pairs in one MoeUp or MoeDownSlots
+/// launch. MoeGroupEntries scans only this many entries, even in prefill.
+inline constexpr int kMoeEntries = 160;
+
 /// h[t][j][n] = relu2(W_up[ids[t][j]] latent[t]) for the 10 slots. Streamed
 /// experts (Mxfp4Experts::table) skip the slots whose id is -1, here and in
 /// MoeDownSlots: launches over disjoint slots fill the rows one launch over
-/// all of them does.
+/// all of them does. With relu=false, leave the projection unactivated so
+/// LoRA can add to it before the squared ReLU.
 void MoeUp(hipStream_t s, const Mxfp4Experts& up, const float* latent,
-           const std::int32_t* ids, float* h, int rows);
+           const std::int32_t* ids, float* h, int rows, bool relu = true);
 
 /// yslot[t][j][m] = W_down[ids[t][j]] h[t][j].
 void MoeDownSlots(hipStream_t s, const Mxfp4Experts& down, const float* h,

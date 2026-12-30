@@ -13,8 +13,10 @@
 #include <random>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
+#include "src/models/minimax_h3/attention.hip.hpp"
 #include "src/models/minimax_h3/prompt_encoder.hpp"
 #include "src/models/minimax_h3/prompt_encoder_ops.hip.hpp"
 #include "src/models/minimax_h3/tokenizer.hpp"
@@ -33,6 +35,7 @@ using gufo::minimax_h3::PromptEncoderOptions;
 using gufo::minimax_h3::PromptEncoderTelemetry;
 using gufo::minimax_h3::Tokenizer;
 namespace h3ops = gufo::minimax_h3::ops;
+namespace h3dit = gufo::minimax_h3::dit_ops;
 
 int failures = 0;
 
@@ -233,126 +236,125 @@ void CheckHeadNormRopeKernels() {
                  ToFloat(ToBf16(-0.416F))) < 0.04F);
 }
 
-void CheckAttentionKernel() {
-  constexpr std::uint32_t kSequence = 2;
-  constexpr std::uint32_t kQueryHeads = 2;
-  constexpr std::uint32_t kKeyValueHeads = 1;
-  constexpr std::uint32_t kHeadDimension = 4;
-  std::vector<std::uint16_t> query = {
-      ToBf16(1), ToBf16(0), ToBf16(0), ToBf16(0), ToBf16(0), ToBf16(1),
-      ToBf16(0), ToBf16(0), ToBf16(1), ToBf16(1), ToBf16(0), ToBf16(0),
-      ToBf16(0), ToBf16(1), ToBf16(1), ToBf16(0)};
-  std::vector<std::uint16_t> key = {ToBf16(1), ToBf16(0), ToBf16(0), ToBf16(0),
-                                    ToBf16(0), ToBf16(1), ToBf16(0), ToBf16(0)};
-  std::vector<std::uint16_t> value = {ToBf16(1), ToBf16(2), ToBf16(3),
-                                      ToBf16(4), ToBf16(5), ToBf16(6),
-                                      ToBf16(7), ToBf16(8)};
-  DeviceArray<std::uint16_t> d_query(query.size());
-  DeviceArray<std::uint16_t> d_key(key.size());
-  DeviceArray<std::uint16_t> d_value(value.size());
-  DeviceArray<std::uint16_t> d_output(query.size());
-  CHECK(d_query.CopyFrom(query));
-  CHECK(d_key.CopyFrom(key));
-  CHECK(d_value.CopyFrom(value));
-  h3ops::LaunchCausalGqa(d_query.get(), d_key.get(), d_value.get(),
-                         d_output.get(), kSequence, kQueryHeads, kKeyValueHeads,
-                         kHeadDimension, 0.5F, nullptr);
-  CHECK(hipDeviceSynchronize() == hipSuccess);
-  std::vector<std::uint16_t> got(query.size());
-  CHECK(d_output.CopyTo(got));
-  const std::vector<float> first_row = {1, 2, 3, 4, 1, 2, 3, 4};
-  CheckClose(std::span(got).first(first_row.size()), first_row, 0.02F);
-  for (const std::uint16_t element : got) {
-    CHECK(std::isfinite(ToFloat(element)));
-  }
-}
+struct HostAttention {
+  std::size_t query_heads;
+  std::size_t key_value_heads;
+  std::size_t dimension;
+  bool causal;
+};
 
-// Every row of a prompt-sized attention against the host, many times: a missing
-// barrier in the kernels spoils a few rows in some of the runs.
-void CheckAttentionRows(std::uint32_t key_value_heads) {
-  constexpr std::uint32_t kSequence = 200;
-  constexpr std::uint32_t kQueryHeads = 64;
-  constexpr std::uint32_t kHeadDimension = 128;
-  constexpr int kRounds = 100;
-  const float scale = 1.0F / std::sqrt(static_cast<float>(kHeadDimension));
-  std::mt19937 random(1);
+// An attention kernel against the host in FP64 for a few heads and rows.
+// `launch` takes row-major [row][Q, K, V] values. Repeated runs must agree: a
+// missing barrier spoils a few rows in some of them.
+template<typename Launch>
+void CheckAttention(std::string_view name, const HostAttention& shape,
+                    std::uint32_t rows, float spread, const Launch& launch) {
+  const auto [query_heads, key_value_heads, dimension, causal] = shape;
+  const std::size_t shared = query_heads / key_value_heads;
+  std::mt19937 random(rows);
   std::normal_distribution<float> normal;
-  const auto fill = [&](std::uint32_t heads) {
-    std::vector<std::uint16_t> values(static_cast<std::size_t>(kSequence) *
-                                      heads * kHeadDimension);
-    std::ranges::generate(values, [&] { return ToBf16(normal(random)); });
+  const auto fill = [&](std::size_t heads, float size) {
+    std::vector<std::uint16_t> values(rows * heads * dimension);
+    std::ranges::generate(values,
+                          [&] { return ToBf16(size * normal(random)); });
     return values;
   };
-  const auto query = fill(kQueryHeads);
-  const auto key = fill(key_value_heads);
-  const auto value = fill(key_value_heads);
-
-  std::vector<float> expected(query.size());
-  std::vector<float> weights(kSequence);
-  for (std::size_t row = 0; row < kSequence; ++row) {
-    for (std::size_t head = 0; head < kQueryHeads; ++head) {
-      const std::size_t at = (row * kQueryHeads + head) * kHeadDimension;
-      const std::size_t shared = head / (kQueryHeads / key_value_heads);
+  const auto query = fill(query_heads, spread);
+  const auto key = fill(key_value_heads, spread);
+  const auto value = fill(key_value_heads, 1.0F);
+  std::vector<std::uint16_t> got(query.size()), again(query.size());
+  launch(query, key, value, got);
+  for (int round = 0; round < 20; ++round) {
+    launch(query, key, value, again);
+    CHECK(got == again);
+  }
+  double square = 0;
+  double size = 0;
+  std::vector<double> weights(rows), expected(dimension);
+  for (std::size_t row = 0; row < rows; ++row) {
+    if (row > 130 && row + 130 < rows && row % 61 != 0) {
+      continue;
+    }
+    const std::size_t keys = causal ? row + 1 : rows;
+    for (const std::size_t head :
+         {std::size_t{0}, query_heads / 2 + 1, query_heads - 1}) {
+      const std::size_t at = (row * query_heads + head) * dimension;
       const auto pair = [&](std::size_t key_row) {
-        return (key_row * key_value_heads + shared) * kHeadDimension;
+        return (key_row * key_value_heads + head / shared) * dimension;
       };
-      float maximum = -INFINITY;
-      for (std::size_t key_row = 0; key_row <= row; ++key_row) {
-        float dot = 0.0F;
-        for (std::size_t column = 0; column < kHeadDimension; ++column) {
-          dot += ToFloat(ToBf16(ToFloat(query[at + column]) * scale)) *
-                 ToFloat(key[pair(key_row) + column]);
+      for (std::size_t other = 0; other < keys; ++other) {
+        double dot = 0;
+        for (std::size_t column = 0; column < dimension; ++column) {
+          dot += static_cast<double>(ToFloat(query[at + column])) *
+                 ToFloat(key[pair(other) + column]);
         }
-        weights[key_row] = dot;
-        maximum = std::max(maximum, dot);
+        weights[other] = dot / std::sqrt(static_cast<double>(dimension));
       }
-      float sum = 0.0F;
-      for (std::size_t key_row = 0; key_row <= row; ++key_row) {
-        weights[key_row] = std::exp(weights[key_row] - maximum);
-        sum += weights[key_row];
-      }
-      for (std::size_t key_row = 0; key_row <= row; ++key_row) {
-        for (std::size_t column = 0; column < kHeadDimension; ++column) {
-          expected[at + column] += weights[key_row] / sum *
-                                   ToFloat(value[pair(key_row) + column]);
+      const double maximum = *std::max_element(
+          weights.begin(), weights.begin() + static_cast<std::ptrdiff_t>(keys));
+      double sum = 0;
+      std::ranges::fill(expected, 0.0);
+      for (std::size_t other = 0; other < keys; ++other) {
+        const double weight = std::exp(weights[other] - maximum);
+        sum += weight;
+        for (std::size_t column = 0; column < dimension; ++column) {
+          expected[column] += weight * ToFloat(value[pair(other) + column]);
         }
+      }
+      for (std::size_t column = 0; column < dimension; ++column) {
+        const double exact = expected[column] / sum;
+        const double error = ToFloat(got[at + column]) - exact;
+        size += exact * exact;
+        square += error * error;
       }
     }
   }
+  const double relative = std::sqrt(square / size);
+  std::cout << name << " attention rows=" << rows << " spread=" << spread
+            << " relative_error=" << relative << '\n';
+  // Wide scores also widen the rounding of their BF16 factors.
+  CHECK(relative < 0.004 * std::max(1.0F, spread));
+}
 
-  DeviceArray<std::uint16_t> d_query(query.size());
-  DeviceArray<std::uint16_t> d_key(key.size());
-  DeviceArray<std::uint16_t> d_value(value.size());
-  DeviceArray<std::uint16_t> d_output(query.size());
-  CHECK(d_query.CopyFrom(query));
-  CHECK(d_key.CopyFrom(key));
-  CHECK(d_value.CopyFrom(value));
-  std::vector<std::uint16_t> got(query.size());
-  std::size_t wrong = 0;
-  float largest = 0.0F;
-  for (int round = 0; round < kRounds; ++round) {
-    h3ops::LaunchCausalGqa(d_query.get(), d_key.get(), d_value.get(),
-                           d_output.get(), kSequence, kQueryHeads,
-                           key_value_heads, kHeadDimension, scale, nullptr);
-    CHECK(hipDeviceSynchronize() == hipSuccess);
-    CHECK(d_output.CopyTo(got));
-    for (std::size_t at = 0; at < got.size(); at += kHeadDimension) {
-      float error = 0.0F;
-      for (std::size_t column = 0; column < kHeadDimension; ++column) {
-        const float difference =
-            std::abs(ToFloat(got[at + column]) - expected[at + column]);
-        if (!(difference <= error)) {
-          error = std::isfinite(difference) ? difference : INFINITY;
-        }
-      }
-      largest = std::max(largest, error);
-      wrong += error > 0.02F ? 1 : 0;
-    }
-  }
-  std::cout << "attention key_value_heads=" << key_value_heads
-            << " rounds=" << kRounds << " wrong_rows=" << wrong
-            << " maximum_error=" << largest << '\n';
-  CHECK(wrong == 0);
+void CheckCausalAttention(std::uint32_t rows, float spread) {
+  DeviceArray<std::uint16_t> query(std::size_t{rows} * 64 * 128);
+  DeviceArray<std::uint16_t> key(std::size_t{rows} * 8 * 128);
+  DeviceArray<std::uint16_t> value(std::size_t{rows} * 8 * 128);
+  DeviceArray<std::uint16_t> output(std::size_t{rows} * 64 * 128);
+  DeviceArray<std::uint16_t> scratch(h3dit::CausalAttentionScratch(rows));
+  CheckAttention("causal", {64, 8, 128, true}, rows, spread,
+                 [&](const auto& q, const auto& k, const auto& v, auto& got) {
+                   CHECK(query.CopyFrom(q) && key.CopyFrom(k) &&
+                         value.CopyFrom(v));
+                   h3dit::LaunchCausalWmmaAttention(
+                       query.get(), key.get(), value.get(), output.get(),
+                       scratch.get(), rows, nullptr);
+                   CHECK(hipDeviceSynchronize() == hipSuccess);
+                   CHECK(output.CopyTo(got));
+                 });
+}
+
+void CheckVisionAttention(std::uint32_t rows, float spread) {
+  constexpr std::size_t kWidth = std::size_t{16} * 72;
+  DeviceArray<std::uint16_t> qkv(3 * kWidth * rows);
+  DeviceArray<std::uint16_t> output(kWidth * rows);
+  DeviceArray<std::uint16_t> scratch(h3dit::VisionAttentionScratch(rows));
+  std::vector<std::uint16_t> packed(3 * kWidth * rows);
+  CheckAttention("vision", {16, 16, 72, false}, rows, spread,
+                 [&](const auto& q, const auto& k, const auto& v, auto& got) {
+                   for (std::size_t i = 0; i < q.size(); ++i) {
+                     const std::size_t at = i / kWidth * 3 * kWidth + i % kWidth;
+                     packed[at] = q[i];
+                     packed[at + kWidth] = k[i];
+                     packed[at + 2 * kWidth] = v[i];
+                   }
+                   CHECK(qkv.CopyFrom(packed));
+                   h3dit::LaunchVisionWmmaAttention(qkv.get(), output.get(),
+                                                    scratch.get(), rows,
+                                                    nullptr);
+                   CHECK(hipDeviceSynchronize() == hipSuccess);
+                   CHECK(output.CopyTo(got));
+                 });
 }
 
 bool CheckAnalytic() {
@@ -367,11 +369,13 @@ bool CheckAnalytic() {
   CheckElementwiseKernels();
   CheckRmsNormKernel();
   CheckHeadNormRopeKernels();
-  CheckAttentionKernel();
-  // The model's 8 key and value heads share a workgroup; with 4 every query
-  // head has its own, as the model has for long prompts.
-  CheckAttentionRows(8);
-  CheckAttentionRows(4);
+  for (const std::uint32_t rows : {1U, 33U, 129U, 777U}) {
+    CheckCausalAttention(rows, 1.0F);
+    CheckVisionAttention(rows, 1.0F);
+  }
+  // Wide enough to move the base of the softmax.
+  CheckCausalAttention(777U, 3.0F);
+  CheckVisionAttention(777U, 3.0F);
   return true;
 }
 

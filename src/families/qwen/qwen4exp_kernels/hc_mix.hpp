@@ -8,7 +8,26 @@
 #include <cstdint>
 #include <gufo/ext/experimental/steering_kernels.hpp>
 
+#include "src/families/qwen/qwen4exp_kernels/step_mark.hpp"
+#include "src/families/qwen/qwen4exp_model/config.hpp"
+
 namespace gufo::models::qwen4exp::rocm {
+
+/// Storage of a fused mixer's projections. kC12: their BF16 weights as stored,
+/// losslessly in 12.25 bits each (the engine's EncodeC12): per row, per chunk
+/// of min(cols, 2,048) weights, a byte of sign and mantissa per weight, a
+/// nibble of exponent per weight (byte i of eight weights: weight i low,
+/// i + 4 high) and a base exponent per 32 weights. A zero base escapes its
+/// block to 32 BF16 weights in the side rows, at the index its first four code
+/// bytes hold. The projections then multiply the F32 rows, not their Q8_1
+/// codes, in SmallGemm's order for whole rows.
+enum class HcMixWeights : std::uint8_t { kQ8_0, kC12 };
+
+/// Whether HcMixQ8Fused takes geometry `g`'s mixers as kC12 rows: `down` in
+/// four chunks of 2,048 weights, `up` in one of 256.
+constexpr bool HcMixTakesC12(const Geometry& g) {
+  return g.hidden == 2048 && g.hc_rank == 256;
+}
 
 /// Operands of HcMixQ8Fused: the decode combine HcCombineQ8_1 would run
 /// (res, block_out, inject, gamma, xn, xn_q8), the next mixer's Q8_0
@@ -53,6 +72,13 @@ struct HcFusedMix {
   /// Optional: the steering term of block_out's write, applied to the row as
   /// the combine reads it (a null direction leaves it unsteered).
   ::gufo::hip::SteeringTerm steer{};
+  /// Format of `down` and `up`, and their escaped blocks (kC12). kC12 writes
+  /// neither `xn_q8` nor `lo_q8`.
+  HcMixWeights weights{HcMixWeights::kQ8_0};
+  const void* down_side{nullptr};
+  const void* up_side{nullptr};
+  /// Optional: says when the launch starts and when it is over.
+  StepMark mark{};
 };
 /// Device bytes of HcMixQ8Fused's counters and intermediates. Allocate them
 /// zeroed once; every launch leaves its counters zero again, so captured

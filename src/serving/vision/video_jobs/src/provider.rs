@@ -1,7 +1,7 @@
 //! The provider of the video model behind the C++ callbacks: what a request
 //! may ask for, and the payload of a job.
 
-use crate::ffi::{GufoVideoJobsBytes, GufoVideoProvider};
+use crate::ffi::{GufoVideoJobsBytes, GufoVideoProvider, ReadUrlFn};
 use gufo_ffi::guard;
 use gufo_serve_host::{NO_MEMORY, copy};
 use gufo_video_parameters::{GufoVideoParameters, Parameters};
@@ -47,7 +47,7 @@ unsafe extern "C" fn message<T>(out: *mut c_void, data: *const u8, len: usize) {
 }
 
 #[allow(unsafe_code)]
-unsafe extern "C" fn image_bytes(out: *mut c_void, data: *const u8, len: usize) {
+unsafe extern "C" fn url_bytes(out: *mut c_void, data: *const u8, len: usize) {
     // SAFETY: as for `message`.
     unsafe {
         let bytes = gufo_ffi::input(data, len).unwrap_or_default();
@@ -136,10 +136,19 @@ impl Provider {
     /// The bytes of an image data URL, or `None` when it cannot be read, also
     /// for want of memory.
     pub fn read_image_url(&self, url: &[u8]) -> Result<Option<Vec<u8>>, Raised> {
-        let read = self.table.read_image_url.ok_or_else(missing)?;
+        Self::read_url(self.table.read_image_url, url)
+    }
+
+    /// The same for a data URL of an image, a video or an audio file.
+    pub fn read_reference_url(&self, url: &[u8]) -> Result<Option<Vec<u8>>, Raised> {
+        Self::read_url(self.table.read_reference_url, url)
+    }
+
+    fn read_url(read: Option<ReadUrlFn>, url: &[u8]) -> Result<Option<Vec<u8>>, Raised> {
+        let read = read.ok_or_else(missing)?;
         // SAFETY: as above.
         let answer = ask(|out| unsafe {
-            read(GufoVideoJobsBytes::new(url), image_bytes, message::<Vec<u8>>, out)
+            read(GufoVideoJobsBytes::new(url), url_bytes, message::<Vec<u8>>, out)
         })?;
         Ok(answer.ok().flatten())
     }

@@ -1,19 +1,28 @@
 # Qwen3-TTS benchmarks
 
-All tables but the [NPU](#npu)'s are from 2026-12-24, Windows 11 on gfx1151
-(Strix Halo), ROCm 10.1, 128 GiB of which 96 for the GPU, BF16, the
-`windows-release` build of this version, measured over HTTP with
-`tools/bench/model-bench.py --model qwen3-tts`
-(see [benchmark methodology](../../benchmarks.md#model-benchmark-driver)),
-which also wrote the [speech samples](samples/samples.json). The transport,
-buffered concurrency and memory tables were added with its `record` command.
+**The GPU rows of CustomVoice and Base for Strix Halo are the Gorgon Halo values,
+copied.** They were measured on Gorgon Halo only (Ryzen AI Max+ PRO 495, Radeon
+8065S, about 187 GiB of unified memory, Linux 7.3.9, ROCm 10.1, `performance`
+power profile) on December 30, 2026, with the Nix release build of main
+`a925c950`, BF16, over HTTP with `tools/bench/bench-model.py qwen3-tts`
+(see [benchmark methodology](../../benchmarks.md#model-benchmark-driver)), which
+also wrote their [speech samples](samples/samples.json). The next Strix Halo run
+replaces them.
+
+Measured on Strix Halo are the [NPU](#npu) table and the VoiceDesign rows and
+sample, which weren't measured again: they are from December 24, 2026
+(`70474eaf`, Windows 11). In that run, CustomVoice and Base took 8 to 18% longer
+per request than in the copied rows, and Base held 7.9 GiB instead of 7.7 GiB.
+The hosts, operating systems and versions all differ, so this is no measurement
+of the platforms alone.
+
 The same [37-word paragraph](QUALITY.md) is used for all three variants:
 seed 42, automatic language, talker T 0.7 / top-k 20 / top-p 0.85,
 predictor T 0.8 / top-k 30 / top-p 0.9. Base clones the 10-second
 `tests/functional/fixtures/audio/clear-english-voice.wav` with its transcript
 (`--voice narrator=... --voice-text narrator=...`).
 
-On the same machine, CustomVoice unless noted, medians of repeated seeded
+On one Windows machine (Strix Halo, December 24, 2026), CustomVoice unless noted, medians of repeated seeded
 requests before and after the
 [decode, predictor and prompt programs](EXPERIMENTS.md).
 First audio is the first PCM bytes of a streamed request; every waveform is the
@@ -54,9 +63,9 @@ model's files dropped from the page cache, median of three launches:
 <!-- bench:loading -->
 | Variant | Ready (s) |
 | --- | ---: |
-| CustomVoice | 1.80 |
 | VoiceDesign | 1.79 |
-| Base ICL | 2.24 |
+| CustomVoice | 1.72 |
+| Base ICL | 2.42 |
 <!-- /bench -->
 
 Component-only uploads exclude **215 MiB** of unused speech-encoder weights
@@ -72,9 +81,9 @@ RTF = request time / generated audio duration, lower is better.
 <!-- bench:single-request -->
 | Variant | Total (s) | Real-time factor (x) |
 | --- | ---: | ---: |
-| CustomVoice | 1.304 | 0.255 |
 | VoiceDesign | 1.303 | 0.254 |
-| Base ICL | 1.311 | 0.256 |
+| CustomVoice | 1.169 | 0.228 |
+| Base ICL | 1.175 | 0.229 |
 <!-- /bench -->
 
 Streamed PCM, first audio and the complete request:
@@ -82,9 +91,9 @@ Streamed PCM, first audio and the complete request:
 <!-- bench:streaming -->
 | Variant | First audio (s) | Total (s) |
 | --- | ---: | ---: |
-| CustomVoice | 0.016 | 1.329 |
 | VoiceDesign | 0.016 | 1.313 |
-| Base ICL | 0.018 | 1.319 |
+| CustomVoice | 0.015 | 1.196 |
+| Base ICL | 0.015 | 1.201 |
 <!-- /bench -->
 
 All three variants return identical buffered/streamed PCM and repeat their
@@ -105,9 +114,9 @@ a warmup; WebSocket uses TCP_NODELAY:
 <!-- bench:transports -->
 | Transport | First audio (s) | Total (s) |
 | --- | ---: | ---: |
-| PCM HTTP | 0.016 | 1.295 |
-| SSE | 0.016 | 1.296 |
-| WebSocket | 0.016 | 1.310 |
+| PCM HTTP | 0.014 | 1.196 |
+| SSE | 0.014 | 1.195 |
+| WebSocket | 0.015 | 1.202 |
 <!-- /bench -->
 
 WAV, PCM and SSE return identical PCM bytes. Those of WebSocket differ at its
@@ -116,13 +125,13 @@ default `split_granularity`, `none`, where the talker gets the text as it arrive
 <!-- bench:multi-request -->
 | Concurrent requests | CustomVoice Total (s) | CustomVoice Real-time speed (x) | Base ICL Total (s) | Base ICL Real-time speed (x) |
 | ---: | ---: | ---: | ---: | ---: |
-| 1 | 1.298 | 3.94 | 1.299 | 3.94 |
-| 2 | 1.428 | 7.15 | 1.358 | 7.41 |
-| 4 | 1.456 | 13.30 | 1.452 | 13.30 |
-| 8 | 1.782 | 20.99 | 1.837 | 20.39 |
+| 1 | 1.171 | 4.37 | 1.176 | 4.35 |
+| 2 | 1.213 | 8.29 | 1.223 | 8.22 |
+| 4 | 1.321 | 14.76 | 1.339 | 14.56 |
+| 8 | 1.580 | 23.38 | 1.629 | 22.69 |
 <!-- /bench -->
 
-Buffered WAV. Wall time is per 64-frame request; speed is the group's summed
+Buffered WAV, three timed bursts after one warm-up. Wall time is per 64-frame request; speed is the group's summed
 real-time speed.
 
 GPU execution uses frame-level continuous batching across up to 8 concurrent
@@ -143,21 +152,100 @@ time:
 <!-- bench:concurrent-streaming -->
 | Variant | Concurrent requests | First audio (s) | Total (s) | Real-time speed per request (x) | Real-time speed (x) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Base ICL | 1 | 0.018 | 1.319 | 3.88 | 3.88 |
-| Base ICL | 2 | 0.023 | 1.416 | 3.62 | 7.21 |
-| Base ICL | 4 | 0.030 | 1.606 | 3.19 | 12.51 |
-| Base ICL | 8 | 0.083 | 2.158 | 2.37 | 18.83 |
+| CustomVoice | 1 | 0.014 | 1.195 | 4.28 | 4.28 |
+| CustomVoice | 2 | 0.018 | 1.278 | 4.01 | 7.99 |
+| CustomVoice | 4 | 0.023 | 1.450 | 3.53 | 13.85 |
+| CustomVoice | 8 | 0.066 | 1.911 | 2.68 | 21.14 |
+| Base ICL | 1 | 0.015 | 1.201 | 4.26 | 4.26 |
+| Base ICL | 2 | 0.019 | 1.289 | 3.97 | 7.93 |
+| Base ICL | 4 | 0.029 | 1.471 | 3.48 | 13.64 |
+| Base ICL | 8 | 0.080 | 1.960 | 2.61 | 20.63 |
 <!-- /bench -->
 
 ## Memory
 
-Peak of the server's dedicated and shared usage in Windows' GPU Process Memory
-counters, every 100 ms over three 64-frame Base ICL requests:
+Peak device memory in use, less that in use before the server started, every
+100 ms over three 64-frame Base ICL requests. CustomVoice peaks at 7.0 GiB.
 
 <!-- bench:memory -->
 | Workload | Peak device memory (GiB) |
 | --- | ---: |
-| 64 frames | 7.90 |
+| 64 frames | 7.71 |
+<!-- /bench -->
+
+## Gorgon Halo
+
+The measured values that the tables above copy (Radeon 8065S).
+
+### Loading
+
+<!-- bench:loading@gorgon-halo -->
+| Variant | Ready (s) |
+| --- | ---: |
+| CustomVoice | 1.72 |
+| Base ICL | 2.42 |
+<!-- /bench -->
+
+### Single request, buffered WAV
+
+<!-- bench:single-request@gorgon-halo -->
+| Variant | Total (s) | Real-time factor (x) |
+| --- | ---: | ---: |
+| CustomVoice | 1.169 | 0.228 |
+| Base ICL | 1.175 | 0.229 |
+<!-- /bench -->
+
+### Single request, streamed PCM
+
+<!-- bench:streaming@gorgon-halo -->
+| Variant | First audio (s) | Total (s) |
+| --- | ---: | ---: |
+| CustomVoice | 0.015 | 1.196 |
+| Base ICL | 0.015 | 1.201 |
+<!-- /bench -->
+
+### Transports
+
+<!-- bench:transports@gorgon-halo -->
+| Transport | First audio (s) | Total (s) |
+| --- | ---: | ---: |
+| PCM HTTP | 0.014 | 1.196 |
+| SSE | 0.014 | 1.195 |
+| WebSocket | 0.015 | 1.202 |
+<!-- /bench -->
+
+### Concurrent requests, buffered WAV
+
+<!-- bench:multi-request@gorgon-halo -->
+| Concurrent requests | CustomVoice Total (s) | CustomVoice Real-time speed (x) | Base ICL Total (s) | Base ICL Real-time speed (x) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 1.171 | 4.37 | 1.176 | 4.35 |
+| 2 | 1.213 | 8.29 | 1.223 | 8.22 |
+| 4 | 1.321 | 14.76 | 1.339 | 14.56 |
+| 8 | 1.580 | 23.38 | 1.629 | 22.69 |
+<!-- /bench -->
+
+### Concurrent requests, streamed PCM
+
+<!-- bench:concurrent-streaming@gorgon-halo -->
+| Variant | Concurrent requests | First audio (s) | Total (s) | Real-time speed per request (x) | Real-time speed (x) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CustomVoice | 1 | 0.014 | 1.195 | 4.28 | 4.28 |
+| CustomVoice | 2 | 0.018 | 1.278 | 4.01 | 7.99 |
+| CustomVoice | 4 | 0.023 | 1.450 | 3.53 | 13.85 |
+| CustomVoice | 8 | 0.066 | 1.911 | 2.68 | 21.14 |
+| Base ICL | 1 | 0.015 | 1.201 | 4.26 | 4.26 |
+| Base ICL | 2 | 0.019 | 1.289 | 3.97 | 7.93 |
+| Base ICL | 4 | 0.029 | 1.471 | 3.48 | 13.64 |
+| Base ICL | 8 | 0.080 | 1.960 | 2.61 | 20.63 |
+<!-- /bench -->
+
+### Memory
+
+<!-- bench:memory@gorgon-halo -->
+| Workload | Peak device memory (GiB) |
+| --- | ---: |
+| 64 frames | 7.71 |
 <!-- /bench -->
 
 ## Reproduction

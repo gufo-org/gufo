@@ -421,14 +421,18 @@ __device__ inline int GetIQ4XSScale(std::size_t index,
   return (lo | (hi << 4)) - 32;
 }
 
-/// Byte-wise subtraction of a small constant from four packed bytes.
-/// Setting bit 7 of every byte first stops a borrow from crossing into the next
-/// byte, and the final XOR removes it again, so each byte independently becomes
-/// its two's-complement value. Every use here feeds a value that is known to
-/// fit in int8 after the subtraction.
-__device__ inline std::uint32_t SubBytes(std::uint32_t v,
-                                         std::uint32_t bias) noexcept {
-  return ((v | 0x80808080U) - bias) ^ 0x80808080U;
+/// Carry-free 2-op SWAR bias subtraction for packed unsigned 6-bit values
+/// (each byte in [0, 63]): adding 0x60 stays in [0x60, 0x9F] without cross-byte
+/// carry, and XOR 0x80 maps [0..63] to two's-complement int8 [-32..31].
+__device__ inline std::uint32_t SubU6Bias32(std::uint32_t v) noexcept {
+  return (v + 0x60606060U) ^ 0x80808080U;
+}
+
+/// Carry-free 2-op SWAR bias subtraction for packed unsigned 3-bit values
+/// (each byte in [0, 7]): adding 0x7C stays in [0x7C, 0x83] without cross-byte
+/// carry, and XOR 0x80 maps [0..7] to two's-complement int8 [-4..3].
+__device__ inline std::uint32_t SubU3Bias4(std::uint32_t v) noexcept {
+  return (v + 0x7C7C7C7CU) ^ 0x80808080U;
 }
 
 /// Applies the 16-entry IQ4 codebook to four 4-bit indices at once.
@@ -571,7 +575,7 @@ __device__ inline void DecodeQuantSub16(core::GgmlType type,
         const std::uint32_t low = (low_bits[i] >> ql_shift) & 0x0F0F0F0FU;
         const std::uint32_t high = (high_bits[i] >> qh_shift) & 0x03030303U;
         // Each byte is 0..63 here, so the biased subtract lands in [-32, 31].
-        out.w[i] = SubBytes(low | (high << 4U), 0x20202020U);
+        out.w[i] = SubU6Bias32(low | (high << 4U));
       }
       const std::size_t scale_index = (half * 8) + (segment * 2) + (sub16 % 2);
       out.scale =
@@ -597,7 +601,7 @@ __device__ inline void DecodeQuantSub16(core::GgmlType type,
         const std::uint32_t bit = (mask_bits[i] >> high_shift) & 0x01010101U;
         // low is 0..3 and (bit << 2) is 0 or 4, so the sum stays inside its
         // byte and the biased subtract lands in [-4, 3].
-        out.w[i] = SubBytes(low + (bit << 2U), 0x04040404U);
+        out.w[i] = SubU3Bias4(low + (bit << 2U));
       }
       const std::size_t scale_index =
           (half * 8) + (scale_pair * 2) + (sub16 % 2);

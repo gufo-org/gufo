@@ -1,9 +1,9 @@
 // The announced memory need against the load it describes, built per model
 // (CMakeLists.txt). The counting walk must request exactly the bytes the load
-// allocates, with and without the MTP block, and must not touch the load.
+// allocates, with either draft model and without, and must not touch the load.
 //
-// CTest reads <ENV>_MODEL and <ENV>_MTP_MODEL, else the model store, and
-// skips without the model.
+// CTest reads <ENV>_MODEL, <ENV>_MTP_MODEL and <ENV>_DFLASH_MODEL, else the
+// model store, and skips without the model.
 
 #include <cstdint>
 #include <cstdlib>
@@ -28,13 +28,16 @@ bool Same(const char* what, std::uint64_t announced, std::uint64_t allocated) {
 }
 
 bool Check(const std::string& path, const std::string& mtp,
-           std::uint32_t context) {
-  std::cout << (mtp.empty() ? "without" : "with") << " MTP, context " << context
-            << '\n';
+           const std::string& dflash, std::uint32_t context) {
+  std::cout << (!mtp.empty()      ? "MTP"
+                : !dflash.empty() ? "DFlash2"
+                                  : "no drafts")
+            << ", context " << context << '\n';
   std::string error;
   const auto loaded = q::Model::Load(path,
                                      {.max_context = context,
                                       .mtp_model_path = mtp,
+                                      .dflash_model_path = dflash,
                                       .sessions = 2,
                                       .traits = &model::Traits(),
                                       .ops = &model::rocm::Ops()},
@@ -50,8 +53,9 @@ bool Check(const std::string& path, const std::string& mtp,
   }
   const auto allocated = loaded->Allocated();
   const auto& vision = loaded->VisionEncoder();
-  const auto mode = mtp.empty() ? gufo::core::SessionMode::kAutoregressive
-                                : gufo::core::SessionMode::kSpeculative;
+  const auto mode = mtp.empty() && dflash.empty()
+                        ? gufo::core::SessionMode::kAutoregressive
+                        : gufo::core::SessionMode::kSpeculative;
   bool ok =
       Same("weights", need->weight_bytes - (vision ? vision->WeightBytes() : 0),
            allocated.weights);
@@ -75,12 +79,19 @@ int main() {
               << "_MODEL names the model; skipping\n";
     return 77;
   }
-  bool ok = Check(path.string(), {}, 4096);
-  ok &= Check(path.string(), {}, 131072);
+  const auto dflash = gufo::testing::ModelPath(
+      QWEN4EXP_TEST_STORE_DFLASH, (prefix + "_DFLASH_MODEL").c_str());
+  bool ok = Check(path.string(), {}, {}, 4096);
+  ok &= Check(path.string(), {}, {}, 131072);
   if (!mtp.empty())
-    ok &= Check(path.string(), mtp.string(), 131072);
+    ok &= Check(path.string(), mtp.string(), {}, 131072);
   else
     std::cout << "SKIPPED with MTP: neither GUFO_MODELS_DIR nor " << prefix
               << "_MTP_MODEL names its file\n";
+  if (!dflash.empty())
+    ok &= Check(path.string(), {}, dflash.string(), 131072);
+  else
+    std::cout << "SKIPPED with DFlash2: neither GUFO_MODELS_DIR nor " << prefix
+              << "_DFLASH_MODEL names its file\n";
   return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

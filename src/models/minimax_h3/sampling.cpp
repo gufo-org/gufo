@@ -75,10 +75,14 @@ std::vector<Position3D> FrameGrid(int latent_height, int latent_width) {
       std::sqrt(static_cast<double>(latent_height) * latent_width);
   const double ratio_height = latent_height / area;
   const double ratio_width = latent_width / area;
-  const double step_height = ratio_height / static_cast<double>(rows);
-  const double step_width = ratio_width / static_cast<double>(columns);
   const double base_height = (1.0 - ratio_height) / 2.0;
   const double base_width = (1.0 - ratio_width) / 2.0;
+  // numpy.linspace divides the difference of the endpoints, which rounds
+  // differently from the ratio itself.
+  const double step_height =
+      ((base_height + ratio_height) - base_height) / static_cast<double>(rows);
+  const double step_width =
+      ((base_width + ratio_width) - base_width) / static_cast<double>(columns);
   std::size_t offset = 0;
   for (std::size_t row = 0; row < rows; ++row) {
     const double height =
@@ -156,9 +160,7 @@ std::optional<CanvasSize> ResolveCanvasSize(double aspect_width,
   }
   const double ratio = aspect_width / aspect_height;
   if (ratio < kH3MinimumAspectRatio || ratio > kH3MaximumAspectRatio) {
-    SetError(error,
-             "MiniMax H3 supports aspect ratios from 1:4 to 4:1; the "
-             "keyframe is outside that range");
+    SetError(error, "MiniMax H3 supports aspect ratios from 1:4 to 4:1");
     return std::nullopt;
   }
   double width = 0.0;
@@ -187,6 +189,24 @@ std::optional<CanvasSize> ResolveCanvasSize(double aspect_width,
   };
 }
 
+std::optional<CanvasSize> ResolveReferenceImageSize(int width, int height,
+                                                    std::string* error) {
+  if (width <= 0 || height <= 0 || width > 4.0 * height ||
+      height > 4.0 * width) {
+    SetError(error, "MiniMax H3 supports aspect ratios from 1:4 to 4:1");
+    return std::nullopt;
+  }
+  const double scale =
+      static_cast<double>(kH3ReferenceImageShortEdge) / std::min(width, height);
+  const auto side = [&](int value) {
+    return std::max(
+        kH3CanvasMultiple,
+        static_cast<int>(RoundHalfEven(value * scale / kH3CanvasMultiple)) *
+            kH3CanvasMultiple);
+  };
+  return CanvasSize{.width = side(width), .height = side(height)};
+}
+
 std::optional<GenerationGeometry> ResolveGenerationGeometry(
     int width, int height, int requested_frames, std::string* error) {
   if (width < kH3CanvasMultiple || height < kH3CanvasMultiple ||
@@ -205,14 +225,14 @@ std::optional<GenerationGeometry> ResolveGenerationGeometry(
   if (requested_frames < 5 || requested_frames > kH3MaximumFrames) {
     SetError(error,
              "MiniMax H3 requested frame count must be in the released "
-             "5..345 range");
+             "5..362 range");
     return std::nullopt;
   }
   const int frames = AlignFrameCount(requested_frames);
   if (frames > kH3MaximumFrames) {
     SetError(error,
              "MiniMax H3 aligned frame count exceeds the released 15-second "
-             "limit (345 aligned frames)");
+             "limit (362 aligned frames)");
     return std::nullopt;
   }
   GenerationGeometry geometry;
@@ -315,41 +335,68 @@ std::optional<TimeRowSchedule> BuildTimeRowSchedule(
   return rows;
 }
 
+namespace {
+
+float ConditionTimestep(const SigmaSchedule& schedule, std::size_t step,
+                        float held) {
+  return std::max(1.0F - schedule.video[step], held);
+}
+
+}  // namespace
+
 std::optional<TimeRowSchedule> BuildConditionedTimeRowSchedule(
-    const SigmaSchedule& schedule, std::string* error) {
+    const SigmaSchedule& schedule, bool visual_conditions,
+    bool audio_conditions, std::string* error) {
   std::optional<TimeRowSchedule> rows = BuildTimeRowSchedule(schedule, error);
   if (!rows) {
     return std::nullopt;
   }
-  const int evaluations = schedule.evaluations();
-  rows->condition_rows.resize(static_cast<std::size_t>(evaluations));
-  std::uint32_t shared = 0;
-  float shared_value = 0.0F;
-  bool have_shared = false;
-  for (int step = 0; step < evaluations; ++step) {
-    const std::size_t index = static_cast<std::size_t>(step);
-    // Reference: conditioned rows carry max(video timestep, 0.999) every
-    // step, deduplicated per forward by exact float equality (torch.unique);
-    // mirrors the video == audio branch above.
-    const float video = 1.0F - schedule.video[index];
-    const float audio = 1.0F - schedule.audio[index];
-    const float condition = video > kH3KeyframeConditionTimestep
-                                ? video
-                                : kH3KeyframeConditionTimestep;
-    if (condition == video) {
-      rows->condition_rows[index] = rows->video_rows[index];
-    } else if (condition == audio) {
-      rows->condition_rows[index] = rows->audio_rows[index];
-    } else if (have_shared && condition == shared_value) {
-      rows->condition_rows[index] = shared;
-    } else {
-      shared = rows->time_rows++;
-      shared_value = condition;
-      have_shared = true;
-      rows->condition_rows[index] = shared;
+  const std::size_t evaluations =
+      static_cast<std::size_t>(schedule.evaluations());
+  // Rows of one forward with equal timesteps share a time row (reference
+  // torch.unique, exact float equality), and so do equal rows of all steps.
+  const auto append = [&](float held, std::vector<std::uint32_t>* output) {
+    output->resize(evaluations);
+    std::optional<std::uint32_t> shared;
+    for (std::size_t step = 0; step < evaluations; ++step) {
+      const float condition = ConditionTimestep(schedule, step, held);
+      if (condition == 1.0F - schedule.video[step]) {
+        (*output)[step] = rows->video_rows[step];
+      } else if (condition == 1.0F - schedule.audio[step]) {
+        (*output)[step] = rows->audio_rows[step];
+      } else {
+        // Only the held value is left: the video timestep is below it.
+        if (!shared) {
+          shared = rows->time_rows++;
+        }
+        (*output)[step] = *shared;
+      }
     }
+  };
+  if (visual_conditions) {
+    append(kH3KeyframeConditionTimestep, &rows->condition_rows);
+  }
+  if (audio_conditions) {
+    append(kH3AudioConditionTimestep, &rows->audio_condition_rows);
   }
   return rows;
+}
+
+std::vector<float> TimeRowValues(const SigmaSchedule& schedule,
+                                 const TimeRowSchedule& rows) {
+  std::vector<float> times(rows.time_rows, 0.0F);
+  for (std::size_t step = 0; step < rows.video_rows.size(); ++step) {
+    times[rows.video_rows[step]] = 1.0F - schedule.video[step];
+    times[rows.audio_rows[step]] = 1.0F - schedule.audio[step];
+  }
+  const auto fill = [&](std::span<const std::uint32_t> ids, float held) {
+    for (std::size_t step = 0; step < ids.size(); ++step) {
+      times[ids[step]] = ConditionTimestep(schedule, step, held);
+    }
+  };
+  fill(rows.condition_rows, kH3KeyframeConditionTimestep);
+  fill(rows.audio_condition_rows, kH3AudioConditionTimestep);
+  return times;
 }
 
 std::string_view ToString(SegmentKind kind) noexcept {
@@ -362,129 +409,200 @@ std::string_view ToString(SegmentKind kind) noexcept {
       return "video";
     case SegmentKind::kVideoCondition:
       return "video-condition";
+    case SegmentKind::kAudioCondition:
+      return "audio-condition";
   }
   return "unknown";
 }
 
-std::optional<PackedLayout> BuildLayout(std::size_t text_rows,
-                                        const GenerationGeometry& geometry,
-                                        std::span<const double> anchor_temporal,
-                                        std::string* error) {
-  if (text_rows == 0 || text_rows > std::numeric_limits<std::uint32_t>::max() ||
-      geometry.width < kH3CanvasMultiple ||
-      geometry.height < kH3CanvasMultiple ||
-      geometry.width % kH3CanvasMultiple != 0 ||
-      geometry.height % kH3CanvasMultiple != 0 ||
-      static_cast<std::int64_t>(geometry.width) * geometry.height >
-          kH3MaximumPixels ||
-      geometry.latent_width != geometry.width / kH3VaeSpatialRatio ||
-      geometry.latent_height != geometry.height / kH3VaeSpatialRatio ||
-      geometry.temporal.video_latent_frames < 1 ||
-      geometry.temporal.audio_latent_frames < 0 ||
-      geometry.temporal.frames < 5 ||
-      geometry.temporal.frames > kH3MaximumFrames ||
-      (geometry.temporal.frames - 5) % 17 != 0 ||
-      geometry.temporal.video_latent_frames !=
-          VideoLatentFrameCount(geometry.temporal.frames) ||
-      geometry.temporal.audio_latent_frames !=
-          static_cast<int>(std::llround(
-              static_cast<double>(geometry.temporal.frames) *
-              kH3AudioLatentFramesPerSecond / kH3FramesPerSecond)) ||
-      geometry.latent_height < 2 || geometry.latent_width < 2 ||
-      geometry.latent_height % 2 != 0 || geometry.latent_width % 2 != 0) {
-    SetError(error, "invalid MiniMax H3 text-only layout geometry");
+namespace {
+
+// One condition between the text and the generated rows.
+struct ConditionBlock {
+  ReferenceShape shape;
+  // Set for a keyframe, which marks a time of the generated video. A reference
+  // starts at the shared clock and moves it on.
+  std::optional<double> anchor;
+};
+
+bool ValidGeometry(std::size_t text_rows, const GenerationGeometry& geometry) {
+  return text_rows != 0 &&
+         text_rows <= std::numeric_limits<std::uint32_t>::max() &&
+         geometry.width >= kH3CanvasMultiple &&
+         geometry.height >= kH3CanvasMultiple &&
+         geometry.width % kH3CanvasMultiple == 0 &&
+         geometry.height % kH3CanvasMultiple == 0 &&
+         static_cast<std::int64_t>(geometry.width) * geometry.height <=
+             kH3MaximumPixels &&
+         geometry.latent_width == geometry.width / kH3VaeSpatialRatio &&
+         geometry.latent_height == geometry.height / kH3VaeSpatialRatio &&
+         geometry.temporal.frames >= 5 &&
+         geometry.temporal.frames <= kH3MaximumFrames &&
+         (geometry.temporal.frames - 5) % 17 == 0 &&
+         geometry.temporal.video_latent_frames ==
+             VideoLatentFrameCount(geometry.temporal.frames) &&
+         geometry.temporal.audio_latent_frames ==
+             static_cast<int>(std::llround(
+                 static_cast<double>(geometry.temporal.frames) *
+                 kH3AudioLatentFramesPerSecond / kH3FramesPerSecond));
+}
+
+bool ValidShape(const ReferenceShape& shape) {
+  constexpr int kLimit = 1 << 14;
+  if (shape.audio_latent_frames < 0 || shape.audio_latent_frames > kLimit) {
+    return false;
+  }
+  if (shape.video_latent_frames == 0) {
+    return shape.audio_latent_frames > 0 && !shape.still;
+  }
+  return shape.video_latent_frames > 0 && shape.video_latent_frames <= kLimit &&
+         shape.latent_height >= 2 && shape.latent_height <= kLimit &&
+         shape.latent_height % 2 == 0 && shape.latent_width >= 2 &&
+         shape.latent_width <= kLimit && shape.latent_width % 2 == 0 &&
+         (!shape.still ||
+          (shape.video_latent_frames == 1 && shape.audio_latent_frames == 0));
+}
+
+std::size_t VideoRows(const ReferenceShape& shape) {
+  return static_cast<std::size_t>(shape.video_latent_frames) *
+         static_cast<std::size_t>(shape.latent_height / 2) *
+         static_cast<std::size_t>(shape.latent_width / 2);
+}
+
+class LayoutWriter {
+public:
+  explicit LayoutWriter(PackedLayout* layout) : layout_(layout) {}
+
+  void Text(std::size_t rows) {
+    for (std::size_t row = 0; row < rows; ++row) {
+      layout_->positions.push_back({static_cast<double>(row), 0.0, 0.0});
+    }
+    Close(SegmentKind::kText);
+  }
+
+  // Both channels in turn, at the ends of the width axis of `grid`.
+  void Audio(int latents, double origin, std::span<const Position3D> grid,
+             SegmentKind kind) {
+    if (latents == 0) {
+      return;
+    }
+    for (const double width : {grid.front().width, grid.back().width}) {
+      for (int index = 0; index < latents; ++index) {
+        layout_->positions.push_back({origin + index, 0.0, width});
+      }
+    }
+    Close(kind);
+  }
+
+  // Returns the time the frames cover.
+  double Video(int frames, double origin, std::span<const Position3D> grid,
+               SegmentKind kind) {
+    double elapsed = 0.0;
+    for (int index = 0; index < frames; ++index) {
+      for (const Position3D& position : grid) {
+        layout_->positions.push_back(
+            {origin + elapsed, position.height, position.width});
+      }
+      elapsed +=
+          kFrameRescale * kFramesPerToken[static_cast<std::size_t>(index) %
+                                          kFramesPerToken.size()];
+    }
+    Close(kind);
+    return elapsed;
+  }
+
+private:
+  void Close(SegmentKind kind) {
+    const std::size_t end = layout_->positions.size();
+    if (!layout_->segments.empty() && layout_->segments.back().kind == kind) {
+      layout_->segments.back().end = end;
+    } else {
+      layout_->segments.push_back({begin_, end, kind});
+    }
+    begin_ = end;
+  }
+
+  PackedLayout* layout_;
+  std::size_t begin_{0};
+};
+
+std::optional<PackedLayout> BuildLayout(
+    std::size_t text_rows, const GenerationGeometry& geometry,
+    std::span<const ConditionBlock> conditions, std::string* error) {
+  if (!ValidGeometry(text_rows, geometry) ||
+      !std::ranges::all_of(conditions, [](const ConditionBlock& condition) {
+        return ValidShape(condition.shape);
+      })) {
+    SetError(error, "invalid MiniMax H3 layout geometry");
     return std::nullopt;
   }
-  std::size_t frame_rows = 0;
-  if (!CheckedMultiply(static_cast<std::size_t>(geometry.latent_height / 2),
-                       static_cast<std::size_t>(geometry.latent_width / 2),
-                       &frame_rows)) {
-    SetError(error, "MiniMax H3 frame row count overflows");
-    return std::nullopt;
+  const ReferenceShape target{
+      .video_latent_frames = geometry.temporal.video_latent_frames,
+      .latent_height = geometry.latent_height,
+      .latent_width = geometry.latent_width,
+      .audio_latent_frames = geometry.temporal.audio_latent_frames};
+  PackedLayout layout;
+  layout.text_rows = text_rows;
+  layout.audio_target_rows =
+      2U * static_cast<std::size_t>(target.audio_latent_frames);
+  layout.video_target_rows = VideoRows(target);
+  layout.video_latent_frames = target.video_latent_frames;
+  layout.latent_height = target.latent_height;
+  layout.latent_width = target.latent_width;
+  layout.audio_latent_frames = target.audio_latent_frames;
+  // Every shape is bounded, so only the number of blocks can overflow.
+  constexpr std::size_t kRowLimit = std::numeric_limits<std::uint32_t>::max();
+  std::size_t rows =
+      text_rows + layout.audio_target_rows + layout.video_target_rows;
+  for (const ConditionBlock& condition : conditions) {
+    const std::size_t video = VideoRows(condition.shape);
+    const std::size_t audio =
+        2U * static_cast<std::size_t>(condition.shape.audio_latent_frames);
+    layout.video_condition_rows += video;
+    layout.audio_condition_rows += audio;
+    rows += video + audio;
+    if (rows > kRowLimit) {
+      break;
+    }
   }
-  std::size_t condition_rows = 0;
-  if (!CheckedMultiply(anchor_temporal.size(), frame_rows, &condition_rows)) {
-    SetError(error, "MiniMax H3 condition row count overflows");
-    return std::nullopt;
-  }
-  std::size_t video_rows = 0;
-  std::size_t audio_rows = 0;
-  if (!CheckedMultiply(
-          frame_rows,
-          static_cast<std::size_t>(geometry.temporal.video_latent_frames),
-          &video_rows) ||
-      !CheckedMultiply(
-          2, static_cast<std::size_t>(geometry.temporal.audio_latent_frames),
-          &audio_rows) ||
-      text_rows > std::numeric_limits<std::size_t>::max() - condition_rows ||
-      text_rows + condition_rows >
-          std::numeric_limits<std::size_t>::max() - audio_rows ||
-      text_rows + condition_rows + audio_rows >
-          std::numeric_limits<std::size_t>::max() - video_rows ||
-      text_rows + condition_rows + audio_rows + video_rows >
-          std::numeric_limits<std::uint32_t>::max()) {
+  if (rows > kRowLimit) {
     SetError(error, "MiniMax H3 packed row count overflows");
     return std::nullopt;
   }
-
-  PackedLayout layout;
-  layout.text_rows = text_rows;
-  layout.audio_target_rows = audio_rows;
-  layout.video_condition_rows = condition_rows;
-  layout.video_target_rows = video_rows;
-  layout.video_latent_frames = geometry.temporal.video_latent_frames;
-  layout.latent_height = geometry.latent_height;
-  layout.latent_width = geometry.latent_width;
-  layout.audio_latent_frames = geometry.temporal.audio_latent_frames;
   try {
-    layout.positions.reserve(text_rows + condition_rows + audio_rows +
-                             video_rows);
-    layout.segments.reserve(4);
-    for (std::size_t row = 0; row < text_rows; ++row) {
-      layout.positions.push_back({static_cast<double>(row), 0.0, 0.0});
-    }
-    layout.segments.push_back({0, text_rows, SegmentKind::kText});
-
-    const std::vector<Position3D> frame =
-        FrameGrid(geometry.latent_height, geometry.latent_width);
-    if (!anchor_temporal.empty()) {
-      for (const double anchor_time : anchor_temporal) {
-        for (const Position3D& position : frame) {
-          layout.positions.push_back(
-              {anchor_time, position.height, position.width});
-        }
+    layout.positions.reserve(rows);
+    LayoutWriter writer(&layout);
+    writer.Text(text_rows);
+    const std::vector<Position3D> target_grid =
+        FrameGrid(target.latent_height, target.latent_width);
+    double clock = static_cast<double>(text_rows);
+    for (const ConditionBlock& condition : conditions) {
+      const ReferenceShape& shape = condition.shape;
+      const double origin = condition.anchor.value_or(clock);
+      const std::vector<Position3D> own_grid =
+          shape.video_latent_frames == 0
+              ? std::vector<Position3D>{}
+              : FrameGrid(shape.latent_height, shape.latent_width);
+      writer.Audio(shape.audio_latent_frames, origin,
+                   own_grid.empty() ? target_grid : own_grid,
+                   SegmentKind::kAudioCondition);
+      double covered = 0.0;
+      if (!own_grid.empty()) {
+        covered = writer.Video(shape.video_latent_frames, origin, own_grid,
+                               SegmentKind::kVideoCondition);
       }
-      layout.segments.push_back({text_rows, text_rows + condition_rows,
-                                 SegmentKind::kVideoCondition});
-    }
-    const double low_width = frame.front().width;
-    const double high_width =
-        frame[static_cast<std::size_t>(geometry.latent_width / 2) - 1].width;
-    const double cursor = static_cast<double>(text_rows);
-    for (int index = 0; index < geometry.temporal.audio_latent_frames;
-         ++index) {
-      layout.positions.push_back({cursor + index, 0.0, low_width});
-    }
-    for (int index = 0; index < geometry.temporal.audio_latent_frames;
-         ++index) {
-      layout.positions.push_back({cursor + index, 0.0, high_width});
-    }
-    layout.segments.push_back({text_rows + condition_rows,
-                               text_rows + condition_rows + audio_rows,
-                               SegmentKind::kAudioTarget});
-
-    double time = cursor;
-    for (int index = 0; index < geometry.temporal.video_latent_frames;
-         ++index) {
-      for (const Position3D& position : frame) {
-        layout.positions.push_back({time, position.height, position.width});
+      if (!condition.anchor.has_value()) {
+        // An image takes one unit of the clock, not a latent frame's span.
+        clock += shape.still
+                     ? 1.0
+                     : std::max(static_cast<double>(shape.audio_latent_frames),
+                                covered);
       }
-      time += kFrameRescale * kFramesPerToken[static_cast<std::size_t>(index) %
-                                              kFramesPerToken.size()];
     }
-    layout.segments.push_back({text_rows + condition_rows + audio_rows,
-                               layout.positions.size(),
-                               SegmentKind::kVideoTarget});
+    writer.Audio(target.audio_latent_frames, clock, target_grid,
+                 SegmentKind::kAudioTarget);
+    writer.Video(target.video_latent_frames, clock, target_grid,
+                 SegmentKind::kVideoTarget);
   } catch (const std::exception&) {
     SetError(error,
              "MiniMax H3 packed layout cannot be represented or allocated");
@@ -492,6 +610,8 @@ std::optional<PackedLayout> BuildLayout(std::size_t text_rows,
   }
   return layout;
 }
+
+}  // namespace
 
 std::optional<PackedLayout> BuildTextOnlyLayout(
     std::size_t text_rows, const GenerationGeometry& geometry,
@@ -506,7 +626,51 @@ std::optional<PackedLayout> BuildKeyframeLayout(
     SetError(error, "MiniMax H3 keyframe layout requires an anchor");
     return std::nullopt;
   }
-  return BuildLayout(text_rows, geometry, anchor_temporal, error);
+  std::vector<ConditionBlock> conditions;
+  conditions.reserve(anchor_temporal.size());
+  for (const double time : anchor_temporal) {
+    conditions.push_back({.shape = {.video_latent_frames = 1,
+                                    .latent_height = geometry.latent_height,
+                                    .latent_width = geometry.latent_width,
+                                    .still = true},
+                          .anchor = time});
+  }
+  return BuildLayout(text_rows, geometry, conditions, error);
+}
+
+std::size_t TargetRows(const GenerationGeometry& geometry) noexcept {
+  const auto frames =
+      static_cast<std::size_t>(geometry.temporal.video_latent_frames);
+  return frames * (geometry.latent_height / 2) * (geometry.latent_width / 2) +
+         2U * static_cast<std::size_t>(geometry.temporal.audio_latent_frames);
+}
+
+bool CheckSequenceRows(std::size_t rows, std::string* error) {
+  if (rows <= kH3MaximumSequenceRows) {
+    return true;
+  }
+  SetError(error,
+           "the prompt, the references and the video take " +
+               std::to_string(rows) + " tokens together, more than the " +
+               std::to_string(kH3MaximumSequenceRows) +
+               " supported; use fewer or shorter references, or a smaller or "
+               "shorter video");
+  return false;
+}
+
+std::optional<PackedLayout> BuildReferenceLayout(
+    std::size_t text_rows, const GenerationGeometry& geometry,
+    std::span<const ReferenceShape> references, std::string* error) {
+  if (references.empty()) {
+    SetError(error, "MiniMax H3 reference layout requires a reference");
+    return std::nullopt;
+  }
+  std::vector<ConditionBlock> conditions;
+  conditions.reserve(references.size());
+  for (const ReferenceShape& shape : references) {
+    conditions.push_back({.shape = shape, .anchor = std::nullopt});
+  }
+  return BuildLayout(text_rows, geometry, conditions, error);
 }
 
 namespace {
@@ -592,8 +756,7 @@ std::optional<std::vector<std::uint32_t>> BuildModulationRowMap(
   if (step < 0 ||
       static_cast<std::size_t>(step) >= time_rows.video_rows.size() ||
       time_rows.video_rows.size() != time_rows.audio_rows.size() ||
-      layout.positions.empty() ||
-      (layout.segments.size() != 3 && layout.segments.size() != 4) ||
+      layout.positions.empty() || layout.segments.size() < 3 ||
       (!text_tags.empty() && text_tags.size() != layout.text_rows)) {
     SetError(error, "invalid MiniMax H3 modulation row-map arguments");
     return std::nullopt;
@@ -605,6 +768,14 @@ std::optional<std::vector<std::uint32_t>> BuildModulationRowMap(
     SetError(error, "out of memory allocating MiniMax H3 modulation row map");
     return std::nullopt;
   }
+  const auto condition_row =
+      [&](std::span<const std::uint32_t> ids) -> std::optional<std::uint32_t> {
+    if (ids.size() != time_rows.video_rows.size()) {
+      SetError(error, "MiniMax H3 conditioned layout lacks a row schedule");
+      return std::nullopt;
+    }
+    return ids[static_cast<std::size_t>(step)];
+  };
   std::size_t text_index = 0;
   for (const LayoutSegment& segment : layout.segments) {
     if (segment.begin > segment.end || segment.end > rows.size()) {
@@ -636,13 +807,17 @@ std::optional<std::vector<std::uint32_t>> BuildModulationRowMap(
         modality = 0;
         break;
       case SegmentKind::kVideoCondition:
-        if (time_rows.condition_rows.size() != time_rows.video_rows.size()) {
-          SetError(error, "MiniMax H3 conditioned layout lacks a row schedule");
+      case SegmentKind::kAudioCondition: {
+        const bool audio = segment.kind == SegmentKind::kAudioCondition;
+        const auto row = condition_row(audio ? time_rows.audio_condition_rows
+                                             : time_rows.condition_rows);
+        if (!row) {
           return std::nullopt;
         }
-        time_row = time_rows.condition_rows[static_cast<std::size_t>(step)];
-        modality = 0;
+        time_row = *row;
+        modality = audio ? 2 : 0;
         break;
+      }
     }
     const std::uint32_t modulation = time_row * kDitModalities + modality;
     std::fill(rows.begin() + static_cast<std::ptrdiff_t>(segment.begin),

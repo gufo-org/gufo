@@ -22,6 +22,7 @@ bool Executor::Run(Session& session, std::uint64_t key, bool graph,
     } join{this};
     return pass();
   };
+  const std::uint32_t read_ahead = std::exchange(read_step_, 0);
   // A batch shape runs eagerly once before it is captured: the first pass
   // grows the GEMM tier's arena, which capture forbids.
   if (graph && session.warmed_.contains(key)) {
@@ -45,6 +46,7 @@ bool Executor::Run(Session& session, std::uint64_t key, bool graph,
         dispatch = before;
         enqueued = true;
       }
+      const bool planned = read_ahead != 0 && ReserveStepPlan(key);
       hipGraph_t captured = nullptr;
       // Frozen peer sessions can copy snapshots on independent nonblocking
       // streams while the scheduler records this session's decode graph.
@@ -65,6 +67,7 @@ bool Executor::Run(Session& session, std::uint64_t key, bool graph,
         bool active{true};
         ~CaptureScope() {
           executor->capturing_ = false;
+          executor->step_reader_.End();
           if (active) {
             hipGraph_t abandoned = nullptr;
             (void)hipStreamEndCapture(origin, &abandoned);
@@ -74,12 +77,14 @@ bool Executor::Run(Session& session, std::uint64_t key, bool graph,
         }
       } capture_scope{this, stream_};
       capturing_ = true;
+      const bool reading = planned && BeginStepReader(key, read_ahead);
       const bool ok = body();
       capturing_ = false;
       const auto capture_status =
           hipStreamEndCapture(capture_scope.origin, &captured);
       capture_scope.active = false;
-      if (!Check(capture_status, "graph capture end", error_msg) || !ok) {
+      if (!Check(capture_status, "graph capture end", error_msg) || !ok ||
+          (reading && !EndStepReader(key, error_msg))) {
         if (captured != nullptr) {
           (void)hipGraphDestroy(captured);
         }
@@ -121,7 +126,7 @@ struct Executor::PinnedInputGuard {
     if (!completed) {
       if (executor->ple_pending_)
         (void)executor->WaitPle(nullptr);
-      (void)hipStreamSynchronize(stream);
+      (void)executor->Synchronize(stream);
       // The next forward must not reuse this pass's deferred scratch.
       executor->defer_residual_ = false;
       executor->res_deferred_ = false;
@@ -437,6 +442,9 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
     if (plan != nullptr)
       submission.emplace(*plan, stream_);
     step_prefetch_ = graph && decode_prefetch_ && !speculative && n == 1;
+    if (graph && reads_steps_ && plan == nullptr && default_stages_ &&
+        n <= kVecBatch)
+      read_step_ = n;
     struct ScreenScope {
       const Executor* executor;
       ~ScreenScope() { executor->screen_selections_ = nullptr; }
@@ -1144,6 +1152,10 @@ bool Executor::ReadLoraStatus(const float* logits, std::uint32_t rows,
   if (!Check(hipMemsetAsync(flags, 0, rows * sizeof(*flags), stream_),
              "adapter status reset", error_msg))
     return false;
+  // A screened head quantizes s_.mixed with fmaxf, which can hide a NaN row
+  // before bounds are written; check the F32 head input before checking bounds.
+  if (screen_selections_ != nullptr)
+    hip::CheckLoraLogits(s_.mixed, flags, rows, config().hidden_size, stream_);
   pass_lora_->check_logits(logits, flags, rows, config().vocab_size, stream_);
   return Check(hipMemcpyAsync(tokens_host_, flags, rows * sizeof(*flags),
                               hipMemcpyDeviceToHost, stream_),
@@ -1195,7 +1207,7 @@ bool Executor::MaterializeGdnOn(const Session& session, std::string* error_msg,
       }
     }
     if (!Check(hipGetLastError(), "recurrent chain", error_msg) ||
-        !Check(hipStreamSynchronize(stream), "recurrent chain", error_msg))
+        !Check(Synchronize(stream), "recurrent chain", error_msg))
       return false;
   }
   const std::uint32_t keep = session.gdn_pending_.exchange(0);
@@ -1234,7 +1246,7 @@ bool Executor::MaterializeGdnOn(const Session& session, std::string* error_msg,
       return false;
   }
   return Check(hipGetLastError(), "state rollback", error_msg) &&
-         Check(hipStreamSynchronize(stream), "state rollback", error_msg);
+         Check(Synchronize(stream), "state rollback", error_msg);
 }
 
 bool Executor::Rollback(Session& session, std::uint32_t keep,
@@ -1403,7 +1415,7 @@ bool Executor::Rollback(Session& session, std::uint32_t keep,
   // Start it only once the remaining operation is the stream drain.
   if (direct && !download(logits))
     return false;
-  if (!Check(hipStreamSynchronize(stream_), "rollback", error_msg)) {
+  if (!Check(Synchronize(stream_), "rollback", error_msg)) {
     return false;
   }
   if (logits != nullptr && !direct) {
@@ -1889,7 +1901,7 @@ bool Executor::RestoreSnapshot(Session& session,
   if (layout.images.empty())
     session.ConfigureVision(nullptr, nullptr, stream_);
   // The session's queued work targets buffers the copies overwrite.
-  if (!Check(hipStreamSynchronize(stream_), "restore drain", error_msg)) {
+  if (!Check(Synchronize(stream_), "restore drain", error_msg)) {
     return false;
   }
   const bool borrowed = deferred && deferred->registry_ == session.snapshots_;
@@ -2560,6 +2572,8 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
              "token upload", error_msg)) {
     return false;
   }
+  if (token || candidates)
+    Prefetch(n, &l.attn_qkv, kPrefetchDraftBytes);
   if (!reuse_embedding) {
     // MTP embeds shifted token IDs. Visual information arrives in the trunk
     // hidden stream; image embeddings belong only to the target input.
@@ -2646,6 +2660,7 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
     // F16 rows.
     kv.c12 = nullptr;
     kv.c12_side = nullptr;
+    kv.c11 = {};
     if (!DenseBatch(kv, s_.mixed, s_.qg, n, error_msg) ||
         !PrepareAttention(s_.qg, kv.rows, nullptr, l.attn_k_norm.f32(), nullptr,
                           nullptr, attn.k_cache, attn.v_cache, n, 0,
@@ -2747,6 +2762,8 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
            last_only || final_experts)) {
     return false;
   }
+  if (draft_subset)
+    PrefetchDraftHead();
   Combine(s_.mtp_res, nullptr, tail_rows);
   if (trace &&
       !copy_trace(s_.block_out +

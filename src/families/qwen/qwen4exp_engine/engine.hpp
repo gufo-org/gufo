@@ -237,7 +237,7 @@ public:
   [[nodiscard]] std::size_t SessionBytes(core::SessionMode mode,
                                          std::uint32_t context) const;
   /// What the load allocated, in the terms of ext::MemoryNeed: the trunk's
-  /// and the MTP block's weights, and the executor's buffers with the share
+  /// and the draft model's weights, and the executor's buffers with the share
   /// of the GPU runtime. `host` leaves out the sessions' pinned memory.
   struct AllocatedBytes {
     std::uint64_t weights{0};
@@ -284,7 +284,8 @@ private:
   std::unique_ptr<Dflash2> dflash_;
   /// Opens the DFlash2 drafter at `path` over the trunk's embedding and head
   /// rows (dflash2_attach.cpp). Needs the device model and weight source;
-  /// `planar_head`: output() becomes planar (MakeHeadPlanar) after it.
+  /// `planar_head`: output() becomes planar (DeviceModel::PrepareHead) after
+  /// it.
   [[nodiscard]] bool OpenDflash2(const std::string& path, bool planar_head,
                                  std::string* error_msg);
   /// The small draft vocabulary, chosen from the tokenizer before the upload:
@@ -685,6 +686,11 @@ private:
   /// The greedy DFlash2 calibration and long-run rate of this session's
   /// target.
   [[nodiscard]] Dflash2Calibration& D2Calibration();
+  /// What the width rules take for a proposal: writes a value per draft to
+  /// `p` and returns the calibration that maps them to its chance to be
+  /// accepted.
+  [[nodiscard]] const Dflash2Calibration& D2Chances(
+      const Dflash2::Request& rq, std::array<float, Dflash2::kMaxDraft>& p);
   [[nodiscard]] Dflash2Calibration& D2ChainCalibration();
   [[nodiscard]] Dflash2Rate& D2Rate();
 
@@ -756,7 +762,7 @@ private:
   speculative::PromptLookup<> lookup_;
   /// The prompt's numbered lines (tool output such as `cat -n`) as an answer
   /// copying them writes them: without their line numbers, retokenized
-  /// (speculative::StripNumberedLines). Greedy copies also look here; a
+  /// (speculative::WithoutLineNumbers). Greedy copies also look here; a
   /// negative token separates blocks. Rebuilt from tokens_ when needed, so
   /// snapshots carry no state for it.
   speculative::PromptLookup<> view_lookup_;

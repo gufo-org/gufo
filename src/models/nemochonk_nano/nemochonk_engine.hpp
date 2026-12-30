@@ -6,27 +6,33 @@
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <gufo/ext/experimental/buffer_sink.hpp>
+#include <gufo/ext/experimental/device_lora.hpp>
 #include <gufo/ext/experimental/expert_stream.hpp>
 #include <gufo/ext/experimental/host_allocations.hpp>
 #include <gufo/ext/experimental/state_memory.hpp>
 #include <gufo/ext/state.hpp>
+#include <gufo/ext/text.hpp>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "src/models/nemochonk_nano/hip/nemochonk_draft_head.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_head_screen.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_sparse_gemv.hpp"
+#include "src/models/nemochonk_nano/nemochonk_batch.hpp"
 #include "src/models/nemochonk_nano/nemochonk_config.hpp"
 #include "src/models/nemochonk_nano/nemochonk_pass_plan.hpp"
 
@@ -40,6 +46,7 @@ class Store;
 namespace gufo::models::nemochonk {
 
 struct BlockWeights;
+enum class LoraSlot : std::uint32_t;
 
 /// Device views of one block's weights.
 struct DeviceBlock {
@@ -115,6 +122,23 @@ struct PrefillCancelled : std::runtime_error {
   PrefillCancelled() : std::runtime_error("generation cancelled") {}
 };
 
+/// What a screened head computes of a row (hipk::ScreenHead).
+struct HeadScreen {
+  /// The logits that can come within it (0 or below) of the row's maximum.
+  float margin{0.0f};
+  /// The others are upper bounds, else -inf.
+  bool bounds{false};
+
+  HeadScreen(float m, bool b = false) : margin(m), bounds(b) {}  // NOLINT
+};
+/// The screen that serves the readers of both (none: whole rows).
+[[nodiscard]] inline std::optional<HeadScreen> WiderScreen(
+    const std::optional<HeadScreen>& a, const std::optional<HeadScreen>& b) {
+  if (!a || !b)
+    return std::nullopt;
+  return HeadScreen(std::min(a->margin, b->margin), a->bounds || b->bounds);
+}
+
 class Session {
 public:
   ~Session();
@@ -130,6 +154,8 @@ public:
   /// The margin of screened logits: every row within it of the row's
   /// maximum holds its value (0: the rows that can be the maximum).
   [[nodiscard]] float logits_margin() const { return logits_margin_; }
+  /// The other values of screened logits are upper bounds, not -inf.
+  [[nodiscard]] bool logits_bounded() const { return logits_bounded_; }
 
   struct Mqa {
     __half* k{};
@@ -180,6 +206,8 @@ public:
       const {
     return mtp_regions_;
   }
+  /// The request's installed LoRA plan (null for stock).
+  [[nodiscard]] const hip::DeviceLoraPlan* lora() const { return lora_.get(); }
 
 private:
   friend class Engine;
@@ -233,6 +261,11 @@ private:
   float* logits_{};
   bool logits_screened_{false};
   float logits_margin_{0.0f};
+  bool logits_bounded_{false};
+  std::unique_ptr<hip::DeviceLoraPlan> lora_;
+  std::unique_ptr<hip::DeviceLoraPlan> retired_lora_;
+  std::span<float> lora_scratch_;
+  std::span<float> lora_scratch_side_;
 };
 
 /// How the trunk's routed experts are held.
@@ -336,6 +369,17 @@ public:
       ExpertStreaming streaming = {},
       const std::function<void(const Need&)>& announce = {});
 
+  /// Register one GGUF LoRA for this engine. The returned registration holds
+  /// its device factors until the host releases it.
+  [[nodiscard]] ext::TextLoraRegistration RegisterLora(const std::string& path);
+  /// Register one control-vector GGUF for this engine.
+  [[nodiscard]] ext::TextLoraRegistration RegisterSteering(
+      const std::string& path, ext::TextAdapterKind kind);
+  /// Install or clear a session's request adapter. True when the plan changed.
+  [[nodiscard]] bool InstallLora(
+      Session& session,
+      std::shared_ptr<const ext::TextLoraSelection> selection);
+
   [[nodiscard]] const Config& config() const { return config_; }
   [[nodiscard]] std::size_t max_context() const { return max_context_; }
   [[nodiscard]] std::size_t weight_bytes() const { return weight_bytes_; }
@@ -431,7 +475,8 @@ public:
   /// With `screen` (and no `logits_out`), the session's logits are screened
   /// with that margin (Session::logits_margin()).
   void Decode(Session& s, std::span<const std::int32_t> tokens,
-              float* logits_out, std::optional<float> screen = std::nullopt);
+              float* logits_out,
+              std::optional<HeadScreen> screen = std::nullopt);
   /// Most sessions one DecodeBatch runs.
   static constexpr int kMaxDecodeBatch = 16;
   /// One token for each of `sessions` (distinct, at most kMaxDecodeBatch) in
@@ -439,10 +484,14 @@ public:
   /// session's logits(). The weights are read once for all rows; each row's
   /// bytes are those of a Decode of that session alone, MTP rows and h_last
   /// included.
-  /// With `screen`, every session's logits are screened with that margin.
+  /// Only stock uses `screen`: every adapted pass checks whole logits.
+  /// With `lora_failed`, its size must match `sessions`: an entry is set true
+  /// for a lane whose adapted target logits are not finite; the caller must
+  /// invalidate that session. Without it, a nonfinite row throws.
   void DecodeBatch(std::span<Session* const> sessions,
                    std::span<const std::int32_t> tokens,
-                   std::optional<float> screen = std::nullopt);
+                   std::optional<HeadScreen> screen = std::nullopt,
+                   std::span<bool> lora_failed = {});
   /// Most sessions one VerifyBatch runs, and most rows of any batch: rows
   /// that the sessions' tokens leave free verify drafts.
   static constexpr int kMaxVerifyBatch = 16;
@@ -451,10 +500,16 @@ public:
   /// (1..kMaxVerifyRows), its rows after those of the sessions before it;
   /// the logits of every row go to `logits_out` [rows][vocab] in that order.
   /// Each session's rows have the bytes of its own Verify. Accept of each
-  /// session must follow, in any order, before any other pass.
+  /// session must follow, in any order, before any other pass. `lora_failed`
+  /// as in DecodeBatch: failed lanes are left out of the pending verification
+  /// and the caller invalidates them; the other lanes stay acceptable.
   void VerifyBatch(std::span<Session* const> sessions,
                    std::span<const std::span<const std::int32_t>> tokens,
-                   float* logits_out, std::optional<float> screen = {});
+                   float* logits_out, std::optional<HeadScreen> screen = {},
+                   std::span<bool> lora_failed = {});
+  /// A prediction failed after VerifyBatch. Drop only that lane; its
+  /// session must be invalidated before reuse.
+  void RejectVerification(Session& s);
   /// Drops the verifications not yet accepted (their sessions are then
   /// invalid).
   void AbandonVerify() noexcept;
@@ -479,7 +534,7 @@ public:
   ///   1: branch at 0  [a, d0, d1, d0_alt], parents [-1, 0, 1, 0]
   ///   2: branch at 1  [a, d0, d1, d1_alt], parents [-1, 0, 1, 1]
   void Verify(Session& s, std::span<const std::int32_t> tokens,
-              float* logits_out, std::optional<float> screen = {},
+              float* logits_out, std::optional<HeadScreen> screen = {},
               int tree_mode = 0);
   /// Makes `row` (logits of the session's frontier, as Verify left them) the
   /// session's logits; `screened` as Verify's `screen`.
@@ -494,6 +549,14 @@ public:
   /// Recomputes a screened session's logits with the full head (from
   /// h_last); no-op otherwise.
   void FullLogits(Session& s);
+  /// The screen a pass of `rows` head rows takes for `screen`: none (whole
+  /// rows) without a screened head, or for more rows than it bounds.
+  [[nodiscard]] std::optional<HeadScreen> UsableScreen(
+      std::optional<HeadScreen> screen, int rows) const;
+  /// The whole logits of rows [row0, row0 + rows) of the last verification
+  /// (before anything else runs), to the same place in its `logits_out`.
+  void FullVerifyLogits(const Session& s, float* logits_out, int row0,
+                        int rows);
   /// Keeps the first `keep` (1..rows) rows of the last Verify: the session
   /// stands after them, as if Decode had run just those tokens.
   void Accept(Session& s, int keep);
@@ -578,12 +641,15 @@ private:
     std::vector<mem::StateBufferId> k, v, idx, gdp, conv;
     mem::StateBufferId logits{};
     mem::StateBufferId mtp_k{}, mtp_v{}, mtp_idx{}, h_last{};
+    mem::StateBufferId lora_scratch{};
+    mem::StateBufferId lora_scratch_side{};
   };
   [[nodiscard]] StateLayout DeclareState() const;
   [[nodiscard]] Scratch& PrefillScratch(int rows);
   /// Sets the rows of the pass whose final streams are read: without the MTP
   /// head, the logit rows and the in-pass checkpoints'.
-  void FinalRows(Scratch& sc, int rows, int logit_rows) const;
+  void FinalRows(Scratch& sc, int rows, int logit_rows,
+                 const hip::DeviceLoraPlan* lora) const;
   /// The last block after its mixer (whose normed output is `mixed`) for
   /// sc.final_rows only.
   void FinishRows(const DeviceBlock& b, Scratch& sc, const _Float16* mixed);
@@ -620,13 +686,17 @@ private:
   /// The K, V and indexer-key rows of an MQA block for `xa` (sc.proj holds
   /// them after; with `with_q`, the queries too). With `xq`, the indexer
   /// query's LayerNorm of `xa` to sc.xq as well.
+  /// With `il` and `lora`, adds the block's attention q/k/v updates to the
+  /// fused projection before the cache/norm epilogue.
   void MqaStoreKv(const DeviceBlock& b, Session::Mqa& kv, Scratch& sc, int rows,
                   std::size_t pos0, const float* xa, bool with_q,
-                  bool xq = false);
+                  bool xq = false, int il = -1,
+                  const hip::DeviceLoraPlan* lora = nullptr);
   /// The mixer of block `il` for a DecodeBatch (sc.batch): the projections
   /// for every row at once, each row's cache work on its own session.
   /// il < 0: the MTP layer's mixer (each lane's session's MTP cache).
-  void BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows);
+  void BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows,
+                  const hip::DeviceLoraPlan* lora = nullptr);
   /// MtpDraft of every session (MtpDraftGreedyBatch): each session's
   /// hidden to draft_hidden_ [step][i], its shortlist ids and logits to
   /// sl_ids_ / sl_logits_ [i][kShortlist].
@@ -634,15 +704,11 @@ private:
                      std::span<const std::int32_t> tokens, int step);
   /// Rows [row0, row0 + rows) of a batched pass: one session's tokens from
   /// pos0.
-  struct Lane {
-    Session* s;
-    int row0;
-    int rows;
-    std::size_t pos0;
-  };
+  using Lane = BatchLane<Session>;
   /// The layer loop and head over the lanes' rows (logits [rows][vocab]).
   void LanesPass(std::span<const Lane> lanes,
-                 std::span<const std::int32_t> tokens, float* logits);
+                 std::span<const std::int32_t> tokens, float* logits,
+                 std::span<bool> lora_failed = {});
   /// MtpFollow for a lane of the last batched pass that keeps `keep` rows.
   void LaneFollow(const Lane& lane, int keep);
   /// LaneFollow(lanes[l], keep[l]) of every lane (`tokens`: the batched
@@ -666,36 +732,86 @@ private:
   /// y = W x: the prefill GEMM in prompt passes, else the decode GEMV.
   void Mm(Scratch& sc, const hipk::Q8Matrix& w, const float* x, int ldx,
           float* y, int ldy, int rows, hipk::Epilogue ep);
+  /// Values, `width` a row, that are finite exactly when the logits Head
+  /// computed are (a screened row has -inf for each logit it leaves out).
+  struct HeadCheck {
+    const float* values{};
+    std::uint32_t width{};
+  };
+  /// Logits of `rows` rows of x (kEmbd floats each) into `logits`, screened
+  /// with the margin `screen`.
+  HeadCheck Head(Scratch& sc, const float* x, float* logits, int rows,
+                 std::optional<HeadScreen> screen = {},
+                 const hip::DeviceLoraPlan* plan = nullptr);
   /// Mm of an HC read that holds F16 values when `x_f16` (prompt passes).
-  /// Logits of `rows` rows of x (kEmbd floats each) into `logits`.
-  void Head(Scratch& sc, const float* x, float* logits, int rows,
-            std::optional<float> screen = {});
   void MmRead(Scratch& sc, const hipk::Q8Matrix& w, const float* x, bool x_f16,
               int ldx, float* y, int ldy, int rows, hipk::Epilogue ep);
+  /// Whether `site` has at least one factor in the request's plan.
+  [[nodiscard]] static bool SiteUpdated(const hip::DeviceLoraPlan* plan,
+                                        std::uint32_t site);
+  /// Add the selected factors to the base projection. Pitches are in
+  /// elements; a zero pitch selects packed rows. Input can be IEEE half.
+  void ApplyLora(const Scratch& sc, const hip::DeviceLoraPlan* plan,
+                 std::uint32_t site, const void* x, bool x_f16,
+                 std::uint32_t x_pitch, float* y, std::uint32_t y_pitch,
+                 int rows, hipStream_t stream) const;
+  /// Add the updates of block `il`'s mixer input projections, which read
+  /// `x`, to their columns of the fused projection.
+  void ApplyMixerLora(
+      const Scratch& sc, const hip::DeviceLoraPlan* plan, int il,
+      std::initializer_list<std::pair<LoraSlot, int>> projections,
+      const float* x, float* proj, int ld_proj, int rows) const;
+  /// Update the fused MQA projection before reading Q or storing K and V.
+  void ApplyMqaLora(const Scratch& sc, const hip::DeviceLoraPlan* plan, int il,
+                    const float* x, int rows, bool with_q) const;
+  /// Which rows' logits are not finite. Valid until the next check on this
+  /// engine.
+  [[nodiscard]] std::span<const std::uint32_t> LoraLogitFlags(
+      const HeadCheck& check, int rows) const;
+  void CheckLoraLogits(const hip::DeviceLoraPlan* plan, HeadCheck check,
+                       int rows) const;
   /// Attention mixer of an MQA block on `xa` into sc.upd. Runs held experts
   /// (Scratch::experts_held, with `add_later`) once the keys are selected.
   void MqaMixer(const DeviceBlock& b, Session::Mqa& kv, Scratch& sc, int rows,
-                std::size_t pos0, const float* xa, bool add_later = false);
+                std::size_t pos0, const float* xa, bool add_later = false,
+                int il = -1, const hip::DeviceLoraPlan* lora = nullptr);
+  /// Dense or shared expert: up, squared ReLU, down. Each LoRA update
+  /// follows its projection, before the next operation consumes it.
+  void FfnPair(Scratch& sc, const DeviceBlock& b, const float* x, bool x_f16,
+               int rows, hipStream_t st, int il,
+               const hip::DeviceLoraPlan* lora);
   /// Queues the block's routed experts, from the router to the normed latent
   /// (sc.latn), on side_ (joined by lat_ev_), beside the block's mixer and
   /// shared expert; false, queueing nothing, when not supported. With
   /// `add_later` also their latent_up, to sc.lup: the caller's next residual
   /// write adds sc.upd_add to the update. With `mx`, first makes xs, its norm.
   /// With `routes_only` just the routes and the latent: RunExperts follows.
+  /// With `il` and `lora`, adds the block's latent-down update before the
+  /// experts read sc.lat.
   bool QueueExperts(const DeviceBlock& b, Scratch& sc, int rows,
                     const float* xs, bool add_later, const float* mx = nullptr,
-                    bool routes_only = false);
-  void RunExperts(const DeviceBlock& b, Scratch& sc, int rows, bool add_later);
+                    bool routes_only = false, int il = -1,
+                    const hip::DeviceLoraPlan* lora = nullptr);
+  /// Run the two expert projections with each route in its own row.
+  void ExpertSlots(hipStream_t st, const hipk::Mxfp4Experts& up,
+                   const hipk::Mxfp4Experts& down, Scratch& sc, int rows,
+                   int il, const hip::DeviceLoraPlan* lora);
+  void RunExperts(const DeviceBlock& b, Scratch& sc, int rows, bool add_later,
+                  int il, const hip::DeviceLoraPlan* lora);
   /// Weight prefetches of narrow passes (hipk::Prefetch) on side_: the block
-  /// after `b`'s input projection once `b`'s last Down is done, and what
+  /// after `b`'s input projection once its down projection is done, and what
   /// follows `b`'s GDP mixer once its projection is.
   void PrefetchInput(const DeviceBlock& b, int rows);
   void PrefetchAfterGdp(const DeviceBlock& b);
+  /// After the last launch of a decode pass or a draft: what a next draft and
+  /// a next pass read first, while the host picks the token.
+  void PrefetchNext(bool drafting);
   [[nodiscard]] const hipk::Q8Matrix* NextInput(const DeviceBlock& b) const;
   /// Routed + shared experts into sc.upd (shared on `xf`, F16 values when
   /// `xf_f16`; routed on `xs`).
   void MoeFfn(const DeviceBlock& b, Scratch& sc, int rows, const float* xf,
-              bool xf_f16, const float* xs);
+              bool xf_f16, const float* xs, int il = -1,
+              const hip::DeviceLoraPlan* lora = nullptr);
   /// Router logits and the top 10 of `xs` into sc.ids / sc.wts, on `on`
   /// (stream_ when null).
   void Route(const DeviceBlock& b, Scratch& sc, int rows, const float* xs,
@@ -704,12 +820,13 @@ private:
   void RouteEarly(const DeviceBlock& b, Scratch& sc, int rows);
   /// The store's tables for the routes RouteEarly recorded, into the
   /// experts' `table`.
-  /// In decode, while misses are read, the cached experts run and the next
+  /// In decode without expert updates, the cached experts run and the next
   /// MoE block's misses are predicted (OverlapExperts); returns the ids left
   /// to run: sc.ids, or the read experts alone (the others' slots are -1).
   const std::int32_t* PrepareExperts(const DeviceBlock& b, Scratch& sc,
                                      int rows, hipk::Mxfp4Experts* up,
-                                     hipk::Mxfp4Experts* down);
+                                     hipk::Mxfp4Experts* down,
+                                     bool update_experts);
   /// Runs a decode pass's cached experts (`hit_ids`: the others are -1) and
   /// routes the next MoE block on the streams they leave, whose misses the
   /// store then reads behind this block's.
@@ -736,6 +853,7 @@ private:
   Config config_;
   std::size_t max_context_{0};
   std::shared_ptr<const core::GgufReader> reader_;
+  hip::DeviceLoraModel lora_model_;
   std::vector<DeviceBlock> blocks_;
   /// Streamed routed experts (null: resident); the reader's files outlive it.
   std::unique_ptr<expert_stream::Store> expert_store_;
@@ -809,19 +927,19 @@ private:
   std::uint32_t* sign_bits_{};
   float* sign_scale_{};
   std::int32_t* sign_dims_{};
+  float* sign_spread_{};
   hipk::SignMatrix sign_head_{};
   /// Q4 screen of the output head (greedy verification; with a drafter).
   hipk::ScreenMatrix screen_head_{};
   std::byte* screen_sketch_{nullptr};  // screen_head_'s memory
   void* screen_scratch_{nullptr};
+  /// [kMaxBatchRows][vocab]: an adapter's update of the screened head.
+  /// Allocated with the first adapter that has one.
+  float* head_update_{nullptr};
   float* col_scratch_{nullptr};  // ColGemvQ8 partial sums
   std::size_t col_scratch_bytes_{0};
   /// Device buffers of derived weights (screen head, column copies).
   std::vector<void*> owned_;
-  /// The down projection of a relu2 FFN: decode's column GEMV (zero inputs
-  /// skipped) when it applies, else Mm; on `st` (null: stream_).
-  void Down(Scratch& sc, const DeviceBlock& b, const hipk::Q8Matrix& w,
-            int rows, hipStream_t st = nullptr);
   std::int32_t* sl_ids_{};  // [kMaxVerifyBatch][kShortlist]
   float* sl_logits_{};      // [kMaxVerifyBatch][kShortlist]
   float* mtp_hidden_{};     // [kMaxVerifyRows][3072]
@@ -846,6 +964,7 @@ private:
     std::int32_t lane_ids[kMaxVerifyBatch * kMaxDraftTop];
     float lane_vals[kMaxVerifyBatch * kMaxDraftTop];
     unsigned wait_gave_up;  // hipk::WaitBound, until Synchronize or Settle
+    std::uint32_t lora_status[kMaxBatchRows];
   };
   hip::HostAllocations host_storage_;  // host_out_, kept out of compaction
   HostOut* host_out_{};

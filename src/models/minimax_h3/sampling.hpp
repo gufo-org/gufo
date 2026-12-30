@@ -26,7 +26,8 @@ inline constexpr std::int64_t kH3MaximumPixels = 1856LL * 576LL;
 inline constexpr int kH3FramesPerSecond = 24;
 inline constexpr int kH3AudioLatentFramesPerSecond = 40;
 inline constexpr int kH3VaeSpatialRatio = 16;
-inline constexpr int kH3MaximumFrames = 345;
+/// The released 15-second maximum, 360 frames, on the VAE's 17n+5 grid.
+inline constexpr int kH3MaximumFrames = 362;
 inline constexpr int kH3MaximumEvaluations = 1000;
 
 struct TemporalShape {
@@ -45,6 +46,9 @@ struct GenerationGeometry {
 
 [[nodiscard]] int AlignFrameCount(int requested_frames) noexcept;
 [[nodiscard]] int VideoLatentFrameCount(int frame_count) noexcept;
+// Rows of the packed sequence that the generated sound and video take.
+[[nodiscard]] std::size_t TargetRows(
+    const GenerationGeometry& geometry) noexcept;
 [[nodiscard]] std::optional<GenerationGeometry> ResolveGenerationGeometry(
     int width, int height, int requested_frames, std::string* error = nullptr);
 
@@ -62,6 +66,12 @@ struct CanvasSize {
     double aspect_width, double aspect_height, int short_edge,
     std::int64_t max_pixels, std::string* error = nullptr);
 
+/// Size at which a reference image conditions a generation: a short edge of
+/// 2048, also for smaller images, each side to the nearest multiple of 32.
+inline constexpr int kH3ReferenceImageShortEdge = 2048;
+[[nodiscard]] std::optional<CanvasSize> ResolveReferenceImageSize(
+    int width, int height, std::string* error = nullptr);
+
 struct SigmaSchedule {
   std::vector<float> video;
   std::vector<float> audio;
@@ -77,16 +87,24 @@ struct SigmaSchedule {
 struct TimeRowSchedule {
   std::vector<std::uint32_t> video_rows;
   std::vector<std::uint32_t> audio_rows;
-  // Empty when no FL2VA keyframe anchors ride the sequence; otherwise one
-  // row id per step holding max(video timestep, kH3KeyframeConditionTimestep).
+  // Empty when the sequence holds no keyframe or visual reference; otherwise
+  // one row id per step holding max(video timestep,
+  // kH3KeyframeConditionTimestep).
   std::vector<std::uint32_t> condition_rows;
+  // The same for audio references, which hold kH3AudioConditionTimestep.
+  std::vector<std::uint32_t> audio_condition_rows;
   std::uint32_t time_rows{0};
 };
 
 [[nodiscard]] std::optional<TimeRowSchedule> BuildTimeRowSchedule(
     const SigmaSchedule& schedule, std::string* error = nullptr);
+// Adds the rows of the conditions a layout holds.
 [[nodiscard]] std::optional<TimeRowSchedule> BuildConditionedTimeRowSchedule(
-    const SigmaSchedule& schedule, std::string* error = nullptr);
+    const SigmaSchedule& schedule, bool visual_conditions,
+    bool audio_conditions, std::string* error = nullptr);
+// The timestep of every time row.
+[[nodiscard]] std::vector<float> TimeRowValues(const SigmaSchedule& schedule,
+                                               const TimeRowSchedule& rows);
 
 struct Position3D {
   double temporal{0.0};
@@ -99,6 +117,7 @@ enum class SegmentKind : std::uint8_t {
   kAudioTarget,
   kVideoTarget,
   kVideoCondition,
+  kAudioCondition,
 };
 
 [[nodiscard]] std::string_view ToString(SegmentKind kind) noexcept;
@@ -116,12 +135,18 @@ struct PackedLayout {
   std::size_t audio_target_rows{0};
   std::size_t video_target_rows{0};
   std::size_t video_condition_rows{0};
+  std::size_t audio_condition_rows{0};
   int video_latent_frames{0};
   int latent_height{0};
   int latent_width{0};
   int audio_latent_frames{0};
 
   [[nodiscard]] std::size_t rows() const noexcept { return positions.size(); }
+  // Rows before the generated audio: text, then every condition. They hold
+  // the same tokens in every step.
+  [[nodiscard]] std::size_t prefix_rows() const noexcept {
+    return text_rows + video_condition_rows + audio_condition_rows;
+  }
 };
 
 [[nodiscard]] std::optional<PackedLayout> BuildTextOnlyLayout(
@@ -134,9 +159,34 @@ struct PackedLayout {
 [[nodiscard]] std::optional<PackedLayout> BuildKeyframeLayout(
     std::size_t text_rows, const GenerationGeometry& geometry,
     std::span<const double> anchor_temporal, std::string* error = nullptr);
-// Anchors hold per-row timestep max(video timestep, 0.999) for the whole
-// trajectory (reference keyframe_noise_aug level).
+// Anchors and visual references hold per-row timestep max(video timestep,
+// 0.999) for the whole trajectory (reference keyframe_noise_aug level). Audio
+// references are never noised.
 inline constexpr float kH3KeyframeConditionTimestep = 0.999F;
+inline constexpr float kH3AudioConditionTimestep = 1.0F;
+
+// The latent shape of one Ref2VA reference. An image has one latent frame, an
+// audio reference none; the audio latents of a video are its soundtrack.
+// The longest sequence of text, references, sound and video together. Attention
+// time grows with its square.
+inline constexpr std::size_t kH3MaximumSequenceRows = 262'144;
+[[nodiscard]] bool CheckSequenceRows(std::size_t rows,
+                                     std::string* error = nullptr);
+
+struct ReferenceShape {
+  int video_latent_frames{0};
+  int latent_height{0};
+  int latent_width{0};
+  int audio_latent_frames{0};
+  bool still{false};
+};
+
+// Ref2VA references: [text | reference blocks | audio | video-target]. Blocks
+// keep the request order. Each moves the shared audio/video clock on by the
+// time it covers, and the soundtrack rows of a video come before its own.
+[[nodiscard]] std::optional<PackedLayout> BuildReferenceLayout(
+    std::size_t text_rows, const GenerationGeometry& geometry,
+    std::span<const ReferenceShape> references, std::string* error = nullptr);
 // Rotary times for the supported anchors given the text row count and the
 // generated latent frame count, in packed order: first, then last. The
 // last-anchor time reproduces the reference numpy pairwise sum exactly.

@@ -112,8 +112,10 @@ ext::TextLoraRegistration Model::RegisterSteering(const std::string& path,
     layers.push_back({{rocm::Executor::SteerSite(il, false),
                        rocm::Executor::SteerSite(il, true)},
                       rocm::Executor::SteerSite(il, true)});
-  return hip::RegisterDeviceSteering(*lora_model_, path, "qwen4exp",
-                                     config().hidden_size, layers, kind);
+  auto reg = hip::RegisterDeviceSteering(*lora_model_, path, "qwen4exp",
+                                         config().hidden_size, layers, kind);
+  reg.mixed_decode = executor_->SupportsMixedSteering(*reg.handle);
+  return reg;
 }
 
 bool Session::InstallLora(

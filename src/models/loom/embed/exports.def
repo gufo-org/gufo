@@ -1,9 +1,10 @@
 ; Windows counterpart of exports.map: the library exports only these.
 EXPORTS
   loom_text_embed_chat_prepare
-  loom_text_embed_checkpoint_export
-  loom_text_embed_checkpoint_import
+  loom_text_embed_checkpoint_create
+  loom_text_embed_checkpoint_finish
   loom_text_embed_checkpoint_release
+  loom_text_embed_checkpoint_write
   loom_text_embed_close
   loom_text_embed_decode_batch
   loom_text_embed_decode_batch_tokens
@@ -35,6 +36,8 @@ EXPORTS
   loom_text_embed_row_end
   loom_text_embed_row_extend
   loom_text_embed_row_extent
+  loom_text_embed_row_image_info
+  loom_text_embed_row_image_read
   loom_text_embed_row_is_eos
   loom_text_embed_row_is_logit
   loom_text_embed_row_logits

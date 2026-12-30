@@ -5,6 +5,7 @@
 #include <atomic>
 #include <functional>
 #include <gufo/ext/adapter.hpp>
+#include <gufo/ext/experimental/prompt_views.hpp>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -47,6 +48,17 @@ public:
   /// The session's logits buffer holds the logits of its last token.
   bool has_logits{false};
 
+  /// The prompt views of the slot's request (context copies; null: none).
+  void SetPromptViews(std::shared_ptr<const speculative::PromptViews> v) {
+    const std::lock_guard lock(views_mutex_);
+    views_ = std::move(v);
+  }
+  [[nodiscard]] std::shared_ptr<const speculative::PromptViews> prompt_views()
+      const {
+    const std::lock_guard lock(views_mutex_);
+    return views_;
+  }
+
 private:
   friend class NemoChonkCacheAdapter;
   void GuardAll();             // BeforeOverwrite for every row, whole context
@@ -64,6 +76,8 @@ private:
   std::vector<cache::ComponentPosition> expected;
   std::vector<std::vector<std::pair<std::size_t, std::size_t>>> coverage;
   StateMeta meta{};
+  mutable std::mutex views_mutex_;
+  std::shared_ptr<const speculative::PromptViews> views_;
 };
 
 class NemoChonkCacheAdapter final : public cache::Adapter {
@@ -140,6 +154,8 @@ public:
                                                    cache::Stream&) override;
   [[nodiscard]] bool Validate(
       cache::Slot&, std::span<const cache::ComponentPosition>) override;
+  /// Checked reset for selection changes. Propagates device failures.
+  void ResetSlot(cache::Slot&);
   [[nodiscard]] bool Invalidate(cache::Slot&) noexcept override;
 
 private:

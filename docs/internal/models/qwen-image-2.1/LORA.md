@@ -97,14 +97,17 @@ FP32 checkpoint tensor is rounded once at upload and once more after merging.
 Kernels, step time and resident weight memory are those of the base model;
 merge scratch comes from the runtime's bounded buffer pool and is reused.
 When the selected set changes, the weights whose adapter terms change are
-rebuilt from the checkpoint before the request starts, never by subtracting,
-so returning to a previous set or to none is bit-identical; the request log
-reports this as `lora_ms`. Rebuilt weights stream from the safetensors files
-through the same bounded upload as the first load (on the first switch, the
-rest of the transformer comes with them), not through the file mapping, so a
-switch does not grow the host working set on Windows. If a switch fails or is
-cancelled, the remaining weights rebuild with the new set on first use, or
-before the next request that selects it.
+rebuilt from the checkpoint, never by subtracting, so returning to a previous
+set or to none is bit-identical. They stream from the safetensors files through
+the same bounded upload as the first load, not through the file mapping, so a
+switch does not grow the host working set on Windows. The request does not wait
+for all of them: it encodes the prompt while the first ones arrive, and each
+transformer block of the first step waits only for its own weights. Its
+denoising time therefore includes the switch, and `lora_ms` in the request log
+is only the time to drop the old weights. The text encoder does not depend on
+adapters, so what it computed for the last prompt and its references stays
+usable after a switch. If a switch fails or is cancelled, the remaining weights
+rebuild with the new set in the next request that selects it.
 Without `--lora`, generation is unchanged and pixel-identical to a server
 without adapter support. With adapters, the merged weights are qualified
 against an FP64 reference separately from the base model; see

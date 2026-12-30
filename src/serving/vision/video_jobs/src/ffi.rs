@@ -11,10 +11,11 @@ use crate::snapshot::Snapshot;
 use gufo_ffi::{guard, guard_or, input, try_box};
 use gufo_serve_host::{Exit, GufoServeBytes, GufoServeHost, GufoServeWriteFn, HostRef, written};
 use gufo_video_parameters::GufoVideoParameters;
+use std::borrow::Cow;
 use std::ffi::{c_int, c_void};
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::mem::MaybeUninit;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub use gufo_ffi::Text as GufoVideoJobsBytes;
 
@@ -43,6 +44,8 @@ pub struct GufoVideoJobGeneration {
     pub frames_directory: GufoVideoJobsBytes,
     pub first_frame_path: GufoVideoJobsBytes,
     pub last_frame_path: GufoVideoJobsBytes,
+    pub reference_paths: *const GufoVideoJobsBytes,
+    pub reference_count: usize,
     pub progress: Option<
         unsafe extern "C" fn(
             job: *const c_void,
@@ -55,6 +58,13 @@ pub struct GufoVideoJobGeneration {
     pub cancelled: Option<unsafe extern "C" fn(job: *const c_void) -> bool>,
     pub job: *const c_void,
 }
+
+pub(crate) type ReadUrlFn = unsafe extern "C" fn(
+    url: GufoVideoJobsBytes,
+    bytes: GufoVideoJobsBytesFn,
+    error: GufoVideoJobsBytesFn,
+    out: *mut c_void,
+) -> c_int;
 
 pub type GufoVideoParametersFn =
     unsafe extern "C" fn(out: *mut c_void, parameters: *const GufoVideoParameters);
@@ -85,14 +95,8 @@ pub struct GufoVideoProvider {
             out: *mut c_void,
         ) -> c_int,
     >,
-    pub read_image_url: Option<
-        unsafe extern "C" fn(
-            url: GufoVideoJobsBytes,
-            bytes: GufoVideoJobsBytesFn,
-            error: GufoVideoJobsBytesFn,
-            out: *mut c_void,
-        ) -> c_int,
-    >,
+    pub read_image_url: Option<ReadUrlFn>,
+    pub read_reference_url: Option<ReadUrlFn>,
     pub is_image: Option<unsafe extern "C" fn(bytes: GufoVideoJobsBytes) -> bool>,
     pub payload: Option<
         unsafe extern "C" fn(
@@ -106,6 +110,16 @@ pub struct GufoVideoProvider {
 }
 
 type NowFn = unsafe extern "C" fn(context: *mut c_void, now: *mut i64) -> bool;
+type CheckReferencesFn = unsafe extern "C" fn(
+    context: *mut c_void,
+    payload: *mut c_void,
+    paths: *const GufoVideoJobsBytes,
+    count: usize,
+    seconds: Option<GufoVideoJobsBytesFn>,
+    seconds_ctx: *mut c_void,
+    message: GufoVideoJobsBytesFn,
+    message_ctx: *mut c_void,
+) -> c_int;
 type NewIdFn = unsafe extern "C" fn(
     context: *mut c_void,
     write: GufoVideoJobsBytesFn,
@@ -127,6 +141,7 @@ pub struct GufoVideoJobsHost {
             write_ctx: *mut c_void,
         ) -> bool,
     >,
+    pub check_references: Option<CheckReferencesFn>,
     pub generate: Option<
         unsafe extern "C" fn(
             context: *mut c_void,
@@ -184,6 +199,7 @@ struct Callbacks {
     new_id: Option<NewIdFn>,
     parameters_json:
         unsafe extern "C" fn(*mut c_void, *mut c_void, GufoVideoJobsBytesFn, *mut c_void) -> bool,
+    check_references: CheckReferencesFn,
     generate: unsafe extern "C" fn(
         *mut c_void,
         *mut c_void,
@@ -312,6 +328,11 @@ fn path_bytes(path: Option<&Path>) -> GufoVideoJobsBytes {
     GufoVideoJobsBytes::new(path.map_or(&[][..], os::bytes))
 }
 
+/// Valid while `paths` are.
+fn path_list(paths: &[PathBuf]) -> Vec<GufoVideoJobsBytes> {
+    paths.iter().map(|path| path_bytes(Some(path))).collect()
+}
+
 fn random_id() -> Vec<u8> {
     let random = || RandomState::new().build_hasher().finish();
     format!("video_{:016x}{:08x}", random(), random() & 0xffff_ffff).into_bytes()
@@ -361,6 +382,42 @@ impl Host for CHost {
     }
 
     #[allow(unsafe_code)]
+    fn check_references(
+        &self,
+        payload: &mut CPayload,
+        paths: &[PathBuf],
+        seconds: &mut String,
+    ) -> Result<Option<String>, HostFailed> {
+        let paths = path_list(paths);
+        let mut reason = Collected::default();
+        let mut length = Collected::default();
+        let wanted = seconds.is_empty();
+        // SAFETY: as for `parameters_json`; `paths`, `length` and `reason`
+        // outlive the call.
+        let answer = unsafe {
+            (self.callbacks.check_references)(
+                self.context,
+                payload.payload,
+                paths.as_ptr(),
+                paths.len(),
+                wanted.then_some(collect as GufoVideoJobsBytesFn),
+                length.context(),
+                collect,
+                reason.context(),
+            )
+        };
+        match answer {
+            1 if wanted => {
+                *seconds = String::from_utf8(length.result(true)?).map_err(|_| HostFailed)?;
+                Ok(None)
+            }
+            1 => Ok(None),
+            0 => Ok(Some(String::from_utf8_lossy(&reason.bytes).into_owned())),
+            _ => Err(HostFailed),
+        }
+    }
+
+    #[allow(unsafe_code)]
     fn generate(
         &self,
         payload: &mut CPayload,
@@ -368,11 +425,14 @@ impl Host for CHost {
         signals: &dyn Signals,
     ) -> Result<Telemetry, String> {
         let job: &dyn Signals = signals;
+        let references = path_list(generation.reference_paths);
         let c_generation = GufoVideoJobGeneration {
             output_path: path_bytes(Some(generation.output_path)),
             frames_directory: path_bytes(generation.frames_directory),
             first_frame_path: path_bytes(generation.first_frame_path),
             last_frame_path: path_bytes(generation.last_frame_path),
+            reference_paths: references.as_ptr(),
+            reference_count: references.len(),
             progress: Some(report_progress),
             cancelled: Some(report_cancelled),
             job: (&raw const job).cast(),
@@ -433,6 +493,7 @@ impl CHost {
                 now: host.now,
                 new_id: host.new_id,
                 parameters_json: host.parameters_json?,
+                check_references: host.check_references?,
                 generate: host.generate?,
                 device_lost: host.device_lost?,
                 release: host.release?,
@@ -473,6 +534,8 @@ pub struct Job<'a> {
     /// Encoded keyframes; empty when there is none.
     pub first_frame: &'a [u8],
     pub last_frame: &'a [u8],
+    /// Encoded images, videos and audio files, in the request's order.
+    pub references: &'a [Cow<'a, [u8]>],
 }
 
 impl GufoVideoJobs {
@@ -545,9 +608,10 @@ impl GufoVideoJobs {
             let message = "std::bad_alloc".to_owned();
             return Ok(Err(Refused { kind: Refusal::Internal, message }));
         };
-        let Job { first_frame, last_frame, .. } = *job;
+        let Job { first_frame, last_frame, references, .. } = *job;
         let accepted = !prompt.contains(&0);
-        Ok(self.service.create(Request { output, first_frame, last_frame, accepted, payload }))
+        let frames = (first_frame, last_frame);
+        Ok(self.service.create(Request { output, frames, references, accepted, payload }))
     }
 
     pub fn get(&self, id: &[u8]) -> Result<Snapshot, Refused> {

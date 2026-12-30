@@ -416,9 +416,20 @@
               },
               "required": [
                 "role",
-                "option",
                 "install",
                 "source"
+              ],
+              "anyOf": [
+                {
+                  "required": [
+                    "option"
+                  ]
+                },
+                {
+                  "required": [
+                    "entry"
+                  ]
+                }
               ],
               "additionalProperties": false
             },

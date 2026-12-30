@@ -9,6 +9,7 @@
 
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels_common.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_load_once.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_mega_misc.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_mxfp4_raw.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_waits.hpp"
@@ -48,13 +49,13 @@ __device__ inline void Fp4x4(std::uint32_t nib, float (&out)[4]) {
 
 template<int kTokens, int kRows = kGemvRowsPerWave, int kWaves = kGemvWaves,
          bool kExact = false, int kK = 0, bool kTail = false,
-         int kAhead = kK / 512>
+         int kAhead = kK / 512, bool kStageX = (kTokens >= 3)>
 __global__ __launch_bounds__(kWaves* kWave) void GemvQ8Kernel(
     const std::int8_t* __restrict__ qs, const __half* __restrict__ d, int n,
     int k, int ldq, const float* __restrict__ x, int ldx, float* __restrict__ y,
     int ldy, int rows, int ep) {
-  __shared__ float4 sx[kTokens >= 3 ? kTokens : 1][4][kWave];
-  GemvQ8Rows<kTokens, kRows, kWaves, kExact, kK, kTail, kAhead>(
+  __shared__ float4 sx[kStageX ? kTokens : 1][4][kWave];
+  GemvQ8Rows<kTokens, kRows, kWaves, kExact, kK, kTail, kAhead, false, kStageX>(
       static_cast<int>(blockIdx.y) * kWaves * kRows,
       static_cast<int>(blockIdx.x) * kTokens,
       static_cast<int>(threadIdx.x) % kWave,
@@ -72,9 +73,42 @@ __global__ __launch_bounds__(256) void CopyRegionsKernel(CopyList list) {
     dst[i] = src[i];
 }
 
-/// Dense rows (F32 or BF16, exact BF16 copies give the same bytes): lane l
-/// reads 8 consecutive values of each 256-value stripe.
-template<bool kBf16, int kTokens, bool kExact = false>
+enum class Dense : std::uint8_t { kF32, kBf16, k12 };
+
+/// Lane `lane`'s 8 values of a 256-value stripe `p` of 12-bit values, divided
+/// by the row's scale.
+template<bool kOnce>
+__device__ __forceinline__ void Dense12Values(const std::uint32_t* p,
+                                              const float* far_values,
+                                              int lane, float (&out)[8]) {
+  struct Words {
+    std::uint32_t w[3];
+  };
+  const auto* at = reinterpret_cast<const Words*>(p) + lane;
+  const Words u = kOnce ? LoadOnce(at) : *at;
+  std::uint32_t v[8], least = ~0u;
+#pragma unroll
+  for (int i = 0; i < 8; ++i) {
+    const int word = i * 12 / 32, shift = i * 12 % 32;
+    v[i] = u.w[word] >> shift;
+    if (shift > 20)
+      v[i] |= u.w[word + 1] << (32 - shift);
+    const std::uint32_t magnitude = v[i] & 0x7FFu;
+    least = min(least, magnitude);
+    out[i] = __uint_as_float(((v[i] << 20) & 0x80000000u) |
+                             ((magnitude << 16) + (112u << 23)));
+  }
+  if (__builtin_expect(least < 128u, 0)) {
+#pragma unroll
+    for (int i = 0; i < 8; ++i)
+      if ((v[i] & 0x780u) == 0)
+        out[i] = far_values[v[i] & 0x7Fu];
+  }
+}
+
+/// Dense rows (exact BF16 and 12-bit copies give F32's bytes): lane l reads 8
+/// consecutive values of each 256-value stripe.
+template<Dense kStore, int kTokens, bool kExact = false>
 __global__ __launch_bounds__(256) void GemvDenseKernel(
     const void* __restrict__ w, int n, int k, const float* __restrict__ x,
     int ldx, float* __restrict__ y, int ldy, int rows) {
@@ -101,7 +135,16 @@ __global__ __launch_bounds__(256) void GemvDenseKernel(
     }
     if (off < k) {
       float wv[8];
-      if constexpr (kBf16) {
+      if constexpr (kStore == Dense::k12) {
+        const auto* p = static_cast<const std::uint32_t*>(w);
+        // Blocks of 8 tokens may share the rows with others.
+        Dense12Values<(kTokens < 8)>(p + static_cast<std::size_t>(rr) * (k / 8 * 3) +
+                          off0 / 8 * 3,
+                      reinterpret_cast<const float*>(p) +
+                          static_cast<std::size_t>(n) * (k / 8 * 3) +
+                          static_cast<std::size_t>(rr) * kDense12Far,
+                      lane, wv);
+      } else if constexpr (kStore == Dense::kBf16) {
         const uint4 u = *reinterpret_cast<const uint4*>(
             static_cast<const std::uint16_t*>(w) +
             static_cast<std::size_t>(rr) * k + off);
@@ -148,12 +191,79 @@ __global__ __launch_bounds__(256) void GemvDenseKernel(
     if constexpr (kTokens >= 3)
       __syncthreads();
   }
+  // A power of two: scaling the sum gives the bits of scaling every weight.
+  float scale = 1.0f;
+  if constexpr (kStore == Dense::k12)
+    scale = static_cast<const float*>(
+        w)[static_cast<std::size_t>(n) * (k / 8 * 3 + kDense12Far) + rr];
 #pragma unroll
   for (int tt = 0; tt < kTokens; ++tt) {
-    const float v = WaveSum(acc[tt]);
+    float v = WaveSum(acc[tt]);
+    if constexpr (kStore == Dense::k12)
+      v *= scale;
     if (lane == 0 && row < n && (kExact || t0 + tt < rows))
       y[static_cast<std::size_t>(t0 + tt) * ldy + row] = v;
   }
+}
+
+/// PackDense12: a wave a row.
+__global__ __launch_bounds__(256) void PackDense12Kernel(
+    const std::uint16_t* __restrict__ w, int n, int k,
+    std::uint32_t* __restrict__ out, int* __restrict__ misses) {
+  const int lane = threadIdx.x % kWave;
+  const int row = blockIdx.x * (blockDim.x / kWave) + threadIdx.x / kWave;
+  if (row >= n)
+    return;
+  __shared__ unsigned taken[8];
+  unsigned& far_count = taken[threadIdx.x / kWave];
+  if (lane == 0)
+    far_count = 0;
+  __syncthreads();
+  w += static_cast<std::size_t>(row) * k;
+  const std::size_t words = static_cast<std::size_t>(n) * (k / 8 * 3);
+  auto* far_values = reinterpret_cast<float*>(out + words) +
+                     static_cast<std::size_t>(row) * kDense12Far;
+  auto* scales = reinterpret_cast<float*>(
+      out + words + static_cast<std::size_t>(n) * kDense12Far);
+  out += static_cast<std::size_t>(row) * (k / 8 * 3);
+  int top = 1;
+  for (int i = lane; i < k; i += kWave)
+    top = max(top, (w[i] >> 7) & 0xFF);
+#pragma unroll
+  for (int by = kWave / 2; by > 0; by /= 2)
+    top = max(top, __shfl_xor(top, by, kWave));
+  bool miss = top == 0xFF;
+  // Scaled by 2^(127 - top), the row's largest values lie in [1, 2).
+  const float down = __uint_as_float(static_cast<unsigned>(254 - top) << 23);
+  for (int off = lane * 8; off < k; off += 256) {
+    std::uint32_t u[3] = {};
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+      const std::uint32_t b = w[off + i];
+      const int e = static_cast<int>((b >> 7) & 0xFFu) - top + 15;
+      std::uint32_t v = (b >> 4 & 0x800u) | (b & 0x7Fu);
+      if (e >= 1) {
+        v |= static_cast<std::uint32_t>(e) << 7;
+      } else {
+        const unsigned slot = atomicAdd(&far_count, 1u);
+        miss |= slot >= static_cast<unsigned>(kDense12Far);
+        if (slot < static_cast<unsigned>(kDense12Far))
+          far_values[slot] = __uint_as_float(b << 16) * down;
+        v = slot & 0x7Fu;
+      }
+      const int word = i * 12 / 32, shift = i * 12 % 32;
+      u[word] |= v << shift;
+      if (shift > 20)
+        u[word + 1] |= v >> (32 - shift);
+    }
+#pragma unroll
+    for (int i = 0; i < 3; ++i)
+      out[off / 8 * 3 + i] = u[i];
+  }
+  if (lane == 0)
+    scales[row] = __uint_as_float(static_cast<unsigned>(top) << 23);
+  if (miss)
+    atomicOr(misses, 1);
 }
 
 using v8f = float __attribute__((ext_vector_type(8)));
@@ -2262,7 +2372,7 @@ __device__ inline float MoeRowDot(const std::uint8_t* __restrict__ qs,
   uint2 pk{};
   unsigned base_e = 0;
   if constexpr (kE2) {
-    pk = e2[static_cast<std::size_t>(e) * kRows + row];
+    pk = LoadOnce(e2 + static_cast<std::size_t>(e) * kRows + row);
     base_e = pk.x & 0xFFu;
   }
   const std::uint8_t* raw = nullptr;
@@ -2287,13 +2397,14 @@ __device__ inline float MoeRowDot(const std::uint8_t* __restrict__ qs,
           (c < 3) ? (pk.x >> (8 + 8 * c)) : (pk.y >> (8 * (c - 3)));
 #pragma unroll
       for (int j = 0; j < 4; ++j)
-        acc += Mxfp4Dot(q[j], base_e + ((cd >> (2 * j)) & 3u),
+        acc += Mxfp4Dot(LoadOnce(q + j), base_e + ((cd >> (2 * j)) & 3u),
                         x + (4 * c + j) * 32);
     } else {
       const unsigned eb = *reinterpret_cast<const unsigned*>(ex + i);
 #pragma unroll
       for (int j = 0; j < 4; ++j)
-        acc += Mxfp4Dot(q[j], (eb >> (8 * j)) & 0xFFu, x + (4 * c + j) * 32);
+        acc += Mxfp4Dot(LoadOnce(q + j), (eb >> (8 * j)) & 0xFFu,
+                        x + (4 * c + j) * 32);
     }
   }
   part[wave][lane] = acc;
@@ -2309,9 +2420,6 @@ constexpr int kMoeUpWaves = 2, kMoeUpGroupWaves = 1, kMoeDownWaves = 16;
 
 /// Most (row, slot) entries of one expert a grouped MoE block runs.
 constexpr int kMoeGroup = 8;
-
-/// Most entries of a grouped MoE launch: kUsed experts of 16 rows.
-constexpr int kMoeEntries = 160;
 
 /// The entries of ids[0..n) (n <= kMoeEntries) a grouped MoE block runs, to
 /// `entry` (LDS): block `y` leads when entry y is occurrence 0, kMoeGroup,
@@ -2405,7 +2513,7 @@ __device__ inline void MoeRowDotGroup(
   uint2 pk{};
   unsigned base_e = 0;
   if constexpr (kE2) {
-    pk = e2[static_cast<std::size_t>(e) * kRows + row];
+    pk = LoadOnce(e2 + static_cast<std::size_t>(e) * kRows + row);
     base_e = pk.x & 0xFFu;
   }
   // Chunk c of the row: its 4 blocks' bytes and (unless kE2) exponents.
@@ -2424,7 +2532,7 @@ __device__ inline void MoeRowDotGroup(
       const uint4* q = reinterpret_cast<const uint4*>(qs + i * 16);
 #pragma unroll
       for (int j = 0; j < 4; ++j)
-        qv[j] = q[j];
+        qv[j] = LoadOnce(q + j);
       return kE2 ? 0u : *reinterpret_cast<const unsigned*>(ex + i);
     }
   };
@@ -2518,7 +2626,8 @@ __device__ inline void MoeRowDotGroup(
 
 /// MoeUpKernel over the entries grouped by expert: grid (4096 / 32,
 /// rows * 10), block y the group MoeGroupEntries gives it.
-template<int M = kMoeGroup, bool kE2 = false, bool kRaw = false>
+template<int M = kMoeGroup, bool kE2 = false, bool kRaw = false,
+         bool kRelu = true>
 __global__ __launch_bounds__(kMoeUpGroupWaves* kWave) void MoeUpGroupKernel(
     const std::uint8_t* __restrict__ qs, const std::uint8_t* __restrict__ ex,
     const uint2* __restrict__ e2, const float* __restrict__ latent,
@@ -2546,11 +2655,11 @@ __global__ __launch_bounds__(kMoeUpGroupWaves* kWave) void MoeUpGroupKernel(
   if (threadIdx.x < kWave)
     for (int p = 0; p < m; ++p)
       h[static_cast<std::size_t>(entry[p]) * kExpertFf + row0 + threadIdx.x] =
-          Relu2(v[p]);
+          kRelu ? Relu2(v[p]) : v[p];
 }
 
 /// grid (4096 / 32, 10, rows), kMoeUpWaves waves.
-template<bool kE2 = false, bool kRaw = false>
+template<bool kE2 = false, bool kRaw = false, bool kRelu = true>
 __global__ __launch_bounds__(kMoeUpWaves* kWave) void MoeUpKernel(
     const std::uint8_t* __restrict__ qs, const std::uint8_t* __restrict__ ex,
     const uint2* __restrict__ e2, const float* __restrict__ latent,
@@ -2567,7 +2676,7 @@ __global__ __launch_bounds__(kMoeUpWaves* kWave) void MoeUpKernel(
       table);
   if (threadIdx.x < kWave)
     h[(static_cast<std::size_t>(t) * kUsed + slot) * kExpertFf + row0 +
-      threadIdx.x] = Relu2(v);
+      threadIdx.x] = kRelu ? Relu2(v) : v;
 }
 
 /// Rows of a decode down block: 4 per lane, read as one word per pair plane.
@@ -2600,8 +2709,8 @@ __device__ inline void MoeDownPairsDot(const std::uint8_t* __restrict__ qs,
   float acc[M][4] = {};
   for (int c = wave; c < nc; c += kW) {
     // Rows r .. r + 3, the chunk's 4 exponents each.
-    const uint4 sc4 = *reinterpret_cast<const uint4*>(
-        ex + Mxfp4PairScale(e, r, 4 * c, kN, kb));
+    const uint4 sc4 = LoadOnce(reinterpret_cast<const uint4*>(
+        ex + Mxfp4PairScale(e, r, 4 * c, kN, kb)));
     const unsigned scw[4] = {sc4.x, sc4.y, sc4.z, sc4.w};
 #pragma unroll
     for (int jb = 0; jb < 4; ++jb) {
@@ -2630,7 +2739,7 @@ __device__ inline void MoeDownPairsDot(const std::uint8_t* __restrict__ qs,
 #pragma unroll
       for (int j = 0; j < 16; ++j)
         w[j] = (pm >> j) & 1u
-                   ? *reinterpret_cast<const unsigned*>(base + j * kN)
+                   ? LoadOnce(reinterpret_cast<const unsigned*>(base + j * kN))
                    : 0u;
       if constexpr (kSparse) {
         // Only the FMAs whose input is not zero: each one left out would
@@ -3293,8 +3402,16 @@ void GemvQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx, float* y,
         launch(GemvQ8Kernel<kTokens, kRows, kWaves, kExact, kK>, kWaves * kRows,
                kTokens);
       };
+  // One row a wave: the tall shapes, and at three and four tokens the narrow
+  // ones (latent_down, the indexer's query).
   const bool one_row =
-      (w.n >= 3072 && w.n <= 4736) && (rows == 1 || w.k <= 4096);
+      w.n >= 3072 ? w.n <= 4736 && (rows == 1 || w.k <= 4096)
+                  : rows == 3 || rows == 4;
+  // Two stripes or fewer (latent_up) at three and four tokens: staging x
+  // costs more than every wave reading it.
+  const auto short_rows = [&]<int kTokens>() {
+    launch(GemvQ8Kernel<kTokens, 1, 8, true, 0, false, 0, false>, 8, kTokens);
+  };
   const auto dispatch_small = [&]<int kTokens, bool kExact>() {
     if constexpr (kTokens <= 2) {
       // One row a wave, the stripe loop unrolled: every shape at k 3072
@@ -3317,13 +3434,18 @@ void GemvQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx, float* y,
       dispatch_small.template operator()<2, true>();
       break;
     case 3:
-      if (one_row)
+      if (w.k <= 1024)
+        short_rows.template operator()<3>();
+      else if (one_row)
         run.template operator()<3, 1, 8, true>();
       else
         run.template operator()<4, 2, 8, false>();
       break;
     case 4:
-      dispatch_small.template operator()<4, true>();
+      if (w.k <= 1024)
+        short_rows.template operator()<4>();
+      else
+        dispatch_small.template operator()<4, true>();
       break;
     case 5:
       run.template operator()<5, 2, 8, true>();
@@ -3349,11 +3471,14 @@ void GemvDense(hipStream_t s, const DenseMatrix& w, const float* x, int ldx,
     return;
   const auto run = [&]<int kTokens, bool kExact>() {
     const dim3 grid(Blocks(rows, kTokens), Blocks(w.n, kGemvWaves));
-    if (w.bf16)
-      GemvDenseKernel<true, kTokens, kExact>
+    if (w.packed != nullptr)
+      GemvDenseKernel<Dense::k12, kTokens, kExact>
+          <<<grid, 256, 0, s>>>(w.packed, w.n, w.k, x, ldx, y, ldy, rows);
+    else if (w.bf16)
+      GemvDenseKernel<Dense::kBf16, kTokens, kExact>
           <<<grid, 256, 0, s>>>(w.data, w.n, w.k, x, ldx, y, ldy, rows);
     else
-      GemvDenseKernel<false, kTokens, kExact>
+      GemvDenseKernel<Dense::kF32, kTokens, kExact>
           <<<grid, 256, 0, s>>>(w.data, w.n, w.k, x, ldx, y, ldy, rows);
   };
   switch (rows) {
@@ -3790,51 +3915,60 @@ void RouterSelect(hipStream_t s, const float* logits, const float* bias,
 }
 
 void MoeUp(hipStream_t s, const Mxfp4Experts& up, const float* latent,
-           const std::int32_t* ids, float* h, int rows) {
-  const auto grp = [&]<int M>() {
-    if (up.table != nullptr)
-      MoeUpGroupKernel<M, false, true><<<dim3(kExpertFf / kWave, kUsed * rows),
-                                         kMoeUpGroupWaves * kWave, 0, s>>>(
-          nullptr, nullptr, nullptr, latent, ids, kUsed * rows, h, up.table);
-    else if (up.e2 != nullptr)
-      MoeUpGroupKernel<M, true>
-          <<<dim3(kExpertFf / kWave, kUsed * rows), kMoeUpGroupWaves * kWave, 0,
-             s>>>(up.qs, up.e, up.e2, latent, ids, kUsed * rows, h, nullptr);
-    else
-      MoeUpGroupKernel<M, false>
-          <<<dim3(kExpertFf / kWave, kUsed * rows), kMoeUpGroupWaves * kWave, 0,
-             s>>>(up.qs, up.e, nullptr, latent, ids, kUsed * rows, h, nullptr);
-  };
-  switch (rows) {
-    case 0:
-      break;
-    case 1:
+           const std::int32_t* ids, float* h, int rows, bool relu) {
+  const auto run = [&]<bool kRelu>() {
+    const auto grp = [&]<int M>() {
       if (up.table != nullptr)
-        MoeUpKernel<false, true>
-            <<<dim3(kExpertFf / kWave, kUsed, rows), kMoeUpWaves * kWave, 0,
-               s>>>(nullptr, nullptr, nullptr, latent, ids, h, up.table);
+        MoeUpGroupKernel<M, false, true, kRelu>
+            <<<dim3(kExpertFf / kWave, kUsed * rows), kMoeUpGroupWaves * kWave,
+               0, s>>>(nullptr, nullptr, nullptr, latent, ids, kUsed * rows, h,
+                       up.table);
       else if (up.e2 != nullptr)
-        MoeUpKernel<true>
-            <<<dim3(kExpertFf / kWave, kUsed, rows), kMoeUpWaves * kWave, 0,
-               s>>>(up.qs, up.e, up.e2, latent, ids, h, nullptr);
+        MoeUpGroupKernel<M, true, false, kRelu>
+            <<<dim3(kExpertFf / kWave, kUsed * rows), kMoeUpGroupWaves * kWave,
+               0, s>>>(up.qs, up.e, up.e2, latent, ids, kUsed * rows, h,
+                       nullptr);
       else
-        MoeUpKernel<false>
-            <<<dim3(kExpertFf / kWave, kUsed, rows), kMoeUpWaves * kWave, 0,
-               s>>>(up.qs, up.e, nullptr, latent, ids, h, nullptr);
-      break;
-    case 2:
-      grp.template operator()<2>();
-      break;
-    case 3:
-      grp.template operator()<3>();
-      break;
-    case 4:
-      grp.template operator()<4>();
-      break;
-    default:
-      grp.template operator()<kMoeGroup>();
-      break;
-  }
+        MoeUpGroupKernel<M, false, false, kRelu>
+            <<<dim3(kExpertFf / kWave, kUsed * rows), kMoeUpGroupWaves * kWave,
+               0, s>>>(up.qs, up.e, nullptr, latent, ids, kUsed * rows, h,
+                       nullptr);
+    };
+    switch (rows) {
+      case 0:
+        break;
+      case 1:
+        if (up.table != nullptr)
+          MoeUpKernel<false, true, kRelu>
+              <<<dim3(kExpertFf / kWave, kUsed, rows), kMoeUpWaves * kWave, 0,
+                 s>>>(nullptr, nullptr, nullptr, latent, ids, h, up.table);
+        else if (up.e2 != nullptr)
+          MoeUpKernel<true, false, kRelu>
+              <<<dim3(kExpertFf / kWave, kUsed, rows), kMoeUpWaves * kWave, 0,
+                 s>>>(up.qs, up.e, up.e2, latent, ids, h, nullptr);
+        else
+          MoeUpKernel<false, false, kRelu>
+              <<<dim3(kExpertFf / kWave, kUsed, rows), kMoeUpWaves * kWave, 0,
+                 s>>>(up.qs, up.e, nullptr, latent, ids, h, nullptr);
+        break;
+      case 2:
+        grp.template operator()<2>();
+        break;
+      case 3:
+        grp.template operator()<3>();
+        break;
+      case 4:
+        grp.template operator()<4>();
+        break;
+      default:
+        grp.template operator()<kMoeGroup>();
+        break;
+    }
+  };
+  if (relu)
+    run.template operator()<true>();
+  else
+    run.template operator()<false>();
 }
 
 void MoeDownSlots(hipStream_t s, const Mxfp4Experts& down, const float* h,
@@ -4053,6 +4187,13 @@ bool TryPackMxfp4E2(hipStream_t s, Mxfp4Experts& w, int experts) {
   (void)hipFree(ok_dev);
   (void)hipFree(tmp);
   return ok_host == 1;
+}
+
+void PackDense12(hipStream_t s, const DenseMatrix& w, std::uint32_t* out,
+                 int* misses) {
+  if (w.n > 0)
+    PackDense12Kernel<<<Blocks(w.n, 8), 256, 0, s>>>(
+        static_cast<const std::uint16_t*>(w.data), w.n, w.k, out, misses);
 }
 
 void ToBf16(hipStream_t s, const float* x, std::uint16_t* y, std::size_t n,

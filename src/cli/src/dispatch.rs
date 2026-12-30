@@ -83,6 +83,9 @@ pub(crate) trait Host {
     fn speak_driver(&self, provider: &speak::Provider, request: &speak::Request) -> i32;
     /// The parameters of a video preset, or an error, which may be empty.
     fn video_preset(&self, name: &[u8]) -> Result<Parameters, Vec<u8>>;
+    /// The frames of a video that follows these files, when their sound gives
+    /// its length, or an error.
+    fn video_reference_frames(&self, references: &[Vec<u8>]) -> Result<Option<i32>, Vec<u8>>;
     /// The report of valid parameters, or an error, which may be empty.
     fn video_describe(
         &self,
@@ -595,6 +598,9 @@ mod tests {
         fn video_preset(&self, name: &[u8]) -> Result<Parameters, Vec<u8>> {
             self.calls.borrow_mut().push(format!("preset {}", String::from_utf8_lossy(name)));
             Ok(Parameters::default())
+        }
+        fn video_reference_frames(&self, _: &[Vec<u8>]) -> Result<Option<i32>, Vec<u8>> {
+            Ok(None)
         }
         fn video_describe(&self, _: &Parameters, _: u64, _: &str) -> Result<Vec<u8>, Vec<u8>> {
             Ok(b"{}".to_vec())

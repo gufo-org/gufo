@@ -15,7 +15,7 @@ namespace gufo::ext {
   const auto& [preset, internal_width, internal_height, output_width,
                output_height, frames, evaluations, active_blocks,
                reuse_interval, row_parallel_attention, decode_audio, mux,
-               selected_frames] = parameters;
+               selected_frames, aspect_ratio] = parameters;
   return {
       .preset = {reinterpret_cast<const std::uint8_t*>(preset.data()),
                  preset.size()},
@@ -32,6 +32,9 @@ namespace gufo::ext {
       .mux = mux,
       .selected_frames = selected_frames.data(),
       .selected_frame_count = selected_frames.size(),
+      .aspect_ratio = {reinterpret_cast<const std::uint8_t*>(
+                           aspect_ratio.data()),
+                       aspect_ratio.size()},
   };
 }
 
@@ -52,6 +55,7 @@ namespace gufo::ext {
       .decode_audio = parameters.decode_audio,
       .mux = parameters.mux,
       .selected_frames = {},
+      .aspect_ratio = {},
   };
   if (parameters.preset.len != 0)
     read.preset.assign(reinterpret_cast<const char*>(parameters.preset.data),
@@ -60,6 +64,10 @@ namespace gufo::ext {
     read.selected_frames.assign(
         parameters.selected_frames,
         parameters.selected_frames + parameters.selected_frame_count);
+  if (parameters.aspect_ratio.len != 0)
+    read.aspect_ratio.assign(
+        reinterpret_cast<const char*>(parameters.aspect_ratio.data),
+        parameters.aspect_ratio.len);
   return read;
 }
 

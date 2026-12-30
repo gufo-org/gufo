@@ -358,7 +358,8 @@ constexpr int kRescoreRows = 32;
 
 template <int tokens>
 __global__ __launch_bounds__(32) void ScreenRescoreKernel(
-    const uint8_t* __restrict__ w, const block_q8_1* __restrict__ input,
+    const uint8_t* __restrict__ w, const void* __restrict__ sketch,
+    const block_q8_1* __restrict__ input,
     const float* __restrict__ bounds, ScreenScratch* __restrict__ scratch,
     const Selection* __restrict__ selections,
     const unsigned* __restrict__ mask_words, Entry* __restrict__ kept,
@@ -370,6 +371,13 @@ __global__ __launch_bounds__(32) void ScreenRescoreKernel(
   while (wave.pending != 0) {
     uint32_t inputs;
     const int r = wave.Next(&inputs);
+    if (sketch != nullptr) {
+      inputs = qwen4exp_sketch::SecondScreen(
+          qwen4exp_sketch::View(sketch, rows, 32 * blocks), bounds, scratch,
+          rows, blocks, r, inputs, lane);
+      if (inputs == 0)
+        continue;
+    }
     float v[tokens];
     ExactLogits<tokens>(w, input, r, blocks, input_stride, lane, v);
     if (lane != 0)
@@ -426,7 +434,7 @@ void LaunchScreen(const uint8_t* w, const void* sketch, const block_q8_1* x,
       scratch, selections, kept);
   ScreenRescoreKernel<tokens>
       <<<(rows + kRescoreRows - 1) / kRescoreRows, 32, 0, stream>>>(
-          w, x, out, scratch, selections, masks, kept, rows, blocks,
+          w, sketch, x, out, scratch, selections, masks, kept, rows, blocks,
           input_stride);
 }
 
@@ -533,7 +541,7 @@ extern "C" int qwen4exp_mmq_q8_0p_screen_max_top(void) {
 
 extern "C" size_t qwen4exp_mmq_head_sketch_bytes(int M, int K) {
   return qwen4exp_mmq::qwen4exp_sketch::Supported(M, K)
-             ? qwen4exp_mmq::qwen4exp_sketch::Bytes(M, K)
+             ? qwen4exp_mmq::qwen4exp_sketch::View::Bytes(M, K)
              : 0;
 }
 

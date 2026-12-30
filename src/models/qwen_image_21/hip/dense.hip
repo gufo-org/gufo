@@ -1,6 +1,8 @@
 #include <hip/hip_bfloat16.h>
 #include <hip/hip_runtime.h>
 
+#include <algorithm>
+
 #include "src/models/qwen_image_21/hip/attention.hpp"
 #include "src/models/qwen_image_21/hip/bf16.hpp"
 #include "src/models/qwen_image_21/hip/runtime.hpp"
@@ -50,14 +52,18 @@ enum class Output {
 // no LDS staging, extra weight copy, probability narrowing or tensor
 // conversion. SwiGLU fuses both trained projections and preserves each BF16
 // boundary. A wave keeps its operands in registers and refills each one right
-// after its last use, so that loads run ahead of the products.
-template<int M, int N, int WM, int WN, Output Kind = Output::kRows>
+// after its last use, so that loads run ahead of the products. The weights of
+// `Ahead` steps wait in registers. The waves of a work group stay within
+// kInStep steps of each other, so that they share the cache lines they load.
+template<int M, int N, int WM, int WN, int Ahead, Output Kind = Output::kRows>
 __launch_bounds__(WM * WN * 32) __global__
     void DenseProjection(const std::uint16_t* w, const std::uint16_t* up,
                          const std::uint16_t* x, std::uint16_t* y, int n, int m,
                          int k, int stride) {
   constexpr int G = Kind == Output::kSwiGlu ? 2 : 1;
   constexpr int WR = M / (WM * 16), WT = N / (WN * 16), R = WR * G;
+  constexpr int kInStep = 8;
+  static_assert(kInStep % Ahead == 0);
   const int wave = threadIdx.x / 32, lane = threadIdx.x % 32;
   const int slot = lane % 16, half = lane / 16;
   const int r0 = blockIdx.y * M + wave / WN * WR * 16;
@@ -68,12 +74,12 @@ __launch_bounds__(WM * WN * 32) __global__
   const std::size_t padded = PaddedRows(n);
   unsigned w_offset = r0 * 32 + slot * 16, x_offset = t0 * 32 + slot * 16;
   Bytes pw[2] = {(Bytes)w, (Bytes)up}, px = (Bytes)x;
-  Fragment a[R], b[WT];
+  Fragment a[Ahead][R], b[WT];
   Accumulator acc[R][WT]{};
-  const auto load_a = [&](int i) {
+  const auto load_a = [&](int step, int i) {
     Barrier();
     OpaqueVector(w_offset);
-    a[i] = Load(pw[i % G] + i / G * 512, w_offset);
+    a[step][i] = Load(pw[i % G] + i / G * 512, w_offset);
     Barrier();
   };
   const auto load_b = [&](int j) {
@@ -82,39 +88,51 @@ __launch_bounds__(WM * WN * 32) __global__
     b[j] = Load(px + j * 512, x_offset);
     Barrier();
   };
+  const auto next_weights = [&](bool more) {
 #pragma unroll
-  for (int i = 0; i < R; ++i)
-    load_a(i);
+    for (int g = 0; g < G; ++g) {
+      if (more)
+        pw[g] += m * 32;
+      OpaqueScalar(pw[g]);
+    }
+  };
+#pragma unroll
+  for (int step = 0; step < Ahead; ++step) {
+    next_weights(step);
+#pragma unroll
+    for (int i = 0; i < R; ++i)
+      load_a(step, i);
+  }
 #pragma unroll
   for (int j = 0; j < WT; ++j)
     load_b(j);
-  for (int left = k / 16 - 1; left >= 0; --left) {
-    // The last block reloads itself.
-    if (left)
+  // The number of steps is a multiple of Ahead. The last ones reload
+  // themselves.
+  for (int left = k / 16; left > 0; left -= Ahead) {
+    if (left % kInStep == 0)
+      __syncthreads();
 #pragma unroll
-      for (int g = 0; g < G; ++g)
-        pw[g] += m * 32;
+    for (int step = 0; step < Ahead; ++step) {
+      next_weights(left - step > Ahead);
 #pragma unroll
-    for (int g = 0; g < G; ++g)
-      OpaqueScalar(pw[g]);
+      for (int j = 0; j < WT; ++j) {
 #pragma unroll
-    for (int j = 0; j < WT; ++j) {
-#pragma unroll
-      for (int i = 0; i < R; ++i) {
-        // Swapped operands transpose the product.
-        if constexpr (Kind == Output::kValues)
-          acc[i][j] = Bf16Product(b[j], a[i], acc[i][j]);
-        else
-          acc[i][j] = Bf16Product(a[i], b[j], acc[i][j]);
-        if (j == WT - 1)
-          load_a(i);
+        for (int i = 0; i < R; ++i) {
+          // Swapped operands transpose the product.
+          if constexpr (Kind == Output::kValues)
+            acc[i][j] = Bf16Product(b[j], a[step][i], acc[i][j]);
+          else
+            acc[i][j] = Bf16Product(a[step][i], b[j], acc[i][j]);
+          if (j == WT - 1)
+            load_a(step, i);
+        }
+        if (j == 0) {
+          if (left - step > 1)
+            px += padded * 32;
+          OpaqueScalar(px);
+        }
+        load_b(j);
       }
-      if (j == 0) {
-        if (left)
-          px += padded * 32;
-        OpaqueScalar(px);
-      }
-      load_b(j);
     }
   }
 #pragma unroll
@@ -167,17 +185,22 @@ __launch_bounds__(WM * WN * 32) __global__
 // input in the 32 MiB system-level cache for the next channels, and keep the
 // lines of longer outputs from evicting each other. A few more rows cost less
 // than another pass over the weights.
-dim3 Tiles(int rows, int channels) {
-  const unsigned tiles = (rows + 127) / 128;
-  const unsigned passes = (tiles + 12) / 16 + (tiles < 4);
+dim3 Tiles(int rows, int tile, int channels) {
+  const unsigned tiles = (rows + tile - 1) / tile;
+  const unsigned passes = std::max((rows + 512) / 2048, 1);
   return {(tiles + passes - 1) / passes, static_cast<unsigned>(channels),
           passes};
 }
 
+// Longer inputs leave the L2 cache between the tiles that read them; their
+// projections keep more weights waiting.
+constexpr int kLongRows = 2048;
+
 }  // namespace
 
 bool DenseShape(int channels, int inner) {
-  return (channels == 4096 && (inner == 4096 || inner == 12288)) ||
+  return (channels == 4096 &&
+          (inner == 64 || inner == 4096 || inner == 12288)) ||
          ((channels == 64 || channels == 1024 || channels == 12288) &&
           inner == 4096);
 }
@@ -197,16 +220,20 @@ bool DenseBf16(const std::uint16_t* weights, const std::uint16_t* input,
     // The final image projection needs the same accumulation order across
     // BLAS database updates. Small channel tiles also expose enough parallel
     // work at low image resolutions.
-    DenseProjection<16, 32, 1, 2>
+    DenseProjection<16, 32, 1, 2, 1>
         <<<dim3((rows + 31) / 32, channels / 16), 64, 0, stream>>>(
             weights, nullptr, input, output, rows, channels, inner, 0);
   else if (rows <= 64 || (rows <= 256 && channels == 4096))
-    DenseProjection<128, 32, 2, 2>
+    DenseProjection<128, 32, 2, 2, 1>
         <<<dim3((rows + 31) / 32, channels / 128), 128, 0, stream>>>(
             weights, nullptr, input, output, rows, channels, inner, 0);
+  else if (rows <= kLongRows)
+    DenseProjection<128, 128, 2, 2, 1>
+        <<<Tiles(rows, 128, channels / 128), 128, 0, stream>>>(
+            weights, nullptr, input, output, rows, channels, inner, 0);
   else
-    DenseProjection<256, 128, 4, 2>
-        <<<Tiles(rows, channels / 256), 256, 0, stream>>>(
+    DenseProjection<128, 128, 2, 2, 2>
+        <<<Tiles(rows, 128, channels / 128), 128, 0, stream>>>(
             weights, nullptr, input, output, rows, channels, inner, 0);
   return true;
 }
@@ -215,12 +242,16 @@ void DenseValues(const std::uint16_t* weights, const std::uint16_t* input,
                  std::uint16_t* output, int stride, int rows, int channels,
                  hipStream_t stream) {
   if (rows <= 256)
-    DenseProjection<128, 32, 2, 2, Output::kValues>
+    DenseProjection<128, 32, 2, 2, 1, Output::kValues>
         <<<dim3((rows + 31) / 32, channels / 128), 128, 0, stream>>>(
             weights, nullptr, input, output, rows, channels, 4096, stride);
+  else if (rows <= kLongRows)
+    DenseProjection<128, 128, 2, 2, 1, Output::kValues>
+        <<<Tiles(rows, 128, channels / 128), 128, 0, stream>>>(
+            weights, nullptr, input, output, rows, channels, 4096, stride);
   else
-    DenseProjection<256, 128, 4, 2, Output::kValues>
-        <<<Tiles(rows, channels / 256), 256, 0, stream>>>(
+    DenseProjection<128, 128, 2, 2, 2, Output::kValues>
+        <<<Tiles(rows, 128, channels / 128), 128, 0, stream>>>(
             weights, nullptr, input, output, rows, channels, 4096, stride);
 }
 
@@ -230,12 +261,16 @@ bool DenseSwiGlu(const std::uint16_t* gate, const std::uint16_t* up,
   if (rows < 1 || channels != 12288 || inner != 4096)
     return false;
   if (rows <= 64)
-    DenseProjection<128, 32, 4, 2, Output::kSwiGlu>
+    DenseProjection<128, 32, 4, 2, 1, Output::kSwiGlu>
         <<<dim3((rows + 31) / 32, channels / 128), 256, 0, stream>>>(
             gate, up, input, output, rows, channels, inner, 0);
+  else if (rows <= kLongRows)
+    DenseProjection<64, 128, 2, 2, 2, Output::kSwiGlu>
+        <<<Tiles(rows, 128, channels / 64), 128, 0, stream>>>(
+            gate, up, input, output, rows, channels, inner, 0);
   else
-    DenseProjection<128, 128, 4, 2, Output::kSwiGlu>
-        <<<Tiles(rows, channels / 128), 256, 0, stream>>>(
+    DenseProjection<128, 192, 4, 3, 2, Output::kSwiGlu>
+        <<<Tiles(rows, 192, channels / 128), 384, 0, stream>>>(
             gate, up, input, output, rows, channels, inner, 0);
   return true;
 }

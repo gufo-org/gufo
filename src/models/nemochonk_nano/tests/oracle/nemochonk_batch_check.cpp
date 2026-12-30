@@ -83,6 +83,7 @@ public:
       }
       sessions_.push_back(std::move(s));
     }
+    (void)hipStreamSynchronize(nullptr);  // as in Rewound
   }
   ~Prompts() {
     for (const Saved& v : saved_)
@@ -116,6 +117,9 @@ public:
       }
       out.push_back(&s);
     }
+    // A copy within the device may still run when hipMemcpy returns, and the
+    // engine's stream does not wait for the default one.
+    (void)hipStreamSynchronize(nullptr);
     used_ = true;
     return out;
   }

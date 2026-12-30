@@ -1177,7 +1177,9 @@ bool CheckBoundary(std::string_view name, std::span<const std::uint16_t> got,
   return metrics.relative_l2 < 1.0e-2 && metrics.relative_max < 1.0e-2;
 }
 
-int CheckReal() {
+// With several copies, the inputs repeat that often: every row then attends to
+// the same rows in the same proportions, so the teacher's output repeats too.
+int CheckReal(std::size_t copies) {
   if (!HasRdna35()) {
     std::cout << "SKIP: integrated RDNA 3.5 GPU is unavailable\n";
     return 77;
@@ -1248,10 +1250,25 @@ int CheckReal() {
       modulation.size() % (h3::kDitModulationSlots * h3::kDitHiddenSize) != 0) {
     return 1;
   }
+  CHECK(hidden.size() == 528U * h3::kDitHiddenSize);
+  const auto repeat = [&](auto* values) {
+    const std::size_t size = values->size();
+    values->resize(size * copies);
+    for (std::size_t i = size; i < values->size(); ++i) {
+      (*values)[i] = (*values)[i - size];
+    }
+  };
+  repeat(&hidden);
+  repeat(&row_map);
+  repeat(&rope_cos);
+  repeat(&rope_sin);
+  repeat(&expected_mod_attention);
+  repeat(&expected_attention);
+  repeat(&expected_mod_mlp);
+  repeat(&expected_output);
   const std::size_t rows = hidden.size() / h3::kDitHiddenSize;
   const std::size_t modulation_rows =
       modulation.size() / (h3::kDitModulationSlots * h3::kDitHiddenSize);
-  CHECK(rows == 528);
   CHECK(row_map.size() == rows);
   CHECK(rope_cos.size() == rows * h3::kDitRopeHalf);
   CHECK(rope_sin.size() == rope_cos.size());
@@ -1421,6 +1438,9 @@ int ProfileBlock(std::size_t rows, bool row_parallel) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc == 3 && std::string_view(argv[1]) == "--real") {
+    return CheckReal(std::strtoul(argv[2], nullptr, 10));
+  }
   if (argc != 2 || (std::string_view(argv[1]) != "--analytic" &&
                     std::string_view(argv[1]) != "--ops" &&
                     std::string_view(argv[1]) != "--real" &&
@@ -1429,7 +1449,7 @@ int main(int argc, char** argv) {
                     std::string_view(argv[1]) != "--profile-7136-fused" &&
                     std::string_view(argv[1]) != "--profile-37716-fused")) {
     std::cerr << "usage: " << argv[0]
-              << " --analytic|--ops|--real|--profile-1872|"
+              << " --analytic|--ops|--real [copies]|--profile-1872|"
                  "--profile-7136-scalar|--profile-7136-fused|"
                  "--profile-37716-fused\n";
     return 2;
@@ -1438,7 +1458,7 @@ int main(int argc, char** argv) {
     return CheckFocusedOps();
   }
   if (std::string_view(argv[1]) == "--real") {
-    return CheckReal();
+    return CheckReal(1);
   }
   if (std::string_view(argv[1]) == "--profile-1872") {
     return ProfileBlock(1872, true);

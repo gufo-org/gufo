@@ -25,6 +25,7 @@ include/gufo/ext/experimental/low_rank.hpp
 include/gufo/ext/experimental/managed_alloc.hpp
 include/gufo/ext/experimental/npu.hpp
 include/gufo/ext/experimental/object_generation.hpp
+include/gufo/ext/experimental/prompt_views.hpp
 include/gufo/ext/experimental/rocblas_gemm.hpp
 include/gufo/ext/experimental/snapshot_transfer.hpp
 include/gufo/ext/experimental/state_memory.hpp
@@ -101,6 +102,7 @@ src/families/qwen/qwen4exp_engine/stages.hpp
 src/families/qwen/qwen4exp_engine/weight_source.hpp
 src/families/qwen/qwen4exp_kernels/hc_mix.hpp
 src/families/qwen/qwen4exp_kernels/qwen4exp_ops.hpp
+src/families/qwen/qwen4exp_kernels/step_mark.hpp
 src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h
 src/families/qwen/qwen4exp_model/config.hpp
 src/families/qwen/qwen4exp_model/model_traits.hpp
@@ -171,3 +173,4 @@ src/runtime/mem/shared_rows.hpp
 src/runtime/quant/ggml_dequant.hpp
 src/runtime/quant/ggml_gemm.hpp
 src/runtime/speculative/dflash2/dflash2_drafter.hpp
+src/runtime/speculative/prompt_views.hpp

@@ -16,7 +16,7 @@ public:
   static constexpr std::uint32_t kPadTokenId = 151643;
   static constexpr std::uint32_t kEmbeddingVocabSize = 151936;
   static constexpr std::uint32_t kBaseVocabularySize = 151643;
-  static constexpr std::uint32_t kTokenizerVocabularySize = 151669;
+  static constexpr std::uint32_t kTokenizerVocabularySize = 151676;
 
   struct LoadOptions {
     bool require_pinned_h3_contract{true};

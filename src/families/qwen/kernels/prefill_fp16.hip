@@ -208,9 +208,8 @@ __device__ __forceinline__ gufo::hip::QuantSub16 DecodeRaw(
     unsigned seg = sb % 4;
 #pragma unroll
     for (unsigned i = 0; i < 4; ++i)
-      q.w[i] = SubBytes(((r.low[i] >> (seg >= 2 ? 4 : 0)) & 0x0f0f0f0f) |
-                            (((r.high[i] >> (2 * seg)) & 0x03030303) << 4),
-                        0x20202020);
+      q.w[i] = SubU6Bias32(((r.low[i] >> (seg >= 2 ? 4 : 0)) & 0x0f0f0f0f) |
+                           (((r.high[i] >> (2 * seg)) & 0x03030303) << 4));
   }
   return q;
 }

@@ -47,25 +47,11 @@ public:
         .latents_directory = request.latents_directory,
         .prompt = request.prompt,
         .seed = request.seed,
-        .parameters =
-            {
-                .preset = request.parameters.preset,
-                .internal_width = request.parameters.internal_width,
-                .internal_height = request.parameters.internal_height,
-                .output_width = request.parameters.output_width,
-                .output_height = request.parameters.output_height,
-                .frames = request.parameters.frames,
-                .evaluations = request.parameters.evaluations,
-                .active_blocks = request.parameters.active_blocks,
-                .reuse_interval = request.parameters.reuse_interval,
-                .row_parallel_attention =
-                    request.parameters.row_parallel_attention,
-                .decode_audio = request.parameters.decode_audio,
-                .mux = request.parameters.mux,
-                .selected_frames = request.parameters.selected_frames,
-            },
+        .parameters = GenerationParametersOf(request.parameters),
         .first_frame_path = request.first_frame_path,
         .last_frame_path = request.last_frame_path,
+        .reference_paths = request.reference_paths,
+        .loras = {},
     };
     req.loras.reserve(request.loras.size());
     for (const auto& lora : request.loras) {
@@ -195,17 +181,8 @@ void minimax_h3_provider_register(gufo::ext::Registry& registry) {
       gufo::ext::generated::extension_minimax_h3::kProvider_minimax_h3);
 #if defined(ENGINE_ENABLE_HIP)
   using namespace gufo::models::minimax_h3;
-  registry.AddVideoProvider({
-      .id = "minimax-h3",
-      .probe = &ProbeMinimaxH3,
-      .resolve = &ResolveMinimaxH3Artifacts,
-      .create = &CreateMinimaxH3Runner,
-      .resolve_preset = &ResolvePreset,
-      .resolve_duration_frames = &ResolveDuration,
-      .validate_parameters = &ValidateParameters,
-      .parameters_json = &ParametersJson,
-      .telemetry_json = &TelemetryJson,
-      .check_loras = &CheckLoras,
-  });
+  auto provider = Provider();
+  provider.create = &CreateMinimaxH3Runner;
+  registry.AddVideoProvider(std::move(provider));
 #endif
 }

@@ -21,6 +21,9 @@
       "NewSession": [1, "session state, counted by Engine::Count"],
       "AllocateWideScratch": [1, "made by the first wide pass, not by the load"]
     },
+    "nemochonk_lora.cpp": {
+      "RegisterLora": [1, "16 MiB, made by the first adapter that updates the head, not by the load"]
+    },
     "nemochonk_runner.cpp": {
       "ImageAt": [1, "the rows of a request's image"]
     },

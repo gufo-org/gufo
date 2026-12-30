@@ -11,9 +11,11 @@
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "src/platform/os/cpu_topology.hpp"
 #include "src/platform/os/rdma.hpp"
+#include "src/runtime/distributed/gpu_stop_watch.hpp"
 #include "src/runtime/distributed/rdma_cable.hpp"
 #include "src/runtime/distributed/rdma_gid.hpp"
 #include "src/runtime/distributed/tp_exchange_kernels.hpp"
@@ -332,7 +334,9 @@ bool SelectGid(const RdmaCommunicatorConfig& config, rdma::LinkLayer* layer,
 class RdmaCommunicator final : public TpCommunicator {
 public:
   RdmaCommunicator(const RdmaCommunicatorConfig& config, net::Socket watch)
-      : config_(config), watch_(watch) {}
+      : config_(config), watch_(watch) {
+    gpu_waits_.reserve(16);  // threads that wait at once
+  }
   ~RdmaCommunicator() override { Cleanup(); }
 
   RdmaCommunicator(const RdmaCommunicator&) = delete;
@@ -583,10 +587,12 @@ public:
     };
     {
       std::lock_guard jobs(jobs_mutex_);
+      pass_bytes_ = std::max(pass_bytes_, bytes);
       jobs_.push_back({.bytes = bytes,
                        .length = ScopeLength(bytes),
                        .scope_id = *bound_scope_,
                        .operation_id = operation,
+                       .pass_bytes = pass_bytes_,
                        .queued = true});
     }
     ++next_operation_;
@@ -595,8 +601,26 @@ public:
     return true;
   }
 
+  // Neither wakes the exchange thread, which looks in time by itself.
+  std::uint64_t BeginGpuWait() override {
+    const auto now = Clock::now();
+    std::lock_guard jobs(jobs_mutex_);
+    gpu_waits_.push_back({++last_gpu_wait_, now, pass_bytes_});
+    return last_gpu_wait_;
+  }
+
+  void EndGpuWait(std::uint64_t wait) override {
+    std::lock_guard jobs(jobs_mutex_);
+    std::erase_if(gpu_waits_,
+                  [wait](const OpenWait& open) { return open.id == wait; });
+  }
+
   [[nodiscard]] bool CheckQueued(std::string* error) override {
     std::lock_guard lock(mutex_);
+    {
+      std::lock_guard jobs(jobs_mutex_);
+      pass_bytes_ = 0;
+    }
     if (!poisoned_.load(std::memory_order_acquire) &&
         Flag<std::uint32_t>(kTimedOutOffset).load(std::memory_order_acquire) !=
             0) {
@@ -939,6 +963,8 @@ private:
     std::size_t length{0};
     std::uint64_t scope_id{0};
     std::uint64_t operation_id{0};
+    /// The widest exchange of its pass so far (QueuePartial).
+    std::size_t pass_bytes{0};
     /// A QueuePartial exchange: the GPU stages it and waits for it.
     bool queued{false};
   };
@@ -961,9 +987,10 @@ private:
   /// Copies on `stream` and waits for the copy and all work before it. A
   /// plain hipMemcpy may return before a copy within device memory lands, and
   /// the NIC must not read a window the copy is still writing.
-  [[nodiscard]] static bool CopyAndWait(void* target, const void* source,
-                                        std::size_t bytes, hipMemcpyKind kind,
-                                        hipStream_t stream) {
+  [[nodiscard]] bool CopyAndWait(void* target, const void* source,
+                                 std::size_t bytes, hipMemcpyKind kind,
+                                 hipStream_t stream) {
+    const GpuWait wait(this);
     return (bytes == 0 || hipMemcpyAsync(target, source, bytes, kind, stream) ==
                               hipSuccess) &&
            hipStreamSynchronize(stream) == hipSuccess;
@@ -1443,12 +1470,15 @@ private:
   }
 
   /// Waits until the GPU has published the partial of queued exchange
-  /// `value - 1`: spins briefly, then polls.
-  [[nodiscard]] bool WaitReady(std::uint64_t value, std::string* error) {
+  /// `value - 1`: spins briefly, then polls. `pass_bytes` is the widest
+  /// exchange of its pass up to that one.
+  [[nodiscard]] bool WaitReady(std::uint64_t value, std::size_t pass_bytes,
+                               std::string* error) {
     const auto start = Clock::now();
     const auto spin_deadline = start + kSpinWindow;
     const auto deadline = start + config_.exchange_timeout;
     auto touch = start + kTouchInterval;
+    GpuStopWatch stop(config_.gpu_stop, start, pass_bytes, &stopped_queue_);
     std::uint32_t spins = 0;
     while (Flag<std::uint64_t>(kReadyOffset).load(std::memory_order_acquire) <
            value) {
@@ -1462,6 +1492,7 @@ private:
         SetError(error, "TP exchange timed out waiting for the GPU");
         return false;
       }
+      stop.Look(now);
       if (now >= spin_deadline) {
         std::this_thread::sleep_for(std::chrono::microseconds(20));
       } else if (now >= touch) {
@@ -1471,6 +1502,7 @@ private:
         SpinPause(&spins);
       }
     }
+    stop.Progress();
     return true;
   }
 
@@ -1519,6 +1551,67 @@ private:
     return true;
   }
 
+  /// Waits for a job and watches the GPU meanwhile, for the oldest GpuWait.
+  /// A wait that begins now has its whole time left, so with none open it is
+  /// enough to look once per stop time. False when the thread is to stop.
+  [[nodiscard]] bool AwaitJob(std::unique_lock<std::mutex>& jobs) {
+    const auto woken = [this] {
+      return stopping_.load(std::memory_order_relaxed) || !jobs_.empty();
+    };
+    const auto idle = Clock::now();
+    auto wake = idle + config_.gpu_stop.stop_time;
+    while (!jobs_ready_.wait_until(jobs, wake, woken)) {
+      const auto now = Clock::now();
+      wake = now + config_.gpu_stop.stop_time;
+      if (gpu_waits_.empty()) {
+        continue;
+      }
+      const OpenWait oldest = gpu_waits_.front();
+      {
+        // Time before `idle` belonged to an exchange.
+        GpuStopWatch stop(config_.gpu_stop, std::max(oldest.start, idle),
+                          std::max(oldest.pass_bytes, pass_bytes_),
+                          &stopped_queue_);
+        if (stop.next() > now) {
+          wake = std::min(wake, stop.next());
+          continue;
+        }
+        const bool ended = WatchGpuWait(jobs, oldest.id, woken, &stop);
+        jobs.unlock();
+        if (ended) {
+          stop.Progress();
+        }
+      }
+      jobs.lock();
+      wake = now;
+    }
+    return !stopping_.load(std::memory_order_relaxed);
+  }
+
+  /// Remaps queues until GpuWait `wait` ends, true, or `woken`. Holds `jobs`
+  /// except while it looks.
+  template<typename Woken>
+  [[nodiscard]] bool WatchGpuWait(std::unique_lock<std::mutex>& jobs,
+                                  std::uint64_t wait, const Woken& woken,
+                                  GpuStopWatch* stop) {
+    const auto ended = [this, wait] {
+      return gpu_waits_.empty() || gpu_waits_.front().id != wait;
+    };
+    while (!ended() && !woken()) {
+      // The end of a wait wakes nobody; the next one's time runs from then on.
+      auto wake = Clock::now() + config_.gpu_stop.stop_time;
+      if (stop->active()) {
+        wake = std::min(wake, stop->next());
+      }
+      if (!jobs_ready_.wait_until(jobs, wake, woken) && !ended()) {
+        jobs.unlock();
+        stop->Look(Clock::now());
+        jobs.lock();
+      }
+    }
+    return ended();
+  }
+
   /// Runs exchanges in order. A started exchange's staging copy runs on a
   /// stream of its own, which waits for the partial without waiting for the
   /// work queued behind it; a queued exchange's GPU stages it and publishes
@@ -1529,10 +1622,7 @@ private:
       Job job;
       {
         std::unique_lock jobs(jobs_mutex_);
-        jobs_ready_.wait(jobs, [this] {
-          return stopping_.load(std::memory_order_relaxed) || !jobs_.empty();
-        });
-        if (stopping_.load(std::memory_order_relaxed)) {
+        if (!AwaitJob(jobs)) {
           return;
         }
         job = jobs_.front();
@@ -1543,7 +1633,7 @@ private:
       if (!Usable(&finished.error)) {
         // Reported as it is.
       } else if (job.queued) {
-        if (WaitReady(job.operation_id + 1, &finished.error)) {
+        if (WaitReady(job.operation_id + 1, job.pass_bytes, &finished.error)) {
           finished.peer = Transfer(job.scope_id, job.operation_id, job.bytes,
                                    job.length, &finished.error);
         }
@@ -1724,6 +1814,20 @@ private:
   std::deque<Job> jobs_;
   std::deque<Finished> finished_;
   std::atomic<bool> stopping_{false};
+  // The GpuWaits alive, oldest first, and the last one's number; guarded by
+  // jobs_mutex_.
+  struct OpenWait {
+    std::uint64_t id;
+    Clock::time_point start;
+    // pass_bytes_ when it began.
+    std::size_t pass_bytes;
+  };
+  std::vector<OpenWait> gpu_waits_;
+  std::uint64_t last_gpu_wait_{0};
+  // The widest exchange queued since CheckQueued; guarded by jobs_mutex_.
+  std::size_t pass_bytes_{0};
+  // The queue whose remap last brought progress; the exchange thread's.
+  int stopped_queue_{0};
   std::mutex jobs_mutex_;
   std::condition_variable jobs_ready_;
   std::condition_variable finished_ready_;

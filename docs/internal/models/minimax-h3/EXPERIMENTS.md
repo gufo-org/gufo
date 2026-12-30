@@ -64,6 +64,16 @@
 | Direct mapped reused DiT weights | Rejected: slower resident execution. |
 | Alternate softmax reductions | Rejected: quality failures. |
 | Fast/aggressive thinning and velocity reuse | Explicit approximate presets; complete delivery-quality comparison remains TODO. |
+| Native attention for the vision tower and the text encoder | Retained; both run the transformer's attention kernel, the text one with a causal mask and shared keys. Their keys are rounded once, before the scale, because a second rounding moved them away from the FP32 teacher. The tower takes 10.0 s instead of 80.4 for a 3584×2048 image, the layers of the encoder 3.0 s instead of 26.3 for 1,456 tokens of text and 2.0 instead of 5.4 for 919. |
+| Native attention for the text refiner | Retained for prompts with references or above 4,096 tokens: 0.9 s instead of 25.8 for 8,257 tokens, at the same distance from FP32. The kernel that scores a row in shared memory ends at 16,384 rows. Other prompts keep it and their output. |
+| Native FP32 convolutions for the VisualVAE encoder | Retained; the multiply-adds of the decoder's projections, Winograd F(4×4, 3×3) for every residual convolution, and normalization, SiLU, residual and statistics fused into them. A 17-frame 256×256 tile takes 356 ms, PyTorch 950; a keyframe tile keeps its distance to the teacher. |
+| Convolution products as split FP16 matrices | Rejected before any kernel; an FP32 product needs three matrix instructions, at best 18 TFLOPS against 24 for multiply-adds. |
+| Two chunks of a convolution in flight | Retained; the products of one chunk run beside the transforms of its neighbors, in launches without a barrier between them. −1% with the retained scratch; 9% slower with 24 MiB, where each launch was too small. |
+| Scratch larger than the last-level cache | Retained; 96 MiB is 10% faster than 24 MiB, since each launch has more waves; 192 MiB is 1% slower again. |
+| Padding between transformed matrices | Retained; without 64 spare elements all 36 matrices compete for the same cache sets: 9% slower. |
+| Transforms that issue all loads first | Retained; the input transform waited for one row of pixels after the other. −30 to −40% of its time. |
+| Four operand slots per multiply-add wave | Retained; three terms load while one multiplies. In a loop on its own, 7 to 60% more throughput the fewer waves run; the VisualVAE decoder gains 3.5% with the same digits. The convolution first spilled 109 scalar registers and got slower; it now reads its arguments again after the loop. |
+| Convolution waves in step | Rejected; a barrier every 16 terms gained 3% with two operand slots but makes four of them spill. |
 
 Run the smallest [independent oracle](QUALITY.md) covering a change.
 A recognizable frame/playable MP4 is insufficient. Full schedule and perceptual

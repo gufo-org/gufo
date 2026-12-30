@@ -351,7 +351,7 @@ void Attention(bool masked) {
       for (int s = 0, first = 0; s < 3; first += sizes[s], ++s) {
         const int stride = (sizes[s] + 15) / 16 + s;
         std::vector<std::uint16_t> part(
-            std::size_t(key_heads) * stride * 2 * kBlock + 1280, kLargest);
+            std::size_t(key_heads) * stride * 2 * kBlock + 2048, kLargest);
         for (int head = 0; head < key_heads; ++head)
           for (int row = 0; row < stride * 16; ++row)
             for (int d = 0; d < kPadded; ++d) {
@@ -526,6 +526,8 @@ void Dense() {
                                        {4097, 12288, 4096},
                                        {4372, 4096, 12288},
                                        {8230, 4096, 4096},
+                                       {1, 4096, 64},
+                                       {4097, 4096, 64},
                                        {1, 64, 4096},
                                        {31, 64, 4096},
                                        {32, 64, 4096},
@@ -537,7 +539,7 @@ void Dense() {
     const auto weights = Random(rng, std::size_t(channels) * inner, limit),
                input = Random(rng, std::size_t(rows) * inner, limit);
     const Device<std::uint16_t> w(weights), x(input), packed_w(weights.size()),
-        packed_x(image::PaddedRows(rows) * inner + 768), y(count);
+        packed_x(image::PaddedRows(rows) * inner + 2048), y(count);
     image::PackDense16(w.data, packed_w.data, channels, inner, nullptr);
     image::PackDense16(x.data, packed_x.data, rows, inner, nullptr);
     const auto project = [&](const Device<std::uint16_t>& weight) {
@@ -660,9 +662,12 @@ void ConvolutionLayout() {
       const Device<std::uint16_t> x(input), g(gamma), plain(input.size()),
           y(count);
       for (bool normalize : {false, true}) {
-        // Convolutions of whole fragments follow the norms.
-        if (normalize && channels < 16)
+        // Only the channel counts of the VAE have a norm.
+        if (normalize && channels < 96) {
+          assert(!image::PackImage(x.data, g.data, y.data, height, width,
+                                   channels, nullptr));
           continue;
+        }
         auto expected = input;
         if (normalize) {
           image::NormalizeRows(x.data, plain.data, g.data, nullptr, pixels,
@@ -670,8 +675,8 @@ void ConvolutionLayout() {
                                true);
           expected = plain.Read(input.size());
         }
-        image::PackImage(x.data, normalize ? g.data : nullptr, y.data, height,
-                         width, channels, nullptr);
+        assert(image::PackImage(x.data, normalize ? g.data : nullptr, y.data,
+                                height, width, channels, nullptr));
         const auto actual = y.Read(count);
         std::size_t different = 0;
         for (int row = -1; row <= height; ++row)
@@ -718,9 +723,12 @@ void Convolution() {
         {64, 64, 1, kSame},
         {128, 128, 1, kSame},
         {96, 192, 1, kSame},
+        {288, 144, 1, kSame},
         {1152, 1152, 1, kSame}})
     for (auto [height, width] :
-         {std::pair{2, 2}, {2, 30}, {6, 14}, {4, 64}, {2, 130}}) {
+         {std::pair{2, 2}, {2, 30}, {3, 34}, {6, 14}, {4, 64}, {2, 130}}) {
+      if (sampling == kHalf && height % 2)
+        continue;
       const int taps = kernel * kernel;
       const int down = sampling == kHalf ? 2 : 1;
       const int up = sampling == kDouble ? 2 : 1;
@@ -745,8 +753,8 @@ void Convolution() {
                               nullptr);
       image::PackDense16(ordered.data, packed.data, outputs, columns, nullptr);
       if (kernel == 3)
-        image::PackImage(x.data, nullptr, blocks.data, height, width, channels,
-                         nullptr);
+        assert(image::PackImage(x.data, nullptr, blocks.data, height, width,
+                                channels, nullptr));
       for (int terms = 0; terms < 3; ++terms) {
         const auto run = [&] {
           assert(image::Convolve(kernel == 3 ? blocks.data : x.data,
@@ -845,6 +853,16 @@ void LoraMerge() {
     image::Check(hipMemcpy(m.data, magnitude.data(), magnitude.size() * 4,
                            hipMemcpyHostToDevice));
     constexpr float kScale = 0.37F;
+    image::Check(
+        hipMemcpy(w.data, weight.data(), count * 4, hipMemcpyHostToDevice));
+    image::LoraDiff(w.data, w.data, count, kScale, nullptr);
+    image::Check(hipGetLastError());
+    image::Check(hipDeviceSynchronize());
+    std::vector<float> sums(count);
+    image::Check(
+        hipMemcpy(sums.data(), w.data, count * 4, hipMemcpyDeviceToHost));
+    for (std::size_t i = 0; i < count; ++i)
+      assert(sums[i] == std::fma(kScale, weight[i], weight[i]));
     const auto run = [&](float strength, bool dora) {
       image::Check(
           hipMemcpy(w.data, weight.data(), count * 4, hipMemcpyHostToDevice));

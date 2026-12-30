@@ -229,12 +229,16 @@ __global__ __launch_bounds__(kThreads) void CollectNearKernel(
   float v[8];
   Load(x + static_cast<std::size_t>(rule.row) * ld, i0, n, v);
   const float m = sc->row_max[row];
-  float mass = 0.0f;
+  float mass = 0.0f, least = 0.0f;
 #pragma unroll
   for (int j = 0; j < 8; ++j) {
     const float d = v[j] - m;
-    if (rule.inv_t > 0.0f && d > -INFINITY)
-      mass += expf(d * rule.inv_t);
+    if (rule.inv_t > 0.0f && d > -INFINITY) {
+      const float w = expf(d * rule.inv_t);
+      mass += w;
+      if (rule.exact >= 0.0f || d >= rule.exact)
+        least += w;
+    }
     if (d >= rule.window && d > -INFINITY) {
       const unsigned to = __hip_atomic_fetch_add(
           &sc->near_n[row], 1u, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
@@ -245,8 +249,10 @@ __global__ __launch_bounds__(kThreads) void CollectNearKernel(
     }
   }
   mass = SumBlock(mass, red);
+  least = SumBlock(least, red);
   if (threadIdx.x == 0) {
     sc->part_v[row][part] = mass;
+    sc->part_i[row][part] = __float_as_int(least);
     last = Signal(&sc->done_pick[row]) == kBlocks - 1;
   }
   __syncthreads();
@@ -257,10 +263,17 @@ __global__ __launch_bounds__(kThreads) void CollectNearKernel(
              ? __hip_atomic_load(&sc->part_v[row][threadIdx.x],
                                  __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT)
              : 0.0f;
+  least = threadIdx.x < kBlocks
+              ? __int_as_float(__hip_atomic_load(
+                    &sc->part_i[row][threadIdx.x], __ATOMIC_RELAXED,
+                    __HIP_MEMORY_SCOPE_AGENT))
+              : 0.0f;
   mass = SumBlock(mass, red);
+  least = SumBlock(least, red);
   if (threadIdx.x == 0) {
     out[row].max = m;
     out[row].mass = mass;
+    out[row].least = least;
     out[row].count = static_cast<std::int32_t>(__hip_atomic_load(
         &sc->near_n[row], __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT));
     sc->near_n[row] = 0;

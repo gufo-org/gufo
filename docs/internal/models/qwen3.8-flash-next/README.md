@@ -82,9 +82,11 @@ the copied tokens being accepted disables that shorter gate, including after
 a full match. Copies stop at EOS when the request enables it.
 The index is private to the session and rebuilt after reset or snapshot
 restore. Snapshots retain the request boundary and copy-resume cursor.
-Lookup cycles and their following catch-up are excluded from the
-batch planner's neural cost measurements. The planner measures short neural
-chains before probing longer ones after copying. In all-greedy batches mixing
+Cycles in which every request copies, and their following catch-up, are
+excluded from the batch planner's neural cost measurements. Copies beside new
+text count, less the rows they verify beyond the planned width. The planner
+measures short neural chains before probing longer ones after copying. In
+all-greedy batches mixing
 copies with new text, copied suffixes are bounded to half the verifier or the
 planner's chosen width, whichever is larger, to limit pauses for other requests.
 All-copy batches retain full width; sampled proposal streams are unchanged.
@@ -163,13 +165,17 @@ in one launch, radix top-k, the candidate-path selector).
   window plus a wide copy's rows). Rejected rows are never injected, so the
   drafter has no rollback. 62 MiB of device state per session.
 - **Proposal.** One block (anchor plus seven mask rows; the target's Q8_0
-  embedding) per session; the target head's top 16 per row come from a
-  draft-only Q2_K copy of the Q8_0 head (shortlist of 64, exact Q8_0
-  rescoring). The draft vocabulary (`draft_vocab.hpp`, the MTP head's rule)
+  embedding) per session; the target head's top 16 per row come from the
+  target head's sketch (`qwen4exp_mmq_head_sketch_estimate`), which is in
+  memory for the target's own screen: its first bit per value estimates every
+  row, the second refines the rows from about the best third of the groups of
+  32 upwards, and the best 64 are scored exactly from the Q8_0 head. These are
+  estimates without a bound: a missed row is a draft less likely to be kept,
+  never a wrong token. A head without a sketch gets a draft-only Q2_K copy
+  instead. The draft vocabulary (`draft_vocab.hpp`, the MTP head's rule)
   shortlists only the head's first 98,304 rows and adds the session's table
   (the special tokens and the request's other tokens, `State::table`),
-  scored exactly: the head GEMV reads 82 MB instead of 208 MB (propose 3.1
-  -> 2.6 ms). A batch scores the whole head unless every session fits. The
+  scored exactly. A batch scores the whole head unless every session fits. The
   layers' few-row Q4_K GEMVs (`k_gemv_q4k_mt`) load each unit's weights
   before its products. Greedy takes the selector's argmax path. Sampled requests draw
   each draft from the selector's softmax over its 16 candidates at the
@@ -184,7 +190,10 @@ in one launch, radix top-k, the candidate-path selector).
   (`ChooseDflash2WidthAtRate`) with a fixed measured table of verification
   costs by rows, sessions and context (this model's
   `ModelTraits::dflash2_policy`, `src/models/qwen38_flash_next/traits.cpp`) (never timings, so seeded
-  sampled requests replay). Context costs little here: at 30K tokens a
+  sampled requests replay). For sampled requests a fitted function
+  (`Dflash2SampledChances`, `Dflash2PolicyTable::sampled_fit`) replaces the
+  calibration: it also reads how concentrated each proposal is after the
+  sampling controls, and never the draw. Context costs little here: at 30K tokens a
   session's verification pass takes about 1 ms more at any width. Batched steps add rows one at a time to the
   session most likely to keep them, with at most 32 / sessions drafts each. A
   seeded sampled request keeps the width it takes alone. Beside a sampled

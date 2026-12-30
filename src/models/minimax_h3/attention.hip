@@ -45,6 +45,13 @@ struct Mailbox {
 // the weighted values over the sum of the same rounded weights. The base stays
 // until the weights would add up to 2^64: then it becomes the largest score of
 // the tile, and what was summed so far is scaled down.
+//
+// Causal attention ends with the group's own queries, whose tiles it masks.
+// Every kGroup heads of queries share one of keys and values. The keys of the
+// DiT include kKeyScale; those of the Qwen towers, which are more sensitive to
+// a second rounding, do not, and their kWidth channels a head set the scale of
+// the exponent.
+template<bool kCausal, int kGroup, int kWidth = 0>
 __global__ __launch_bounds__(256) void Attention(const std::uint16_t* query,
                                                  const std::uint16_t* key,
                                                  const std::uint16_t* value,
@@ -52,6 +59,12 @@ __global__ __launch_bounds__(256) void Attention(const std::uint16_t* query,
                                                  int rows) {
   constexpr int kTile = 32, kAhead = 8, kKeys = kTile / 16;
   constexpr int kChannels = 4;  // Fragments of a wave's half of the values.
+  const auto power = [](float score) {
+    static_assert(kWidth == 0 || kWidth == 72 || kWidth == 128);
+    if constexpr (kWidth != 0)
+      score *= kWidth == 128 ? kKeyScale : kKeyScale * 4.0F / 3.0F;
+    return __builtin_amdgcn_exp2f(score);
+  };
   constexpr int kScoreLoads = 2 * kChannels * kKeys;
   constexpr int kLoads = kScoreLoads + kChannels * kKeys;
   constexpr int kHalfBytes = kChannels * kFragmentBytes;
@@ -77,10 +90,14 @@ __global__ __launch_bounds__(256) void Attention(const std::uint16_t* query,
   // The wave's own queries come first, those of its partner second.
   const int first[2] = {pair + side * 16, pair + (1 - side) * 16};
   const std::size_t head = blockIdx.y, padded = PaddedRows(rows);
-  const int tiles = (rows + kTile - 1) / kTile;
+  constexpr int kGroupTiles = 128 / kTile;
+  int tiles = (rows + kTile - 1) / kTile;
+  if constexpr (kCausal)
+    tiles = min(tiles, static_cast<int>(blockIdx.x + 1) * kGroupTiles);
   Bytes queries = (Bytes)(query + (head * padded + first[0]) * 128);
-  Bytes keys = (Bytes)(key + head * padded * 128);
-  Bytes values = (Bytes)(value + head * padded * 128) + side * kHalfBytes;
+  const std::size_t shared = head / kGroup;
+  Bytes keys = (Bytes)(key + shared * padded * 128);
+  Bytes values = (Bytes)(value + shared * padded * 128) + side * kHalfBytes;
   unsigned offset = slot * 16;
   // Rows 0, 8, 1, 9, ... of a fragment, so that the lanes of a product hold
   // eight contiguous keys or channels.
@@ -141,12 +158,13 @@ __global__ __launch_bounds__(256) void Attention(const std::uint16_t* query,
       load(i + kAhead);
     });
     SetPriority<3>();
-    if ((tile + 1) * kTile > rows) {
+    if (kCausal ? tile + kGroupTiles >= tiles : (tile + 1) * kTile > rows) {
+      const int end = kCausal ? first[0] + slot + 1 : rows;
 #pragma unroll
       for (int h = 0; h < kKeys; ++h)
 #pragma unroll
         for (int i = 0; i < 8; ++i)
-          if (tile * kTile + h * 16 + half * 8 + i >= rows)
+          if (tile * kTile + h * 16 + half * 8 + i >= end)
             scores[h][i] = -INFINITY;
     }
     // Every lane adds up the weights of its own keys.
@@ -165,8 +183,8 @@ __global__ __launch_bounds__(256) void Attention(const std::uint16_t* query,
     };
     const auto too_large = [](float x) { return !(x < 0x1p64F); };
     // Only the first tile, which has nothing to scale, lowers the base.
-    const auto correction = [](float moved) {
-      return __builtin_amdgcn_exp2f(fminf(moved, 0.0F));
+    const auto correction = [&](float moved) {
+      return power(fminf(moved, 0.0F));
     };
     const auto rescale = [&](Accumulator* sums, float moved) {
       if (__builtin_amdgcn_ballot_w32(moved != 0) == 0)
@@ -180,7 +198,7 @@ __global__ __launch_bounds__(256) void Attention(const std::uint16_t* query,
         OpaqueVector(sums[d]);  // Scaled in place.
       }
     };
-    weigh([](float score) { return __builtin_amdgcn_exp2f(score); });
+    weigh(power);
     // The other half of the wave holds the other keys of the same queries. All
     // lanes take part in Exchange, whatever their own sum.
     if (__builtin_amdgcn_ballot_w32(too_large(next_sum)) != 0) {
@@ -196,9 +214,7 @@ __global__ __launch_bounds__(256) void Attention(const std::uint16_t* query,
         sum = fmaxf(sum * correction(change), 0.0F);
         minus_base += change;
         OpaqueVector(minus_base);
-        weigh([&](float score) {
-          return __builtin_amdgcn_exp2f(score + change);
-        });
+        weigh([&](float score) { return power(score + change); });
       }
     }
     sum = next_sum;
@@ -267,14 +283,136 @@ __global__ __launch_bounds__(256) void Attention(const std::uint16_t* query,
             lane / 16 * 128 + lane % 16 * 8) = run;
     }
 }
+
+// Row-major queries or keys, `stride` values a row and kWidth a head, to the
+// layout above. Narrow heads end in zeros.
+template<int kWidth>
+__global__ __launch_bounds__(256) void PackHeads(const std::uint16_t* input,
+                                                 std::uint16_t* output,
+                                                 int rows, int stride) {
+  const int slot = threadIdx.x % 16, run = threadIdx.x / 16;
+  const int row = blockIdx.x * 16 + slot, head = blockIdx.y;
+  if (row >= rows)
+    return;
+  uint4 x{};
+  if (run * 8 < kWidth)
+    x = *reinterpret_cast<const uint4*>(input + std::size_t(row) * stride +
+                                        head * kWidth + run * 8);
+  *reinterpret_cast<uint4*>(
+      output + (std::size_t(head) * PaddedRows(rows) + blockIdx.x * 16) * 128 +
+      run * 128 + slot * 8) = x;
+}
+
+// The same for values, whose fragments are transposed and have zero tails.
+template<int kWidth>
+__global__ __launch_bounds__(256) void PackValues(const std::uint16_t* input,
+                                                  std::uint16_t* output,
+                                                  int rows, int stride) {
+  const int channel = threadIdx.x % 128, half = threadIdx.x / 128;
+  const int row = blockIdx.x * 16 + half * 8, head = blockIdx.y;
+  const auto value = [&](int i) -> unsigned {
+    return row + i < rows && channel < kWidth
+               ? input[std::size_t(row + i) * stride + head * kWidth + channel]
+               : 0U;
+  };
+  const auto pair = [&](int i) { return value(i) | value(i + 1) << 16U; };
+  *reinterpret_cast<uint4*>(
+      output + (std::size_t(head) * PaddedRows(rows) + blockIdx.x * 16) * 128 +
+      channel / 16 * 256 + (half ^ (channel % 16 / 8)) * 128 +
+      channel % 16 * 8) = {pair(0), pair(2), pair(4), pair(6)};
+}
+// The attention's output to row-major [row][head][kWidth].
+template<int kWidth>
+__global__ __launch_bounds__(256) void UnpackHeads(const std::uint16_t* input,
+                                                   std::uint16_t* output,
+                                                   int rows, int heads) {
+  const int slot = threadIdx.x % 16, run = threadIdx.x / 16;
+  const int row = blockIdx.x * 16 + slot, head = blockIdx.y;
+  if (row >= rows || run * 8 >= kWidth)
+    return;
+  *reinterpret_cast<uint4*>(
+      output + (std::size_t(row) * heads + head) * kWidth + run * 8) =
+      *reinterpret_cast<const uint4*>(
+          input +
+          ((head * 8 + run / 2) * std::size_t(PaddedRows(rows)) +
+           blockIdx.x * 16) *
+              16 +
+          run % 2 * 128 + slot * 8);
+}
+
+// Every kGroup of the kHeads heads of queries share one of keys and values.
+template<bool kCausal, std::uint32_t kHeads, std::uint32_t kGroup>
+void LaunchRowMajorAttention(const std::uint16_t* query,
+                             const std::uint16_t* key,
+                             const std::uint16_t* value, std::uint16_t* output,
+                             std::uint16_t* scratch, std::uint32_t rows,
+                             hipStream_t stream) {
+  constexpr std::uint32_t kShared = kHeads / kGroup;
+  const std::size_t head = std::size_t{PaddedRows(rows)} * 128;
+  std::uint16_t* const queries = scratch;
+  std::uint16_t* const keys = queries + kHeads * head;
+  std::uint16_t* const values = keys + kShared * head;
+  std::uint16_t* const result = values + kShared * head;
+  const std::uint32_t blocks = (PaddedRows(rows) + 15) / 16;
+  PackHeads<128><<<dim3(blocks, kHeads), 256, 0, stream>>>(query, queries, rows,
+                                                           kHeads * 128);
+  PackHeads<128><<<dim3(blocks, kShared), 256, 0, stream>>>(key, keys, rows,
+                                                            kShared * 128);
+  PackValues<128><<<dim3(blocks, kShared), 256, 0, stream>>>(
+      value, values, rows, kShared * 128);
+  Attention<kCausal, kGroup, 128>
+      <<<dim3((rows + 127) / 128, kHeads), 256, 0, stream>>>(
+          queries, keys, values, result, rows);
+  LaunchUnpackDense(result, output, rows, kHeads * 128, stream);
+}
 }  // namespace
 
 void LaunchWmmaAttention(const std::uint16_t* query, const std::uint16_t* key,
                          const std::uint16_t* value, std::uint16_t* output,
                          std::uint32_t rows, std::uint32_t heads,
                          hipStream_t stream) {
-  Attention<<<dim3((rows + 127) / 128, heads), 256, 0, stream>>>(
+  Attention<false, 1><<<dim3((rows + 127) / 128, heads), 256, 0, stream>>>(
       query, key, value, output, rows);
+}
+
+void LaunchCausalWmmaAttention(const std::uint16_t* query,
+                               const std::uint16_t* key,
+                               const std::uint16_t* value,
+                               std::uint16_t* output, std::uint16_t* scratch,
+                               std::uint32_t rows, hipStream_t stream) {
+  LaunchRowMajorAttention<true, 64, 8>(query, key, value, output, scratch, rows,
+                                       stream);
+}
+
+void LaunchRefinerWmmaAttention(const std::uint16_t* query,
+                                const std::uint16_t* key,
+                                const std::uint16_t* value,
+                                std::uint16_t* output, std::uint16_t* scratch,
+                                std::uint32_t rows, hipStream_t stream) {
+  LaunchRowMajorAttention<false, 56, 1>(query, key, value, output, scratch,
+                                        rows, stream);
+}
+
+void LaunchVisionWmmaAttention(const std::uint16_t* qkv, std::uint16_t* output,
+                               std::uint16_t* scratch, std::uint32_t rows,
+                               hipStream_t stream) {
+  constexpr std::uint32_t kHeads = 16, kWidth = 72;
+  const std::size_t part = std::size_t{PaddedRows(rows)} * 128 * kHeads;
+  std::uint16_t* const queries = scratch;
+  std::uint16_t* const keys = queries + part;
+  std::uint16_t* const values = keys + part;
+  std::uint16_t* const result = values + part;
+  const dim3 blocks((PaddedRows(rows) + 15) / 16, kHeads);
+  constexpr int kStride = 3 * kHeads * kWidth;
+  PackHeads<kWidth><<<blocks, 256, 0, stream>>>(qkv, queries, rows, kStride);
+  PackHeads<kWidth>
+      <<<blocks, 256, 0, stream>>>(qkv + kHeads * kWidth, keys, rows, kStride);
+  PackValues<kWidth><<<blocks, 256, 0, stream>>>(qkv + 2 * kHeads * kWidth,
+                                                 values, rows, kStride);
+  Attention<false, 1, kWidth>
+      <<<dim3((rows + 127) / 128, kHeads), 256, 0, stream>>>(
+          queries, keys, values, result, rows);
+  UnpackHeads<kWidth><<<blocks, 256, 0, stream>>>(result, output, rows, kHeads);
 }
 
 }  // namespace gufo::minimax_h3::dit_ops

@@ -209,7 +209,7 @@ std::vector<sampling::TokenId> NemoChonkTargetExecutor::RowPredictions(
   return {ids.begin(), ids.end()};
 }
 
-std::optional<float> NemoChonkTargetExecutor::VerifyScreen() const {
+std::optional<HeadScreen> NemoChonkTargetExecutor::VerifyScreen() const {
   // Greedy verification reads only each row's argmax, sampled rows only
   // the tokens their filters can keep, coupled rows only those within the
   // min-p threshold: a screened head.
@@ -217,7 +217,7 @@ std::optional<float> NemoChonkTargetExecutor::VerifyScreen() const {
     return guided_->screen;
   if (coupled_)
     return coupled_->screen;
-  return sampled_ ? sampled_screen_ : std::optional<float>(0.0F);
+  return sampled_ ? sampled_screen_ : std::optional<HeadScreen>(0.0F);
 }
 
 sampling::TokenId NemoChonkTargetExecutor::ForwardToken(
@@ -252,6 +252,7 @@ std::span<const float> NemoChonkTargetExecutor::CopyLastLogits() {
 
 std::span<const float> NemoChonkTargetExecutor::CopyVerificationLogits(
     std::size_t row) {
+  WholeRows();
   return HostRow(shared_->verify_logits() +
                  (static_cast<std::size_t>(last_row0_) + row) * kVocabRow);
 }
@@ -270,9 +271,9 @@ void NemoChonkTargetExecutor::ListRows(
       continue;
     vocab = static_cast<std::uint32_t>(x->VocabularySize());
     for (int r = 0; r < x->pending_->rows; ++r)
-      rules.push_back({.row = static_cast<std::uint32_t>(x->pending_->row0 + r),
-                       .window = x->filtered_->window,
-                       .inv_t = x->filtered_->inv_t});
+      rules.push_back(
+          x->filtered_->Rule(static_cast<std::uint32_t>(x->pending_->row0 + r),
+                             x->pending_->bounded));
   }
   if (rules.empty())
     return;
@@ -281,15 +282,31 @@ void NemoChonkTargetExecutor::ListRows(
   for (auto* x : executors)
     if (lists(*x))
       for (int r = 0; r < x->pending_->rows; ++r)
-        x->listed_.push_back(MakeListedRow(*near++));
+        x->listed_.push_back(
+            MakeListedRow(*near++, x->filtered_->Bounds(x->pending_->bounded)));
+}
+
+void NemoChonkTargetExecutor::WholeRows() {
+  if (!pending_ || !pending_->screened)
+    return;
+  shared_->engine().FullVerifyLogits(session(), shared_->verify_logits(),
+                                     pending_->row0, pending_->rows);
+  pending_->bounded = pending_->screened = false;
+  NemoChonkTargetExecutor* const self = this;
+  ListRows(*shared_, {&self, 1});
 }
 
 std::optional<sampling::SamplingDistribution>
 NemoChonkTargetExecutor::ListedDistribution(
-    std::size_t row, const sampling::SamplerState& sampler) const {
+    std::size_t row, const sampling::SamplerState& sampler) {
   if (row >= listed_.size())
     return std::nullopt;
-  return FilteredDistribution(sampler.config(), *filtered_, listed_[row]);
+  auto out = FilteredDistribution(sampler.config(), *filtered_, listed_[row]);
+  if (!out && pending_ && pending_->screened) {
+    WholeRows();
+    out = FilteredDistribution(sampler.config(), *filtered_, listed_[row]);
+  }
+  return out;
 }
 
 sampling::TokenId NemoChonkTargetExecutor::SampleVerificationLogits(
@@ -338,13 +355,14 @@ NemoChonkTargetExecutor::ForwardVerificationChunk(
   std::vector<std::int32_t> ids(candidate_tokens.begin(),
                                 candidate_tokens.end());
   auto& e = shared_->engine();
-  const std::optional<float> screen = VerifyScreen();
+  const auto screen = e.UsableScreen(VerifyScreen(), static_cast<int>(rows));
   e.Verify(session(), ids, shared_->verify_logits(), screen);
   pending_ = Pending{.pos0 = start_pos,
                      .rows = static_cast<int>(rows),
                      .row0 = 0,
                      .keep = 0,
-                     .screened = screen.has_value()};
+                     .screened = screen.has_value(),
+                     .bounded = screen && screen->bounds};
   shared_->pending_.push_back(this);
   last_row0_ = 0;
   NemoChonkTargetExecutor* const self = this;
@@ -392,15 +410,16 @@ NemoChonkTargetExecutor::ForwardVerificationBatch(
   }
   for (const auto& v : ids)
     spans.emplace_back(v);
-  // One margin for the pass: the widest of its sessions' (every session's
+  // One screen for the pass: the widest of its sessions' (every session's
   // rows stay exact for its own).
-  std::optional<float> screen = 0.0F;
-  for (std::size_t i = 0; i < items.size() && screen; ++i) {
-    const auto m = executors[i]->VerifyScreen();
-    screen = m ? std::optional<float>(std::min(*screen, *m)) : std::nullopt;
-  }
-  shared_->engine().VerifyBatch(sessions, spans, shared_->verify_logits(),
-                                screen);
+  std::optional<HeadScreen> screen = 0.0F;
+  for (std::size_t i = 0; i < items.size() && screen; ++i)
+    screen = WiderScreen(screen, executors[i]->VerifyScreen());
+  screen = shared_->engine().UsableScreen(screen, static_cast<int>(rows));
+  std::array<bool, Engine::kMaxVerifyBatch> lora_failed{};
+  shared_->engine().VerifyBatch(
+      sessions, spans, shared_->verify_logits(), screen,
+      std::span<bool>(lora_failed.data(), items.size()));
   // Every session's picks in one launch of each kind (guided ones choose on
   // the host, row by row).
   std::vector<CoupledPicker::Row> coupled;
@@ -408,12 +427,12 @@ NemoChonkTargetExecutor::ForwardVerificationBatch(
   for (std::size_t i = 0, row = 0; i < items.size(); ++i) {
     const auto* x = executors[i];
     for (std::size_t r = 0; r < ids[i].size(); ++r, ++row)
-      if (!x->guided_ && x->coupled_)
+      if (!lora_failed[i] && !x->guided_ && x->coupled_)
         coupled.push_back(
             {static_cast<int>(row),
              items[i].position + 1 + static_cast<std::uint32_t>(r),
              &*x->coupled_});
-    plain = plain || (!x->guided_ && !x->coupled_);
+    plain = plain || (!lora_failed[i] && !x->guided_ && !x->coupled_);
   }
   std::int32_t picked[Engine::kMaxBatchRows];
   float values[Engine::kMaxBatchRows];
@@ -434,16 +453,21 @@ NemoChonkTargetExecutor::ForwardVerificationBatch(
   for (std::size_t i = 0; i < items.size(); ++i) {
     auto* x = executors[i];
     const int n = static_cast<int>(items[i].tokens.size());
-    x->pending_ = Pending{.pos0 = items[i].position,
-                          .rows = n,
-                          .row0 = row0,
-                          .keep = 0,
-                          .screened = screen.has_value()};
-    x->last_row0_ = row0;
-    shared_->pending_.push_back(x);
+    if (lora_failed[i]) {
+      hip::ReportNonfiniteLora(items[i].failure);
+    } else {
+      x->pending_ = Pending{.pos0 = items[i].position,
+                            .rows = n,
+                            .row0 = row0,
+                            .keep = 0,
+                            .screened = screen.has_value(),
+                            .bounded = screen && screen->bounds};
+      x->last_row0_ = row0;
+      shared_->pending_.push_back(x);
+    }
     row0 += n;
   }
-  ListRows(*shared_, executors);
+  ListRows(*shared_, shared_->pending_);
   speculative::TargetVerificationBatch result;
   result.physical_width = items.size();
   row0 = 0;
@@ -451,6 +475,10 @@ NemoChonkTargetExecutor::ForwardVerificationBatch(
     auto* x = executors[i];
     const int n = static_cast<int>(items[i].tokens.size());
     auto& chunk = result.chunks.emplace_back();
+    if (lora_failed[i]) {
+      row0 += n;
+      continue;
+    }
     try {
       const float* logits =
           shared_->verify_logits() + static_cast<std::size_t>(row0) * kVocabRow;
@@ -458,6 +486,11 @@ NemoChonkTargetExecutor::ForwardVerificationBatch(
           x->guided_ ? x->RowPredictions(logits, ids[i], items[i].position)
                      : x->CheckedPicks(logits, n, picked + row0, values + row0);
     } catch (const sampling::NonfiniteLogits&) {
+      // VerifyBatch recorded this lane before picking failed. Remove both
+      // records, or the next pass will wait for an Accept that cannot come.
+      shared_->engine().RejectVerification(x->session());
+      x->pending_.reset();
+      std::erase(shared_->pending_, x);
       if (items[i].failure == nullptr)
         throw;
       *items[i].failure = std::current_exception();
@@ -514,6 +547,32 @@ namespace {
 /// Engine::kDraftDepth tokens, and Engine::kLookupDepth from kCopySure on.
 constexpr std::size_t kLookupLeast = 8;
 
+/// `copy`, or the prompt view's copy (PromptViews) of the same suffix: the
+/// longer match is the likelier source. At equal length a plain view's,
+/// since the prompt's own numbered text matches up to a line's end and goes
+/// on with a number the reply leaves out; a JSON view's only when the reply
+/// writes JSON (`json`), since inside a line it is the context's own text. A
+/// copy at FindCopy's longest match copies the same text, and the context's
+/// is the later one. `wait`: for views still being built, since a request
+/// whose draws depend on its drafts must not depend on their timing.
+ContextCopy WithViewCopy(ContextCopy copy, const NemoChonkSlot& slot,
+                         std::span<const std::int32_t> history,
+                         std::int32_t current, std::size_t least,
+                         std::size_t depth, bool json, bool wait = false) {
+  if (copy.match >= kCopyLongest)
+    return copy;
+  const auto views = slot.prompt_views();
+  if (views && wait)
+    views->Wait();
+  if (!views || !views->ready())
+    return copy;
+  auto view = views->Find(history, {&current, 1}, least, depth, json);
+  if (view.match == 0 || view.match < copy.match ||
+      (view.match == copy.match && view.json && !json))
+    return copy;
+  return {.match = view.match, .tokens = std::move(view.tokens)};
+}
+
 }  // namespace
 
 std::optional<speculative::SpeculativeVerifier::StepResult>
@@ -528,10 +587,13 @@ NemoChonkTargetExecutor::TryVerifyGreedyTree(sampling::TokenId current_token,
     return std::nullopt;
   // The session's known context and the current token.
   ContextCopy copy;
-  if (const auto hist = s.history(); hist.size() == pos0)
-    copy = FindCopy(hist, static_cast<std::int32_t>(current_token),
-                    guide != nullptr ? kGuidedCopyLeast : kCopyLeast,
-                    Engine::kCopyDepth);
+  if (const auto hist = s.history(); hist.size() == pos0) {
+    const auto least = guide != nullptr ? kGuidedCopyLeast : kCopyLeast;
+    const auto current = static_cast<std::int32_t>(current_token);
+    copy = WithViewCopy(FindCopy(hist, current, least, Engine::kCopyDepth),
+                        *slot_, hist, current, least, Engine::kCopyDepth,
+                        guide != nullptr);
+  }
   const auto max_rows = static_cast<int>(
       std::min<std::size_t>({static_cast<std::size_t>(Engine::kMaxCopyRows),
                              budget, e.max_context() - pos0}));
@@ -630,9 +692,11 @@ int NemoChonkMtpDraftBackend::Begin(
       hit.assign(forced.begin(), forced.end());
   }
   if (hit.empty() && hist.size() == current_pos) {
+    const auto current = static_cast<std::int32_t>(prompt_tokens.back());
+    const auto depth = at_most(Engine::kLookupDepth);
     const auto copy =
-        FindCopy(hist, static_cast<std::int32_t>(prompt_tokens.back()),
-                 kLookupLeast, at_most(Engine::kLookupDepth));
+        WithViewCopy(FindCopy(hist, current, kLookupLeast, depth), *slot_, hist,
+                     current, kLookupLeast, depth, guide_.has_value(), sampled);
     hit.assign(copy.tokens.begin(), copy.tokens.end());
     if (copy.match < kCopySure)
       hit.resize(std::min(hit.size(), at_most(Engine::kDraftDepth)));

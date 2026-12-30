@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -36,6 +37,8 @@ struct ProcessWatch {
   std::filesystem::path output;
   std::function<bool()> is_cancelled;
   ProcessLimits limits{};
+  /// The most it may print when its output is captured.
+  std::size_t capture_bytes{std::size_t{1} << 20U};
 };
 
 enum class ProcessEnd : std::uint8_t {
@@ -57,11 +60,18 @@ struct ProcessResult {
 /// Runs `program` (searched on PATH) with `arguments`, which exclude the
 /// program name, in a process group (POSIX) or job (Windows) of its own, and
 /// ends all of it when `watch` says so. Standard error is this process's.
-/// Standard output is too, or goes to `captured`, up to 1 MiB.
+/// Standard output is too, or goes to `captured`.
 [[nodiscard]] ProcessResult RunWatched(const char* program,
                                        std::span<const std::string> arguments,
                                        const ProcessWatch& watch,
                                        std::string* captured = nullptr);
+
+/// Why RunWatched ended a program that printed more than `limit` bytes.
+[[nodiscard]] inline std::string TooMuchOutput(std::size_t limit) {
+  constexpr std::size_t kMiB = std::size_t{1} << 20U;
+  return "media inspection output exceeded " +
+         std::to_string((limit + kMiB - 1U) / kMiB) + " MiB";
+}
 
 /// RunMediaMux with other limits, for tests. The caller holds all frames and
 /// samples, so FFmpeg always has something to do and the stall limit applies

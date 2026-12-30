@@ -36,9 +36,14 @@ the engine is the LoRA path unchanged:
 - A steering term has no multipliers; its scale is the coefficient `s`.
   The selection identity (fingerprint and scale of every term) names the
   request's prompt-cache partition and the engines' snapshot identities.
-- The scheduler batches only compatible selections, and each engine refuses a
-  mixed batch, so a steered row never shares a pass with a stock row or with
-  another selection.
+- The scheduler batches compatible selections. On single-device `qwen4exp`
+  (without output hooks), a sole steering registration sets `mixed_decode`,
+  letting ready text-only requests at different scales—including stock at
+  scale zero—share decode passes with per-row steering coefficients in the
+  fused hyper-connection combines (#2458). Cache identity, prompt-cache
+  partitions, prefill waits, snapshots and requests with images remain exact
+  per selection. Other engines and multi-adapter configurations still refuse
+  mixed batches.
 - An engine builds one `DeviceLoraPlan` from the selection: LoRA updates per
   LoRA site and steering terms per steering site.
 
@@ -123,7 +128,8 @@ Other LoRA plans, several terms at one site (`qwen4exp`, Inkling;
 Qwen3.8-27B applies all but the last standalone), tensor-parallel `qwen4exp`
 and an output stage hook keep the eager adapted pass: `qwen4exp` then keeps
 every trunk output materialized (`Executor::KeepsOutputs`), as for a hook. An
-`ops` override of the HC mix must honor `HcFusedMix::steer` or decline.
+`ops` override of the HC mix must honor `HcFusedMix::steer` (and
+`steer_scales` when non-null) or decline.
 
 ## Parity tool
 

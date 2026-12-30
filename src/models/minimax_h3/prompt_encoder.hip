@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include "src/models/minimax_h3/attention.hip.hpp"
 #include "src/models/minimax_h3/prompt_encoder.hpp"
 #include "src/models/minimax_h3/prompt_encoder_ops.hip.hpp"
 #include "src/models/minimax_h3/weight_loader.hpp"
@@ -31,7 +32,8 @@ using Clock = std::chrono::steady_clock;
 
 constexpr float kRmsEpsilon = 1.0e-6F;
 constexpr float kRopeTheta = 5'000'000.0F;
-constexpr std::size_t kMaximumPromptTokens = 4096;
+// Rows of one dense product. The feed-forward buffers hold this many.
+constexpr std::size_t kDenseRows = 8192;
 constexpr std::size_t kGemmWorkspaceBytes = 64ULL << 20U;
 constexpr std::size_t kMaximumGemmAlgorithms = 16;
 // Layers that load together while the previous ones run.
@@ -482,13 +484,13 @@ struct Activations {
   DeviceBuffer projection;
   DeviceBuffer gate;
   DeviceBuffer up;
-  DeviceBuffer mlp;
+  DeviceBuffer attention_scratch;
 
   [[nodiscard]] std::uint64_t Bytes() const noexcept {
     return hidden.bytes() + norm.bytes() + query.bytes() + key.bytes() +
            rope_cosine.bytes() + rope_sine.bytes() + value.bytes() +
            attention.bytes() + projection.bytes() + gate.bytes() + up.bytes() +
-           mlp.bytes();
+           attention_scratch.bytes();
   }
 };
 
@@ -528,11 +530,13 @@ bool AllocateActivations(std::size_t tokens, Activations* activations,
              tokens * kPromptEncoderQueryHeads * kPromptEncoderHeadDimension) &&
          allocate_bf16(&activations->projection,
                        tokens * kPromptEncoderHiddenSize) &&
-         allocate_bf16(&activations->gate,
-                       tokens * kPromptEncoderIntermediateSize) &&
-         allocate_bf16(&activations->up,
-                       tokens * kPromptEncoderIntermediateSize) &&
-         allocate_bf16(&activations->mlp, tokens * kPromptEncoderHiddenSize);
+         allocate_bf16(&activations->gate, std::min(tokens, kDenseRows) *
+                                               kPromptEncoderIntermediateSize) &&
+         allocate_bf16(&activations->up, std::min(tokens, kDenseRows) *
+                                             kPromptEncoderIntermediateSize) &&
+         allocate_bf16(&activations->attention_scratch,
+                       dit_ops::CausalAttentionScratch(
+                           static_cast<std::uint32_t>(tokens)));
 }
 
 bool SubmitLayer(LayerSlot* slot, std::size_t tokens, Bf16Gemm* gemm,
@@ -554,18 +558,28 @@ bool SubmitLayer(LayerSlot* slot, std::size_t tokens, Bf16Gemm* gemm,
   ops::LaunchRmsNorm(activations->hidden.As<std::uint16_t>(), input_norm,
                      activations->norm.As<std::uint16_t>(), token_count,
                      kPromptEncoderHiddenSize, kRmsEpsilon, stream);
-  if (!gemm->Run(query_weight, activations->norm.As<std::uint16_t>(),
-                 activations->query.As<std::uint16_t>(), tokens,
-                 kPromptEncoderQueryHeads * kPromptEncoderHeadDimension,
-                 kPromptEncoderHiddenSize, stream, error) ||
-      !gemm->Run(key_weight, activations->norm.As<std::uint16_t>(),
-                 activations->key.As<std::uint16_t>(), tokens,
-                 kPromptEncoderKeyValueHeads * kPromptEncoderHeadDimension,
-                 kPromptEncoderHiddenSize, stream, error) ||
-      !gemm->Run(value_weight, activations->norm.As<std::uint16_t>(),
-                 activations->value.As<std::uint16_t>(), tokens,
-                 kPromptEncoderKeyValueHeads * kPromptEncoderHeadDimension,
-                 kPromptEncoderHiddenSize, stream, error)) {
+  const auto project = [&](const std::uint16_t* weight, DeviceBuffer& input,
+                           DeviceBuffer& result, std::size_t rows,
+                           std::size_t columns) {
+    for (std::size_t first = 0; first < tokens; first += kDenseRows) {
+      if (!gemm->Run(weight, input.As<std::uint16_t>() + first * columns,
+                     result.As<std::uint16_t>() + first * rows,
+                     std::min(kDenseRows, tokens - first), rows, columns,
+                     stream, error)) {
+        return false;
+      }
+    }
+    return true;
+  };
+  if (!project(query_weight, activations->norm, activations->query,
+               kPromptEncoderQueryHeads * kPromptEncoderHeadDimension,
+               kPromptEncoderHiddenSize) ||
+      !project(key_weight, activations->norm, activations->key,
+               kPromptEncoderKeyValueHeads * kPromptEncoderHeadDimension,
+               kPromptEncoderHiddenSize) ||
+      !project(value_weight, activations->norm, activations->value,
+               kPromptEncoderKeyValueHeads * kPromptEncoderHeadDimension,
+               kPromptEncoderHiddenSize)) {
     return false;
   }
   ops::LaunchHeadRmsNorm(activations->query.As<std::uint16_t>(), query_norm,
@@ -580,20 +594,15 @@ bool SubmitLayer(LayerSlot* slot, std::size_t tokens, Bf16Gemm* gemm,
                   activations->rope_sine.As<float>(), token_count,
                   kPromptEncoderQueryHeads, kPromptEncoderKeyValueHeads,
                   kPromptEncoderHeadDimension, stream);
-  ops::LaunchCausalGqa(
+  dit_ops::LaunchCausalWmmaAttention(
       activations->query.As<std::uint16_t>(),
       activations->key.As<std::uint16_t>(),
       activations->value.As<std::uint16_t>(),
-      activations->attention.As<std::uint16_t>(), token_count,
-      kPromptEncoderQueryHeads, kPromptEncoderKeyValueHeads,
-      kPromptEncoderHeadDimension,
-      1.0F / std::sqrt(static_cast<float>(kPromptEncoderHeadDimension)),
-      stream);
-  if (!gemm->Run(output_weight, activations->attention.As<std::uint16_t>(),
-                 activations->projection.As<std::uint16_t>(), tokens,
-                 kPromptEncoderHiddenSize,
-                 kPromptEncoderQueryHeads * kPromptEncoderHeadDimension, stream,
-                 error)) {
+      activations->attention.As<std::uint16_t>(),
+      activations->attention_scratch.As<std::uint16_t>(), token_count, stream);
+  if (!project(output_weight, activations->attention, activations->projection,
+               kPromptEncoderHiddenSize,
+               kPromptEncoderQueryHeads * kPromptEncoderHeadDimension)) {
     return false;
   }
   ops::LaunchAdd(activations->hidden.As<std::uint16_t>(),
@@ -603,28 +612,32 @@ bool SubmitLayer(LayerSlot* slot, std::size_t tokens, Bf16Gemm* gemm,
   ops::LaunchRmsNorm(activations->hidden.As<std::uint16_t>(), post_norm,
                      activations->norm.As<std::uint16_t>(), token_count,
                      kPromptEncoderHiddenSize, kRmsEpsilon, stream);
-  if (!gemm->Run(gate_weight, activations->norm.As<std::uint16_t>(),
-                 activations->gate.As<std::uint16_t>(), tokens,
-                 kPromptEncoderIntermediateSize, kPromptEncoderHiddenSize,
-                 stream, error) ||
-      !gemm->Run(up_weight, activations->norm.As<std::uint16_t>(),
-                 activations->up.As<std::uint16_t>(), tokens,
-                 kPromptEncoderIntermediateSize, kPromptEncoderHiddenSize,
-                 stream, error)) {
-    return false;
-  }
-  ops::LaunchSwiGlu(activations->gate.As<std::uint16_t>(),
-                    activations->up.As<std::uint16_t>(),
-                    activations->gate.As<std::uint16_t>(),
-                    tokens * kPromptEncoderIntermediateSize, stream);
-  if (!gemm->Run(down_weight, activations->gate.As<std::uint16_t>(),
-                 activations->mlp.As<std::uint16_t>(), tokens,
-                 kPromptEncoderHiddenSize, kPromptEncoderIntermediateSize,
-                 stream, error)) {
-    return false;
+  for (std::size_t first = 0; first < tokens; first += kDenseRows) {
+    const std::size_t rows = std::min(kDenseRows, tokens - first);
+    const std::size_t offset = first * kPromptEncoderHiddenSize;
+    if (!gemm->Run(gate_weight, activations->norm.As<std::uint16_t>() + offset,
+                   activations->gate.As<std::uint16_t>(), rows,
+                   kPromptEncoderIntermediateSize, kPromptEncoderHiddenSize,
+                   stream, error) ||
+        !gemm->Run(up_weight, activations->norm.As<std::uint16_t>() + offset,
+                   activations->up.As<std::uint16_t>(), rows,
+                   kPromptEncoderIntermediateSize, kPromptEncoderHiddenSize,
+                   stream, error)) {
+      return false;
+    }
+    ops::LaunchSwiGlu(activations->gate.As<std::uint16_t>(),
+                      activations->up.As<std::uint16_t>(),
+                      activations->gate.As<std::uint16_t>(),
+                      rows * kPromptEncoderIntermediateSize, stream);
+    if (!gemm->Run(down_weight, activations->gate.As<std::uint16_t>(),
+                   activations->projection.As<std::uint16_t>() + offset, rows,
+                   kPromptEncoderHiddenSize, kPromptEncoderIntermediateSize,
+                   stream, error)) {
+      return false;
+    }
   }
   ops::LaunchAdd(activations->hidden.As<std::uint16_t>(),
-                 activations->mlp.As<std::uint16_t>(),
+                 activations->projection.As<std::uint16_t>(),
                  activations->hidden.As<std::uint16_t>(),
                  tokens * kPromptEncoderHiddenSize, stream);
   const hipError_t launch_status = hipGetLastError();
@@ -715,8 +728,10 @@ bool EncodePromptCore(const ModelInventory& inventory,
   if (telemetry != nullptr) {
     *telemetry = {};
   }
-  if (token_ids.size() > kMaximumPromptTokens) {
-    SetError(error, "MiniMax H3 prompt exceeds 4096 tokens");
+  if (token_ids.size() > kPromptEncoderMaximumTokens) {
+    SetError(error, "MiniMax H3 prompt exceeds " +
+                        std::to_string(kPromptEncoderMaximumTokens) +
+                        " tokens");
     return false;
   }
   if (output == nullptr || telemetry == nullptr || token_ids.empty() ||
@@ -894,7 +909,8 @@ bool EncodePromptCore(const ModelInventory& inventory,
 bool EncodePromptMultimodal(const ModelInventory& inventory,
                             const Tokenizer& tokenizer,
                             std::string_view prompt,
-                            const std::vector<KeyframeVision>& keyframes,
+                            std::span<const PromptPiece> pieces,
+                            std::span<const KeyframeVision> visions,
                             const CancellationToken* cancellation,
                             PromptEmbedding* output,
                             PromptEncoderTelemetry* telemetry,
@@ -905,20 +921,21 @@ bool EncodePromptMultimodal(const ModelInventory& inventory,
   if (telemetry != nullptr) {
     *telemetry = {};
   }
-  if (output == nullptr || telemetry == nullptr || keyframes.empty()) {
-    SetError(error, "MiniMax H3 multimodal prompt requires keyframes");
+  if (output == nullptr || telemetry == nullptr || visions.empty()) {
+    SetError(error, "MiniMax H3 multimodal prompt requires pictures");
     return false;
   }
-  // Presentation (host builder in prompt_encoder.cpp: "<Picture i>: " +
-  // vision_start / image_pad x N / vision_end, then the raw prompt).
-  std::vector<std::pair<int, int>> grids;
-  grids.reserve(keyframes.size());
-  for (const KeyframeVision& vision : keyframes) {
-    grids.emplace_back(vision.grid_h, vision.grid_w);
+  PromptPresentation presentation;
+  if (!BuildPresentation(tokenizer, prompt, pieces, &presentation, error)) {
+    return false;
   }
-  KeyframePresentation presentation;
-  if (!BuildKeyframePresentation(tokenizer, prompt, grids, &presentation,
-                                 error)) {
+  std::size_t expected_rows = 0;
+  for (const KeyframeVision& vision : visions) {
+    expected_rows +=
+        static_cast<std::size_t>(vision.grid_h / 2) * (vision.grid_w / 2);
+  }
+  if (expected_rows != presentation.image_rows.size()) {
+    SetError(error, "MiniMax H3 pictures do not match their presentation");
     return false;
   }
 
@@ -935,7 +952,7 @@ bool EncodePromptMultimodal(const ModelInventory& inventory,
   if (tower == nullptr) {
     return false;
   }
-  for (const KeyframeVision& vision : keyframes) {
+  for (const KeyframeVision& vision : visions) {
     if (IsCancelled(cancellation)) {
       SetError(error, "MiniMax H3 multimodal prompt cancelled");
       return false;

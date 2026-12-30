@@ -11,6 +11,7 @@
 
 #include "src/families/qwen/hip_common/rope.hpp"
 #include "src/families/qwen/qwen4exp_engine/mtp_sampling.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/c11_weights.hpp"
 #include "src/families/qwen/qwen4exp_kernels/hc_mix.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
@@ -177,7 +178,8 @@ void HcCombine(float* res, const float* block_out, const float* inject,
                std::uint32_t inject_parts, const float* gamma, float* xn,
                std::uint32_t n_tokens, std::uint32_t hidden,
                std::uint32_t streams, float eps, hipStream_t stream,
-               bool decode = false, const hip::SteeringTerm& steer = {});
+               bool decode = false, const hip::SteeringTerm& steer = {},
+               const float* steer_scales = nullptr);
 /// The one-block-per-stream HcCombine that also writes xn's Q8_1 rows (as
 /// qwen4exp_mmq_quantize_q8_1 would) to `xn_q8` for a small-batch mixer down
 /// projection. False, with nothing launched, without `gamma` or unless
@@ -186,7 +188,8 @@ bool HcCombineQ8_1(float* res, const float* block_out, const float* inject,
                    std::uint32_t inject_parts, const float* gamma, float* xn,
                    void* xn_q8, std::uint32_t n_tokens, std::uint32_t hidden,
                    std::uint32_t streams, float eps, hipStream_t stream,
-                   const hip::SteeringTerm& steer = {});
+                   const hip::SteeringTerm& steer = {},
+                   const float* steer_scales = nullptr);
 /// HcMixQ8Fused, the fused decode mixer (HcFusedMix), is a Qwen4expOps entry.
 /// HcCombine writing the normalized output as F16, the width the next
 /// mixer's projection and epilogue consume on the F16 mixer input route.
@@ -227,7 +230,7 @@ void HcApplyDeferred(float* res, const float* block_out, const float* w,
 /// F16 rows), `weights`, the gated shared expert; it is formed in
 /// registers and never written. Returns false (launching nothing) for a
 /// geometry the fused kernel does not cover (four 2,560-wide streams).
-/// A null gamma updates only the residual; otherwise xn_q8 is required.
+/// A null gamma updates only the residual; a null xn_q8 leaves its rows out.
 /// A non-null `prior_out` first applies a deferred HcCombineF16 update
 /// (its block output and `prior_w` stream weights). A non-null `inject_w`
 /// (with gamma and `prior_out`) also writes the next mixer's inject partials
@@ -369,11 +372,26 @@ bool AttentionF16Gemm(DenseWeights weights_format, const void* weights,
                       const YarnRope& yarn = {}, std::uint32_t kv_heads = 2,
                       std::size_t input_stride = 0);
 
+/// The same over F16 or 12.25-bit rows (UD-Q8_K_XL's mixers as stored) and the
+/// F16 norm `xn`, its rows `xn_stride` halves apart: any token count, a row's
+/// output the same in each. Refuses kQ8_0.
+bool HcDownF16Gemm(DenseWeights weights_format, const void* w, const __half* xn,
+                   std::size_t xn_stride, __half* out, std::uint32_t n_tokens,
+                   std::uint32_t rank, std::uint32_t hc_dim,
+                   hipStream_t stream);
+
 /// Exact Q8_0 HC up projection and F16-input mixer (hidden a multiple of
 /// 64, rank of 32). Returns false below 96 tokens or for other shapes. low_rank
 /// must not overlap mixed_half, whose rows are `half_stride` halves apart (0:
 /// hidden); side outputs are optional.
 bool HcMixF16Gemm(const void* up, const __half* low_rank, const __half* xn,
+                  const float* inject_w, float* mixed, __half* mixed_half,
+                  void* mixed_q8, float* inject, std::uint32_t n_tokens,
+                  std::uint32_t hidden, std::uint32_t rank, hipStream_t stream,
+                  std::size_t half_stride = 0, std::size_t xn_pad = 0);
+/// Its `up` rows in any DenseWeights format; from one token but for kQ8_0.
+bool HcMixF16Gemm(DenseWeights weights_format, const void* up,
+                  const __half* low_rank, const __half* xn,
                   const float* inject_w, float* mixed, __half* mixed_half,
                   void* mixed_q8, float* inject, std::uint32_t n_tokens,
                   std::uint32_t hidden, std::uint32_t rank, hipStream_t stream,
@@ -539,14 +557,16 @@ inline constexpr std::uint32_t kC12ChunkK = 2048;
 /// A 512-wide projection (the shared expert's down rows) is one chunk of 512:
 /// 512 code bytes, 256 nibble bytes, 16 block bytes per row.
 inline constexpr std::uint32_t kC12NarrowK = 512;
+/// So is a 256-wide one (the HC mixers' up rows).
+inline constexpr std::uint32_t kC12MixerK = 256;
 
 /// SmallGemm of an F16 projection's 12.25-bit copy, one to eight token rows:
 /// the same outputs at fewer bytes read. Returns false (launching nothing)
 /// for other widths and shapes.
 bool SmallGemmC12(const C12Weights& w, const float* x, float* out,
                   std::uint32_t n_tokens, std::uint32_t m, std::uint32_t k,
-                  hipStream_t stream);
-/// Encodes BF16 rows of `cols` (whole kC12ChunkK chunks, or one 512-wide
+                  hipStream_t stream, StepMark mark = {});
+/// Encodes BF16 rows of `cols` (whole kC12ChunkK chunks, or one narrower
 /// chunk) in C12Weights' layout at `out`. A block whose exponents span more
 /// than 16 values, or whose base falls outside [kC12MinBase, kC12MaxBase],
 /// is kept as its decoded values in `side`: `values`, the
@@ -566,6 +586,19 @@ bool SmallGemmC12Pair(const C12Weights& a, const C12Weights& b, const float* x,
                       float* out_a, float* out_b, std::uint32_t n_tokens,
                       std::uint32_t m_a, std::uint32_t m_b, std::uint32_t k,
                       hipStream_t stream);
+
+/// SmallGemmC12 of up to C11MaxRows(k) token rows over a projection's
+/// entropy-coded copy: the same outputs at 11% fewer bytes read. `claims` is a
+/// zeroed device word that launches on one stream share; it is zero again after
+/// each. Returns false (launching nothing) for other shapes.
+bool SmallGemmC11(const C11Weights& w, const float* x, float* out,
+                  std::uint32_t n_tokens, std::uint32_t m, std::uint32_t k,
+                  std::uint32_t* claims, hipStream_t stream,
+                  StepMark mark = {});
+/// What SmallGemmC11 counts in `claims` over its weights.
+constexpr std::uint32_t C11Units(std::uint32_t m, std::uint32_t k) {
+  return m * (k / kC11ChunkK) / 2;
+}
 
 /// F32/BF16/F16 projection in groups of up to eight token rows. Each token
 /// keeps the same accumulation order at every batch width.
@@ -1128,7 +1161,7 @@ bool RouterFused(const void* w, WeightType type, const float* x, float* logits,
                  std::uint32_t m, std::uint32_t k, std::uint32_t n_experts,
                  std::uint32_t top_k, void* state, hipStream_t stream,
                  std::uint32_t* counts = nullptr,
-                 std::int32_t* groups = nullptr);
+                 std::int32_t* groups = nullptr, StepMark mark = {});
 
 /// out[t][i] = sum_s weights[t][s] * expert_out[t*k + s][i]
 ///           + sigmoid(gate[t * gate_stride]) * shared[t][i].

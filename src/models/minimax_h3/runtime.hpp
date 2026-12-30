@@ -68,8 +68,16 @@ struct InspectionTelemetry {
   std::uint64_t device_bytes{0};
 };
 
+// The released checkpoints differ only in their transformer; the tensors of
+// both have the same names, shapes and files.
+enum class Transformer : std::uint8_t {
+  kFl2va,   // Text and keyframes.
+  kRef2va,  // Ordered references.
+};
+
 struct InspectionOptions {
   bool require_pinned_manifest{true};
+  Transformer transformer{Transformer::kFl2va};
 };
 
 class ModelInventory {

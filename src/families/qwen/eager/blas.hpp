@@ -14,6 +14,9 @@ class Gemm {
 public:
   Gemm();
   ~Gemm();
+  /// Reads the tables from which the first product picks its kernel; they take
+  /// 0.2 s. Launches nothing, so another thread may use the GPU meanwhile.
+  void Load();
   /// `rank` picks that hipBLASLt heuristic candidate instead of the shape
   /// policy's (when the list is long enough).
   bool Run(const void* weight, const void* input, void* output, int rows,

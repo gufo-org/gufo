@@ -8,9 +8,9 @@
  *
  * Screen. A two-bit sketch of the head (2.25 bits per weight) bounds every
  * score, and only the rows that can still be the largest compute their logit,
- * as ds41_v41_gemv does it. Adapted from the Qwen output heads' sketch
- * (src/families/qwen/qwen4exp_mmq/head_sketch.hpp), for FP32 inputs and rows
- * of 5120 values.
+ * as ds41_v41_gemv does it. Adapted from an earlier sketch of the Qwen output
+ * heads (src/families/qwen/qwen4exp_mmq/head_sketch.hpp at 761e35580), for
+ * FP32 inputs and rows of 5120 values.
  *
  * Codes. Weights come in blocks of 32 with a scale s >= max |w|. With u_j a
  * number in [0, 1) that belongs to column j, a weight's code is

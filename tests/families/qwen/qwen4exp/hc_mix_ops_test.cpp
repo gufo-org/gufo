@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
+#include "src/runtime/lora/steering_kernels.hpp"
 #include "tests/families/qwen/qwen4exp/qwen4exp_test_ops.hpp"
 
 namespace q = gufo::models::qwen4exp::rocm;
@@ -283,17 +284,39 @@ std::vector<std::uint8_t> Bytes(HipBuffer<T>* buffer) {
 // Compare the one-launch decode mixer with the scalar or batch sequence,
 // including small unsaturated activations and every active representation,
 // across repeated launches and graph replays (the counters reset).
-enum class MixerReference { Scalar, Batch };
+// Bf16: BF16 projections, the fused launch reading their 12.25-bit copy
+// (HcMixWeights::kC12), against the separate kernels over the stored rows.
+enum class MixerReference { Scalar, Batch, Bf16 };
+
+/// BF16 weights over many binades, with the zeros and tiny values whose
+/// 32-weight blocks EncodeC12 escapes in every lane position.
+std::vector<std::uint16_t> MakeBf16(std::size_t count, std::uint32_t seed) {
+  std::vector<std::uint16_t> weights(count);
+  for (std::size_t i = 0; i < count; ++i) {
+    const std::uint32_t r = NextRandom(&seed);
+    // An exponent up to nine below 2^-5, any sign and mantissa.
+    weights[i] = static_cast<std::uint16_t>(
+        (r & 0x807FU) | (122U - (r >> 8 & 7U) - (r >> 11 & 1U) * 2U) << 7);
+    if ((r >> 16) % 1500 == 0)
+      weights[i] = (r >> 12 & 1U) != 0
+                       ? static_cast<std::uint16_t>(r & 0x8000U)
+                       : static_cast<std::uint16_t>((r & 0x807FU) | 97U << 7);
+  }
+  return weights;
+}
 
 // With `with_moe`, the fused launch also runs the MoE epilogue that writes
 // block_out (reference: MoeEpilogue, then the mixer reading it).
+// With `no_block`, the mixer follows no combine: the launch gets zero block
+// output and partials, must leave the residual as it was, and its norm must be
+// RmsNormRows', which such mixers otherwise run on their own.
 // Flash-Next's 2560 x rank 320 by default; Qwen4-35B-A3B's is 2048 x 256.
 // Each launches through its own geometry's default operator table.
 template<std::uint32_t kHidden = 2560, std::uint32_t kRank = 320>
 void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
                            float input_scale = 1.0F,
                            MixerReference reference = MixerReference::Scalar,
-                           bool with_moe = false) {
+                           bool with_moe = false, bool no_block = false) {
   constexpr std::size_t kDim = std::size_t{kStreams} * kHidden;
   constexpr float kEps = 1e-6F;
   const std::uint32_t parts = q::HcInjectParts(kHidden);
@@ -302,12 +325,47 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
   const std::size_t rows = std::size_t{tokens} * kDim;
   const std::size_t mixed_count = std::size_t{tokens} * kHidden;
   const std::size_t inject_count = std::size_t{tokens} * kStreams * parts;
-  const auto down = MakeQ8_0(kRank * kDim / 32, 0x5EED0001U + tokens);
-  const auto up = MakeQ8_0(kDim * kRank / 32, 0x5EED0002U + tokens);
+  const bool bf16 = reference == MixerReference::Bf16;
+  auto down = MakeQ8_0(kRank * kDim / 32, 0x5EED0001U + tokens);
+  auto up = MakeQ8_0(kDim * kRank / 32, 0x5EED0002U + tokens);
+  // Bf16: the stored rows, whose packed copies replace `down` and `up`.
+  std::vector<std::uint16_t> bf_down, bf_up, down_side, up_side;
+  if (bf16) {
+    const auto pack = [](const std::vector<std::uint16_t>& rows,
+                         std::size_t cols, std::vector<std::uint16_t>* side) {
+      std::vector<std::uint8_t> packed(rows.size() / 32 * q::kC12BlockBytes);
+      if (!q::EncodeC12(rows.data(), rows.data(), rows.size() / cols, cols,
+                        packed.data(), side, rows.size() / 32) ||
+          side->empty())
+        throw std::runtime_error("packed mixer rows rejected");
+      return packed;
+    };
+    bf_down = MakeBf16(kRank * kDim, 0x5EED0003U + tokens);
+    bf_up = MakeBf16(kDim * kRank, 0x5EED0004U + tokens);
+    down = pack(bf_down, kDim, &down_side);
+    up = pack(bf_up, kRank, &up_side);
+  }
+  HipBuffer<std::uint16_t> d_bf_down(bf_down.size() + 1),
+      d_bf_up(bf_up.size() + 1), d_down_side(down_side.size() + 1),
+      d_up_side(up_side.size() + 1);
+  const auto upload_halves = [](auto& buffer, const auto& values) {
+    if (!values.empty())
+      CheckHip(hipMemcpy(buffer.get(), values.data(), values.size() * 2,
+                         hipMemcpyHostToDevice),
+               "BF16 rows");
+  };
+  upload_halves(d_bf_down, bf_down);
+  upload_halves(d_bf_up, bf_up);
+  upload_halves(d_down_side, down_side);
+  upload_halves(d_up_side, up_side);
   const auto res = MakeValues(rows, 0x0123ABCDU + tokens, input_scale);
-  const auto block_out =
+  auto block_out =
       MakeValues(mixed_count, 0x0BADF00DU + tokens, 0.25F * input_scale);
-  const auto inject = MakeValues(inject_count, 0xC0FFEE00U + tokens, 0.05F);
+  auto inject = MakeValues(inject_count, 0xC0FFEE00U + tokens, 0.05F);
+  if (no_block) {
+    std::ranges::fill(block_out, 0.0F);
+    std::ranges::fill(inject, 0.0F);
+  }
   auto gamma = MakeValues(kDim, 0x6A6A6A6AU, 0.25F);
   for (float& g : gamma) {
     g += 1.0F;
@@ -393,12 +451,41 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
   const float* w_inject = with_inject ? d_inject_w.get() : nullptr;
   Outputs ref(tokens, lo_cols), out(tokens, lo_cols);
   reset(&ref, 0x5A);
-  if (reference == MixerReference::Batch) {
+  if (bf16) {
+    if (no_block)
+      q::RmsNormRows(ref.res.get(), d_gamma.get(), ref.xn.get(), tokens, kDim,
+                     kStreams, kEps, nullptr);
+    else
+      q::HcCombine(ref.res.get(), d_block_out.get(), d_inject.get(), parts,
+                   d_gamma.get(), ref.xn.get(), tokens, kHidden, kStreams, kEps,
+                   nullptr, true);
+    // In groups of decode rows, as the unfused projections run.
+    for (std::uint32_t t = 0; t < tokens; t += 8)
+      q::SmallGemm(d_bf_down.get(), q::WeightType::kBF16,
+                   ref.xn.get() + t * kDim, ref.lo.get() + t * kRank,
+                   std::min(tokens - t, 8U), kRank, kDim, nullptr);
+    q::SiluScale(ref.lo.get(), 1.0F / kStreams, std::size_t{tokens} * kRank,
+                 nullptr);
+    for (std::uint32_t t = 0; t < tokens; t += 8)
+      q::SmallGemm(d_bf_up.get(), q::WeightType::kBF16,
+                   ref.lo.get() + t * kRank, d_gate.get() + t * kDim,
+                   std::min(tokens - t, 8U), kDim, kRank, nullptr);
+    q::HcMixEpilogue(ref.xn.get(), d_gate.get(), w_inject, ref.mixed.get(),
+                     with_inject ? ref.inject.get() : nullptr, tokens, kHidden,
+                     kStreams, nullptr);
+    if (qwen4exp_mmq_quantize_q8_1(ref.mixed.get(), ref.mixed_q8.get(), tokens,
+                                   kHidden, nullptr) != 0)
+      throw std::runtime_error("BF16 consumer quantization rejected");
+  } else if (reference == MixerReference::Batch) {
     // Current production CombineBatch/HcMixBatch reference, not the scalar
     // HcCombineQ8_1/SiluScaleQ8_1 sequence used by the original fused test.
-    q::HcCombine(ref.res.get(), d_block_out.get(), d_inject.get(), parts,
-                 d_gamma.get(), ref.xn.get(), tokens, kHidden, kStreams, kEps,
-                 nullptr, true);
+    if (no_block)
+      q::RmsNormRows(ref.res.get(), d_gamma.get(), ref.xn.get(), tokens, kDim,
+                     kStreams, kEps, nullptr);
+    else
+      q::HcCombine(ref.res.get(), d_block_out.get(), d_inject.get(), parts,
+                   d_gamma.get(), ref.xn.get(), tokens, kHidden, kStreams, kEps,
+                   nullptr, true);
     if (qwen4exp_mmq_quantize_q8_1(ref.xn.get(), ref.xn_q8.get(), tokens, kDim,
                                    nullptr) != 0 ||
         qwen4exp_mmq_q8_0_dense_vec_preq(
@@ -440,27 +527,32 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
   }
   CheckHip(hipDeviceSynchronize(), "decode mixer reference");
 
-  const q::HcFusedMix mix{d_down.get(),
-                          d_up.get(),
-                          out.res.get(),
-                          d_block_out.get(),
-                          d_inject.get(),
-                          parts,
-                          d_gamma.get(),
-                          out.xn.get(),
-                          out.xn_q8.get(),
-                          out.lo.get(),
-                          out.lo_q8.get(),
-                          lo_cols,
-                          w_inject,
-                          out.mixed.get(),
-                          out.mixed_q8.get(),
-                          with_inject ? out.inject.get() : nullptr,
-                          kHidden,
-                          kStreams,
-                          kRank,
-                          kEps,
-                          1.0F / kStreams};
+  q::HcFusedMix mix{d_down.get(),
+                    d_up.get(),
+                    out.res.get(),
+                    d_block_out.get(),
+                    d_inject.get(),
+                    parts,
+                    d_gamma.get(),
+                    out.xn.get(),
+                    out.xn_q8.get(),
+                    out.lo.get(),
+                    out.lo_q8.get(),
+                    lo_cols,
+                    w_inject,
+                    out.mixed.get(),
+                    out.mixed_q8.get(),
+                    with_inject ? out.inject.get() : nullptr,
+                    kHidden,
+                    kStreams,
+                    kRank,
+                    kEps,
+                    1.0F / kStreams};
+  if (bf16) {
+    mix.weights = q::HcMixWeights::kC12;
+    mix.down_side = d_down_side.get();
+    mix.up_side = d_up_side.get();
+  }
   q::HcFusedMix moe_mix = mix;
   if (with_moe) {
     moe_mix.block_out = d_moe_out.get();
@@ -483,12 +575,13 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
     };
     check(ref.res, out.res, "res");
     check(ref.xn, out.xn, "xn");
-    check(ref.xn_q8, out.xn_q8, "xn Q8_1");
+    if (!bf16)
+      check(ref.xn_q8, out.xn_q8, "xn Q8_1");
     check(ref.lo, out.lo, "lo");
     // Only each row's ten blocks are written; its padding keeps the poison.
     const auto lo_ref = Bytes(&ref.lo_q8);
     const auto lo_out = Bytes(&out.lo_q8);
-    for (std::uint32_t t = 0; t < tokens; ++t) {
+    for (std::uint32_t t = 0; t < (bf16 ? 0U : tokens); ++t) {
       const auto row = static_cast<std::ptrdiff_t>(t * lo_cols / 32 * 36);
       if (!std::equal(lo_ref.begin() + row,
                       lo_ref.begin() + row + kRank / 32 * 36,
@@ -511,7 +604,7 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
   for (int launch = 0; launch < 3; ++launch) {
     reset(&out, static_cast<unsigned char>(0xA5 + launch));
     if (!q::testing::OpsForHidden(kHidden).hc_mix_q8_fused(
-            d_state.get(), launched, tokens, nullptr)) {
+            d_state.get(), launched, tokens, nullptr, nullptr)) {
       throw std::runtime_error("fused decode mixer rejected");
     }
     CheckHip(hipDeviceSynchronize(), "fused decode mixer");
@@ -524,7 +617,7 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
     q::HcFusedMix aliased = launched;
     aliased.inject = out.inject.get();
     if (!q::testing::OpsForHidden(kHidden).hc_mix_q8_fused(
-            d_state.get(), aliased, tokens, nullptr)) {
+            d_state.get(), aliased, tokens, nullptr, nullptr)) {
       throw std::runtime_error("fused decode mixer rejected");
     }
     CheckHip(hipDeviceSynchronize(), "aliased fused decode mixer");
@@ -537,7 +630,7 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
   CheckHip(hipStreamBeginCapture(stream, hipStreamCaptureModeThreadLocal),
            "capture");
   const bool captured = q::testing::OpsForHidden(kHidden).hc_mix_q8_fused(
-      d_state.get(), launched, tokens, stream);
+      d_state.get(), launched, tokens, stream, nullptr);
   CheckHip(hipStreamEndCapture(stream, &graph), "capture end");
   if (!captured) {
     throw std::runtime_error("fused decode mixer capture rejected");
@@ -573,7 +666,216 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
   }
   std::cout << "HC fused decode mixer exact at " << tokens << " tokens"
             << (with_inject ? " with" : " without") << " inject"
-            << (with_moe ? " and the MoE epilogue" : "") << "\n";
+            << (with_moe ? " and the MoE epilogue" : "")
+            << (no_block ? ", no combine before it" : "")
+            << (bf16 ? ", BF16 projections" : "") << "\n";
+}
+
+// Per-row steering scales (#2458): stock rows (scale 0) and steered rows
+// (distinct nonzero scales) in one fused mixer or HcCombine/HcCombineQ8_1
+// launch must match solo stock and solo LaunchSteer + combine byte for byte.
+// `bf16`: over packed BF16 projections (UD-Q8_K_XL's mixers).
+template<std::uint32_t kHidden = 2048, std::uint32_t kRank = 256>
+void CheckPerRowSteering(std::uint32_t tokens, bool ablate, bool with_moe,
+                         bool bf16 = false) {
+  constexpr std::size_t kDim = std::size_t{kStreams} * kHidden;
+  constexpr float kEps = 1e-6F;
+  constexpr std::uint32_t kSlots = 8, kGateStride = 513;
+  const std::uint32_t parts = q::HcInjectParts(kHidden);
+  const std::uint32_t lo_cols =
+      static_cast<std::uint32_t>(qwen4exp_mmq_q8_1_bytes(1, kRank) / 36 * 32);
+  const std::size_t rows = std::size_t{tokens} * kDim;
+  const std::size_t mixed_count = std::size_t{tokens} * kHidden;
+  const std::size_t inject_count = std::size_t{tokens} * kStreams * parts;
+  std::vector<std::uint16_t> down_side, up_side;
+  const auto weights = [&](std::size_t outputs, std::size_t cols,
+                           std::uint32_t seed,
+                           std::vector<std::uint16_t>* side) {
+    if (!bf16)
+      return MakeQ8_0(outputs * cols / 32, seed);
+    const auto rows = MakeBf16(outputs * cols, seed);
+    std::vector<std::uint8_t> packed(rows.size() / 32 * q::kC12BlockBytes);
+    if (!q::EncodeC12(rows.data(), rows.data(), outputs, cols, packed.data(),
+                      side, rows.size() / 32))
+      throw std::runtime_error("packed mixer rows rejected");
+    return packed;
+  };
+  const auto down = weights(kRank, kDim, 0x5EED1001U + tokens, &down_side);
+  const auto up = weights(kDim, kRank, 0x5EED1002U + tokens, &up_side);
+  const auto res = MakeValues(rows, 0x1123ABCDU + tokens, 1.0F);
+  auto gamma = MakeValues(kDim, 0x7A6A6A6AU, 0.25F);
+  for (float& g : gamma)
+    g += 1.0F;
+  auto direction = MakeValues(kHidden, 0x91234567U + (ablate ? 1U : 0U), 1.0F);
+  if (ablate) {
+    double norm = 0.0;
+    for (float x : direction)
+      norm += static_cast<double>(x) * x;
+    const float inv = static_cast<float>(1.0 / std::sqrt(norm));
+    for (float& x : direction)
+      x *= inv;
+  }
+  constexpr std::array<float, 6> kPattern{0.0F, 1.5F, 0.0F, -0.75F, 2.0F, 0.0F};
+  std::vector<float> scales(tokens);
+  for (std::uint32_t t = 0; t < tokens; ++t)
+    scales[t] = kPattern[t % kPattern.size()];
+
+  HipBuffer<std::uint8_t> d_down(down.size()), d_up(up.size());
+  CheckHip(
+      hipMemcpy(d_down.get(), down.data(), down.size(), hipMemcpyHostToDevice),
+      "steer down weights");
+  CheckHip(hipMemcpy(d_up.get(), up.data(), up.size(), hipMemcpyHostToDevice),
+           "steer up weights");
+  HipBuffer<std::uint16_t> d_down_side(down_side.size() + 1),
+      d_up_side(up_side.size() + 1);
+  if (!down_side.empty())
+    CheckHip(hipMemcpy(d_down_side.get(), down_side.data(),
+                       down_side.size() * 2, hipMemcpyHostToDevice),
+             "steer down side rows");
+  if (!up_side.empty())
+    CheckHip(hipMemcpy(d_up_side.get(), up_side.data(), up_side.size() * 2,
+                       hipMemcpyHostToDevice),
+             "steer up side rows");
+  HipBuffer<float> d_block_out(mixed_count), d_steered(mixed_count),
+      d_inject(inject_count), d_gamma(kDim), d_inject_w(kStreams * kDim),
+      d_dir(kHidden), d_scales(tokens), d_moe_rows(mixed_count * kSlots),
+      d_moe_w(std::size_t{tokens} * kSlots), d_moe_shared(mixed_count),
+      d_moe_gate(std::size_t{tokens} * kGateStride), d_moe_out(mixed_count);
+  Upload(&d_block_out, MakeValues(mixed_count, 0x1BADF00DU + tokens, 0.25F));
+  Upload(&d_inject, MakeValues(inject_count, 0x10FFEE00U + tokens, 0.05F));
+  Upload(&d_gamma, gamma);
+  Upload(&d_inject_w, MakeValues(kStreams * kDim, 0x2F1F1F1FU, 0.02F));
+  Upload(&d_dir, direction);
+  Upload(&d_scales, scales);
+  if (with_moe) {
+    Upload(&d_moe_rows,
+           MakeValues(mixed_count * kSlots, 0x3E0E0000U + tokens, 0.5F));
+    auto w =
+        MakeValues(std::size_t{tokens} * kSlots, 0x3E0E1000U + tokens, 0.05F);
+    for (float& v : w)
+      v += 0.1F;
+    Upload(&d_moe_w, w);
+    Upload(&d_moe_shared, MakeValues(mixed_count, 0x3E0E2000U + tokens, 0.25F));
+    Upload(&d_moe_gate, MakeValues(std::size_t{tokens} * kGateStride,
+                                   0x3E0E3000U + tokens, 2.0F));
+    q::MoeEpilogue(d_moe_rows.get(), d_moe_w.get(), d_moe_shared.get(),
+                   d_moe_gate.get() + kGateStride - 1, kGateStride,
+                   d_block_out.get(), tokens, kSlots, kHidden, nullptr);
+  }
+  CheckHip(hipMemcpy(d_steered.get(), d_block_out.get(), d_steered.bytes(),
+                     hipMemcpyDeviceToDevice),
+           "copy block_out");
+  for (std::uint32_t t = 0; t < tokens; ++t)
+    if (scales[t] != 0.0F)
+      gufo::hip::LaunchSteer(
+          d_steered.get() + static_cast<std::size_t>(t) * kHidden,
+          {1, kHidden, kHidden}, d_dir.get(), scales[t], ablate, nullptr);
+  const gufo::hip::SteeringTerm term{d_dir.get(), 1.0F, ablate};
+  const auto expect_same = [&](auto& a, auto& b, const char* what) {
+    if (Bytes(&a) != Bytes(&b))
+      throw std::runtime_error(std::string(what) + " mismatch at " +
+                               std::to_string(tokens) + " tokens");
+  };
+
+  HipBuffer<float> ref_res(rows), out_res(rows), ref_xn(rows), out_xn(rows);
+  HipBuffer<std::uint8_t> ref_q8(qwen4exp_mmq_q8_1_bytes(tokens, kDim)),
+      out_q8(qwen4exp_mmq_q8_1_bytes(tokens, kDim));
+  Upload(&ref_res, res);
+  Upload(&out_res, res);
+  q::HcCombine(ref_res.get(), d_steered.get(), d_inject.get(), parts,
+               d_gamma.get(), ref_xn.get(), tokens, kHidden, kStreams, kEps,
+               nullptr, true);
+  q::HcCombine(out_res.get(), d_block_out.get(), d_inject.get(), parts,
+               d_gamma.get(), out_xn.get(), tokens, kHidden, kStreams, kEps,
+               nullptr, true, term, d_scales.get());
+  CheckHip(hipDeviceSynchronize(), "per-row HcCombine");
+  expect_same(ref_res, out_res, "per-row HcCombine res");
+  expect_same(ref_xn, out_xn, "per-row HcCombine xn");
+
+  Upload(&ref_res, res);
+  Upload(&out_res, res);
+  if (!q::HcCombineQ8_1(ref_res.get(), d_steered.get(), d_inject.get(), parts,
+                        d_gamma.get(), ref_xn.get(), ref_q8.get(), tokens,
+                        kHidden, kStreams, kEps, nullptr) ||
+      !q::HcCombineQ8_1(out_res.get(), d_block_out.get(), d_inject.get(), parts,
+                        d_gamma.get(), out_xn.get(), out_q8.get(), tokens,
+                        kHidden, kStreams, kEps, nullptr, term, d_scales.get()))
+    throw std::runtime_error("per-row HcCombineQ8_1 rejected");
+  CheckHip(hipDeviceSynchronize(), "per-row HcCombineQ8_1");
+  expect_same(ref_res, out_res, "per-row HcCombineQ8_1 res");
+  expect_same(ref_xn, out_xn, "per-row HcCombineQ8_1 xn");
+  expect_same(ref_q8, out_q8, "per-row HcCombineQ8_1 q8");
+
+  const auto& ops = q::testing::OpsForHidden(kHidden);
+  HipBuffer<std::uint8_t> d_state(ops.hc_mix_q8_fused_state_bytes());
+  CheckHip(hipMemset(d_state.get(), 0, d_state.bytes()), "clear state");
+  HipBuffer<float> ref_lo(std::size_t{tokens} * kRank),
+      out_lo(std::size_t{tokens} * kRank), ref_mixed(mixed_count),
+      out_mixed(mixed_count), ref_inj(inject_count), out_inj(inject_count);
+  HipBuffer<std::uint8_t> ref_lo_q8(qwen4exp_mmq_q8_1_bytes(tokens, lo_cols)),
+      out_lo_q8(qwen4exp_mmq_q8_1_bytes(tokens, lo_cols)),
+      ref_mq8(qwen4exp_mmq_q8_1_bytes(tokens, kHidden)),
+      out_mq8(qwen4exp_mmq_q8_1_bytes(tokens, kHidden));
+  q::HcFusedMix ref_mix{
+      d_down.get(),     d_up.get(),      ref_res.get(),   d_steered.get(),
+      d_inject.get(),   parts,           d_gamma.get(),   ref_xn.get(),
+      ref_q8.get(),     ref_lo.get(),    ref_lo_q8.get(), lo_cols,
+      d_inject_w.get(), ref_mixed.get(), ref_mq8.get(),   ref_inj.get(),
+      kHidden,          kStreams,        kRank,           kEps,
+      1.0F / kStreams};
+  if (bf16) {
+    ref_mix.weights = q::HcMixWeights::kC12;
+    ref_mix.down_side = d_down_side.get();
+    ref_mix.up_side = d_up_side.get();
+  }
+  q::HcFusedMix out_mix = ref_mix;
+  out_mix.res = out_res.get();
+  out_mix.block_out = with_moe ? d_moe_out.get() : d_block_out.get();
+  out_mix.xn = out_xn.get();
+  out_mix.xn_q8 = out_q8.get();
+  out_mix.lo = out_lo.get();
+  out_mix.lo_q8 = out_lo_q8.get();
+  out_mix.mixed = out_mixed.get();
+  out_mix.mixed_q8 = out_mq8.get();
+  out_mix.inject_out = out_inj.get();
+  out_mix.steer = term;
+  if (with_moe) {
+    out_mix.moe_out = d_moe_rows.get();
+    out_mix.moe_block_out = d_moe_out.get();
+    out_mix.moe_weights = d_moe_w.get();
+    out_mix.moe_shared = d_moe_shared.get();
+    out_mix.moe_gate = d_moe_gate.get() + kGateStride - 1;
+    out_mix.moe_gate_stride = kGateStride;
+    out_mix.moe_k = kSlots;
+  }
+  const std::uint32_t fused_cap = kRank <= 256 ? 12U : 8U;
+  if (tokens <= fused_cap) {
+    Upload(&ref_res, res);
+    Upload(&out_res, res);
+    if (!ops.hc_mix_q8_fused(d_state.get(), ref_mix, tokens, nullptr,
+                             nullptr) ||
+        !ops.hc_mix_q8_fused(d_state.get(), out_mix, tokens, nullptr,
+                             d_scales.get()))
+      throw std::runtime_error("per-row HcMixQ8Fused rejected");
+    CheckHip(hipDeviceSynchronize(), "per-row HcMixQ8Fused");
+    expect_same(ref_res, out_res, "per-row HcMixQ8Fused res");
+    expect_same(ref_xn, out_xn, "per-row HcMixQ8Fused xn");
+    if (!bf16)  // kC12 writes no Q8_1 rows of xn
+      expect_same(ref_q8, out_q8, "per-row HcMixQ8Fused q8");
+    expect_same(ref_mixed, out_mixed, "per-row HcMixQ8Fused mixed");
+    expect_same(ref_mq8, out_mq8, "per-row HcMixQ8Fused mixed_q8");
+    expect_same(ref_inj, out_inj, "per-row HcMixQ8Fused inject");
+    if (tokens == 2 &&
+        ops.hc_mix_q8_fused(d_state.get(), out_mix, 1, nullptr, d_scales.get()))
+      throw std::runtime_error("per-row HcMixQ8Fused accepted 1 token");
+  } else if (ops.hc_mix_q8_fused(d_state.get(), out_mix, tokens, nullptr,
+                                 d_scales.get())) {
+    throw std::runtime_error("per-row HcMixQ8Fused accepted over-cap tokens");
+  }
+  std::cout << "HC per-row steering exact at " << tokens << " tokens ("
+            << (ablate ? "ablation" : "addition")
+            << (with_moe ? ", deferred MoE" : "")
+            << (bf16 ? ", BF16 projections" : "") << ")\n";
 }
 
 }  // namespace
@@ -666,6 +968,33 @@ int main() {
         for (float scale : {0.0001F, 1.0F, 10000.0F})
           CheckFusedDecodeMixer<2048, 256>(n, with_inject, scale,
                                            MixerReference::Batch);
+    // Mixers without a combine before them: the first layer's, the draft
+    // layer's and the heads'.
+    for (std::uint32_t n = 1; n <= 12; ++n)
+      for (float scale : {0.0001F, 1.0F, 10000.0F}) {
+        if (n <= 8)
+          CheckFusedDecodeMixer(n, n % 2 == 1, scale, MixerReference::Batch,
+                                false, true);
+        CheckFusedDecodeMixer<2048, 256>(n, n % 2 == 0, scale,
+                                         MixerReference::Batch, false, true);
+      }
+    // BF16 projections (UD-Q8_K_XL's mixers as stored), every width.
+    for (std::uint32_t n = 1; n <= 12; ++n)
+      for (float scale : {0.0001F, 1.0F, 10000.0F})
+        for (int kind = 0; kind < 3; ++kind)
+          CheckFusedDecodeMixer<2048, 256>(n, (n + kind) % 2 == 1, scale,
+                                           MixerReference::Bf16, kind == 1,
+                                           kind == 2);
+    // Per-row steering across stock and distinct scales (#2458): every fused
+    // width of each kernel, and one past it.
+    for (bool ablate : {true, false}) {
+      for (std::uint32_t n = 2; n <= 13; ++n)
+        for (bool bf16 : {false, true})
+          CheckPerRowSteering<2048, 256>(n, ablate, n <= 8, bf16);
+      CheckPerRowSteering<2048, 256>(16, ablate, false);
+      for (std::uint32_t n = 2; n <= 9; ++n)
+        CheckPerRowSteering<2560, 320>(n, ablate, n <= 8);
+    }
     CheckFusedProjection(96);
     CheckFusedProjection(2049);
     for (std::uint32_t n : {7U, 96U, 1619U})

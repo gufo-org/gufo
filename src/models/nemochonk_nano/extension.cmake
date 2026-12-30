@@ -7,6 +7,8 @@ gufo_extension_target(
   NAME gufo_nemochonk_nano
   SOURCES
     nemochonk_config.cpp
+    nemochonk_lora_adapter.cpp
+    nemochonk_lora_sites.cpp
     nemochonk_weights.cpp
     nemochonk_probe.cpp
     nemochonk_extension.cpp
@@ -23,6 +25,7 @@ gufo_extension_target(
   LINK_LIBRARIES
     gufo_ext_runtime
     gufo_ext_core
+    Threads::Threads
 )
 if(TARGET gufo_nemochonk_nano)
   target_include_directories(gufo_nemochonk_nano PUBLIC
@@ -89,6 +92,7 @@ gufo_extension_target(
     nemochonk_cache_adapter.cpp
     nemochonk_coupled.cpp
     nemochonk_engine.cpp
+    nemochonk_lora.cpp
     nemochonk_provider.cpp
     nemochonk_runner.cpp
     nemochonk_speculative.cpp
@@ -120,6 +124,7 @@ if(TARGET gufo_nemochonk_nano_hip)
       hip/nemochonk_prefetch.hip
       hip/nemochonk_prefill.hip
       hip/nemochonk_sparse_gemv.hip
+      nemochonk_lora_kernel.hip
       vision/nemochonk_vision_encoder.hip
       vision/nemochonk_vision_kernels.hip
   )
@@ -243,6 +248,19 @@ gufo_extension_target(
 if(TARGET nemochonk_nano_waits_test)
   add_test(NAME nemochonk_nano.waits COMMAND nemochonk_nano_waits_test)
   set_tests_properties(nemochonk_nano.waits PROPERTIES
+    LABELS "gpu;hip;rdna35;nemochonk-nano;nemochonk-nano-gpu")
+endif()
+
+# GPU test: decode products with a BF16 matrix's 12-bit copy, bit for bit.
+# Random inputs, no model.
+gufo_extension_target(
+  NAME nemochonk_nano_dense_test
+  SOURCES tests/nemochonk_dense_test.cpp
+  LINK_LIBRARIES gufo_nemochonk_nano_hip hip::host
+)
+if(TARGET nemochonk_nano_dense_test)
+  add_test(NAME nemochonk_nano.dense COMMAND nemochonk_nano_dense_test)
+  set_tests_properties(nemochonk_nano.dense PROPERTIES
     LABELS "gpu;hip;rdna35;nemochonk-nano;nemochonk-nano-gpu")
 endif()
 

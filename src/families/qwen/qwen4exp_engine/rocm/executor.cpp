@@ -601,6 +601,7 @@ Executor::~Executor() {
     (void)ngram_->WaitRead();
   }
   (void)hipFree(batch_logits_);
+  (void)hipFree(batch_steer_scales_);
   (void)hipFree(attn_batch_table_);
   (void)hipFree(attn_batch_partials_);
   (void)hipFree(attn_batch_lists_);
@@ -615,6 +616,8 @@ Executor::~Executor() {
   for (void* p : allocations_) {
     (void)hipFree(p);
   }
+  for (const auto& [key, plan] : step_plans_)
+    (void)hipFree(plan.device);
   host_allocations_.Reset();
   if (blas_ != nullptr) {
     (void)hipblasDestroy(blas_);
@@ -729,7 +732,10 @@ bool Executor::TakeBuffers(hip::BufferSink& sink) {
   s.ctx_q8_1 = q8_1(c.AttentionQDim());
   hc_fused_state_ =
       sink.Take<std::uint8_t>(options_.ops->hc_mix_q8_fused_state_bytes());
+  mix_zeros_ = sink.Take<float>(std::size_t{kFusedMixerRows} * hidden);
   gdn_fused_state_ = sink.Take<std::uint8_t>(GdnFusedStateBytes());
+  c11_claims_ = sink.Take<std::uint32_t>(1);
+  step_progress_ = sink.Take<StepProgress>(1);
   // One independent counter block per active GDN request.
   gdn_batch_fused_state_ =
       sink.Take<std::uint8_t>(kDecodeSessions * GdnFusedStateBytes());
@@ -894,7 +900,7 @@ bool Executor::TakeBuffers(hip::BufferSink& sink) {
       verification_penalty_host_.reserve(verification_penalty_capacity_);
     }
   }
-  if (model_->head_planar() && !AllocateScreen(sink))
+  if (model_->head_screens() && !AllocateScreen(sink))
     return false;
   return sink.ok();
 }
@@ -1032,10 +1038,11 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
   Scratch& s = e->s_;
   // The wide mixer route (F16 norm for the epilogue, tiled Q8 norm for the
   // W8A8 down projection) needs the four-stream geometry, 32-wide blocks and
-  // a Q8_0 down projection.
+  // a Q8_0 down projection, or packed BF16 ones, which read the F16 norm.
   e->wide_mixer_ = c.hc_count == 4 && c.hidden_size % 32 == 0 &&
                    !model.layers().empty() &&
-                   model.layers()[0].hc_ffn.down.type == GgmlType::kQ8_0;
+                   (model.layers()[0].hc_ffn.down.type == GgmlType::kQ8_0 ||
+                    model.layers()[0].hc_ffn.down.packed());
   e->narrow_s_ = s;
   e->scratch_rows_ = e->narrow_batch_;
   if (e->scratch_arena_) {
@@ -1129,6 +1136,9 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
   // the shared-expert overlap; where those cost more than the overlap saves
   // (issue #1107), the prefetch would too.
   e->decode_prefetch_ = e->decode_overlap_;
+  // Strix Point has no cache behind L2 to read a step's weights into.
+  e->reads_steps_ = e->decode_prefetch_ && e->halo_wave32_ &&
+                    StepReaderCovers(model, e->options_.reads_stored_steps);
   return e;
 }
 
@@ -1432,8 +1442,6 @@ bool Executor::CalibrateDecodeOverlap(std::string* error_msg) {
         // every layer converts its input instead of reusing the previous
         // layer's copy of the same s_.mixed.
         DropReadyQ8();
-        q8t_src_ = nullptr;
-        half_src_ = nullptr;
         if (!Moe(l, s_.mixed, s_.block_out, 1, error_msg))
           return false;
       }
@@ -1701,30 +1709,60 @@ DeviceTensor Executor::DraftTable(const Session& session) const noexcept {
   // Other rows than the source's: never its 12.25-bit copy.
   table.c12 = nullptr;
   table.c12_side = nullptr;
+  table.c11 = {};
   return table;
 }
 
+bool Executor::SketchedExtension(const Session& session) const noexcept {
+  return model_->draft_extension().sketch.codes != nullptr &&
+         session.mtp_.draft_table_rows > model_->draft_table_rows();
+}
+
 bool Executor::DraftTableLogits(const Session& session, const float* x,
-                                float* logits, std::string* error_msg) const {
+                                float* logits, std::uint32_t* sketch_max,
+                                std::string* error_msg) const {
   if (!Dense(DraftTable(session), x, logits, 1, error_msg))
     return false;
   MaskDraftLogits(logits, session.mtp_.draft_ids, model_->draft_table_rows(),
                   stream_);
   const auto& extension = model_->draft_extension();
-  float* out = logits + model_->draft_table_rows();
+  const bool sketched = SketchedExtension(session);
+  std::uint32_t done = model_->draft_table_rows();
   return ForEachExtensionRun(
       extension.offsets, session.mtp_.draft_extension,
       [&](std::uint32_t first, std::uint32_t count) {
+        float* out = logits + done;
+        done += count;
+        auto* q4k = extension.rows + std::size_t{first} * extension.row_bytes;
+        if (sketched) {
+          // As the prefix (DraftLogits), with the largest sketch logit of
+          // both: most of these rows lie far below it.
+          const auto& sketch = extension.sketch;
+          const std::uint32_t cols = model_->draft_output().cols;
+          const std::size_t group = std::size_t{first} * (cols / 32);
+          Q8Input q;
+          if (!Quantize(x, 1, cols, &q, error_msg))
+            return false;
+          if (qwen4exp_mmq_q4_K_sketch_vec_preq(
+                  static_cast<const DraftSketchGroup*>(sketch.codes) + group,
+                  static_cast<const std::uint8_t*>(sketch.scales) + group,
+                  sketch.row_scales + first, q4k, q.data, out,
+                  model_->draft_sketch().counters, static_cast<int>(count),
+                  static_cast<int>(cols), kDraftSketchMargin, stream_,
+                  sketch_max, done < session.mtp_.draft_table_rows) != 0) {
+            AssignError(error_msg, "draft extension sketch failed");
+            return false;
+          }
+          return true;
+        }
         DeviceTensor rows = model_->draft_source();
-        rows.data = extension.rows + std::size_t{first} * extension.row_bytes;
+        rows.data = q4k;
         rows.type = extension.type;
         rows.rows = count;
         rows.c12 = nullptr;
         rows.c12_side = nullptr;
-        if (!Dense(rows, x, out, 1, error_msg))
-          return false;
-        out += count;
-        return true;
+        rows.c11 = {};
+        return Dense(rows, x, out, 1, error_msg);
       });
 }
 
@@ -1746,19 +1784,21 @@ bool Executor::DraftLogits(const Session& session, const float* x,
     if (qwen4exp_mmq_q4_K_sketch_vec_preq(
             sketch.codes, sketch.scales, sketch.row_scales, prefix.data, q.data,
             logits, sketch.counters, static_cast<int>(prefix.rows),
-            static_cast<int>(prefix.cols), kDraftSketchMargin, stream_) != 0) {
+            static_cast<int>(prefix.cols), kDraftSketchMargin, stream_,
+            sketch.counters, SketchedExtension(session)) != 0) {
       AssignError(error_msg, "Q4_K draft head sketch failed");
       return false;
     }
   } else if (!Dense(prefix, x, logits, 1, error_msg)) {
     return false;
   }
-  return DraftTableLogits(session, x, logits + prefix.rows, error_msg);
+  return DraftTableLogits(session, x, logits + prefix.rows, sketch.counters,
+                          error_msg);
 }
 
 bool Executor::DraftSketchLogits(const float* x, std::uint32_t rows,
-                                 float* logits, bool* sketched,
-                                 std::string* error_msg) const {
+                                 float* logits, std::uint32_t keep_max,
+                                 bool* sketched, std::string* error_msg) const {
   *sketched = false;
   const auto& prefix = model_->draft_output();
   const auto& sketch = model_->draft_sketch();
@@ -1774,7 +1814,8 @@ bool Executor::DraftSketchLogits(const float* x, std::uint32_t rows,
           sketch.codes, sketch.scales, sketch.row_scales, prefix.data, q.data,
           logits, sketch.counters, static_cast<int>(prefix.rows),
           static_cast<int>(rows), static_cast<int>(prefix.cols),
-          static_cast<int>(prefix.rows), kDraftSketchMargin, stream_) != 0) {
+          static_cast<int>(prefix.rows), kDraftSketchMargin, stream_,
+          keep_max) != 0) {
     AssignError(error_msg, "Q4_K draft head sketch failed");
     return false;
   }
@@ -1871,7 +1912,7 @@ bool Executor::UploadRollbackTable(Session& session,
                               table.size() * sizeof(RollbackRows),
                               hipMemcpyHostToDevice, stream_),
                "rollback table", error_msg) &&
-         Check(hipStreamSynchronize(stream_), "rollback table", error_msg);
+         Check(Synchronize(stream_), "rollback table", error_msg);
 }
 
 std::size_t Executor::WideSegmentFloats() const {
@@ -2126,6 +2167,10 @@ std::size_t Executor::DeferredScratchBytes() const {
     bytes += HookParkBytes();
   if (!batch_controls_)
     bytes += kDecodeSessions * sizeof(Session::Control);
+  if (!batch_steer_scales_host_)
+    bytes += kDecodeBatchRows * sizeof(float);
+  if (!batch_steer_scales_)
+    bytes += kDecodeBatchRows * sizeof(float);
   if (has_mtp() && !batch_candidates_host_)
     bytes += kDecodeSessions * sizeof(MtpCandidateLogits);
   if (!batch_gdn_host_ && c.ssm_head_dim == 128 && c.ssm_conv_kernel == 4)
@@ -2172,6 +2217,10 @@ void Executor::DropReadyQ8() const {
   xn_q8_ready_ = {};
   mixed_q8_ready_ = {};
   pending_combine_ = {};  // a cancelled pass may have left one
+  // Scratch rows are reused: the draft embeddings share the mixed row's buffer,
+  // so a wide pass would otherwise read the previous pass's activations.
+  q8t_src_ = nullptr;
+  half_src_ = nullptr;
 }
 
 bool Executor::Quantize(const float* x, std::uint32_t n_tokens, std::uint32_t k,
@@ -2256,8 +2305,7 @@ bool Executor::SetYarnFactor(Session& s, float factor, std::string* error_msg) {
     RerotateKeys(s.mtp_.block_k, s.mtp_.block_k, 0, s.mtp_.blocks, 1,
                  c.indexer_head_dim, c.rotary_dim, c.compress_ratio,
                  c.rope_theta, mtp_rope, from, to, stream_);
-  if (hipStreamSynchronize(stream_) != hipSuccess ||
-      hipGetLastError() != hipSuccess) {
+  if (Synchronize(stream_) != hipSuccess || hipGetLastError() != hipSuccess) {
     AssignError(error_msg, "dynamic YaRN re-rotation failed");
     return false;
   }

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "src/models/nemochonk_nano/hip/nemochonk_head_screen.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_load_once.hpp"
 
 namespace gufo::models::nemochonk::hipk {
 
@@ -36,6 +37,8 @@ constexpr int kRestWords = kSignWords + kWords;    // and its second bits
 constexpr float kMeanScale = 0.3f;
 /// Blocks an input that take the rows the first sketch leaves.
 constexpr int kRestBlocks = 64;
+/// Blocks that bound every row with both bits.
+constexpr int kBoundBlocks = 160;
 /// Bits of a rotated input value (two's complement).
 constexpr int kPlanes = 5;
 constexpr int kInputMax = (1 << (kPlanes - 1)) - 1;
@@ -459,15 +462,16 @@ __device__ __forceinline__ void DotNibbles(std::uint32_t x, std::uint32_t y,
       : "v"(x), "s"(y));
 }
 
-/// Upper bounds y[t] of the block's rows for every input from the first of their
-/// sign bits (a lane a row: the input's low bits are counted, its high halves summed by
-/// four-bit dot products; both are the same for the whole wave), and the
-/// block's best row of each input by its estimate (best[t][b]).
-template<int kT>
+/// Upper bounds y[t] of the block's rows for every input from the first of
+/// their sign bits (a lane a row: the input's low bits are counted, its high
+/// halves summed by four-bit dot products; both are the same for the whole
+/// wave), and the block's best row of each input by its estimate (best[t][b]).
+/// kDelta, here and below: `delta` (row stride ldy) is part of every logit.
+template<int kT, bool kDelta>
 __global__ __launch_bounds__(kThreads) void ScreenKernel(
     const uint4* __restrict__ signs, const float* __restrict__ scales,
     float* __restrict__ y, int ldy, const Scratch* __restrict__ sc,
-    int2* __restrict__ best) {
+    int2* __restrict__ best, const float* __restrict__ delta) {
   __shared__ float2 top[kThreads / kWave][kT];
   const int lane = threadIdx.x % kWave, wave = threadIdx.x / kWave;
   const int row = blockIdx.x * kThreads + threadIdx.x;
@@ -488,7 +492,7 @@ __global__ __launch_bounds__(kThreads) void ScreenKernel(
     uint4 c[kChunk];
 #pragma unroll
     for (int j = 0; j < kChunk; ++j)
-      c[j] = at[(from + j) * kThreads];
+      c[j] = LoadOnce(at + (from + j) * kThreads);
 #pragma unroll
     for (int j = 0; j < kChunk; ++j) {
       const std::uint32_t bits[4] = {c[j].x, c[j].y, c[j].z, c[j].w};
@@ -523,6 +527,8 @@ __global__ __launch_bounds__(kThreads) void ScreenKernel(
     y[static_cast<std::size_t>(t) * ldy + row] =
         f * (dot + sc->query[t].add[0]);
     float v = f * dot;
+    if constexpr (kDelta)
+      v += delta[static_cast<std::size_t>(t) * ldy + row];
     int vi = lane;
 #pragma unroll
     for (int o = 16; o > 0; o >>= 1) {
@@ -550,10 +556,12 @@ __global__ __launch_bounds__(kThreads) void ScreenKernel(
 
 /// Each shard's best screened row, computed exactly: the largest of those
 /// logits (a logit of the row) is each token's threshold.
+template<bool kDelta>
 __global__ __launch_bounds__(256) void ScreenPeakKernel(
     const std::int8_t* __restrict__ qs, const __half* __restrict__ d, int k,
     int ldq, const float* __restrict__ x, int ldx,
-    const int2* __restrict__ best, int blocks, Scratch* __restrict__ sc) {
+    const int2* __restrict__ best, int blocks, Scratch* __restrict__ sc,
+    const float* __restrict__ delta, int ldy) {
   const int t = blockIdx.y;
   const int lane = threadIdx.x % kWave, wave = threadIdx.x / kWave;
   // One wave per shard.
@@ -577,24 +585,35 @@ __global__ __launch_bounds__(256) void ScreenPeakKernel(
   }
   if (vi < 0)
     return;
-  const float exact = ExactLogit(qs, d, k, ldq, vi,
-                                 x + static_cast<std::size_t>(t) * ldx, lane);
+  float exact = ExactLogit(qs, d, k, ldq, vi,
+                           x + static_cast<std::size_t>(t) * ldx, lane);
+  if constexpr (kDelta)
+    exact += delta[static_cast<std::size_t>(t) * ldy + vi];
   if (lane == 0 && exact == exact)  // a NaN logit sets no threshold
     atomicMax(&sc->lmax[t], Key(exact));
 }
 
 /// Rows whose first upper bound reaches their input's threshold go to the
-/// input's list (list[t]); every other logit is -inf. The threshold is an exact logit: the
-/// input's maximum is at least that, and a row whose upper bound stays below
-/// it cannot win. The inputs' blocks of the same rows run next to each other.
+/// input's list (list[t]); every other logit is -inf. The threshold is an exact
+/// logit: the input's maximum is at least that, and a row whose upper bound
+/// stays below it cannot win. The inputs' blocks of the same rows run next to
+/// each other. y keeps the bounds without delta, for the next kernels.
+template<bool kDelta>
 __global__ __launch_bounds__(256) void ScreenSelectKernel(
     int n, float* __restrict__ y, int ldy, Scratch* __restrict__ sc,
-    std::int32_t* __restrict__ list, float margin) {
+    std::int32_t* __restrict__ list, float margin,
+    const float* __restrict__ delta) {
   const int lane = threadIdx.x % kWave;
   const int i = blockIdx.y * blockDim.x + threadIdx.x;
   const int t = blockIdx.x;
   float* p = y + static_cast<std::size_t>(t) * ldy + i;
-  const bool keep = i < n && *p >= Unkey(sc->lmax[t]) + margin;
+  const auto bound = [&] {
+    if constexpr (kDelta)
+      return *p + delta[static_cast<std::size_t>(t) * ldy + i];
+    else
+      return *p;
+  };
+  const bool keep = i < n && bound() >= Unkey(sc->lmax[t]) + margin;
   if (i < n && !keep)
     *p = -INFINITY;
   // One reservation a wave.
@@ -613,12 +632,13 @@ __global__ __launch_bounds__(256) void ScreenSelectKernel(
 /// The rows the first sketch leaves (a lane a row, as ScreenKernel): their
 /// other sign bits, the one-bit bound in y, and the rows that
 /// still reach the threshold on the list of all inputs, else -inf.
+template<bool kDelta>
 __global__ __launch_bounds__(kThreads) void ScreenRestKernel(
     int n, const std::uint32_t* __restrict__ rest,
     const float* __restrict__ prefix_scales, const float2* __restrict__ scales,
     float* __restrict__ y, int ldy, Scratch* __restrict__ sc,
     const std::int32_t* __restrict__ left, std::int32_t* __restrict__ list,
-    float margin) {
+    float margin, const float* __restrict__ delta) {
   constexpr int kRest = kSteps - kPrefixSteps;
   const int lane = threadIdx.x % kWave;
   const int t = blockIdx.x;
@@ -627,6 +647,8 @@ __global__ __launch_bounds__(kThreads) void ScreenRestKernel(
   const Query& q = sc->query[t];
   left += static_cast<std::size_t>(t) * n;
   y += static_cast<std::size_t>(t) * ldy;
+  if constexpr (kDelta)
+    delta += static_cast<std::size_t>(t) * ldy;
   for (int j = blockIdx.y * kThreads + threadIdx.x; j - lane < m;
        j += gridDim.y * kThreads) {
     const bool valid = j < m;
@@ -659,7 +681,10 @@ __global__ __launch_bounds__(kThreads) void ScreenRestKernel(
     const float first = f0 > 0.0f ? y[row] / f0 - q.add[0] : 0.0f;
     const float bound =
         scales[row].x * (first + q.delta * static_cast<float>(s) + q.add[1]);
-    const bool keep = valid && bound >= threshold;
+    float logit = bound;
+    if constexpr (kDelta)
+      logit += delta[row];
+    const bool keep = valid && logit >= threshold;
     if (valid)
       y[row] = keep ? bound : -INFINITY;
     const std::uint32_t mask = __ballot(keep);
@@ -677,12 +702,14 @@ __global__ __launch_bounds__(kThreads) void ScreenRestKernel(
 /// A wave a listed row: its two-bit bound (the one-bit sum, taken back from
 /// y, and the second bits), and when that reaches the threshold as well the
 /// logit in GemvQ8's arithmetic (ExactLogit), else -inf.
+template<bool kDelta>
 __global__ __launch_bounds__(256) void ScreenExactKernel(
     const std::int8_t* __restrict__ qs, const __half* __restrict__ d, int n,
     int k, int ldq, const std::uint32_t* __restrict__ rest,
     const float2* __restrict__ scales, const float* __restrict__ x, int ldx,
     float* __restrict__ y, int ldy, const Scratch* __restrict__ sc,
-    const std::int32_t* __restrict__ list, float margin) {
+    const std::int32_t* __restrict__ list, float margin,
+    const float* __restrict__ delta) {
   constexpr int kLaneWords = kWords / kWave;
   const int lane = threadIdx.x % kWave;
   const int waves = gridDim.x * (blockDim.x / kWave);
@@ -718,15 +745,88 @@ __global__ __launch_bounds__(256) void ScreenExactKernel(
     float* out = y + static_cast<std::size_t>(t) * ldy + row;
     const float2 f = scales[row];
     const float one = f.x > 0.0f ? *out / f.x - q.add[1] : 0.0f;
-    const float bound =
+    float bound =
         f.y * (2.0f * one + q.delta * static_cast<float>(s) + q.add[2]);
+    if constexpr (kDelta)
+      bound += delta[static_cast<std::size_t>(t) * ldy + row];
     float v = -INFINITY;
     if (__builtin_amdgcn_readfirstlane(
             bound >= Unkey(sc->lmax[t]) + margin ? 1 : 0) != 0)
       v = ExactLogit(qs, d, k, ldq, row, x + static_cast<std::size_t>(t) * ldx,
                      lane);
+    if constexpr (kDelta)
+      v += delta[static_cast<std::size_t>(t) * ldy + row];
     if (lane == 0)
       *out = v;
+  }
+}
+
+/// Every row's two-bit bound (a wave a row: the other sign bits and the second
+/// bits, with the first sketch's sum taken back from y), or its logit in
+/// GemvQ8's arithmetic where the bound reaches the threshold.
+template<int kT, bool kDelta>
+__global__ __launch_bounds__(kThreads) void ScreenBoundKernel(
+    const std::int8_t* __restrict__ qs, const __half* __restrict__ d, int n,
+    int k, int ldq, const std::uint32_t* __restrict__ rest,
+    const float* __restrict__ prefix_scales, const float2* __restrict__ scales,
+    const float* __restrict__ x, int ldx, float* __restrict__ y, int ldy,
+    const Scratch* __restrict__ sc, float margin,
+    const float* __restrict__ delta) {
+  static_assert(kRestWords == 4 * kWave && kSignWords % 4 == 0);
+  const int lane = threadIdx.x % kWave;
+  const int waves = gridDim.x * (kThreads / kWave);
+  // The lane's four words: signs of the values the first sketch leaves out, or
+  // second bits, which count half as much.
+  const bool sign = lane < kSignWords / 4;
+  const int word0 = 4 * lane + (sign ? kPrefixWords : -kSignWords);
+  std::uint32_t planes[kT][4][kPlanes];
+#pragma unroll
+  for (int t = 0; t < kT; ++t)
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+#pragma unroll
+      for (int b = 0; b < kPlanes; ++b)
+        planes[t][i][b] = sc->query[t].planes[word0 / 4][b][i];
+  for (int row = blockIdx.x * (kThreads / kWave) + threadIdx.x / kWave; row < n;
+       row += waves) {
+    const uint4 c = LoadOnce(reinterpret_cast<const uint4*>(
+                                 rest + static_cast<std::size_t>(row) *
+                                            kRestWords) +
+                             lane);
+    const std::uint32_t bits[4] = {c.x, c.y, c.z, c.w};
+    const float f0 = prefix_scales[row], f = scales[row].y;
+#pragma unroll
+    for (int t = 0; t < kT; ++t) {
+      const Query& q = sc->query[t];
+      int s = 0;
+#pragma unroll
+      for (int b = 0; b < kPlanes; ++b) {
+        int ones = 0;
+#pragma unroll
+        for (int i = 0; i < 4; ++i)
+          ones += __builtin_popcount(bits[i] & planes[t][i][b]);
+        s += PlaneWeight(b) * ones;
+      }
+      s = WaveSum(sign ? 2 * s : s);
+      float* out = y + static_cast<std::size_t>(t) * ldy + row;
+      const float first = f0 > 0.0f ? *out / f0 - q.add[0] : 0.0f;
+      float v = f * (2.0f * first +
+                     q.delta * static_cast<float>(
+                                   2 * s + 2 * q.prefix_sum - 3 * q.sum) +
+                     q.add[2]);
+      float update = 0.0f;
+      if constexpr (kDelta)
+        update = delta[static_cast<std::size_t>(t) * ldy + row];
+      // A NaN bound (an input that is not finite) computes the row.
+      if (__builtin_amdgcn_readfirstlane(
+              v + update < Unkey(sc->lmax[t]) + margin ? 0 : 1) != 0)
+        v = ExactLogit(qs, d, k, ldq, row,
+                       x + static_cast<std::size_t>(t) * ldx, lane);
+      if constexpr (kDelta)
+        v += update;
+      if (lane == 0)
+        *out = v;
+    }
   }
 }
 
@@ -810,8 +910,9 @@ std::size_t ScreenScratchBytes(int n, int rows) {
 
 void ScreenHead(hipStream_t s, const Q8Matrix& w, const ScreenMatrix& screen,
                 const float* x, int ldx, float* logits, int ldy, int rows,
-                void* scratch, float margin) {
-  if (rows < 1 || rows > kScreenTokens || screen.n != w.n || screen.k != w.k)
+                void* scratch, float margin, const float* delta, bool bounds) {
+  if (rows < 1 || rows > (bounds ? kBoundRows : kScreenTokens) ||
+      screen.n != w.n || screen.k != w.k)
     throw std::invalid_argument("nemochonk: screened head shape");
   const std::size_t entries = static_cast<std::size_t>(w.n) * kScreenTokens;
   auto* sc = static_cast<Scratch*>(scratch);
@@ -822,25 +923,44 @@ void ScreenHead(hipStream_t s, const Q8Matrix& w, const ScreenMatrix& screen,
   ScreenPrepareKernel<<<rows, kThreads, 0, s>>>(
       x, ldx, screen.columns, screen.mean, screen.slack[0], screen.slack[1],
       screen.slack[2], sc);
-  const auto screen_rows = [&]<int kT>() {
-    ScreenKernel<kT><<<blocks, kThreads, 0, s>>>(
-        screen.prefix, screen.prefix_scales, logits, ldy, sc, best);
+  const auto screened = [&]<bool kDelta>() {
+    const auto screen_rows = [&]<int kT>() {
+      ScreenKernel<kT, kDelta><<<blocks, kThreads, 0, s>>>(
+          screen.prefix, screen.prefix_scales, logits, ldy, sc, best, delta);
+    };
+    [&]<int... kI>(std::integer_sequence<int, kI...>) {
+      ((rows == kI + 1 ? screen_rows.template operator()<kI + 1>() : void()),
+       ...);
+    }(std::make_integer_sequence<int, kScreenTokens>());
+    const int shards = Blocks(blocks, kShardBlocks);
+    const dim3 peaks(Blocks(shards, 256 / kWave), rows);
+    ScreenPeakKernel<kDelta><<<peaks, 256, 0, s>>>(
+        w.qs, w.d, w.k, w.ldq, x, ldx, best, blocks, sc, delta, ldy);
+    if (bounds) {
+      const auto bound_rows = [&]<int kT>() {
+        ScreenBoundKernel<kT, kDelta><<<kBoundBlocks, kThreads, 0, s>>>(
+            w.qs, w.d, w.n, w.k, w.ldq, screen.rest, screen.prefix_scales,
+            screen.scales, x, ldx, logits, ldy, sc, margin, delta);
+      };
+      [&]<int... kI>(std::integer_sequence<int, kI...>) {
+        ((rows == kI + 1 ? bound_rows.template operator()<kI + 1>() : void()),
+         ...);
+      }(std::make_integer_sequence<int, kBoundRows>());
+      return;
+    }
+    ScreenSelectKernel<kDelta><<<dim3(rows, Blocks(w.n, 256)), 256, 0, s>>>(
+        w.n, logits, ldy, sc, left, margin, delta);
+    ScreenRestKernel<kDelta><<<dim3(rows, kRestBlocks), kThreads, 0, s>>>(
+        w.n, screen.rest, screen.prefix_scales, screen.scales, logits, ldy, sc,
+        left, list, margin, delta);
+    ScreenExactKernel<kDelta><<<kExactBlocks, 256, 0, s>>>(
+        w.qs, w.d, w.n, w.k, w.ldq, screen.rest, screen.scales, x, ldx, logits,
+        ldy, sc, list, margin, delta);
   };
-  [&]<int... kI>(std::integer_sequence<int, kI...>) {
-    ((rows == kI + 1 ? screen_rows.template operator()<kI + 1>() : void()),
-     ...);
-  }(std::make_integer_sequence<int, kScreenTokens>());
-  const int shards = Blocks(blocks, kShardBlocks);
-  ScreenPeakKernel<<<dim3(Blocks(shards, 256 / kWave), rows), 256, 0, s>>>(
-      w.qs, w.d, w.k, w.ldq, x, ldx, best, blocks, sc);
-  ScreenSelectKernel<<<dim3(rows, Blocks(w.n, 256)), 256, 0, s>>>(
-      w.n, logits, ldy, sc, left, margin);
-  ScreenRestKernel<<<dim3(rows, kRestBlocks), kThreads, 0, s>>>(
-      w.n, screen.rest, screen.prefix_scales, screen.scales, logits, ldy, sc,
-      left, list, margin);
-  ScreenExactKernel<<<kExactBlocks, 256, 0, s>>>(
-      w.qs, w.d, w.n, w.k, w.ldq, screen.rest, screen.scales, x, ldx, logits,
-      ldy, sc, list, margin);
+  if (delta != nullptr)
+    screened.template operator()<true>();
+  else
+    screened.template operator()<false>();
 }
 
 }  // namespace gufo::models::nemochonk::hipk

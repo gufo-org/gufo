@@ -23,9 +23,10 @@
 
 #define GUFO_LOOM_FUNCTIONS(X)           \
   X(loom_text_embed_chat_prepare)        \
-  X(loom_text_embed_checkpoint_export)   \
-  X(loom_text_embed_checkpoint_import)   \
+  X(loom_text_embed_checkpoint_create)   \
+  X(loom_text_embed_checkpoint_finish)   \
   X(loom_text_embed_checkpoint_release)  \
+  X(loom_text_embed_checkpoint_write)    \
   X(loom_text_embed_close)               \
   X(loom_text_embed_decode_batch)        \
   X(loom_text_embed_decode_batch_tokens) \
@@ -56,6 +57,8 @@
   X(loom_text_embed_row_end)             \
   X(loom_text_embed_row_extend)          \
   X(loom_text_embed_row_extent)          \
+  X(loom_text_embed_row_image_info)      \
+  X(loom_text_embed_row_image_read)      \
   X(loom_text_embed_row_is_eos)          \
   X(loom_text_embed_row_is_logit)        \
   X(loom_text_embed_row_logits)          \
@@ -158,9 +161,10 @@ inline const Api& LoadApi() {
 // loaded function of the same name.
 // clang-format off
 #define loom_text_embed_chat_prepare (::gufo::loom::LoadApi().loom_text_embed_chat_prepare)
-#define loom_text_embed_checkpoint_export (::gufo::loom::LoadApi().loom_text_embed_checkpoint_export)
-#define loom_text_embed_checkpoint_import (::gufo::loom::LoadApi().loom_text_embed_checkpoint_import)
+#define loom_text_embed_checkpoint_create (::gufo::loom::LoadApi().loom_text_embed_checkpoint_create)
+#define loom_text_embed_checkpoint_finish (::gufo::loom::LoadApi().loom_text_embed_checkpoint_finish)
 #define loom_text_embed_checkpoint_release (::gufo::loom::LoadApi().loom_text_embed_checkpoint_release)
+#define loom_text_embed_checkpoint_write (::gufo::loom::LoadApi().loom_text_embed_checkpoint_write)
 #define loom_text_embed_close (::gufo::loom::LoadApi().loom_text_embed_close)
 #define loom_text_embed_decode_batch (::gufo::loom::LoadApi().loom_text_embed_decode_batch)
 #define loom_text_embed_decode_batch_tokens (::gufo::loom::LoadApi().loom_text_embed_decode_batch_tokens)
@@ -191,6 +195,8 @@ inline const Api& LoadApi() {
 #define loom_text_embed_row_end (::gufo::loom::LoadApi().loom_text_embed_row_end)
 #define loom_text_embed_row_extend (::gufo::loom::LoadApi().loom_text_embed_row_extend)
 #define loom_text_embed_row_extent (::gufo::loom::LoadApi().loom_text_embed_row_extent)
+#define loom_text_embed_row_image_info (::gufo::loom::LoadApi().loom_text_embed_row_image_info)
+#define loom_text_embed_row_image_read (::gufo::loom::LoadApi().loom_text_embed_row_image_read)
 #define loom_text_embed_row_is_eos (::gufo::loom::LoadApi().loom_text_embed_row_is_eos)
 #define loom_text_embed_row_is_logit (::gufo::loom::LoadApi().loom_text_embed_row_is_logit)
 #define loom_text_embed_row_logits (::gufo::loom::LoadApi().loom_text_embed_row_logits)

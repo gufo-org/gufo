@@ -41,7 +41,7 @@ impl Host for Fake {
         self.call("accept", b"")?;
         let text = |t: &[u8]| String::from_utf8_lossy(t).into_owned();
         self.accepted = Some(format!(
-            "{} {} {} {} {} {} seed={} d={} f={:?} s={:?} {:?} {:?}{}",
+            "{} {} {} {} {} {} seed={} d={} f={:?} s={:?} {:?} {:?}{}{}{}",
             text(a.model),
             text(a.prompt),
             text(a.size),
@@ -49,12 +49,20 @@ impl Host for Fake {
             text(a.preset),
             text(a.output_format),
             a.seed,
-            a.duration_frames,
+            a.duration_frames.map_or("none".to_owned(), |frames| frames.to_string()),
             a.frames,
             a.selected_frame,
             a.first_frame,
             a.last_frame,
-            a.steps.map(|steps| format!(" steps={steps}")).unwrap_or_default()
+            a.steps.map(|steps| format!(" steps={steps}")).unwrap_or_default(),
+            match a.aspect_ratio {
+                b"" => String::new(),
+                ratio => format!(" ratio={}", text(ratio)),
+            },
+            match &a.references[..] {
+                [] => String::new(),
+                references => format!(" references={references:?}"),
+            }
         ));
         Ok(())
     }
@@ -228,11 +236,100 @@ fn members_and_defaults() {
 }
 
 #[test]
+fn aspect_ratios() {
+    for ratio in ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16", "4:1", "1:4", "007:4"] {
+        let accepted = with(&format!(r#","gufo":{{"aspect_ratio":"{ratio}"}}"#));
+        assert!(accepted.ends_with(&format!(" ratio={ratio}")), "{accepted}");
+    }
+    let message = "400 invalid_aspect_ratio 'gufo.aspect_ratio' must be a ratio like '16:9', \
+                   from 1:4 to 4:1";
+    for ratio in [
+        "\"\"",
+        "\"16\"",
+        "\"16:\"",
+        "\":9\"",
+        "\"16:9:1\"",
+        "\"+16:9\"",
+        "\"0:1\"",
+        "\"5:1\"",
+        "\"1:5\"",
+        "\"16x9\"",
+        "\"99999:1\"",
+        "\" 16:9\"",
+        "1.78",
+        "null",
+    ] {
+        assert_eq!(with(&format!(r#","gufo":{{"aspect_ratio":{ratio}}}"#)), message, "{ratio}");
+    }
+    assert_eq!(
+        with(r#","first_frame":"data:x","gufo":{"aspect_ratio":"16:9"}"#),
+        "400 invalid_aspect_ratio the keyframes set the aspect ratio; leave 'gufo.aspect_ratio' out"
+    );
+}
+
+#[test]
+fn references() {
+    // In order, classified and not loaded.
+    assert!(with(r#","references":["data:x","http://x",1]"#).ends_with(
+        "None None references=[DataUrl([100, 97, 116, 97, 58, 120]), Invalid, Invalid]"
+    ));
+    assert!(with(r#","references":[]"#).ends_with("None None"));
+    for value in ["null", "\"data:x\"", "{}"] {
+        assert_eq!(
+            with(&format!(r#","references":{value}"#)),
+            "400 invalid_references 'references' must be an array of base64 data URLs"
+        );
+    }
+    let many = |count: usize| {
+        let urls = vec!["\"data:x\""; count].join(",");
+        with(&format!(r#","references":[{urls}]"#))
+    };
+    assert_eq!(many(12).matches("DataUrl").count(), 12);
+    let message = "400 invalid_references 'references' can have at most 12 files";
+    assert_eq!(many(13), message);
+    // The parts of a form, which may repeat this name alone.
+    let part = ("references", &b"A"[..], true);
+    assert!(
+        multipart(&[part, ("references", b"B", true), ("references", b"data:x", false)])
+            .ends_with("[Upload([65]), Upload([66]), DataUrl([100, 97, 116, 97, 58, 120])]")
+    );
+    assert_eq!(multipart(&[part; 12]).matches("Upload").count(), 12);
+    assert_eq!(multipart(&[part; 13]), message);
+    let keyframe = "400 invalid_references 'references' can't be combined with 'first_frame' or \
+                    'last_frame'";
+    assert_eq!(with(r#","last_frame":"data:x","references":["data:x"]"#), keyframe);
+    assert_eq!(multipart(&[part, ("first_frame", b"A", true)]), keyframe);
+}
+
+#[test]
+fn references_can_give_the_length() {
+    let ask = |members: &str| json(&format!(r#"{{"model":"minimax-h3","prompt":"p"{members}}}"#));
+    for members in [r#","references":["data:x"]"#, r#","seconds":null,"references":["data:x"]"#] {
+        let accepted = ask(members);
+        assert!(
+            accepted.starts_with("minimax-h3 p 512x512  exact mp4 seed=42 d=none"),
+            "{accepted}"
+        );
+    }
+    let missing = "400 missing_required_parameter 'model', 'prompt', and 'seconds' are required";
+    for members in [
+        "",
+        r#","references":[]"#,
+        r#","seconds":"","references":["data:x"]"#,
+        r#","seconds":true,"references":["data:x"]"#,
+        r#","first_frame":"data:x""#,
+    ] {
+        assert_eq!(ask(members), missing, "{members}");
+    }
+}
+
+#[test]
 fn check_order() {
     // Conditioning before the type checks.
     assert_eq!(
-        json(r#"{"model":1,"references":null}"#),
-        "400 unsupported_input_reference ordered-reference conditioning is not supported"
+        json(r#"{"model":1,"input_reference":null}"#),
+        "400 unsupported_input_reference use 'first_frame', 'last_frame' or 'references' instead \
+         of 'input_reference'"
     );
     assert_eq!(
         json(r#"{"model":"m","prompt":"p","size":5}"#),

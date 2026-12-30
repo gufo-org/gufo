@@ -2118,12 +2118,13 @@ void CheckMaskedDown() {
 
 /// One token's gate/up launch that also quantizes the down input
 /// (qwen4exp_mmq_moe_gated_down_vec) against the separate gate/up and down
-/// launches, bit for bit, at Qwen4-35B-A3B's shapes for every down format.
-bool CheckFusedDownInput() {
+/// launches, bit for bit, at Qwen4-35B-A3B's shapes for every down format; all
+/// Q8_0 takes the one-launch route. `unused`: a slot without an expert.
+bool CheckFusedDownInput(bool unused) {
   constexpr int experts = 32, used = 8, ff = 512, hidden = 2048;
   bool ok = true;
-  for (const auto gate_type :
-       {q::WeightType::kQ4_K, q::WeightType::kQ5_K, q::WeightType::kQ6_K}) {
+  for (const auto gate_type : {q::WeightType::kQ4_K, q::WeightType::kQ5_K,
+                               q::WeightType::kQ6_K, q::WeightType::kQ8_0}) {
     for (const auto down_type :
          {q::WeightType::kQ5_K, q::WeightType::kQ6_K, q::WeightType::kQ8_0}) {
       const auto gate = MakePacked(gate_type, experts, ff, hidden, 0x6A7E);
@@ -2136,6 +2137,8 @@ bool CheckFusedDownInput() {
       std::vector<std::int32_t> ids(used);
       for (int i = 0; i < used; ++i)
         ids[i] = static_cast<std::int32_t>((7 * i + 5) % experts);
+      if (unused)
+        ids[3] = -1;
       auto* dg = Upload(gate);
       auto* du = Upload(up);
       auto* dd = Upload(down);
@@ -2165,7 +2168,7 @@ bool CheckFusedDownInput() {
         if (qwen4exp_mmq_moe_gated_down_vec(
                 static_cast<int>(gate_type), dg, du, xq, di, g_fused,
                 static_cast<int>(down_type), dd, d_fused, ff, hidden, experts,
-                used, counters, nullptr) != 0)
+                used, 1, counters, nullptr) != 0)
           throw std::runtime_error("fused routed launch failed");
       }
       CheckHip(hipDeviceSynchronize(), "fused routed launches");
@@ -2187,7 +2190,7 @@ bool CheckFusedDownInput() {
       // Catch-up keeps the second of two rows. Its Q5_K experts must also
       // match the grouped route, whether the other row shares them or not.
       if (gate_type == q::WeightType::kQ5_K &&
-          down_type == q::WeightType::kQ5_K) {
+          down_type == q::WeightType::kQ5_K && !unused) {
         auto pair = x;
         pair.insert(pair.begin(), hidden, 0.0F);
         auto* inputs = Upload(pair);
@@ -2231,6 +2234,108 @@ bool CheckFusedDownInput() {
   return ok;
 }
 
+/// Several tokens' Q8_0 experts in one launch (qwen4exp_mmq_moe_gated_down_vec
+/// at 1-8 rows) against the separate gate/up and down launches, bit for bit:
+/// with experts all different, some shared, all shared, one named twice by a
+/// token, and slots without an expert.
+bool CheckOneLaunchExperts() {
+  constexpr int experts = 96, used = 8, ff = 512, hidden = 2048, widest = 8;
+  constexpr int type = static_cast<int>(q::WeightType::kQ8_0);
+  if (!qwen4exp_mmq_moe_one_launch(type, type, ff, hidden, used, 1))
+    return true;
+  for (int tokens = 1; tokens <= widest + 1; ++tokens)
+    if (qwen4exp_mmq_moe_one_launch(type, type, ff, hidden, used, tokens) !=
+        (tokens <= widest))
+      throw std::runtime_error("one-launch experts at the wrong widths");
+  auto* dg =
+      Upload(MakePacked(q::WeightType::kQ8_0, experts, ff, hidden, 0x6A7F));
+  auto* du =
+      Upload(MakePacked(q::WeightType::kQ8_0, experts, ff, hidden, 0x0B0C));
+  auto* dd =
+      Upload(MakePacked(q::WeightType::kQ8_0, experts, hidden, ff, 0xD0E2));
+  std::uint32_t state = 0xF05EEU;
+  std::vector<float> x(widest * hidden);
+  for (float& v : x)
+    v = Uniform(&state, 2.0F);
+  auto* dx = Upload(x);
+  constexpr int counter_words = used * ff / 32;
+  auto* counters = Upload(std::vector<std::uint32_t>(counter_words, 0));
+  bool ok = true;
+  enum class Mix { kDistinct, kShared, kSame, kRepeated, kMissing };
+  for (int tokens = 1; tokens <= widest; ++tokens)
+    for (const Mix mix : {Mix::kDistinct, Mix::kShared, Mix::kSame,
+                          Mix::kRepeated, Mix::kMissing}) {
+      const int slots = tokens * used;
+      std::vector<std::int32_t> ids(slots);
+      for (int s = 0; s < slots; ++s) {
+        const int t = s / used, e = s % used;
+        // 5 is prime to 96: distinct over 64 slots.
+        const int distinct = (5 * s + 3) % experts;
+        ids[s] = mix == Mix::kSame || (mix == Mix::kShared && (e + t) % 3 == 0)
+                     ? (5 * e + 3) % experts
+                     : distinct;
+      }
+      if (mix == Mix::kRepeated)
+        ids[slots - 1] = ids[slots - 5];
+      if (mix == Mix::kMissing) {
+        ids[2] = -1;
+        ids[slots - 1] = -1;
+        for (int e = 0; tokens > 2 && e < used; ++e)
+          ids[used + e] = -1;
+      }
+      auto* di = Upload(ids);
+      void* xq = nullptr;
+      CheckHip(hipMalloc(&xq, qwen4exp_mmq_q8_1_bytes(tokens, hidden)),
+               "one-launch input allocation");
+      if (qwen4exp_mmq_quantize_q8_1(dx, xq, tokens, hidden, nullptr) != 0)
+        throw std::runtime_error("activation quantization failed");
+      const std::vector<float> poison_g(slots * ff, -3.0F),
+          poison_d(slots * hidden, -3.0F);
+      auto* g_ref = Upload(poison_g);
+      auto* d_ref = Upload(poison_d);
+      auto* g_one = Upload(poison_g);
+      auto* d_one = Upload(poison_d);
+      if (qwen4exp_mmq_moe_gated_vec_preq(type, dg, du, xq, di, g_ref, ff,
+                                          hidden, tokens, experts, used,
+                                          nullptr) != 0 ||
+          qwen4exp_mmq_moe_vec(type, dd, g_ref, di, d_ref, hidden, ff, slots,
+                               experts, 1, nullptr) != 0)
+        throw std::runtime_error("separate routed launches failed");
+      // Twice: the first launch must leave its counters zero again.
+      for (int round = 0; round < 2; ++round)
+        if (qwen4exp_mmq_moe_gated_down_vec(
+                type, dg, du, xq, di, g_one, type, dd, d_one, ff, hidden,
+                experts, used, tokens, counters, nullptr) != 0)
+          throw std::runtime_error("one-launch experts failed");
+      CheckHip(hipDeviceSynchronize(), "one-launch experts");
+      const auto same = [](float* a, float* b, int n) {
+        const auto l = Download(a, n), r = Download(b, n);
+        return std::memcmp(l.data(), r.data(), l.size() * sizeof(float)) == 0;
+      };
+      const bool same_g = same(g_ref, g_one, slots * ff);
+      const bool same_d = same(d_ref, d_one, slots * hidden);
+      const auto left = Download(counters, counter_words);
+      const bool cleared =
+          std::all_of(left.begin(), left.end(), [](auto c) { return c == 0; });
+      if (!same_g || !same_d || !cleared)
+        std::cerr << "one-launch experts, " << tokens << " tokens, mix "
+                  << static_cast<int>(mix) << ": gate/up "
+                  << (same_g ? "same" : "differs") << ", down "
+                  << (same_d ? "same" : "differs") << ", counters "
+                  << (cleared ? "zero" : "left set") << '\n';
+      ok = same_g && same_d && cleared && ok;
+      for (void* p : {static_cast<void*>(di), xq, static_cast<void*>(g_ref),
+                      static_cast<void*>(d_ref), static_cast<void*>(g_one),
+                      static_cast<void*>(d_one)})
+        CheckHip(hipFree(p), "one-launch case free");
+    }
+  for (void* p :
+       {static_cast<void*>(dg), static_cast<void*>(du), static_cast<void*>(dd),
+        static_cast<void*>(dx), static_cast<void*>(counters)})
+    CheckHip(hipFree(p), "one-launch experts free");
+  return ok;
+}
+
 }  // namespace
 
 int main() {
@@ -2260,7 +2365,8 @@ int main() {
     if (!CheckQ6KGateUp())
       throw std::runtime_error("Q6_K gate/up vector routes failed");
     CheckMaskedDown();
-    if (!CheckFusedDownInput())
+    if (!CheckFusedDownInput(false) || !CheckFusedDownInput(true) ||
+        !CheckOneLaunchExperts())
       throw std::runtime_error(
           "fused down input differs from separate launches");
     ReportVectorAccuracy();

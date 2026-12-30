@@ -16,6 +16,7 @@
 #include "src/models/minimax_h3/h3_lora.hpp"
 #include "src/models/minimax_h3/media.hpp"
 #include "src/models/minimax_h3/prompt_encoder.hpp"
+#include "src/models/minimax_h3/reference_conditioning.hpp"
 #include "src/models/minimax_h3/runtime.hpp"
 #include "src/models/minimax_h3/tokenizer.hpp"
 #include "src/models/minimax_h3/video_vae.hpp"
@@ -39,24 +40,41 @@ struct GenerationParameters {
   bool decode_audio{true};
   bool mux{true};
   std::vector<int> selected_frames;
+  /// "W:H" for a canvas of that shape within the sizes above; empty keeps them.
+  std::string aspect_ratio{};
 };
 
 [[nodiscard]] std::optional<GenerationParameters> ResolveGenerationPreset(
     std::string_view name, std::string* error = nullptr);
-/// HTTP duration at 24 fps, snapped upward to the official VAE frame grid.
-/// The aligned result must fit in 5..15 seconds. "1" selects the existing
-/// 22-frame diagnostic extension.
+/// Frames of a requested duration, 4 to 15 seconds at 24 fps, rounded up to
+/// the VAE's frame grid: 15 seconds are 362 frames. "1" selects the 22-frame
+/// diagnostic extension.
 [[nodiscard]] std::optional<int> ResolveDurationFrames(
     std::string_view seconds, std::string* error = nullptr);
-/// Canvas for a keyframe-conditioned request, by the released rule: the
-/// geometry-anchor keyframe (packed index 0) sets the aspect ratio, and the
-/// preset's internal canvas sets the short edge and pixel budget, so the
-/// 1344x768 preset resolves exactly as upstream does and smaller presets keep
-/// their cost. A preset that upscales its output keeps that scale per axis
+/// The parameters with a canvas of the given aspect ratio, by the released
+/// rule: the preset's internal canvas sets the short edge and pixel budget, so
+/// the 1344x768 preset resolves exactly as upstream does and smaller presets
+/// keep their cost. A preset that upscales its output keeps that scale per axis
 /// (rounded to even). Everything else is copied from `parameters`.
+[[nodiscard]] std::optional<GenerationParameters> ResolveCanvasParameters(
+    const GenerationParameters& parameters, double aspect_width,
+    double aspect_height, std::string* error = nullptr);
+/// The canvas `parameters.aspect_ratio` asks for; the parameters themselves
+/// without one.
+[[nodiscard]] std::optional<GenerationParameters> ResolveAspectRatioParameters(
+    const GenerationParameters& parameters, std::string* error = nullptr);
+/// Canvas for a keyframe-conditioned request: the geometry-anchor keyframe
+/// (packed index 0) sets the aspect ratio. Refuses a canvas below the vision
+/// tower's minimum.
 [[nodiscard]] std::optional<GenerationParameters> ResolveKeyframeParameters(
     const GenerationParameters& parameters, int keyframe_width,
     int keyframe_height, std::string* error = nullptr);
+/// Whether the transformer can take a video of `parameters` with these
+/// references and prompt, by the lengths their files declare.
+[[nodiscard]] bool CheckReferencedSequence(
+    const GenerationParameters& parameters,
+    std::span<const Reference> references, std::size_t prompt_tokens,
+    std::string* error = nullptr);
 [[nodiscard]] bool ValidateGenerationParameters(
     const GenerationParameters& parameters, std::string* error = nullptr);
 [[nodiscard]] std::string GenerationParametersJson(
@@ -90,6 +108,9 @@ struct GenerationRequest {
   // rounding, and a follower is cover-cropped (the released index rule).
   std::filesystem::path first_frame_path;
   std::filesystem::path last_frame_path;
+  // Ref2VA: pictures, videos and sounds that the prompt refers to by number.
+  // They need the other transformer and exclude keyframes.
+  std::vector<std::filesystem::path> reference_paths;
   // Added to the transformer in this order. The turbo presets need one that
   // was trained for few steps.
   std::vector<LoraFile> loras;
@@ -127,12 +148,17 @@ struct GenerationCache {
   std::filesystem::path model_root;
   std::filesystem::path source_manifest;
   std::optional<Tokenizer> tokenizer;
-  // The conditioning belongs to this prompt and these keyframe pixels. It is
-  // empty (no tokens) until a prompt has been encoded.
+  // The conditioning belongs to this prompt and these keyframe pixels or
+  // references. It is empty (no tokens) until a prompt has been encoded.
   std::string prompt;
   std::vector<PreparedKeyframe> keyframes;
+  // The contents of the reference files and how much of them is used; their
+  // latents do not depend on the prompt.
+  std::string references;
+  std::vector<ReferenceLatent> reference_latents;
   PromptEmbedding embedding;
-  // `denoiser` holds weights with these updates.
+  // `denoiser` holds this transformer with these updates.
+  Transformer transformer{Transformer::kFl2va};
   std::vector<LoraFile> loras;
   std::optional<LoraSet> lora_set;
   DenoiserReuse denoiser;

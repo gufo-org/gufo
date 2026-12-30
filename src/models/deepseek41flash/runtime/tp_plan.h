@@ -5,6 +5,43 @@
 #include <cstdint>
 #include <string>
 
+/* Rank 0's rows of a prefill pass of n rows whose per-row work the ranks
+ * divide: about half, a multiple of the batched kernels' 128 rows. */
+inline uint32_t ds41_tp_pass_split(uint32_t n) {
+  return (n / 2 + 127) / 128 * 128;
+}
+
+/* The index scores of up to this many rows take the FP32 kernels of decode
+ * steps. The matrix cores score more rows from FP16 queries, so nearly every
+ * score differs, by about 2e-4 of the largest. */
+inline constexpr uint32_t kScoreFewRows = 4;
+
+/* The next group of index scores from row t0 to at most `end`, of a pass of n
+ * rows that is scored in groups of up to `limit` rows. */
+struct ds41_score_group {
+  uint32_t rows = 0;
+  bool few = false;  // takes the kernels for kScoreFewRows rows
+};
+/* A row takes the kernel that it has in the undivided pass, whose groups start
+ * at row 0, also when t0 and `end` bound one rank's share: only the pass's own
+ * last group can be short. */
+inline ds41_score_group ds41_next_score_group(uint32_t t0, uint32_t end,
+                                              uint32_t n, uint32_t limit) {
+  const uint32_t tail = n % limit;
+  const uint32_t body =
+      limit > kScoreFewRows && tail <= kScoreFewRows ? n - tail : n;
+  const uint32_t stop = t0 < body ? std::min(end, body) : end;
+  return {std::min(limit, stop - t0), limit <= kScoreFewRows || t0 >= body};
+}
+
+/* Whether a step of n rows can score behind the launches it runs beside q_b:
+ * only the kernels for a few rows can. A verification scores in groups of
+ * those, a prompt pass all its rows in one. */
+inline bool ds41_scores_beside(uint32_t n, bool verification,
+                               uint32_t decode_rows) {
+  return n <= (verification ? decode_rows : kScoreFewRows);
+}
+
 /* The rows of each split weight that TP2 rank 0 computes; rank 1 computes
  * the rest. Every split is a contiguous row range of its tensor, so each
  * rank's output columns are those the whole tensor would give, and the

@@ -2,12 +2,15 @@
 
 #include <atomic>
 #include <csignal>
+#include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <vector>
 
 #include "src/ext/video.hpp"
 #include "src/ext/video_parameters/cpp/video_parameters.hpp"
@@ -41,19 +44,30 @@ const ext::VideoProvider* Provider() {
   return ext::FindVideoProvider("minimax-h3");
 }
 
+std::vector<std::filesystem::path> PathsOf(const GufoCliBytes* paths,
+                                           std::size_t count) {
+  std::vector<std::filesystem::path> list;
+  list.reserve(count);
+  for (std::size_t index = 0; index < count; ++index)
+    list.push_back(PathOf(paths[index]));
+  return list;
+}
+
 ext::VideoRequest RequestOf(const GufoCliVideoRequest& request) {
-  return {.model_root = PathOf(request.model),
-          .source_manifest = request.has_manifest ? PathOf(request.manifest)
-                                                  : DefaultH3SourceManifest(),
-          .output_path = PathOf(request.output),
-          .frames_directory = PathOf(request.frames_dir),
-          .latents_directory = PathOf(request.latents_dir),
-          .prompt = Native(request.prompt),
-          .seed = request.seed,
-          .parameters = ext::ReadVideoParameters(request.parameters),
-          .first_frame_path = PathOf(request.first_frame),
-          .last_frame_path = PathOf(request.last_frame),
-          .loras = VideoLorasOf(request.loras, request.lora_count)};
+  return {
+      .model_root = PathOf(request.model),
+      .source_manifest = request.has_manifest ? PathOf(request.manifest)
+                                              : DefaultH3SourceManifest(),
+      .output_path = PathOf(request.output),
+      .frames_directory = PathOf(request.frames_dir),
+      .latents_directory = PathOf(request.latents_dir),
+      .prompt = Native(request.prompt),
+      .seed = request.seed,
+      .parameters = ext::ReadVideoParameters(request.parameters),
+      .first_frame_path = PathOf(request.first_frame),
+      .last_frame_path = PathOf(request.last_frame),
+      .reference_paths = PathsOf(request.references, request.reference_count),
+      .loras = VideoLorasOf(request.loras, request.lora_count)};
 }
 
 // `opaque` is the request's GufoCliVideoProgressFn, null without `--profile`.
@@ -101,6 +115,29 @@ void VideoPreset(GufoCliBytes name, void* context,
   FlushOutput();
   const auto lent = ext::LendVideoParameters(*preset);
   parameters(context, &lent);
+}
+
+void VideoReferenceFrames(const GufoCliBytes* references,
+                          std::size_t reference_count, std::int32_t* frames,
+                          GufoCliOut out) noexcept {
+  const auto* provider = Provider();
+  if (!provider || !provider->reference_seconds ||
+      !provider->resolve_duration_frames)
+    return FlushOutput();
+  std::string error;
+  const auto seconds =
+      provider->reference_seconds(PathsOf(references, reference_count), &error);
+  if (seconds && seconds->empty())
+    return FlushOutput();
+  const auto resolved =
+      seconds ? provider->resolve_duration_frames(*seconds, &error)
+              : std::nullopt;
+  if (!resolved) {
+    Fail(out, 2, error);
+    return;
+  }
+  FlushOutput();
+  *frames = *resolved;
 }
 
 void VideoDescribe(const GufoVideoParameters* parameters, std::uint64_t seed,

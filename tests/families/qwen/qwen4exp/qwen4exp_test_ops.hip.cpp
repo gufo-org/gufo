@@ -32,7 +32,20 @@ void Check(hipError_t error) {
     throw std::runtime_error(hipGetErrorString(error));
 }
 
+__global__ void EvictCachesKernel(const uint4* data, std::size_t count) {
+  unsigned acc = 0;
+  for (std::size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < count;
+       i += gridDim.x * blockDim.x)
+    acc ^= data[i].x;
+  asm volatile(".rept 16384\n v_mov_b32_e32 %0, %0\n .endr" : "+v"(acc));
+}
+
 }  // namespace
+
+void EvictCaches(const void* data, std::size_t bytes, hipStream_t stream) {
+  hipLaunchKernelGGL(EvictCachesKernel, dim3(160), dim3(256), 0, stream,
+                     static_cast<const uint4*>(data), bytes / sizeof(uint4));
+}
 
 const Qwen4expOps& OpsForHidden(std::uint32_t hidden) {
   static constexpr Qwen4expOps kFlashNext = DefaultOps<kFlashNextGeometry>();
