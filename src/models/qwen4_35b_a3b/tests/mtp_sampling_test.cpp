@@ -480,6 +480,24 @@ void CheckBatchProfitability() {
   }
   Require(after_copy.Choose(rows, 0) > 1,
           "qualifying one draft permanently capped speculative width");
+  // One request copying four rows beside one that drafts a single token: the
+  // copy's two rows beyond the plan are not that width's cost.
+  const std::array<qfn::MtpBatchController::Row, 2> narrow{{{&a, 1}, {&b, 1}}};
+  qfn::MtpBatchController beside_copy{kCosts}, charged{kCosts},
+      unpriced{kCosts};
+  for (unsigned i = 0; i < 3; ++i) {
+    beside_copy.Observe(2, 0, 0, 50.0F);
+    charged.Observe(2, 0, 0, 50.0F);
+  }
+  for (unsigned i = 0; i < 3; ++i) {
+    beside_copy.Observe(2, 0, 1, 110.0F, true, 6, 2);
+    charged.Observe(2, 0, 1, 110.0F);
+    unpriced.Observe(2, 0, 1, 110.0F, true, 6, 2);
+  }
+  Require(charged.Choose(narrow, 0) == 0 && beside_copy.Choose(narrow, 0) == 1,
+          "a copy's extra rows were charged to the neural width");
+  Require(unpriced.Choose(narrow, 0) == 0,
+          "a cycle with copies replaced the plain control");
   qfn::MtpLengthController rising_a(kCosts, 7), rising_b(kCosts, 7);
   rising_a.Observe(4, 4);
   rising_b.Observe(4, 4);

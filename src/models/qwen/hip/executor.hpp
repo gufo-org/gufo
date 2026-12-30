@@ -133,6 +133,10 @@ public:
       const noexcept {
     return *tokenizer_;
   }
+  [[nodiscard]] const std::shared_ptr<const tokenization::QwenTokenizer>&
+  SharedTokenizer() const noexcept {
+    return tokenizer_;
+  }
   [[nodiscard]] const core::ModelConfig& GetConfig() const noexcept {
     return weights_.config;
   }

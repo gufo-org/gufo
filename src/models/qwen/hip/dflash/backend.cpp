@@ -305,6 +305,19 @@ speculative::DraftProposal QwenDFlashGpuDraftBackend::ProposeSampled(
                      rng_state);
 }
 
+namespace {
+
+/// Whether a request's proposals may depend on timing or on the other
+/// requests of its batch: they don't change greedy text, and a sampled request
+/// without a seed has nothing to replay.
+bool ProposalsMayVary(float temperature,
+                      const sampling::SamplerState* sampler) {
+  return temperature == 0.0F ||
+         (sampler != nullptr && sampler->config().seed < 0);
+}
+
+}  // namespace
+
 speculative::DraftProposal QwenDFlashGpuDraftBackend::ProposeForRequest(
     const speculative::DraftProposalRequest& request) {
   if (!std::isfinite(request.temperature) || request.temperature < 0 ||
@@ -313,9 +326,7 @@ speculative::DraftProposal QwenDFlashGpuDraftBackend::ProposeForRequest(
   // The core verifier proposes here only for a request it verifies alone. A
   // seeded sampled request keeps the ordinary width, so its proposals and
   // random draws do not depend on whether it was scheduled alone.
-  const bool wide =
-      request.temperature == 0.0F ||
-      (request.sampler != nullptr && request.sampler->config().seed < 0);
+  const bool wide = ProposalsMayVary(request.temperature, request.sampler);
   return ProposeImpl(request.tokens, request.position, request.max_tokens,
                      request.temperature, request.rng_state, request.sampler,
                      wide);
@@ -450,7 +461,8 @@ std::vector<speculative::DraftProposal> QwenDFlashGpuDraftBackend::ProposeBatch(
     }
     if (auto copied = backend.TryLookup(
             request.tokens, request.position, budgets[index],
-            request.temperature > 0.0F, backend.config_.max_draft_tokens)) {
+            request.temperature > 0.0F, backend.config_.max_draft_tokens,
+            ProposalsMayVary(request.temperature, request.sampler))) {
       proposals[index] = std::move(*copied);
       continue;
     }
@@ -535,14 +547,37 @@ bool QwenDFlashGpuDraftBackend::UseDraftSubset(
   return fits;
 }
 
+void QwenDFlashGpuDraftBackend::StartPromptViews(
+    std::span<const tokenization::TokenId> prompt) {
+  speculative::ViewTokenizer tokenizer;
+  tokenizer.append = [tok = executor_->GetModel().SharedTokenizer()](
+                         std::uint32_t id, std::string& text) {
+    if (id >= tok->GetVocabSize() || tok->IsSpecialToken(id))
+      return false;
+    text += tok->DecodeTokenCopy(id);
+    return true;
+  };
+  tokenizer.encode = [tok = executor_->GetModel().SharedTokenizer()](
+                         std::string_view text,
+                         std::vector<std::uint32_t>& ids) {
+    const auto more = tok->Encode(text, {.parse_special_tokens = false});
+    ids.insert(ids.end(), more.begin(), more.end());
+  };
+  views_.Build(prompt, std::move(tokenizer));
+}
+
 std::optional<speculative::DraftProposal> QwenDFlashGpuDraftBackend::TryLookup(
     std::span<const tokenization::TokenId> tokens, std::uint32_t position,
-    std::uint32_t limit, bool sampled, std::uint32_t copy_limit) {
+    std::uint32_t limit, bool sampled, std::uint32_t copy_limit, bool views) {
   lookup_proposal_ = false;
   lookup_wide_ = false;
   // Some native callers supply only the anchor, not an indexed history.
-  if (limit == 0 || tokens.size() != std::size_t{position} + 1 ||
-      !lookup_.Step(position))
+  if (limit == 0 || tokens.size() != std::size_t{position} + 1)
+    return std::nullopt;
+  const bool first = !lookup_.Step(position);
+  if (views && !views_.built())
+    StartPromptViews(tokens.first(lookup_.Save().request_start));
+  if (first)
     return std::nullopt;
   using Lookup = speculative::PromptLookup<tokenization::TokenId>;
   // Parallel DFlash already predicts short schema and reasoning fragments
@@ -575,7 +610,15 @@ std::optional<speculative::DraftProposal> QwenDFlashGpuDraftBackend::TryLookup(
                      lookup_boundaries_.end();
             });
       });
-  if (match.length == 0)
+  const auto reply = committed.subspan(state.request_start);
+  const auto view =
+      views ? views_.Find(
+                  {reinterpret_cast<const std::int32_t*>(reply.data()),
+                   reply.size()},
+                  {reinterpret_cast<const std::int32_t*>(&tokens.back()), 1},
+                  minimum, match.length, cap, false)
+            : speculative::ViewCopy{};
+  if (match.length == 0 && view.match == 0)
     return std::nullopt;
   // The source aligns with the context ending at the anchor, so its
   // continuation runs past the committed tokens into the anchor and the copy
@@ -584,8 +627,9 @@ std::optional<speculative::DraftProposal> QwenDFlashGpuDraftBackend::TryLookup(
   speculative::DraftProposal proposal;
   proposal.start_pos = position;
   proposal.tokens.reserve(cap);
-  for (std::size_t source = match.start; proposal.tokens.size() < cap;
-       ++source) {
+  proposal.tokens.assign(view.tokens.begin(), view.tokens.end());
+  for (std::size_t source = match.start;
+       view.match == 0 && proposal.tokens.size() < cap; ++source) {
     const auto token = source <= position
                            ? tokens[source]
                            : proposal.tokens[source - position - 1];
@@ -608,6 +652,10 @@ std::optional<speculative::DraftProposal> QwenDFlashGpuDraftBackend::TryLookup(
   }
   proposed_tokens_ = proposal.tokens;
   lookup_start_ = match.start;
+  lookup_view_.reset();
+  if (view.match > 0)
+    lookup_view_ =
+        speculative::ViewResume{.json = view.json, .start = view.start};
   lookup_proposal_ = true;
   proposal_active_ = true;
   return proposal;
@@ -761,9 +809,10 @@ speculative::DraftProposal QwenDFlashGpuDraftBackend::ProposeImpl(
   const auto copy_rows = wide ? std::min(std::max(copy_rows_, OrdinaryRows()),
                                          config_.max_copy_rows)
                               : OrdinaryRows();
-  if (auto copied = TryLookup(prompt_tokens, current_pos,
-                              std::min(max_tokens, context_budget),
-                              temperature > 0.0F, copy_rows - 1)) {
+  if (auto copied =
+          TryLookup(prompt_tokens, current_pos,
+                    std::min(max_tokens, context_budget), temperature > 0.0F,
+                    copy_rows - 1, ProposalsMayVary(temperature, sampler))) {
     lookup_wide_ = wide;
     return std::move(*copied);
   }
@@ -823,7 +872,10 @@ void QwenDFlashGpuDraftBackend::AcceptFeedback(
   if (grammar_proposal_) {
     // Grammar-derived drafts do not reflect neural drafter acceptance.
   } else if (lookup_proposal_) {
-    lookup_.Observe(lookup_start_, proposed_tokens_.size(), accepted.size());
+    if (lookup_view_)
+      views_.Observe(*lookup_view_, proposed_tokens_.size(), accepted.size());
+    else
+      lookup_.Observe(lookup_start_, proposed_tokens_.size(), accepted.size());
     if (lookup_wide_)
       ObserveCopyWidth(proposed_tokens_.size() + 1, accepted.size() + 1);
   } else {
@@ -946,6 +998,7 @@ void QwenDFlashGpuDraftBackend::RestoreSnapshot(
   executor_->RestoreSnapshot(*dflash_snapshot->gpu_snapshot);
   controller_ = controller;
   lookup_.Restore(dflash_snapshot->lookup);
+  views_.Clear();
   lookup_proposal_ = false;
   grammar_proposal_ = false;
   ResetCopyWidth();
@@ -1044,6 +1097,7 @@ void QwenDFlashGpuDraftBackend::RestorePersistentSnapshot(
   pending_target_features_ = std::move(pending_target_features);
   controller_ = controller;
   lookup_.Restore(lookup);
+  views_.Clear();
   lookup_proposal_ = false;
   grammar_proposal_ = false;
   ResetCopyWidth();
@@ -1064,6 +1118,7 @@ void QwenDFlashGpuDraftBackend::Reset() noexcept {
   executor_->Reset();
   controller_.Reset();
   lookup_.Clear();
+  views_.Clear();
   lookup_proposal_ = false;
   grammar_proposal_ = false;
   ResetCopyWidth();

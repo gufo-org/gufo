@@ -261,7 +261,7 @@ public:
 
   /// Find with the indexed tokens in `source` instead of the context's own
   /// committed history: a view of the context, such as its numbered lines
-  /// without their numbers (StripNumberedLines).
+  /// without their numbers (WithoutLineNumbers).
   template<std::predicate<std::size_t> AcceptSource>
   [[nodiscard]] Match FindIn(std::span<const TokenId> source,
                              std::span<const TokenId> committed,
