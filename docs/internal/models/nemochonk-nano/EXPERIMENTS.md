@@ -322,6 +322,9 @@ on gfx1151; every retained change keeps the chunk-invariance dump identical.
 | Drafts from what else a step knows: earlier continuations of the same tokens in the reply, or the verification rows after a rejected draft (the model's token after the wrong one) | Rejected offline. Swaps by a fit on either's evidence: −0.3 to +0.1 points of right first drafts. The row after a rejection is right in 14% of 4,656 cases, the MTP draft in 57% |
 | Shared `up` rows proven zero by their high bits under a tail bound (dithered, wrong at most once in 2^50, as the head screen) | Rejected offline: 30 to 68% of the shared experts' neurons are live, so 4 bits leave out 13% of the bytes at one row and 4% at four |
 | Lossless packing of the weights | **Measured.** Entropy of the Q8 values 7.5 to 7.7 bits, of the experts' FP4 codes 3.9. DRAM reads in one-token decode by the driver's counter: 4.0 GB a token at 227 GB/s, 231 with the writes; a plain read kernel reaches 221 |
+| Second and later drafts from another hidden state than the MTP block's normalized output: before its head norm, mixed with the target's last state (10 to 100%), or corrected a column towards the target's states (mean, spread, regression; fitted on 2,990 positions, scored on other prompts) | Rejected. Right second drafts 58.5% greedy and 61.5% sampled as is, 53 and 55% without the norm; 10% of the target's state −0.3 and +0.7 points; corrections −3 to +1 |
+| One-session planner with today's costs (passes 18.1/21.1/23.5/25.9 ms, a draft 0.72) | Rejected in replay: −0.02%; the best token value and next-draft guess on the same traces +0.5 and +0.2% on the two halves |
+| MTP block: 4 to 16 MiB of `mqa_out` and of the shared `up` read into the last-level cache during its attention | Rejected: +2 to +22 µs a draft |
 
 ## Verify-4 gap
 
