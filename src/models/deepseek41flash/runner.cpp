@@ -673,7 +673,7 @@ public:
                 .prefix_reuse = true,
                 // A pass split at a checkpoint decodes the experts' weights
                 // again, and reads the uncached ones again; it keeps the
-                // checkpoints it covers instead. A TP2 pair cannot.
+                // checkpoints it covers instead.
                 .in_pass_checkpoint = true,
                 .max_in_pass_checkpoints = DS41_DECODER_MAX_CAPTURES,
             },

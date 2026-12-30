@@ -33,6 +33,7 @@
 #include "src/platform/os/mapped_file.hpp"
 #include "src/platform/os/os_info.hpp"
 #include "src/platform/os/pages.hpp"
+#include "src/runtime/distributed/tp_communicator.hpp"
 #include "src/runtime/hip/address_space.hpp"
 #include "src/runtime/hip/admission_query.hpp"
 #include "src/runtime/hip/expert_stream/file_reads.hpp"
@@ -2050,6 +2051,7 @@ bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
   }
   const size_t n_read = static_cast<size_t>(n_tokens) * width;
   std::vector<int32_t> ids(n_read);
+  std::optional<distributed::GpuWait> wait(std::in_place, policy.communicator);
   if (landing) {
     if (!await_landing(*landing))
       return false;
@@ -2110,6 +2112,7 @@ bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
                        hipMemcpyDeviceToHost) != hipSuccess) {
     return false;
   }
+  wait.reset();  // the reads that follow are not the GPU's work
   store->stats.route_wait_ns +=
       std::chrono::duration_cast<std::chrono::nanoseconds>(
           std::chrono::steady_clock::now() - start)

@@ -441,8 +441,7 @@ int ds41_decoder_eval_prompt(ds41_decoder* decoder, const int* tokens,
 #define DS41_DECODER_MAX_CAPTURES 8u
 /* Whether the decoder's prompts take them, as a pass split at a capture
  * decodes its experts' weights again (and reads the uncached ones again): its
- * engine runs on one GPU and replays the decoder layers over a prompt's last
- * rows only. */
+ * engine replays the decoder layers over a prompt's last rows only. */
 bool ds41_decoder_in_pass_captures(const ds41_decoder* decoder);
 int ds41_decoder_set_captures(ds41_decoder* decoder, const uint32_t* positions,
                               uint32_t n);

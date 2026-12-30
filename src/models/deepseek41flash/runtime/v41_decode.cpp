@@ -5516,6 +5516,14 @@ int eval_rows(ds41_decoder* d, const int* tokens, uint32_t n,
   return 0;
 }
 
+/* alloc for a buffer first used between passes: clearing it waits for the
+ * GPU. */
+template<typename T>
+T* alloc_between_passes(ds41_decoder* d, uint64_t count) {
+  const auto wait = ds41_gpu_wait(d->engine->tp);
+  return alloc<T>(d->allocations, count);
+}
+
 }  // namespace
 
 void ds41_decoder_set_images(ds41_decoder* d, const ds41_image_span* images,
@@ -5555,9 +5563,9 @@ int ds41_decoder_set_captures(ds41_decoder* d, const uint32_t* positions,
     return 1;
   d->capture_n = 0;
   if (n && !d->capture_rings)
-    d->capture_rings = alloc<float>(
-        d->allocations, (uint64_t)DS41_DECODER_MAX_CAPTURES *
-                            DS41_FIRST_DECODER_LAYER * DS41_N_SWA * kHeadDim);
+    d->capture_rings = alloc_between_passes<float>(
+        d, (uint64_t)DS41_DECODER_MAX_CAPTURES * DS41_FIRST_DECODER_LAYER *
+               DS41_N_SWA * kHeadDim);
   if (n && !d->capture_rings)
     return 1;
   for (uint32_t i = 0; i < n; i++) {
@@ -5581,7 +5589,7 @@ void* ds41_decoder_capture_window(const ds41_decoder* d, uint32_t index,
 static bool ensure_row_argmax(ds41_decoder* d) {
   if (!d->row_argmax)
     d->row_argmax =
-        alloc<int32_t>(d->allocations, (uint64_t)kLogitRows * 2 * kKeyWords);
+        alloc_between_passes<int32_t>(d, (uint64_t)kLogitRows * 2 * kKeyWords);
   return d->row_argmax != nullptr;
 }
 
@@ -5930,13 +5938,13 @@ bool ds41_decoder_sample(ds41_decoder* d, uint32_t row,
     return false;
   if (!d->sample_scratch)
     d->sample_scratch =
-        alloc<uint8_t>(d->allocations, DS41_V41_SAMPLE_SCRATCH_BYTES);
+        alloc_between_passes<uint8_t>(d, DS41_V41_SAMPLE_SCRATCH_BYTES);
   constexpr uint32_t kWords = (DS41_N_VOCAB + 31) / 32;
   if (mask) {
     if (mask_words != kWords)
       return false;
     if (!d->sample_mask)
-      d->sample_mask = alloc<uint32_t>(d->allocations, kWords);
+      d->sample_mask = alloc_between_passes<uint32_t>(d, kWords);
     if (!d->sample_mask)
       return false;
     if (d->sample_mask_words.size() != kWords ||
@@ -5970,7 +5978,7 @@ bool ds41_decoder_softmax_totals(ds41_decoder* d, uint32_t row,
     return false;
   if (!d->sample_scratch)
     d->sample_scratch =
-        alloc<uint8_t>(d->allocations, DS41_V41_SAMPLE_SCRATCH_BYTES);
+        alloc_between_passes<uint8_t>(d, DS41_V41_SAMPLE_SCRATCH_BYTES);
   if (!whole_logits(d))
     return false;
   const auto wait = ds41_gpu_wait(d->engine->tp);
@@ -6009,7 +6017,7 @@ bool ds41_decoder_draw(ds41_decoder* d, uint32_t row, const float* host_row,
     if (!host_row)
       return false;
     if (!d->draw_row)
-      d->draw_row = alloc<float>(d->allocations, DS41_N_VOCAB);
+      d->draw_row = alloc_between_passes<float>(d, DS41_N_VOCAB);
     const auto wait = ds41_gpu_wait(d->engine->tp);
     if (!d->draw_row ||
         hipMemcpy(d->draw_row, host_row, DS41_N_VOCAB * sizeof(float),

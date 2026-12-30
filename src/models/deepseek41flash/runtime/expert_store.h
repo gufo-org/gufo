@@ -28,11 +28,13 @@ uint64_t ds41_expert_available_memory();
  * DS41_EXPERT_HISTOGRAM_V1 text file, when that exists and parses, otherwise
  * from the built-in V4.1 ranking, then with the experts the ranking leaves
  * out. prefill_batch is the engine's batch size (0: the default): the
- * headroom fit_available leaves grows with it. */
+ * headroom fit_available leaves grows with it. On a TP2 pair `communicator`
+ * watches the waits for the routes (Policy::communicator). */
 ds41_expert_store* ds41_expert_store_create(
     const ds41_model* model, const ds41_weights* weights,
     uint64_t cache_limit_bytes = 0, uint32_t prefill_batch = 0,
-    const char* histogram_path = nullptr);
+    const char* histogram_path = nullptr,
+    gufo::distributed::TpCommunicator* communicator = nullptr);
 void ds41_expert_store_destroy(ds41_expert_store* store);
 /* Device memory such a store holds beside its cache. */
 uint64_t ds41_expert_store_stage_bytes(const ds41_model* model,
