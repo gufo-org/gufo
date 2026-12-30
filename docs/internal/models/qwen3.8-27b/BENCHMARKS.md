@@ -289,9 +289,10 @@ the code.
 
 C1, context capacity 262144, AR. Peak memory reported by HIP. The Q4 rows are
 December 30 on `5efa445e`. That is 11.8–12.7% below
-the December 24 rows, but the code accounts for only 0.6 GiB of it: measured
-again on December 30 on the same host, the December 24 build peaked at 32.14
-and 35.14 GiB, not at the 36.11 and 39.11 GiB of its rows.
+the December 24 rows (36.11 and 39.11 GiB), which included 3.97 GiB that were
+in use on the GPU before the server started. Measured again on December 30 on
+the same host, the December 24 build peaked at 32.14 and 35.14 GiB, so the code
+accounts for 0.6 GiB.
 The October 19 note for the Q8 rows: main `23fd87dc`
 gave the same peaks, Gufo loaded the vision projector by default and HIP
 counted retained RAM prompt snapshots; with `--cache-ram-bytes 1073741824`, Q4
