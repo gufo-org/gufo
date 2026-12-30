@@ -175,13 +175,17 @@ std::optional<FilteredRows> MakeFilteredRows(
       (c.top_k <= 0 && c.top_p >= 1.0F) || c.penalties_enabled() ||
       c.constraint != nullptr || c.reasoning_budget != nullptr)
     return std::nullopt;
-  // Down to the min-p threshold, or to weights of 1e-5 of the best one's.
+  // Down to the min-p threshold, or to weights of 1e-5 of the best one's: also
+  // with min-p where the window bounds what top-k keeps outside the list, which
+  // top-p needs.
   const float deep = c.temperature * -11.5F;
   // Exact values down to 3e-7 of the best weight leave the bounds little mass
   // (11.5 to 18 temperatures measured: 15 is fastest).
   const float exact = c.temperature * -15.0F;
   const bool bounds = c.top_p < 1.0F && c.top_k <= 0;
-  const float depth = c.min_p > 0.0F ? c.temperature * std::log(c.min_p) : deep;
+  const bool sums = c.top_k > 0 && c.top_p < 1.0F;
+  const float depth =
+      c.min_p > 0.0F && !sums ? c.temperature * std::log(c.min_p) : deep;
   const FilteredRows out{.window = depth - Slack(depth),
                          .inv_t = c.top_p < 1.0F ? 1.0F / c.temperature : 0.0F,
                          .bounded = bounds ? deep - Slack(deep) : 0.0F,

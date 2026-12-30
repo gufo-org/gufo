@@ -143,6 +143,7 @@ private:
 /// The screen of a sampled verification under `sampler`: with penalties, a
 /// grammar, a forced token or logprobs every logit can matter (none); top-p
 /// without top-k reads the far ones only as mass, so upper bounds serve;
+/// top-k reads its list's window, and whole rows when that proves no choice;
 /// otherwise min-p keeps only tokens within T ln(min_p) of the maximum (the
 /// sampler's threshold, in f64), with slack for its rounding.
 std::optional<HeadScreen> NemoChonkSampledScreen(
@@ -151,8 +152,9 @@ std::optional<HeadScreen> NemoChonkSampledScreen(
   if (c.temperature <= 0.0F || c.logprobs || c.penalties_enabled() ||
       c.constraint != nullptr || sampler.ForcedToken())
     return std::nullopt;
-  if (const auto f = MakeFilteredRows(c); f && f->margin < 0.0F)
-    return HeadScreen(f->margin, /*b=*/true);
+  if (const auto f = MakeFilteredRows(c))
+    return f->margin < 0.0F ? HeadScreen(f->margin, /*b=*/true)
+                            : HeadScreen(f->window);
   if (c.min_p <= 0.0F || c.top_p < 1.0F || c.min_keep > 1)
     return std::nullopt;
   const float d = c.temperature * std::log(c.min_p);
@@ -1400,8 +1402,9 @@ private:
       // From the exact values and the others' bounds, when those prove the
       // choice, then from the whole row.
       for (;;) {
-        const bool bounded = f->Bounds(logits == st.session().logits() &&
-                                       st.session().logits_screened());
+        const bool screened =
+            logits == st.session().logits() && st.session().logits_screened();
+        const bool bounded = f->Bounds(screened);
         const auto rule = f->Rule(0, bounded);
         const auto listed = MakeListedRow(
             *picker_->Near(e.stream(), logits,
@@ -1414,7 +1417,7 @@ private:
                            static_cast<g::TextRunnerToken>(
                                target->Sample(sampler.mutable_rng_state())),
                            {});
-        if (!bounded)
+        if (!screened)
           break;
         e.FullLogits(st.session());
       }

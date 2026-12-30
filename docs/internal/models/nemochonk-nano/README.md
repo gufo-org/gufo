@@ -96,6 +96,9 @@ stay F32. Checkpoints inside a pass are captured in place.
   is the sampler's if the exact mass and the bounded mass give the same one
   (`FilteredDistribution`); otherwise the head computes the whole rows. All
   262,144 bounds of a row hold at once except with a probability of 2^-32.
+  Top-k needs no bounds: the screen computes the logits within 11.5
+  temperatures of the maximum (or down to the min-p threshold), and the whole
+  head runs if they do not prove the choice.
 - Up to 4 rows, idle DRAM time reads the next launch's weights into the
   last-level cache (`hip/nemochonk_prefetch.*`). This needs a hardware queue
   of its own for the side stream. The engine checks that once at load, logs

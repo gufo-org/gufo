@@ -287,7 +287,7 @@ void NemoChonkTargetExecutor::ListRows(
 }
 
 void NemoChonkTargetExecutor::WholeRows() {
-  if (!pending_ || !pending_->bounded)
+  if (!pending_ || !pending_->screened)
     return;
   shared_->engine().FullVerifyLogits(session(), shared_->verify_logits(),
                                      pending_->row0, pending_->rows);
@@ -302,7 +302,7 @@ NemoChonkTargetExecutor::ListedDistribution(
   if (row >= listed_.size())
     return std::nullopt;
   auto out = FilteredDistribution(sampler.config(), *filtered_, listed_[row]);
-  if (!out && listed_[row].bounded) {
+  if (!out && pending_ && pending_->screened) {
     WholeRows();
     out = FilteredDistribution(sampler.config(), *filtered_, listed_[row]);
   }

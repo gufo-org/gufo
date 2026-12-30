@@ -196,8 +196,8 @@ private:
   /// listed rows, in one launch.
   static void ListRows(NemoChonkVerifyShared& shared,
                        std::span<NemoChonkTargetExecutor* const> executors);
-  /// The sampler's distribution over a listed row of the last pass. When the
-  /// bounds of its other values do not prove one, from whole rows.
+  /// The sampler's distribution over a listed row of the last pass. When a
+  /// screened row does not prove one, from whole rows.
   [[nodiscard]] std::optional<sampling::SamplingDistribution>
   ListedDistribution(std::size_t row, const sampling::SamplerState& sampler);
   /// Whole logits for the last pass's rows, listed again.
