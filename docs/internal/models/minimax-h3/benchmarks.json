@@ -45,11 +45,11 @@
     }
   },
   "runs": {
-    "gufo-2026-12-24-40a9e7e0-memory": {
+    "gufo-2026-12-30-f5b6dfb1-memory": {
       "engine": "gufo",
-      "version": "40a9e7e06665b12de7d1d5c2b0ebef8bf2788a64",
+      "version": "f5b6dfb1cba15d994fbc797db39b3e3142b35dcb",
       "dirty": false,
-      "date": "2026-12-24",
+      "date": "2026-12-30",
       "build": "nix-release",
       "command": [
         "gufo",
@@ -57,7 +57,7 @@
         "--host",
         "127.0.0.1",
         "--port",
-        "53105",
+        "49733",
         "video",
         "--model",
         "MiniMax-H3",
@@ -72,11 +72,11 @@
       ],
       "host": "6289b754844ef20ff02df286409f505ed126fc3298fdf24708c94af9cc79ce50"
     },
-    "gufo-2026-12-24-40a9e7e0-single-request": {
+    "gufo-2026-12-30-f5b6dfb1-single-request": {
       "engine": "gufo",
-      "version": "40a9e7e06665b12de7d1d5c2b0ebef8bf2788a64",
+      "version": "f5b6dfb1cba15d994fbc797db39b3e3142b35dcb",
       "dirty": false,
-      "date": "2026-12-24",
+      "date": "2026-12-30",
       "build": "nix-release",
       "command": [
         "gufo",
@@ -84,7 +84,7 @@
         "--host",
         "127.0.0.1",
         "--port",
-        "53105",
+        "49733",
         "video",
         "--model",
         "MiniMax-H3",
@@ -100,11 +100,11 @@
       ],
       "host": "6289b754844ef20ff02df286409f505ed126fc3298fdf24708c94af9cc79ce50"
     },
-    "gufo-2026-12-24-40a9e7e0-loading": {
+    "gufo-2026-12-30-f5b6dfb1-loading": {
       "engine": "gufo",
-      "version": "40a9e7e06665b12de7d1d5c2b0ebef8bf2788a64",
+      "version": "f5b6dfb1cba15d994fbc797db39b3e3142b35dcb",
       "dirty": false,
-      "date": "2026-12-24",
+      "date": "2026-12-30",
       "build": "nix-release",
       "command": [
         "gufo",
@@ -112,7 +112,7 @@
         "--host",
         "127.0.0.1",
         "--port",
-        "53105",
+        "49733",
         "video",
         "--model",
         "MiniMax-H3",
@@ -154,19 +154,19 @@
           "status": "measured",
           "metrics": {
             "prompt_encode_s": {
-              "value": 10.099,
+              "value": 10.435,
               "n": 1
             },
             "denoise_s": {
-              "value": 598.857,
+              "value": 575.789,
               "n": 1
             },
             "denoise_step_s": {
-              "value": 12.221,
+              "value": 11.751,
               "n": 1
             },
             "vae_s": {
-              "value": 58.557,
+              "value": 58.173,
               "n": 1
             },
             "audio_decode_s": {
@@ -174,11 +174,11 @@
               "n": 1
             },
             "wall_s": {
-              "value": 669.921,
+              "value": 646.825,
               "n": 1
             }
           },
-          "run": "gufo-2026-12-24-40a9e7e0-single-request"
+          "run": "gufo-2026-12-30-f5b6dfb1-single-request"
         },
         {
           "engine": "gufo",
@@ -188,31 +188,31 @@
           "status": "measured",
           "metrics": {
             "prompt_encode_s": {
-              "value": 3.405,
+              "value": 3.349,
               "n": 1
             },
             "denoise_s": {
-              "value": 4123.856,
+              "value": 3861.628,
               "n": 1
             },
             "denoise_step_s": {
-              "value": 84.16,
+              "value": 78.808,
               "n": 1
             },
             "vae_s": {
-              "value": 183.625,
+              "value": 178.668,
               "n": 1
             },
             "audio_decode_s": {
-              "value": 0.395,
+              "value": 0.393,
               "n": 1
             },
             "wall_s": {
-              "value": 4317.441,
+              "value": 4049.703,
               "n": 1
             }
           },
-          "run": "gufo-2026-12-24-40a9e7e0-single-request"
+          "run": "gufo-2026-12-30-f5b6dfb1-single-request"
         },
         {
           "engine": "gufo",
@@ -222,31 +222,31 @@
           "status": "measured",
           "metrics": {
             "prompt_encode_s": {
-              "value": 10.116,
+              "value": 10.549,
               "n": 1
             },
             "denoise_s": {
-              "value": 56.27,
+              "value": 52.756,
               "n": 1
             },
             "denoise_step_s": {
-              "value": 5.627,
+              "value": 5.275,
               "n": 1
             },
             "vae_s": {
-              "value": 24.514,
+              "value": 24.37,
               "n": 1
             },
             "audio_decode_s": {
-              "value": 0.394,
+              "value": 0.392,
               "n": 1
             },
             "wall_s": {
-              "value": 92.906,
+              "value": 89.634,
               "n": 1
             }
           },
-          "run": "gufo-2026-12-24-40a9e7e0-single-request"
+          "run": "gufo-2026-12-30-f5b6dfb1-single-request"
         }
       ],
       "description": "One clip with a new prompt on a server that already holds the weights."
@@ -271,11 +271,11 @@
           "status": "measured",
           "metrics": {
             "load_ready_s": {
-              "value": 0.102,
+              "value": 0.152,
               "n": 3
             }
           },
-          "run": "gufo-2026-12-24-40a9e7e0-loading"
+          "run": "gufo-2026-12-30-f5b6dfb1-loading"
         }
       ]
     },
@@ -300,11 +300,11 @@
           "status": "measured",
           "metrics": {
             "peak_resident_bytes": {
-              "value": 52808245248,
+              "value": 52826296320,
               "n": 1
             }
           },
-          "run": "gufo-2026-12-24-40a9e7e0-memory"
+          "run": "gufo-2026-12-30-f5b6dfb1-memory"
         },
         {
           "engine": "gufo",
@@ -314,11 +314,11 @@
           "status": "measured",
           "metrics": {
             "peak_resident_bytes": {
-              "value": 55228207104,
+              "value": 54792466432,
               "n": 1
             }
           },
-          "run": "gufo-2026-12-24-40a9e7e0-memory"
+          "run": "gufo-2026-12-30-f5b6dfb1-memory"
         },
         {
           "engine": "gufo",
@@ -328,11 +328,11 @@
           "status": "measured",
           "metrics": {
             "peak_resident_bytes": {
-              "value": 48353742848,
+              "value": 48367435776,
               "n": 1
             }
           },
-          "run": "gufo-2026-12-24-40a9e7e0-memory"
+          "run": "gufo-2026-12-30-f5b6dfb1-memory"
         }
       ]
     }

@@ -114,7 +114,7 @@ subject_definitions:
 
 ## Performance and quality
 
-As of December 2026, a five-second video on a warm server takes 93 seconds with `fast`,
-11 minutes with `exact` and 72 with `exact-1344x768` ([benchmarks](https://gufo.blog/benchmarks/minimax-h3)).
+As of December 2026, a five-second video on a warm server takes 90 seconds with `fast`,
+11 minutes with `exact` and 67 with `exact-1344x768` ([benchmarks](https://gufo.blog/benchmarks/minimax-h3)).
 Each stage matches the reference Diffusers implementation within its limits; the
 quality of complete videos hasn't been measured ([quality report](../internal/models/minimax-h3/QUALITY.md)).
