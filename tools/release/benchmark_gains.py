@@ -58,7 +58,7 @@ def read_models(repo: Path, rev: str) -> dict[str, dict]:
 
 def cell_key(suite: dict, params: dict, metric: str) -> tuple:
     fixed = {k: v for k, v in (suite.get("fixed") or {}).items() if k not in RECORDED_LATER}
-    return suite["id"], json.dumps([fixed, params], sort_keys=True), metric
+    return suite["id"], suite.get("variant"), json.dumps([fixed, params], sort_keys=True), metric
 
 
 def same_settings(old: dict, new: dict) -> bool:
@@ -138,6 +138,34 @@ def curve(document: dict, pairs: Pairs, item: dict, axis: str) -> list[dict]:
     return [found[k] for k in sorted(found)]
 
 
+def pair_highlights(document: dict, highlights: list[dict]) -> list[dict]:
+    """The highlights as two machines measured them, in the `<suite>-tp2` suites of a model that has them.
+
+    A pair may run another drafter than one machine (`<suite>-<drafter>-tp2`) or
+    other weights (the suite's variant); `pair` names those.
+    """
+    suites = {s["id"]: s for s in document["suites"] if not s.get("retired")}
+    found = []
+    for item in highlights:
+        suite = suites.get(f"{item['suite']}-tp2") or next(
+            (s for name, s in suites.items()
+             if name == f"{item['suite']}-{(s.get('fixed') or {}).get('drafter')}-tp2"), None)
+        if not suite:
+            continue
+        variant, drafter = suite.get("variant"), (suite.get("fixed") or {}).get("drafter")
+        other = []
+        if variant and variant != bench.default_variant(document):
+            other.append(document["model"]["variants"][variant]["label"])
+        if drafter and drafter != document["model"].get("drafter"):
+            other.append(DRAFTERS.get(drafter, drafter))
+        cells = [{**point["params"], "tp_ranks": 2} for point in item["points"]]
+        found.append({**item, "suite": suite["id"], "params": {**item["params"], "tp_ranks": 2},
+                      "points": [{"params": cell, "result": result} for cell in cells
+                                 for result in suite.get("results", []) if result["params"] == cell],
+                      "pair": "two machines" + (f" ({', '.join(other)})" if other else ""), "drafter": drafter})
+    return found
+
+
 def compare(old: dict[str, dict], new: dict[str, dict], since: str, registry: dict) -> tuple[list[dict], dict[str, str]]:
     """(the compared models, biggest gain first; {model: why it can't be compared})."""
     models, left_out = [], {}
@@ -155,18 +183,24 @@ def compare(old: dict[str, dict], new: dict[str, dict], since: str, registry: di
             left_out[name] = "it was measured with different weights than before"
             continue
         benchmarks = []
-        for item in bench.highlights(document, registry):
+        highlights = bench.highlights(document, registry)
+        for item in highlights + pair_highlights(document, highlights):
             suite = next((s for s in document["suites"] if s["id"] == item["suite"]), None)
             points = [p for p in (pairs.get(suite, point["result"]["params"], item["metric"])
                                   for point in item["points"] if point["result"]) if p] if suite else []
             if points:
                 axis = item.get("over") or ("concurrency" if "concurrency" in (suite.get("axes") or []) else None)
-                benchmarks.append({"name": NAMES.get(item["label"], item["label"]), "points": points, "axis": axis,
+                label, pair = NAMES.get(item["label"], item["label"]), item.get("pair", "")
+                benchmarks.append({"name": f"{label}, {pair}" if pair else label, "label": label, "pair": pair,
+                                   "drafter": item.get("drafter"), "points": points, "axis": axis,
                                    "curve": curve(document, pairs, item, axis) if axis else []})
         if not benchmarks:
             left_out[name] = pairs.why_none()
             continue
-        models.append({"id": folder, "name": name, "category": info["category"], "drafter": info.get("drafter"),
+        # A page with pair results only names the drafter that the pair ran.
+        shown = benchmarks[0] if benchmarks[0]["pair"] else info
+        models.append({"id": folder, "name": name, "category": info["category"],
+                       "drafter": shown.get("drafter"),
                        "color": peers[info["category"]].index(name) if name in peers[info["category"]] else 0,
                        "platform": bench.default_platform(document), "benchmarks": benchmarks})
     models.sort(key=lambda m: (-max([g["median"] for g in gains(m)], default=-1), m["name"]))
@@ -180,7 +214,8 @@ def gains(model: dict) -> list[dict]:
         points = (benchmark["curve"] if benchmark["axis"] == "depth" else []) or benchmark["points"]
         middle = statistics.median(p["gain"] for p in points)
         if middle >= NOISE and not any(p["gain"] <= -NOISE for p in points + benchmark["points"]):
-            found.append({"name": benchmark["name"], "points": points, "median": middle,
+            found.append({"name": benchmark["name"], "label": benchmark["label"], "pair": benchmark["pair"],
+                          "points": points, "median": middle,
                           "best": max(points, key=lambda p: p["gain"]), "least": min(points, key=lambda p: p["gain"])})
     return sorted(found, key=lambda g: -g["median"])
 
