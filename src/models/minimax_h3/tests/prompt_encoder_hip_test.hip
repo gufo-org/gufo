@@ -362,8 +362,9 @@ bool CheckAnalytic() {
   hipDeviceProp_t properties{};
   if (hipGetDevice(&device) != hipSuccess ||
       hipGetDeviceProperties(&properties, device) != hipSuccess ||
-      !gufo::hip::IsRdna35(properties.gcnArchName)) {
-    std::cout << "SKIP: RDNA 3.5 GPU is unavailable\n";
+      !(gufo::hip::IsRdna35(properties.gcnArchName) ||
+        gufo::hip::IsRdna3(properties.gcnArchName))) {
+    std::cout << "SKIP: RDNA 3/3.5 GPU is unavailable\n";
     return false;
   }
   CheckElementwiseKernels();

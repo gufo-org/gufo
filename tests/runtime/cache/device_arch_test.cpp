@@ -29,6 +29,14 @@ int main() {
          WithDeviceArch(base, "gfx1150"));
   // Strix Point and Strix Halo never share an identity.
   assert(WithDeviceArch(base, "gfx1150") != WithDeviceArch(base, "gfx1151"));
+  // The RDNA 3 APU is its own architecture: it carries its own line and never
+  // shares an identity with a Strix part.
+  assert(Text(WithDeviceArch(base, "gfx1103")) ==
+         adapter + "device_arch=gfx1103\n");
+  assert(WithDeviceArch(base, "gfx1103:xnack-") ==
+         WithDeviceArch(base, "gfx1103"));
+  assert(WithDeviceArch(base, "gfx1103") != WithDeviceArch(base, "gfx1151"));
+  assert(WithDeviceArch(base, "gfx1103") != WithDeviceArch(base, "gfx1150"));
   // No device (CPU build or failed query) is recorded, not omitted.
   assert(Text(WithDeviceArch(base, "")) == adapter + "device_arch=unknown\n");
   assert(WithDeviceArch(base, ":xnack-") == WithDeviceArch(base, ""));
@@ -38,6 +46,7 @@ int main() {
   // The label the cache logs is the same string the identity carries.
   assert(gufo::cache::DeviceArchLabel("gfx1150:xnack-") == "gfx1150");
   assert(gufo::cache::DeviceArchLabel("gfx1151:xnack-") == "gfx1151");
+  assert(gufo::cache::DeviceArchLabel("gfx1103:xnack-") == "gfx1103");
   assert(gufo::cache::DeviceArchLabel("") == "unknown");
   return 0;
 }
