@@ -109,7 +109,23 @@ struct DenseMatrix {
   bool bf16{false};
   int n{0};
   int k{0};
+  /// The same values in 12 bits each, for the decode GEMVs (PackDense12);
+  /// null when they are not held.
+  const std::uint32_t* packed{nullptr};
 };
+
+/// 12-bit values: a sign, a 4-bit exponent and the BF16 mantissa, relative to
+/// the row's largest exponent. Exponent 0 marks a value too small for that:
+/// its mantissa bits index the row's kFar exact values. Behind the rows
+/// (k * 3 / 8 words each): [n][kFar] far values, then [n] row scales.
+inline constexpr int kDense12Far = 128;
+[[nodiscard]] constexpr std::size_t Dense12Words(int n, int k) {
+  return static_cast<std::size_t>(n) * (k / 8 * 3 + kDense12Far + 1);
+}
+/// Packs the BF16 matrix `w` (k a multiple of 256) into `out`; sets *misses
+/// when a row has more than kDense12Far far values or one that is not finite.
+void PackDense12(hipStream_t s, const DenseMatrix& w, std::uint32_t* out,
+                 int* misses);
 
 enum class Epilogue : int {
   kStore = 0,  // y = W x

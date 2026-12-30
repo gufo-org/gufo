@@ -72,9 +72,40 @@ __global__ __launch_bounds__(256) void CopyRegionsKernel(CopyList list) {
     dst[i] = src[i];
 }
 
-/// Dense rows (F32 or BF16, exact BF16 copies give the same bytes): lane l
-/// reads 8 consecutive values of each 256-value stripe.
-template<bool kBf16, int kTokens, bool kExact = false>
+enum class Dense : std::uint8_t { kF32, kBf16, k12 };
+
+/// Lane `lane`'s 8 values of a 256-value stripe `p` of 12-bit values, divided
+/// by the row's scale.
+__device__ __forceinline__ void Dense12Values(const std::uint32_t* p,
+                                              const float* far_values,
+                                              int lane, float (&out)[8]) {
+  struct Words {
+    std::uint32_t w[3];
+  };
+  const Words u = reinterpret_cast<const Words*>(p)[lane];
+  std::uint32_t v[8], least = ~0u;
+#pragma unroll
+  for (int i = 0; i < 8; ++i) {
+    const int word = i * 12 / 32, shift = i * 12 % 32;
+    v[i] = u.w[word] >> shift;
+    if (shift > 20)
+      v[i] |= u.w[word + 1] << (32 - shift);
+    const std::uint32_t magnitude = v[i] & 0x7FFu;
+    least = min(least, magnitude);
+    out[i] = __uint_as_float(((v[i] << 20) & 0x80000000u) |
+                             ((magnitude << 16) + (112u << 23)));
+  }
+  if (__builtin_expect(least < 128u, 0)) {
+#pragma unroll
+    for (int i = 0; i < 8; ++i)
+      if ((v[i] & 0x780u) == 0)
+        out[i] = far_values[v[i] & 0x7Fu];
+  }
+}
+
+/// Dense rows (exact BF16 and 12-bit copies give F32's bytes): lane l reads 8
+/// consecutive values of each 256-value stripe.
+template<Dense kStore, int kTokens, bool kExact = false>
 __global__ __launch_bounds__(256) void GemvDenseKernel(
     const void* __restrict__ w, int n, int k, const float* __restrict__ x,
     int ldx, float* __restrict__ y, int ldy, int rows) {
@@ -101,7 +132,15 @@ __global__ __launch_bounds__(256) void GemvDenseKernel(
     }
     if (off < k) {
       float wv[8];
-      if constexpr (kBf16) {
+      if constexpr (kStore == Dense::k12) {
+        const auto* p = static_cast<const std::uint32_t*>(w);
+        Dense12Values(p + static_cast<std::size_t>(rr) * (k / 8 * 3) +
+                          off0 / 8 * 3,
+                      reinterpret_cast<const float*>(p) +
+                          static_cast<std::size_t>(n) * (k / 8 * 3) +
+                          static_cast<std::size_t>(rr) * kDense12Far,
+                      lane, wv);
+      } else if constexpr (kStore == Dense::kBf16) {
         const uint4 u = *reinterpret_cast<const uint4*>(
             static_cast<const std::uint16_t*>(w) +
             static_cast<std::size_t>(rr) * k + off);
@@ -148,12 +187,79 @@ __global__ __launch_bounds__(256) void GemvDenseKernel(
     if constexpr (kTokens >= 3)
       __syncthreads();
   }
+  // A power of two: scaling the sum gives the bits of scaling every weight.
+  float scale = 1.0f;
+  if constexpr (kStore == Dense::k12)
+    scale = static_cast<const float*>(
+        w)[static_cast<std::size_t>(n) * (k / 8 * 3 + kDense12Far) + rr];
 #pragma unroll
   for (int tt = 0; tt < kTokens; ++tt) {
-    const float v = WaveSum(acc[tt]);
+    float v = WaveSum(acc[tt]);
+    if constexpr (kStore == Dense::k12)
+      v *= scale;
     if (lane == 0 && row < n && (kExact || t0 + tt < rows))
       y[static_cast<std::size_t>(t0 + tt) * ldy + row] = v;
   }
+}
+
+/// PackDense12: a wave a row.
+__global__ __launch_bounds__(256) void PackDense12Kernel(
+    const std::uint16_t* __restrict__ w, int n, int k,
+    std::uint32_t* __restrict__ out, int* __restrict__ misses) {
+  const int lane = threadIdx.x % kWave;
+  const int row = blockIdx.x * (blockDim.x / kWave) + threadIdx.x / kWave;
+  if (row >= n)
+    return;
+  __shared__ unsigned taken[8];
+  unsigned& far_count = taken[threadIdx.x / kWave];
+  if (lane == 0)
+    far_count = 0;
+  __syncthreads();
+  w += static_cast<std::size_t>(row) * k;
+  const std::size_t words = static_cast<std::size_t>(n) * (k / 8 * 3);
+  auto* far_values = reinterpret_cast<float*>(out + words) +
+                     static_cast<std::size_t>(row) * kDense12Far;
+  auto* scales = reinterpret_cast<float*>(
+      out + words + static_cast<std::size_t>(n) * kDense12Far);
+  out += static_cast<std::size_t>(row) * (k / 8 * 3);
+  int top = 1;
+  for (int i = lane; i < k; i += kWave)
+    top = max(top, (w[i] >> 7) & 0xFF);
+#pragma unroll
+  for (int by = kWave / 2; by > 0; by /= 2)
+    top = max(top, __shfl_xor(top, by, kWave));
+  bool miss = top == 0xFF;
+  // Scaled by 2^(127 - top), the row's largest values lie in [1, 2).
+  const float down = __uint_as_float(static_cast<unsigned>(254 - top) << 23);
+  for (int off = lane * 8; off < k; off += 256) {
+    std::uint32_t u[3] = {};
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+      const std::uint32_t b = w[off + i];
+      const int e = static_cast<int>((b >> 7) & 0xFFu) - top + 15;
+      std::uint32_t v = (b >> 4 & 0x800u) | (b & 0x7Fu);
+      if (e >= 1) {
+        v |= static_cast<std::uint32_t>(e) << 7;
+      } else {
+        const unsigned slot = atomicAdd(&far_count, 1u);
+        miss |= slot >= static_cast<unsigned>(kDense12Far);
+        if (slot < static_cast<unsigned>(kDense12Far))
+          far_values[slot] = __uint_as_float(b << 16) * down;
+        v = slot & 0x7Fu;
+      }
+      const int word = i * 12 / 32, shift = i * 12 % 32;
+      u[word] |= v << shift;
+      if (shift > 20)
+        u[word + 1] |= v >> (32 - shift);
+    }
+#pragma unroll
+    for (int i = 0; i < 3; ++i)
+      out[off / 8 * 3 + i] = u[i];
+  }
+  if (lane == 0)
+    scales[row] = __uint_as_float(static_cast<unsigned>(top) << 23);
+  if (miss)
+    atomicOr(misses, 1);
 }
 
 using v8f = float __attribute__((ext_vector_type(8)));
@@ -3360,11 +3466,14 @@ void GemvDense(hipStream_t s, const DenseMatrix& w, const float* x, int ldx,
     return;
   const auto run = [&]<int kTokens, bool kExact>() {
     const dim3 grid(Blocks(rows, kTokens), Blocks(w.n, kGemvWaves));
-    if (w.bf16)
-      GemvDenseKernel<true, kTokens, kExact>
+    if (w.packed != nullptr)
+      GemvDenseKernel<Dense::k12, kTokens, kExact>
+          <<<grid, 256, 0, s>>>(w.packed, w.n, w.k, x, ldx, y, ldy, rows);
+    else if (w.bf16)
+      GemvDenseKernel<Dense::kBf16, kTokens, kExact>
           <<<grid, 256, 0, s>>>(w.data, w.n, w.k, x, ldx, y, ldy, rows);
     else
-      GemvDenseKernel<false, kTokens, kExact>
+      GemvDenseKernel<Dense::kF32, kTokens, kExact>
           <<<grid, 256, 0, s>>>(w.data, w.n, w.k, x, ldx, y, ldy, rows);
   };
   switch (rows) {
@@ -4073,6 +4182,13 @@ bool TryPackMxfp4E2(hipStream_t s, Mxfp4Experts& w, int experts) {
   (void)hipFree(ok_dev);
   (void)hipFree(tmp);
   return ok_host == 1;
+}
+
+void PackDense12(hipStream_t s, const DenseMatrix& w, std::uint32_t* out,
+                 int* misses) {
+  if (w.n > 0)
+    PackDense12Kernel<<<Blocks(w.n, 8), 256, 0, s>>>(
+        static_cast<const std::uint16_t*>(w.data), w.n, w.k, out, misses);
 }
 
 void ToBf16(hipStream_t s, const float* x, std::uint16_t* y, std::size_t n,

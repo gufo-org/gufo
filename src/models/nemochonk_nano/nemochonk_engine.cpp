@@ -319,9 +319,28 @@ public:
       m.bf16 = false;
     } else {
       m.bf16 = true;
+      Pack12(m, static_cast<std::uint8_t*>(dev), t->size_bytes);
     }
     Check(hipStreamSynchronize(s_), "router copy");
     return m;
+  }
+
+  /// Adds the 12-bit copy of a BF16 matrix in the half of its F32 room
+  /// (`bytes` at `dev`) that BF16 leaves free.
+  void Pack12(hipk::DenseMatrix& m, std::uint8_t* dev, std::size_t bytes) {
+    const std::size_t used = bytes / 2;
+    if (m.k % 256 != 0 ||
+        hipk::Dense12Words(m.n, m.k) * sizeof(std::uint32_t) > bytes - used)
+      return;
+    auto* packed = reinterpret_cast<std::uint32_t*>(dev + used);
+    int misses = 0;
+    hipk::PackDense12(s_, m, packed, flag_);  // *flag_ is 0: all were exact
+    Check(
+        hipMemcpyAsync(&misses, flag_, sizeof(int), hipMemcpyDeviceToHost, s_),
+        "router packing");
+    Check(hipStreamSynchronize(s_), "router packing");
+    if (misses == 0)
+      m.packed = packed;
   }
 
   void Finish() {
