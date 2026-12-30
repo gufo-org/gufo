@@ -18,6 +18,7 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <vector>
@@ -165,6 +166,24 @@ public:
         gate_, 1, kTicks, reinterpret_cast<std::uint32_t*>(gate_ + 8), stream_);
   }
 
+  /// Lets the GPU go on by itself once `remaps` remaps did not help; the next
+  /// stop is helped as usual.
+  bool GoesOnAfter(std::size_t remaps) {
+    for (int tries = 0; tries < 500; ++tries) {
+      {
+        std::lock_guard lock(mutex_);
+        if (remapped_.size() == remaps) {
+          break;
+        }
+      }
+      std::this_thread::sleep_for(milliseconds(5));
+    }
+    std::this_thread::sleep_for(milliseconds(40));
+    helps_ = kStoppedQueue;
+    Release();
+    return Check(hipStreamSynchronize(stream_) == hipSuccess, "drain failed");
+  }
+
   /// Queues one exchange, whose peer answers `late` after this rank's send,
   /// or never when `late` is negative.
   bool Sum(milliseconds late = {}) {
@@ -187,7 +206,9 @@ public:
     return true;
   }
 
-  void ExpectDrain() { communicator_->ExpectDrain(); }
+  std::unique_ptr<distributed::GpuWait> Wait() {
+    return std::make_unique<distributed::GpuWait>(communicator_.get());
+  }
 
   /// Waits for the stream; every row must hold `value`, and the queues
   /// remapped since Start must be `remapped`.
@@ -293,7 +314,7 @@ private:
   std::shared_ptr<distributed::TpCommunicator> communicator_;
   std::mutex mutex_;
   std::vector<int> remapped_;
-  int helps_{kStoppedQueue};
+  std::atomic<int> helps_{kStoppedQueue};
   std::size_t count_{kCount};
   float* data_{nullptr};
   std::uint64_t* gate_{nullptr};
@@ -358,11 +379,16 @@ bool Run(const Hooks& hooks) {
   // The next stop starts with the queue that helped.
   ok = pair.Start(3) && pair.Sum() && ok;
   pair.Stop();
-  pair.ExpectDrain();
+  auto wait = pair.Wait();
   ok = pair.Finish("stopped behind the last exchange", 6, {2}) && ok;
 
+  wait.reset();
+
+  // The peer is late while this thread waits for the stream.
   ok = pair.Start(4) && pair.Sum(kLate) && ok;
+  wait = pair.Wait();
   ok = pair.Finish("late peer", 8, {}) && ok;
+  wait.reset();
 
   // The caller has work of its own between two exchanges.
   ok = pair.Start(5) && pair.Sum() && ok;
@@ -382,10 +408,11 @@ bool WaitsLongerInAWidePass(const Hooks& hooks) {
   for (const bool behind : {false, true}) {
     ok = pair.Start(1) && ok;
     const auto start = std::chrono::steady_clock::now();
+    std::unique_ptr<distributed::GpuWait> wait;
     if (behind) {
       ok = pair.Sum() && ok;
       pair.Stop();
-      pair.ExpectDrain();
+      wait = pair.Wait();
     } else {
       pair.Stop();
       ok = pair.Sum() && ok;
@@ -407,6 +434,71 @@ bool WaitsLongerInAWidePass(const Hooks& hooks) {
              "a narrow pass waited as long as the wide one before it") &&
        ok;
   return ok;
+}
+
+/// Waits between passes, for work without an exchange.
+bool WatchesWaitsOutsideAPass(const Hooks& hooks) {
+  Pair pair(hooks);
+  // The first exchange starts the thread that watches.
+  if (!pair.Open() || !pair.Start(1) || !pair.Sum() ||
+      !pair.Finish("before the waits", 2, {})) {
+    return false;
+  }
+  bool ok = pair.Start(1);
+  pair.Stop();
+  auto wait = pair.Wait();
+  ok = pair.Finish("stopped between passes", 1, {0, 1, 2}) && ok;
+  wait.reset();
+
+  // Short waits one after the other and at once: none gets the time of the
+  // others.
+  ok = pair.Start(1) && ok;
+  for (int i = 0; i < 6; ++i) {
+    const auto next = pair.Wait();
+    std::this_thread::sleep_for(kStopTime / 3);
+    wait = pair.Wait();
+  }
+  wait.reset();
+  std::this_thread::sleep_for(kLate);
+  ok = pair.Finish("short waits", 1, {}) && ok;
+
+  // Another thread's short waits do not hold up the restart.
+  ok = pair.Start(1) && ok;
+  pair.Stop();
+  wait = pair.Wait();
+  std::jthread busy([&pair](const std::stop_token& stop) {
+    while (!stop.stop_requested()) {
+      const auto next = pair.Wait();
+      std::this_thread::sleep_for(milliseconds(10));
+    }
+  });
+  ok = pair.Finish("stopped beside short waits", 1, {2}) && ok;
+  return ok;
+}
+
+/// A wide pass that goes on by itself after a round without help: the next
+/// wait does not lose the wide pass's time.
+bool NoticesTheNextStop(const Hooks& hooks) {
+  Pair pair(hooks);
+  if (!pair.Open(-1, std::chrono::seconds(8), kBytes - 1) || !pair.Start(1) ||
+      !pair.Sum()) {
+    return false;
+  }
+  pair.Stop();
+  auto wait = pair.Wait();
+  bool ok = pair.GoesOnAfter(4);
+  wait.reset();
+  ok = pair.Finish("a round without help", 2, {0, 1, 2, 3}) && ok;
+
+  // Queue 3 was the last one remapped before the GPU went on.
+  ok = pair.Start(1) && ok;
+  const auto start = std::chrono::steady_clock::now();
+  pair.Stop();
+  wait = pair.Wait();
+  ok = pair.Finish("the next stop", 1, {3, 0, 1, 2}) && ok;
+  return Check(std::chrono::steady_clock::now() - start < 4 * kStopTime,
+               "the next stop was noticed late") &&
+         ok;
 }
 
 /// No remap helps: after five rounds of four remaps the exchange's own time
@@ -440,6 +532,8 @@ int main() {
   bool ok = RemapsRunningQueues(stream);
   ok = Run(hooks) && ok;
   ok = WaitsLongerInAWidePass(hooks) && ok;
+  ok = WatchesWaitsOutsideAPass(hooks) && ok;
+  ok = NoticesTheNextStop(hooks) && ok;
   ok = GivesUp(hooks) && ok;
   (void)hipStreamDestroy(stream);
   if (ok) {

@@ -35,6 +35,7 @@ void GpuStopWatch::Look(Clock::time_point now) {
     Logger::Error("tp", "event=gpu_queue_stopped waited_ms=" +
                             std::to_string(Milliseconds(now - start_)) +
                             " remaps=" + std::to_string(remaps_));
+    queue_ = -1;
   }
 }
 
@@ -43,11 +44,21 @@ void GpuStopWatch::Progress() {
     return;
   }
   *last_ = queue_;
-  Logger::Warn("tp", "event=gpu_queue_restarted waited_ms=" +
+  Warn("gpu_queue_restarted");
+  queue_ = -1;
+}
+
+GpuStopWatch::~GpuStopWatch() {
+  if (queue_ >= 0) {
+    Warn("gpu_queue_remapped");
+  }
+}
+
+void GpuStopWatch::Warn(const char* event) const {
+  Logger::Warn("tp", "event=" + std::string(event) + " waited_ms=" +
                          std::to_string(Milliseconds(config_.now() - start_)) +
                          " queue=" + std::to_string(queue_) +
                          " remaps=" + std::to_string(remaps_));
-  queue_ = -1;
 }
 
 }  // namespace gufo::distributed

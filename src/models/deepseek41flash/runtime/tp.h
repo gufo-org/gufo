@@ -28,6 +28,12 @@ struct ds41_tp {
   std::string error;
 };
 
+/* Restarts a GPU that stops while the holder waits for it; nothing without a
+ * pair. */
+inline gufo::distributed::GpuWait ds41_gpu_wait(const ds41_tp* tp) {
+  return gufo::distributed::GpuWait(tp ? tp->communicator.get() : nullptr);
+}
+
 /* Rank `rank`'s first attention head. */
 inline uint32_t ds41_tp_head0(const ds41_tp* tp) {
   return tp ? tp->rank * ds41_tp_split::kHeads : 0;

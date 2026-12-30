@@ -61,7 +61,7 @@ struct RdmaCommunicatorConfig {
   /// watch connection, and a lost link raises a device event, long before.
   std::chrono::milliseconds exchange_timeout{std::chrono::minutes(3)};
   /// How the exchange thread restarts this rank's GPU when it stops before
-  /// it publishes a queued partial or before it drains (ExpectDrain).
+  /// it publishes a queued partial or in a GpuWait.
   GpuStopConfig gpu_stop{.remap = platform::RemapGpuQueue};
 };
 

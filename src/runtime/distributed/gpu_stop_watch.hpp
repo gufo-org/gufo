@@ -44,6 +44,10 @@ public:
         next_(start + stop_time_),
         last_(last),
         first_(*last) {}
+  /// Logs remaps after which neither Progress nor the last round came.
+  ~GpuStopWatch();
+  GpuStopWatch(const GpuStopWatch&) = delete;
+  GpuStopWatch& operator=(const GpuStopWatch&) = delete;
 
   /// False once every round has passed without progress.
   [[nodiscard]] bool active() const { return round_ < config_.rounds; }
@@ -55,6 +59,8 @@ public:
   void Progress();
 
 private:
+  void Warn(const char* event) const;
+
   const GpuStopConfig& config_;
   std::chrono::milliseconds stop_time_;
   Clock::time_point start_;

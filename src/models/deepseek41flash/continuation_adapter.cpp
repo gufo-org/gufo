@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <cstring>
+#include <gufo/ext/experimental/tp_communicator.hpp>
 #include <gufo/ext/snapshot_copy.hpp>
 #include <mutex>
 #include <optional>
@@ -198,6 +199,8 @@ public:
     TransferResult Wait() noexcept {
       const std::lock_guard lock(mutex);
       if (!result) {
+        const gufo::distributed::GpuWait wait(
+            owner->adapter.model_->TpCommunicator().get());
         result = completion->Wait();
         completion.reset();
         if (load && *result == TransferResult::kFailed)
@@ -543,8 +546,10 @@ cache::Completion ContinuationAdapter::Transfer(
     State& state, bool load, cache::Stream& stream,
     const std::function<void(gufo::hip::TransferStream&)>& submit) {
   auto& hip_stream = dynamic_cast<gufo::hip::TransferStream&>(stream);
-  if (!load)
+  if (!load) {
+    const gufo::distributed::GpuWait wait(model_->TpCommunicator().get());
     Check(hipStreamSynchronize(kExecutionStream));
+  }
   auto job = std::make_shared<State::Job>();
   job->owner = &state;
   job->load = load;
