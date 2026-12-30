@@ -31,15 +31,19 @@ void TestSameArchitectureRules() {
   using namespace std::string_view_literals;
   for (const auto id :
        {""sv, "1002:150e"sv, "1002:150E"sv, "1002:1586"sv, "1002:1587"sv,
-        "1002:1588"sv, "1002:1589"sv, "1002:744c"sv, "pci:1002:1586:00"sv})
+        "1002:1588"sv, "1002:1589"sv, "1002:744c"sv, "pci:1002:1586:00"sv,
+        "1002:1900"sv})
     Expect(View(gufo_machine_pci_target(Bytes(id))) ==
-               gufo::hip::Rdna35PciArch(id),
+               (gufo::hip::IsRdna3PciId(id) ? gufo::hip::Rdna3PciArch(id)
+                                             : gufo::hip::Rdna35PciArch(id)),
            id);
   for (const auto arch :
        {""sv, "gfx1100"sv, "gfx1150"sv, "gfx1151"sv, "gfx1152"sv,
-        "gfx1151:sramecc-:xnack-"sv, "gfx1150:xnack-"sv, "GFX1151"sv}) {
+        "gfx1151:sramecc-:xnack-"sv, "gfx1150:xnack-"sv, "GFX1151"sv,
+        "gfx1103"sv, "gfx1103:xnack-"sv}) {
     Expect(View(gufo_machine_memory_type(Bytes(arch))) ==
-               gufo::hip::Rdna35MemoryType(arch),
+               (gufo::hip::IsRdna3(arch) ? gufo::hip::Rdna3MemoryType(arch)
+                                          : gufo::hip::Rdna35MemoryType(arch)),
            arch);
     for (const auto gpu :
          {""sv, "AMD Radeon 8060S Graphics"sv, "radeon 8050s"sv,

@@ -114,6 +114,14 @@ int main() {
          "generic gfx1151 name");
   Expect(Rdna35MarketingName("gfx1150") == "AMD RDNA 3.5 GPU (gfx1150)",
          "generic gfx1150 name");
+  // gfx1103 is its own family: the inventory names it by the GPU target
+  // alone, whatever the CPU model or GPU name say.
+  Expect(Rdna35MarketingName("gfx1103") ==
+             "AMD RDNA 3 GPU (gfx1103, Radeon 780M)",
+         "gfx1103 name");
+  Expect(Rdna35MarketingName("gfx1103:xnack-") ==
+             "AMD RDNA 3 GPU (gfx1103, Radeon 780M)",
+         "gfx1103 with a feature suffix");
   Expect(Rdna35MarketingName("gfx1030") == "unsupported AMD GPU",
          "unsupported name");
   return 0;

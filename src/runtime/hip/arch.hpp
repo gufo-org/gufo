@@ -214,6 +214,11 @@ enum class Rdna35Product {
 [[nodiscard]] constexpr std::string_view Rdna35MarketingName(
     std::string_view arch, std::string_view gpu_name = {},
     std::string_view cpu_model = {}) noexcept {
+  // gfx1103 (Phoenix/Hawk Point) is a separate family; the inventory names
+  // it by its GPU target alone, and no CPU model or GPU name splits it.
+  if (IsRdna3(arch)) {
+    return "AMD RDNA 3 GPU (gfx1103, Radeon 780M)";
+  }
   switch (Rdna35ProductOf(arch, gpu_name, cpu_model)) {
     case Rdna35Product::kStrixHalo:
       return "AMD Strix Halo GPU (gfx1151, Radeon 8060S/8050S)";
