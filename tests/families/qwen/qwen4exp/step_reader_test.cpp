@@ -196,7 +196,7 @@ void Counted(Fixture& f) {
   CheckHip(hipStreamSynchronize(f.side), "counted launch");
   Expect(f.AllRead() && f.progress->off == 0,
          "a launch's blocks do not move the reader");
-  q::StepReset(f.progress, f.main);
+  q::StepReset(f.device, f.progress, f.main);
   CheckHip(hipStreamSynchronize(f.main), "reset");
   Expect(*done == 0, "the reset keeps a launch's blocks");
 }
@@ -211,7 +211,7 @@ void GivesUp(Fixture& f) {
                !f.AllRead(),
            "a stalled step kept its reader");
   }
-  q::StepReset(f.progress, f.main);
+  q::StepReset(f.device, f.progress, f.main);
   CheckHip(hipStreamSynchronize(f.main), "reset");
   Expect(f.progress->stage == 0 && f.progress->next[0] == 0 &&
              f.progress->off == 1 &&
@@ -221,9 +221,81 @@ void GivesUp(Fixture& f) {
   CheckHip(hipStreamSynchronize(f.side), "paused step");
   Expect(f.progress->next[0] == 0, "a paused reader read");
   f.progress->skip = 0;
-  q::StepReset(f.progress, f.main);
+  q::StepReset(f.device, f.progress, f.main);
   CheckHip(hipStreamSynchronize(f.main), "reset");
   Expect(f.progress->off == 0, "the pause never ends");
+}
+
+/// Steps that read slowly, as beside another process, get a smaller window,
+/// and fast ones the whole one again.
+void Crowded(Fixture& f) {
+  f.Record(1);
+  // 43 MiB and a 4 KiB tensor, and experts that nobody reads ahead.
+  Expect(f.host->kib == 51 * 1024 + 4 && f.host->last == 4, "a step's KiB");
+  // The MiB it gets ahead of launch `stage`.
+  const auto read = [&](std::uint32_t stage) {
+    f.progress->stage = stage;
+    q::StepRead(f.device, f.progress, 2, f.side);
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    // It says where it got when it leaves.
+    __atomic_store_n(&f.progress->off, 1U, __ATOMIC_RELEASE);
+    CheckHip(hipStreamSynchronize(f.side), "crowded part");
+    std::uint32_t chunks = 0;
+    for (const std::uint32_t next : f.progress->next)
+      chunks += next;
+    return chunks / 128;
+  };
+  // A step of `kib` that took `ms`, then the next one's start.
+  const auto step = [&](std::uint32_t kib, int ms) {
+    f.progress->kib = kib;
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    q::StepReset(f.device, f.progress, f.main);
+    CheckHip(hipStreamSynchronize(f.main), "reset");
+  };
+  constexpr std::uint32_t kGib = 1024 * 1024;
+  f.Start(0);
+  step(0, 0);
+  Expect(f.progress->crowded == 0 && f.progress->steps == 0 &&
+             f.progress->kib == f.host->kib,
+         "the first step was judged");
+  const std::uint32_t whole = read(1);
+  Expect(whole >= 24 && whole <= 28,
+         "the whole window: " + std::to_string(whole));
+  step(kGib / 64, 10);
+  Expect(f.progress->steps == 0, "a pause counts as a step");
+  // 1 GiB in at least 10 ms each: 107 GB/s.
+  for (std::uint32_t i = 0; i < q::kStepRateSteps; ++i) {
+    Expect(f.progress->crowded == 0, "judged too early");
+    step(kGib, 10);
+  }
+  Expect(f.progress->crowded == 1 && f.progress->steps == 0,
+         "slow steps kept the whole window");
+  const std::uint32_t half = read(1);
+  Expect(half >= 10 && half <= 14,
+         "the window beside another process: " + std::to_string(half));
+  for (std::uint32_t i = 0; i < q::kStepRateSteps; ++i)
+    step(64 * kGib, 0);
+  Expect(f.progress->crowded == 0, "fast steps kept the small window");
+
+  // A step's last launch, with 20 MiB of the next step behind it.
+  q::StepReader reader;
+  Expect(reader.Begin(f.host.get(), f.device, f.progress, f.fork, f.main,
+                      f.side, 4, 0),
+         "Begin failed");
+  (void)reader.Stage();
+  reader.Reads(f.weights, 20 * kMib);
+  reader.End();
+  CheckHip(hipStreamSynchronize(f.main), "main");
+  CheckHip(hipStreamSynchronize(f.side), "side");
+  CheckHip(hipMemcpy(f.device, f.host.get(), sizeof(*f.device),
+                     hipMemcpyHostToDevice),
+           "plan upload");
+  f.Start(1);
+  f.progress->crowded = 1;
+  q::StepRead(f.device, f.progress, 0, f.side);
+  CheckHip(hipStreamSynchronize(f.side), "last launch");
+  Expect(f.AllRead() && f.progress->off == 0,
+         "the small window never reached the step's last weights");
 }
 
 }  // namespace
@@ -235,6 +307,7 @@ int main() {
     Reads(fixture);
     Counted(fixture);
     GivesUp(fixture);
+    Crowded(fixture);
   } catch (const std::exception& error) {
     std::cerr << "FAIL: " << error.what() << "\n";
     return 1;

@@ -93,8 +93,9 @@ Attention, indexer, DeltaNet head and PLE n-gram shapes are the same.
 - Decode graphs of both files, of one to eight rows, run beside one launch on the
   side stream that reads the step's weights into Strix Halo's 32 MiB cache
   (`StepReader`). It follows the step through the launches' marks (`StepMark`)
-  and progress counters, stays at most 28 MiB ahead, and sits out 128 steps when
-  the step doesn't advance beside it. The launches load those weights
+  and progress counters, stays at most 28 MiB ahead (14 while another process
+  decodes too, which it tells from the speed of the last 16 steps), and sits out
+  128 steps when the step doesn't advance beside it. The launches load those weights
   nontemporally, so the cache stays the reader's. Other files, eager passes and
   passes with a LoRA adapter read ahead with the fixed `Prefetch` launches.
 - The Q8_0 routed experts of UD-Q8_K_XL have a prefill kernel of their own:

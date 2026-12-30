@@ -17,7 +17,7 @@ bool StepReader::Begin(StepPlan* host, const StepPlan* device,
                        StepProgress* progress, hipEvent_t fork,
                        hipStream_t main, hipStream_t side, std::uint32_t rows,
                        std::size_t start) {
-  StepReset(progress, main);
+  StepReset(device, progress, main);
   if (hipEventRecord(fork, main) != hipSuccess ||
       hipStreamWaitEvent(side, fork, 0) != hipSuccess)
     return false;
@@ -49,8 +49,12 @@ bool StepReader::Begin(StepPlan* host, const StepPlan* device,
 }
 
 void StepReader::End() {
-  if (host_ != nullptr && full_)
-    host_->weights = 0;
+  if (host_ != nullptr) {
+    host_->kib = kib_;
+    host_->last = stage_;
+    if (full_)
+      host_->weights = 0;
+  }
   *this = {};
 }
 
@@ -88,6 +92,7 @@ void StepReader::Unmarked() {
 void StepReader::Experts(std::size_t bytes) {
   if (host_ == nullptr)
     return;
+  kib_ += static_cast<std::uint32_t>(bytes >> 10);
   experts_ = bytes >= kBesideExpertsBytes;
   if (!experts_)
     host_->stage[stage_].window = kBesideExpertsKib;
@@ -105,6 +110,7 @@ void StepReader::Reads(const void* data, std::size_t bytes) {
                                      chunks, at_};
   chunk_ += chunks;
   at_ += static_cast<std::uint32_t>(bytes >> 10);
+  kib_ += static_cast<std::uint32_t>(bytes >> 10);
   if (over_)
     host_->stage[stage_].at = at_;
 }

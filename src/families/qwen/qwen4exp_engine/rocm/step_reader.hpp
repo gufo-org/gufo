@@ -42,6 +42,16 @@ inline constexpr std::size_t kHeadPrefetchBytes = std::size_t{18} << 20;
 /// Bytes of the PLE projection the first graph's reader loads for the second.
 inline constexpr std::size_t kPlePrefetchBytes = std::size_t{12} << 20;
 
+/// Two processes that decode at once share the last-level cache, and two whole
+/// windows overflow it: about a third of such runs were 7% slower than without
+/// a reader. Alone, a step reads its weights at 150 to 225 GB/s, beside another
+/// one at about 110. Below 4/3 KiB per tick of 10 ns (137 GB/s) over
+/// kStepRateSteps steps the reader keeps to this window, but for the last
+/// stage: nothing moves the step on behind it. A step below 1/4 KiB per tick
+/// had a prompt or a pause behind it and does not count.
+inline constexpr std::uint32_t kCrowdedWindowKib = 14 << 10;
+inline constexpr std::uint32_t kStepRateSteps = 16;
+
 /// A step's weights in the order its launches read them. Positions count the
 /// KiB the step reads before them.
 struct StepWeights {
@@ -72,6 +82,8 @@ struct StepPlan {
   /// the bandwidth.
   std::uint32_t taper;
   std::uint32_t start;             ///< KiB nobody reads ahead: PrefetchStep did
+  std::uint32_t kib;               ///< all the step reads, experts included
+  std::uint32_t last;              ///< the step's last stage
   std::uint32_t until[kMaxParts];  ///< the stage at which each part leaves
   StepWeights weight[kMaxWeights];
   StepStage stage[kMaxStages];
@@ -83,6 +95,15 @@ struct StepProgress {
   std::uint32_t next[kStepReaderBlocks];  ///< each block's next chunk
   std::uint32_t off;                      ///< the reader sits this step out
   std::uint32_t skip;                     ///< further steps to sit out
+  /// Another process decodes beside this one (kCrowdedWindowKib).
+  std::uint32_t crowded;
+  /// What StepReset measures that by: the last step's KiB and when it began,
+  /// and the steps, KiB and ticks since the last verdict.
+  std::uint32_t kib;
+  std::uint32_t began;
+  std::uint32_t steps;
+  std::uint32_t steps_kib;
+  std::uint32_t steps_ticks;
   /// Blocks started of the launch of each stage that counts them.
   std::uint32_t done[StepPlan::kMaxStages];
 };
@@ -139,14 +160,17 @@ private:
   std::uint32_t parts_{0};
   std::uint32_t chunk_{0};
   std::uint32_t at_{0};
+  std::uint32_t kib_{0};
   bool experts_{false};  ///< they count in positions
   bool over_{false};     ///< stage_ is the end of a launch
   bool reading_{false};
   bool full_{false};
 };
 
-/// Starts a step: no launch has started, no chunk is taken.
-void StepReset(StepProgress* progress, hipStream_t stream);
+/// Starts a step: no launch has started, no chunk is taken. Also judges by the
+/// steps before it whether the GPU is `crowded`.
+void StepReset(const StepPlan* plan, StepProgress* progress,
+               hipStream_t stream);
 /// Reads ahead until stage until[part] starts or every weight is read. Gives
 /// up when the step does not advance beside it, for this step and the next
 /// kStepReaderPause ones.

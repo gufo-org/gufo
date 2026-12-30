@@ -53,7 +53,7 @@ constexpr std::uint32_t kResetThreads = 256;
 static_assert(StepPlan::kMaxStages % kResetThreads == 0);
 
 __launch_bounds__(kResetThreads) __global__
-    void StepResetKernel(StepProgress* step) {
+    void StepResetKernel(const StepPlan* plan, StepProgress* step) {
   const std::uint32_t word = blockIdx.x * kResetThreads + threadIdx.x;
   step->done[word] = 0;
   if (word != 0)
@@ -65,6 +65,20 @@ __launch_bounds__(kResetThreads) __global__
   step->off = skip != 0;
   if (skip != 0)
     step->skip = skip - 1;
+  const auto now = static_cast<std::uint32_t>(__builtin_readsteadycounter());
+  const std::uint32_t took = now - step->began;
+  if (step->kib != 0 && took < std::uint64_t{4} * step->kib) {
+    const std::uint32_t kib = step->steps_kib + step->kib;
+    const std::uint32_t ticks = step->steps_ticks + took;
+    const bool judge = step->steps + 1 == kStepRateSteps;
+    if (judge)
+      step->crowded = std::uint64_t{3} * kib < std::uint64_t{4} * ticks;
+    step->steps = judge ? 0 : step->steps + 1;
+    step->steps_kib = judge ? 0 : kib;
+    step->steps_ticks = judge ? 0 : ticks;
+  }
+  step->kib = plan->kib;
+  step->began = now;
 }
 
 /// Block b of B reads chunks b, b + B, ... Wave 0 follows the step for the
@@ -95,9 +109,15 @@ __launch_bounds__(kThreads) __global__
                          __HIP_MEMORY_SCOPE_WORKGROUP);
   };
   StepPosition position;
+  std::uint32_t most = 0;
+  const auto reach = [&] {
+    return position.stage >= plan->last ? position.at.window
+                                        : min(position.at.window, most);
+  };
   if (wave == 0) {
+    most = LoadWord(&step->crowded) != 0 ? kCrowdedWindowKib : UINT32_MAX;
     share(&here, position.Follow(plan, step));
-    share(&window, position.at.window);
+    share(&window, reach());
     share(&next, step->next[blockIdx.x]);
     // For the whole block: the other one may switch the reader off any time.
     share(&leave,
@@ -108,7 +128,7 @@ __launch_bounds__(kThreads) __global__
 #pragma unroll 1
     while (shared(&leave) == 0) {
       share(&here, position.Follow(plan, step));
-      share(&window, position.at.window);
+      share(&window, reach());
       const bool stuck = __builtin_readsteadycounter() - position.moved >
                          (position.stage == 0 ? kFirstPatience : kPatience);
       if (stuck && lane == 0) {
@@ -195,10 +215,11 @@ __launch_bounds__(kThreads) __global__
 
 }  // namespace
 
-void StepReset(StepProgress* progress, hipStream_t stream) {
+void StepReset(const StepPlan* plan, StepProgress* progress,
+               hipStream_t stream) {
   hipLaunchKernelGGL(StepResetKernel,
                      dim3(StepPlan::kMaxStages / kResetThreads),
-                     dim3(kResetThreads), 0, stream, progress);
+                     dim3(kResetThreads), 0, stream, plan, progress);
 }
 
 void StepRead(const StepPlan* plan, StepProgress* progress, std::uint32_t part,
