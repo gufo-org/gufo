@@ -58,6 +58,10 @@ run — see the individual commit messages.
 - `gufo-hw-run.sh` — the nix chain (kept for the fallback path).
 - `clone-inputs.sh` — local clones of the github flake inputs (nix path).
 - `d2-rocm-setup.sh` — ROCm 10.1 gfx1103 toolchain + compile/run probe.
+- `gufo-hw-build-chain.sh` — the M1 chain: apt dependencies (names verified
+  against the live repo) + rustup + XRT source build + gpu-test
+  configure/build, marker-logged and idempotent via explicit success markers.
+  The script is the environment SSoT — every fix carries a run reference.
 
 All idempotent and marker-logged (`/root/*.log`, `STEP|`/`EXIT` lines).
 
@@ -71,13 +75,45 @@ All idempotent and marker-logged (`/root/*.log`, `STEP|`/`EXIT` lines).
   libicu-dev, pkg-config, libwebp-dev, libssl-dev, uuid-dev, python3 (+ yaml,
   markdown, jinja2, pybind11 for XRT's build tooling).
 
+## M1 — build green on cpp-01 (2026-12-30)
+
+`EXIT=0` / `chain-all-ok`: the full `gpu-test` build (1808 targets, including
+the `deepseek41flash` HIP executable and the loom/hrx-system extension set)
+plus the XRT NPU runtime (rev `06c43a7f9`, `XRT_NPU=ON`, no DKMS, installed to
+`/opt/xilinx/xrt`). Configure auto-discovered the ROCm prefix
+(`/opt/rocm/core-10.1/lib`). Reproduce with `scripts/hw/gufo-hw-build-chain.sh`
+— configure 14:08 → build ok 14:28 (~20 min) on 2026-12-30.
+
+Environment fixes on the way (Debian 13 / trixie), each verified at the root:
+
+- nixpkgs package spellings absent from Debian → `opencl-c-headers`,
+  `opencl-clhpp-headers`, `systemtap-sdt-dev` (apt aborts the WHOLE install
+  when any single name is missing).
+- `ocl_icd.h` missing (xocl builds even for NPU-only) → `ocl-icd-dev`
+  (NOT `ocl-icd-opencl-dev`, which carries no headers).
+- rust FFI bundle: `cargo`/`rustc` REQUIRED → rustup stable 1.101.0; Debian's
+  1.85.1 < gufo's MSRV 1.89. The build is pointed at it via
+  `CARGO_EXECUTABLE`/`RUSTC_EXECUTABLE` cache seeds (the rust_bundle command
+  uses the CMake-cached paths).
+- rust_bundle: `opus` REQUIRED → `libopus-dev`.
+- `embedding_gemma2` extension: FFmpeg REQUIRED →
+  `libav{format,codec,util,swscale}-dev` (manifest sweep over all 15
+  extensions: exactly these four; no other extension declares pkg modules).
+- Idempotence trap: a failed configure leaves a cache behind → explicit
+  success marker (`.gufo-cfg-ok`) instead of cache presence.
+
+Known remainders (non-blocking): loom declares `find_package(Python3 3.12
+REQUIRED)` and trixie ships 3.13 — minimum-version semantics accepted it; the
+C/CXX `LINK_ICF` probe fails while the HIP variant succeeds (optional probe).
+
 ## Milestones & Gitea rule
 
 - M0 toolchain ready on cpp-01 — **done 2026-12-30**: `amdrocm-core-dev10.1-gfx1103`
   installed; `hipcc --offload-arch=gfx1103` compiled a minimal kernel that then
-  **executed on the passthrough GPU** (`PROBE_RUN rc=0`). → M1 build green
-  [chain running: XRT + gpu-test configure/build] → M2 hardware gates green →
-  M3 diagnose correct + final report.
+  **executed on the passthrough GPU** (`PROBE_RUN rc=0`).
+- M1 build green on cpp-01 — **done 2026-12-30**: full `gpu-test` build +
+  XRT NPU runtime, `EXIT=0` / `chain-all-ok` (details above).
+  → M2 hardware gates green → M3 diagnose correct + final report.
 - Rule (Dieter, 2026-12-30): after every milestone, document the changes and
   push them to Gitea.
 
