@@ -2302,8 +2302,9 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
                       oa_rows),
           chained, attended);
       if (rc >= 0) {
-        /* A mix still to start would not be ahead of an ordinary launch. */
-        d->out_chained = rc == 0 && chained && d->mix.n == 0;
+        /* The expand that follows also reads this half's mix, an unordered
+         * launch that counts no steps: out_chained stays false, so that the
+         * expand is an ordinary launch and waits for both. */
         return rc == 0;
       }
     }
