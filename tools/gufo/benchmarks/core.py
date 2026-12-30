@@ -390,6 +390,7 @@ PLATFORM_RULES: tuple[tuple[str, str, str], ...] = (
     ("gpuName", r"\bRadeon 8065S\b", "Gorgon Halo"),
     ("gpuName", r"\bRadeon 8[89]0M\b", "Strix Point"),
     ("gpuArchitecture", r"^gfx1150$", "Strix Point"),
+    ("gpuArchitecture", r"^gfx1103$", "Phoenix/Hawk Point"),
 )
 PLATFORMS = tuple(dict.fromkeys(platform for _, _, platform in PLATFORM_RULES))
 
