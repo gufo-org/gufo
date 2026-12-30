@@ -187,14 +187,17 @@ public:
   /// A conversation remains either turn-based or continuous for its lifetime.
   enum class DuplexState { kTurnBased, kListening, kReplyReady };
   /// A continuous reply can span multiple Respond calls. On yield the
-  /// client should discard any queued speech from this turn.
+  /// client discards all queued speech, so return it with an empty reply
+  /// when the user takes the floor after kEnded but before playback ends.
   enum class Turn { kEnded, kContinues, kYielded };
   struct ToolCall {
     std::string name;
     std::string arguments;  ///< JSON object
     /// Optional duplex identifier returned to AddToolOutput. Use a unique
     /// UTF-8 string of at most 64 bytes with no NUL, or leave empty for a
-    /// host-assigned ID. Turn-based results keep their original order.
+    /// host-assigned ID. That ID is not reported back, so set one whenever
+    /// two calls can be pending. Turn-based results carry no ID and arrive
+    /// in the order the client sent them.
     std::string call_id{};
   };
   struct Reply {
@@ -257,13 +260,14 @@ public:
     return DuplexState::kTurnBased;
   }
   /// Constant unit length in 24 kHz mono samples, or zero when unspecified.
-  /// Appends can be smaller than a unit.
+  /// Accept any append up to this size. Refusing one ends the open reply.
   [[nodiscard]] virtual std::size_t duplex_unit_samples() const noexcept {
     return 0;
   }
   /// Stop the continuous reply and discard any ready output. Serialized
   /// with AppendAudio and Respond, including after inference. Preserve any
-  /// partial input for the next append.
+  /// partial input for the next append. Continuous providers implement
+  /// this. It can run with no reply open or after a cancelled Respond.
   virtual bool Interrupt(std::string* error) {
     *error = "this conversation cannot be interrupted";
     return false;

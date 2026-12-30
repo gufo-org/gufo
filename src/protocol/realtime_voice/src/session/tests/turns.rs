@@ -88,6 +88,20 @@ fn provider_can_yield_without_more_audio() {
 }
 
 #[test]
+fn a_yield_after_the_turn_ended_reaches_the_client() {
+    let session = Session::new("late".into(), "voice".into());
+    let mut host = FakeHost::default();
+    start(&session, &mut host);
+    session.response_finish(&unit(Turn::Ended), &mut |e| host.send_event(e)).unwrap();
+    host.events.clear();
+    start(&session, &mut host);
+    session.response_finish(&unit(Turn::Yielded), &mut |e| host.send_event(e)).unwrap();
+    assert_eq!(event_types(&host), ["response.created", "response.done"]);
+    assert!(host.events[1].contains(r#""reason":"turn_detected""#));
+    assert!(host.events[1].contains(r#""output":[]"#));
+}
+
+#[test]
 fn a_yield_stops_speech_and_still_publishes_its_calls() {
     let session = Session::new("yield".into(), "voice".into());
     let mut host = FakeHost::default();
@@ -212,12 +226,15 @@ fn append_failure_closes_the_turn_and_reports_the_rejected_input() {
     start(&session, &mut host);
     session.response_finish(&unit(Turn::Continues), &mut |e| host.send_event(e)).unwrap();
     host.refuse_append = true;
+    host.interrupts = 0;
     let event = br#"{"type":"input_audio_buffer.append","event_id":"frame","audio":"AAA="}"#;
     assert_eq!(session.handle_client_event(event, true, &mut host), Ok(false));
     assert_eq!(event_types(&host), ["response.created", "response.done", "error"]);
     assert!(host.events[1].contains(r#""status":"failed""#));
     assert!(host.events[2].contains(r#""event_id":"frame""#));
     assert!(!session.has_response());
+    // The provider must not resume the sentence under a new response.
+    assert_eq!(host.interrupts, 1);
 }
 
 #[test]
@@ -239,6 +256,13 @@ fn instructions_can_change_but_a_turn_keeps_its_announced_modality() {
     assert_eq!(same, id);
     assert_eq!(settings.instructions, "Short.");
     assert!(settings.audio_output);
+    session.response_finish(&unit(Turn::Continues), &mut |e| host.send_event(e)).unwrap();
+    let system = br#"{"type":"conversation.item.create","item":{"type":"message","role":"system","content":[{"type":"input_text","text":"Be kind."}]}}"#;
+    assert_eq!(session.handle_client_event(system, true, &mut host), Ok(false));
+    start(&session, &mut host);
+    let (settings, same) = session.response_start(&mut |e| host.send_event(e)).unwrap();
+    assert_eq!(same, id);
+    assert!(settings.instructions.contains("Be kind."));
     session.response_finish(&unit(Turn::Ended), &mut |e| host.send_event(e)).unwrap();
     assert_eq!(session.handle_client_event(text, true, &mut host), Ok(false));
     assert_eq!(event_type(host.events.last().unwrap()), "session.updated");

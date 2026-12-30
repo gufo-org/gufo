@@ -124,7 +124,7 @@ pub enum ClientDecision {
     /// Ask the conversation worker to interrupt a duplex reply, even
     /// when it is processing input rather than sending the reply.
     Interrupt {
-        targeted: bool,
+        response_id: Option<String>,
     },
     VadAudio(Vec<u8>),
     Error(String),
@@ -376,7 +376,8 @@ impl Session {
                 ));
             }
             if self.is_duplex() {
-                return ClientDecision::Interrupt { targeted: obj.get("response_id").is_some() };
+                let response_id = cancel_target(obj).map(|id| id.as_str().unwrap_or("").into());
+                return ClientDecision::Interrupt { response_id };
             }
             if !responding {
                 return ClientDecision::Error(self.shared.error_event(
@@ -611,13 +612,23 @@ impl Session {
         match kind {
             "response.cancel" if duplex => {
                 check_members(obj, &["type", "event_id", "response_id"], "event")?;
-                if let Some(id) = obj.get("response_id")
+                if let Some(id) = cancel_target(obj)
                     && state
                         .active_response
                         .as_ref()
                         .is_none_or(|active| id.as_str() != Some(active.response_id.as_str()))
                 {
-                    return Err(DispatchError::Protocol("response_id is not active".into()));
+                    // Usually a harmless race with the end of that response.
+                    let err = self.shared.error_event(
+                        "response_id is not active",
+                        member_str(obj, "event_id"),
+                        "response_cancel_not_active",
+                    );
+                    return if host.send_event(&err) {
+                        Ok(false)
+                    } else {
+                        Err(DispatchError::Closed)
+                    };
                 }
                 host.interrupt()?;
                 if let Some(outcome) = finishing {
@@ -1184,6 +1195,9 @@ impl Session {
             // Inference can fail during the next append with a reply still open.
             // Close it and retain the correlated error for the failed input.
             if state.active_response.as_ref().is_some_and(|active| active.duplex) {
+                // The provider may have refused the packet and be mid-sentence.
+                // The error below already tells the client what went wrong.
+                let _ = host.interrupt();
                 let failed =
                     ResponseOutcome { failure: "audio append failed".into(), ..Default::default() };
                 self.finish_unit(state, &failed, &mut |event| host.send_event(event))
@@ -1253,6 +1267,9 @@ impl Session {
         let mut settings = state.settings.clone();
         settings.instructions = instructions;
         host.configure(&settings).map_err(DispatchError::Protocol)?;
+        if let Some(active) = &mut state.active_response {
+            active.settings.instructions.clone_from(&settings.instructions);
+        }
         state.settings = settings;
         state.reconfigure = false;
         Ok(())
@@ -1417,6 +1434,11 @@ impl From<String> for DispatchError {
     fn from(msg: String) -> Self {
         Self::Protocol(msg)
     }
+}
+
+/// The response a cancel names. Null means any, as when absent.
+fn cancel_target(event: &Object) -> Option<&Value> {
+    event.get("response_id").filter(|id| !matches!(id, Value::Null))
 }
 
 fn flush_outputs(state: &mut State, host: &mut dyn Host) -> Result<(), DispatchError> {

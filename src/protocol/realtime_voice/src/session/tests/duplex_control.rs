@@ -107,7 +107,7 @@ fn duplex_cancel_queues_during_input_and_reaches_the_provider_between_replies() 
         for responding in [false, true] {
             assert_eq!(
                 session.classify_client_event(cancel.as_bytes(), false, responding),
-                ClientDecision::Interrupt { targeted: false }
+                ClientDecision::Interrupt { response_id: None }
             );
         }
     }
@@ -119,10 +119,16 @@ fn duplex_cancel_queues_during_input_and_reaches_the_provider_between_replies() 
         format!(r#"{{"type":"response.cancel","response_id":"{id}","event_id":"target"}}"#);
     assert_eq!(
         session.classify_client_event(targeted.as_bytes(), false, true),
-        ClientDecision::Interrupt { targeted: true }
+        ClientDecision::Interrupt { response_id: Some(id.clone()) }
     );
     send(&session, &mut host, &targeted.replace(&id, "stale"));
     assert!(host.events.last().unwrap().contains("target"));
+    assert!(host.events.last().unwrap().contains("response_cancel_not_active"));
+    let any = r#"{"type":"response.cancel","response_id":null}"#;
+    assert_eq!(
+        session.classify_client_event(any.as_bytes(), false, true),
+        ClientDecision::Interrupt { response_id: None }
+    );
     host.refuse_controls = true;
     send(&session, &mut host, &targeted);
     assert!(host.events.last().unwrap().contains("interrupt refused"));

@@ -115,6 +115,8 @@ struct Shared<'a> {
     detection: Mutex<Detection>,
     /// The client cancelled the running reply.
     cancel: AtomicBool,
+    /// The reply a cancel can name while Respond runs.
+    reply: Mutex<String>,
     responding: AtomicBool,
     stopping: AtomicBool,
     /// The user speaks, which ends a reply.
@@ -133,6 +135,7 @@ impl<'a> Shared<'a> {
             ready: Condvar::new(),
             detection: Mutex::default(),
             cancel: AtomicBool::new(false),
+            reply: Mutex::default(),
             responding: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             interrupting: AtomicBool::new(false),
@@ -182,14 +185,14 @@ impl<'a> Shared<'a> {
         pcm.is_empty() || self.push(Event::Audio(pcm.to_vec()), pcm.len() * 4 / 3)
     }
 
-    fn push_interrupt(&self, raw: Vec<u8>, targeted: bool) -> bool {
+    fn push_interrupt(&self, raw: Vec<u8>, response_id: Option<&str>) -> bool {
         let mut queue = lock(&self.queue);
         if !queue.push_interrupt(raw) {
             return false;
         }
         // Keep the immediate poll signal for providers already in Respond.
-        // Targeted cancels must wait for the worker to check the ID first.
-        if !targeted {
+        // A cancel for another reply only waits for the worker's answer.
+        if response_id.is_none_or(|id| *lock(&self.reply) == id) {
             self.cancel.store(true, SeqCst);
         }
         drop(queue);
@@ -264,8 +267,8 @@ impl Reader<'_> {
                 shared.cancel.store(true, SeqCst);
                 true
             }
-            ClientDecision::Interrupt { targeted } => {
-                shared.push_interrupt(raw, targeted) || shared.refuse(QUEUE_FULL)
+            ClientDecision::Interrupt { response_id } => {
+                shared.push_interrupt(raw, response_id.as_deref()) || shared.refuse(QUEUE_FULL)
             }
             ClientDecision::VadAudio(pcm) => {
                 settings.is_none_or(|settings| self.detect(&settings, &pcm))
@@ -545,6 +548,7 @@ impl Worker<'_> {
         // A duplex append may have spent most of this unit in inference.
         // Let the provider discard that output before Respond sends it.
         if shared.session.is_duplex() {
+            lock(&shared.reply).clone_from(&response);
             while let Some(raw) = shared.pending_interrupt() {
                 if shared.session.handle_client_event(&raw, false, self).is_err() {
                     shared.responding.store(false, SeqCst);
@@ -616,16 +620,15 @@ impl Worker<'_> {
             calls,
             failure: result.err().map(reason).unwrap_or_default(),
         };
-        // A cancel may have arrived after Respond's last poll. Check
-        // before publishing tool calls and finish the unit exactly once.
+        // Apply cancels that reached this unit before publishing calls, also
+        // when Respond already polled one: it is still queued and would
+        // otherwise count against the next reply.
         if shared.session.is_duplex()
             && outcome.ok
             && !outcome.incomplete
             && turn != session::Turn::Yielded
         {
-            while !outcome.cancelled
-                && let Some(raw) = shared.pending_interrupt()
-            {
+            while let Some(raw) = shared.pending_interrupt() {
                 if shared.session.cancel_before_finish(&raw, self, &mut outcome).is_err() {
                     return false;
                 }

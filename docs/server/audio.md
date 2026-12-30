@@ -73,7 +73,8 @@ session on `session.created` and `session.updated` means the model listens
 while it speaks and decides when to answer. Its `unit_samples` is the
 number of mono 24 kHz samples per model step, or `null` for an unspecified
 size. For example, 1920 samples take 80 ms. Smaller packets can add up to
-one unit. Follow the provider's limit on samples per append.
+one unit. Send at most one unit per append. A provider can refuse more,
+which ends the reply in progress as failed.
 
 Keep sending signed 16-bit little-endian PCM, including silence, even
 during playback. Each append holds base64 audio. These three silent
@@ -98,12 +99,13 @@ turn-based controls.
 
 When interrupting, discard queued playback locally and send
 `response.cancel`. Without a response ID it can interrupt work between
-units. A targeted ID must match the current response. If the model
-yields, `response.done` carries status `cancelled` with
-`status_details.reason` set to `turn_detected`. Drop any remaining
-playback for that response, and still run any function calls it carries.
-`input_audio_buffer.clear` drops buffered
-input and cannot retract audio already processed.
+units. A targeted ID must match the current response, or the error code is
+`response_cancel_not_active`. If the model yields, `response.done` carries
+status `cancelled` with `status_details.reason` set to `turn_detected`.
+Drop all queued playback, including audio from earlier responses, and still
+run any function calls it carries. The response can be empty.
+`input_audio_buffer.clear` drops buffered input and cannot retract audio
+already processed.
 
 ## Speech synthesis
 
