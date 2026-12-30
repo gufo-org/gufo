@@ -131,11 +131,11 @@ uint64_t ds41_expert_store_stage_bytes(const ds41_model* model,
              : 0;
 }
 
-ds41_expert_store* ds41_expert_store_create(const ds41_model* model,
-                                            const ds41_weights* weights,
-                                            uint64_t cache_limit_bytes,
-                                            uint32_t prefill_batch,
-                                            const char* histogram_path) {
+ds41_expert_store* ds41_expert_store_create(
+    const ds41_model* model, const ds41_weights* weights,
+    uint64_t cache_limit_bytes, uint32_t prefill_batch,
+    const char* histogram_path,
+    gufo::distributed::TpCommunicator* communicator) {
   if (!model || !weights || model->n_shards > DS41_MAX_SHARDS ||
       weights->n_expert < DS41_N_EXPERT_USED ||
       weights->n_expert > DS41_MAX_EXPERT)
@@ -147,6 +147,7 @@ ds41_expert_store* ds41_expert_store_create(const ds41_model* model,
     return nullptr;
   gufo::expert_stream::Policy policy;
   policy.cache_limit_bytes = cache_limit_bytes;
+  policy.communicator = communicator;
   /* The default prompt passes feed the narrow counters wide prefill
    * measures by, and scale prefill admission. */
   if (prefill_batch)
