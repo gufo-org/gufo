@@ -309,6 +309,15 @@ public:
   [[nodiscard]] TextPrefillStep Prefill(
       TextRunnerState& state, std::span<const TextRunnerToken> prompt,
       std::size_t offset, std::size_t max_input_tokens) const override;
+  [[nodiscard]] std::optional<std::size_t> PrefillCheckpointBytes(
+      const TextRunnerState& state, std::span<const TextRunnerToken> prompt,
+      std::size_t offset, std::size_t max_input_tokens,
+      std::size_t boundary) const override;
+  [[nodiscard]] TextPrefillStep PrefillThrough(
+      TextRunnerState& state, std::span<const TextRunnerToken> prompt,
+      std::size_t offset, std::size_t max_input_tokens,
+      std::span<const std::size_t> boundaries,
+      const InPassConsumer& consume) const override;
   [[nodiscard]] TextDecodeSelection SelectNext(
       TextRunnerState& state, sampling::SamplerState& sampler) const override;
   void Advance(TextRunnerState& state, TextRunnerToken token) const override;
@@ -396,6 +405,12 @@ private:
   /// A cache operation that belongs to no request, unacknowledged and
   /// acknowledged. Both throw when the channel failed.
   void SendCacheOp(const TpInstruction& instruction) const;
+  /// Prefill, or with `boundaries` PrefillThrough, on both ranks.
+  [[nodiscard]] TextPrefillStep PrefillCall(
+      TextRunnerState& state, std::span<const TextRunnerToken> prompt,
+      std::size_t offset, std::size_t max_input_tokens,
+      std::span<const std::size_t> boundaries,
+      const InPassConsumer& consume) const;
   void SyncCacheOp(const TpInstruction& instruction) const;
   /// Fails the pair: records the first reason, stops the sink's channel and
   /// wakes `AwaitDependencies`. `FailLocked` needs `mutex_` held.
@@ -423,6 +438,12 @@ private:
   mutable std::unordered_map<std::uint32_t, std::uint64_t> leases_;
   /// State id to the last request that changed it, zero after a reset.
   mutable std::unordered_map<std::uint32_t, std::uint64_t> producers_;
+  /// The kept in-pass checkpoint a state shows while the cache copies it.
+  struct Exposed {
+    std::uint32_t state;
+    std::uint32_t index;
+  };
+  mutable std::optional<Exposed> exposed_;
   /// Requests rank 1 has not judged yet, and those it disagreed with.
   mutable std::unordered_set<std::uint64_t> unsettled_;
   mutable std::unordered_set<std::uint64_t> rejected_;
@@ -575,6 +596,9 @@ private:
   std::vector<std::unique_ptr<TextRunnerState>> states_;
   /// Per state: rank 1's greedy choice from the logits its last call left.
   std::vector<std::optional<OwnChoice>> choices_;
+  /// The state whose last prefill kept in-pass checkpoints, while stashes may
+  /// still read them.
+  std::optional<std::uint32_t> kept_state_;
   std::unordered_map<std::uint64_t, std::unique_ptr<Request>> requests_;
   /// Held while a command runs; `relief_thread_` works between requests.
   std::mutex execute_mutex_;

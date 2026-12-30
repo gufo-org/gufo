@@ -1,6 +1,7 @@
 #include "src/runtime/distributed/tp_all_reduce.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <deque>
 #include <string>
 #include <utility>
@@ -203,6 +204,15 @@ bool StartGather(TpCommunicator& communicator, const void* own,
     return false;
   }
   const auto& q = started->queued;
+  if (own == nullptr) {
+    StageColumns(
+        static_cast<const char*>(block.out) +
+            (rank == 0 ? 0 : block.cols0) * block.element_bytes,
+        q.send, block.rows, rank == 0 ? block.cols0 : block.cols1,
+        block.out_stride != 0 ? block.out_stride : block.cols0 + block.cols1,
+        block.element_bytes, q.arrivals, q.ready, q.arrived, q.value, stream);
+    return true;
+  }
   StagePartial(static_cast<const float*>(own), q.send, bytes / sizeof(float),
                q.arrivals, q.ready, q.arrived, q.value, stream);
   return true;
@@ -216,6 +226,114 @@ void FinishGather(const StartedGather& started, hipStream_t stream) {
                 reinterpret_cast<const char*>(q.peer), block.out, block.rows,
                 block.cols0, block.cols1, block.element_bytes, started.rank,
                 stream, block.out_stride);
+}
+
+bool StartCross(TpCommunicator& communicator, const void* send,
+                const CrossGather& gather, hipStream_t stream,
+                StartedCross* started, std::string* error) {
+  const std::uint32_t rank = communicator.rank();
+  std::size_t sent[2];
+  for (int r = 0; r < 2; ++r) {
+    sent[r] = gather.rows[r] * gather.cols[r] * gather.element_bytes;
+  }
+  const std::size_t bytes = std::max(sent[0], sent[1]);
+  if ((gather.element_bytes != 2 && gather.element_bytes != 4) ||
+      sent[0] % sizeof(float) != 0 || sent[1] % sizeof(float) != 0 ||
+      bytes > communicator.MaxPartialBytes()) {
+    if (error != nullptr) {
+      *error = "TP gather of " + std::to_string(bytes) +
+               " bytes does not fit one exchange";
+    }
+    return false;
+  }
+  started->gather = gather;
+  started->rank = rank;
+  if (!communicator.QueuePartial(bytes, &started->queued, error)) {
+    return false;
+  }
+  const auto& q = started->queued;
+  if (gather.send_stride != 0) {
+    StageColumns(send, q.send, gather.rows[rank], gather.cols[rank],
+                 gather.send_stride, gather.element_bytes, q.arrivals, q.ready,
+                 q.arrived, q.value, stream);
+    return true;
+  }
+  StagePartial(static_cast<const float*>(send), q.send,
+               sent[rank] / sizeof(float), q.arrivals, q.ready, q.arrived,
+               q.value, stream);
+  return true;
+}
+
+void FinishCross(const StartedCross& started, const void* own,
+                 hipStream_t stream) {
+  const auto& q = started.queued;
+  WaitValue(q.arrived, q.value, q.wait_ticks, q.timed_out, stream);
+  const CrossGather& gather = started.gather;
+  GatherColumns(own, q.peer, gather.out, gather.rows[1 - started.rank],
+                gather.cols[0], gather.cols[1], gather.element_bytes,
+                started.rank, stream, gather.out_stride);
+}
+
+bool StartRows(TpCommunicator& communicator, std::span<const RowArray> arrays,
+               std::size_t rows, std::size_t split, hipStream_t stream,
+               StartedRows* started, std::string* error) {
+  static_assert(kRowArrays <= kRowSpans);
+  constexpr std::size_t kVector = sizeof(float4);
+  std::size_t line = 0;
+  bool valid = !arrays.empty() && arrays.size() <= kRowArrays && split <= rows;
+  for (const RowArray& array : arrays) {
+    line += array.row_bytes;
+    valid = valid && array.row_bytes % kVector == 0 &&
+            reinterpret_cast<std::uintptr_t>(array.rows) % kVector == 0;
+  }
+  const std::size_t bytes = std::max(split, rows - split) * line;
+  if (!valid || bytes > communicator.MaxPartialBytes()) {
+    if (error != nullptr) {
+      *error = "TP exchange of " + std::to_string(bytes) +
+               " bytes of rows does not fit one exchange";
+    }
+    return false;
+  }
+  started->rows = rows;
+  started->split = split;
+  started->rank = communicator.rank();
+  started->count = arrays.size();
+  std::copy(arrays.begin(), arrays.end(), started->arrays);
+  if (!communicator.QueuePartial(bytes, &started->queued, error)) {
+    return false;
+  }
+  const auto& q = started->queued;
+  const std::size_t first = started->rank == 0 ? 0 : split;
+  const std::size_t own = started->rank == 0 ? split : rows - split;
+  RowSpans spans{.count = static_cast<std::uint32_t>(arrays.size())};
+  auto* send = reinterpret_cast<float4*>(q.send);
+  for (std::size_t i = 0; i < arrays.size(); ++i) {
+    const std::size_t vectors = arrays[i].row_bytes / kVector;
+    spans.spans[i] = {
+        static_cast<const float4*>(arrays[i].rows) + first * vectors, send,
+        own * vectors};
+    send += own * vectors;
+  }
+  StageRows(spans, q.arrivals, q.ready, q.arrived, q.value, stream);
+  return true;
+}
+
+void FinishRows(const StartedRows& started, hipStream_t stream) {
+  const auto& q = started.queued;
+  WaitValue(q.arrived, q.value, q.wait_ticks, q.timed_out, stream);
+  const std::size_t first = started.rank == 0 ? started.split : 0;
+  const std::size_t theirs =
+      started.rank == 0 ? started.rows - started.split : started.split;
+  RowSpans spans{.count = static_cast<std::uint32_t>(started.count)};
+  const auto* peer = reinterpret_cast<const float4*>(q.peer);
+  for (std::size_t i = 0; i < started.count; ++i) {
+    const std::size_t vectors = started.arrays[i].row_bytes / sizeof(float4);
+    spans.spans[i] = {
+        peer, static_cast<float4*>(started.arrays[i].rows) + first * vectors,
+        theirs * vectors};
+    peer += theirs * vectors;
+  }
+  CopyRows(spans, stream);
 }
 
 }  // namespace gufo::distributed
