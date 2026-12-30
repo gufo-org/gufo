@@ -4,6 +4,7 @@
 #include <hip/hip_runtime.h>
 
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels_common.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_load_once.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_mega_gdp.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_waits.hpp"
 
@@ -112,7 +113,7 @@ __device__ __forceinline__ void OutGemvStriped(
 #pragma unroll
     for (int it = 0; it < kStripes; ++it) {
       const int off = it * 512 + lane * 16;
-      q[g][it] = *reinterpret_cast<const int4*>(qs + row * ldq + off);
+      q[g][it] = LoadOnce(reinterpret_cast<const int4*>(qs + row * ldq + off));
       sc[g][it] = __half2float(d[row * kb + off / 32]);
     }
   }

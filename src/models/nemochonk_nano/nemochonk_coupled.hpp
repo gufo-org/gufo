@@ -27,6 +27,7 @@ class Tokenizer;
 namespace gufo::models::nemochonk {
 
 class Engine;
+struct HeadScreen;
 class Session;
 
 /// A request's coupled sampling: its key (the sampler's RNG state, which
@@ -130,17 +131,34 @@ private:
 /// penalties, a grammar, a budget, or no filter of this kind).
 struct FilteredRows {
   float window{0.0f}, inv_t{0.0f};
+  /// Where upper bounds of a row's far values can prove a nucleus: the window
+  /// of rows with bounds, and what HeadScreen computes of them (else 0).
+  float bounded{0.0f}, margin{0.0f};
+
+  /// Whether a row whose far values are bounds is listed as such: a filter
+  /// that never reads past its window lists it like a whole one.
+  [[nodiscard]] bool Bounds(bool row_has_bounds) const {
+    return row_has_bounds && margin < 0.0F;
+  }
+  /// CollectNear's rule for a row, with bounds or whole.
+  [[nodiscard]] hipk::NearRule Rule(std::uint32_t row, bool with_bounds) const {
+    if (Bounds(with_bounds))
+      return {.row = row, .window = bounded, .inv_t = inv_t, .exact = margin};
+    return {.row = row, .window = window, .inv_t = inv_t};
+  }
 };
 [[nodiscard]] std::optional<FilteredRows> MakeFilteredRows(
     const sampling::SamplingConfig& c);
 
 /// A listed row on the host, best first.
 struct ListedRow {
-  float mass{0.0f};
-  bool whole{false};  // the list holds everything in its window
+  float mass{0.0f}, least{0.0f};  // at most and at least
+  bool whole{false};              // the list holds everything in its window
+  bool bounded{false};            // listed with FilteredRows::bounded
   std::vector<sampling::LogitCandidate> top;
 };
-[[nodiscard]] ListedRow MakeListedRow(const hipk::NearRow& row);
+[[nodiscard]] ListedRow MakeListedRow(const hipk::NearRow& row,
+                                      bool bounded = false);
 
 /// The sampler's distribution over a listed row.
 [[nodiscard]] std::optional<sampling::SamplingDistribution>
@@ -216,8 +234,9 @@ inline constexpr std::int32_t kGuidedUnresolved = -1;
     const std::function<bool(std::int32_t)>& is_stop, std::size_t* accepted);
 
 /// A coupled draft: the best and second-best perturbed candidates of a draft
-/// row (-1: none) and their probabilities under the softmax of the
-/// perturbed scores (how sure the draft is of its pick, given the noise).
+/// row (-1: none), ranked with kCoupledDraftSharpness, and their
+/// probabilities under the softmax of the rule's perturbed scores (how sure
+/// the draft is of its pick, given the noise).
 struct CoupledDraft {
   std::int32_t best{-1}, alt{-1};
   float p_best{0.0f}, p_alt{0.0f};
@@ -225,6 +244,12 @@ struct CoupledDraft {
 
 /// Candidates of a draft row (MtpDraftTop's ids and logits, best first).
 inline constexpr int kCoupledDraftTop = 8;
+/// A coupled draft is the argmax of the rule's score with the head's logit
+/// gaps multiplied by this. The noise favours unlikely candidates that the
+/// model itself rates lower still, so the rule's own score drafts them too
+/// often (15,857 drafts at temperature 1: 59.6% accepted at 1, 60.2% at 1.2,
+/// 60.4% at 1.5 and at 2).
+inline constexpr float kCoupledDraftSharpness = 1.5f;
 [[nodiscard]] CoupledDraft CoupledDraftPick(const std::int32_t* ids,
                                             const float* logits, int k,
                                             std::uint32_t pos,
@@ -366,8 +391,11 @@ struct ContextCopy {
 };
 /// The longest match FindCopy counts.
 inline constexpr std::size_t kCopyLongest = 32;
+/// The context's last tokens FindCopy searches: an agent copies files it read
+/// long ago. The search takes 30 us at 128K tokens, of a step's 20 ms.
+inline constexpr std::size_t kCopyWindow = std::size_t{256} * 1024;
 /// Suffixes of `least` to kCopyLongest tokens of `history` and then
-/// `current`, the latest of equal ones, within the last 16,384 tokens;
+/// `current`, the latest of equal ones, within the last kCopyWindow tokens;
 /// `depth` tokens.
 [[nodiscard]] ContextCopy FindCopy(std::span<const std::int32_t> history,
                                    std::int32_t current, std::size_t least,
@@ -394,7 +422,7 @@ inline constexpr std::size_t kCopyUseful = 4;
 /// `predict` of each row's position). `begin_pass(rows)` runs right before
 /// the pass; `predict(logits, rows, mode, positions)` gives each row's token
 /// (`rows` the inputs; kGuidedUnresolved ends the step there).
-/// `screen`: the verification rows' margin. `guide` (or null): guided
+/// `screen`: the verification rows' screen. `guide` (or null): guided
 /// drafts (GuidedDraftPick, each after the drafts before it); where the
 /// grammar forces enough tokens after the current token or a draft, the step
 /// is a chain ending with them. `copy`: a context match, or none.
@@ -411,7 +439,7 @@ using NemoChonkPredict = std::function<std::vector<std::int32_t>(
 [[nodiscard]] NemoChonkTreeStep RunNemoChonkTreeStep(
     Engine& e, Session& s, std::int32_t current, float* verify_logits,
     const CoupledSampling* coupled, const GuidedDrafting* guide, int max_rows,
-    std::optional<float> screen,
+    std::optional<HeadScreen> screen,
     const std::function<void(std::size_t)>& begin_pass,
     const NemoChonkPredict& predict,
     const std::function<bool(std::int32_t)>& is_stop,

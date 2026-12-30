@@ -70,6 +70,8 @@ struct ScreenMatrix {
 
 /// Most rows of one ScreenHead.
 inline constexpr int kScreenRows = 16;
+/// Most rows of one ScreenHead with bounds.
+inline constexpr int kBoundRows = 4;
 /// Scratch of ScreenHead for up to `rows` rows of an n-row head.
 [[nodiscard]] std::size_t ScreenScratchBytes(int n, int rows);
 
@@ -77,8 +79,12 @@ inline constexpr int kScreenRows = 16;
 /// x[t] (stride ldx) against the Q8 head `w` (same n, k) and its screen.
 /// `margin` (<= 0) widens the candidates to every row that can come within
 /// it of the row's maximum (0: those that can be the maximum).
+/// `bounds` (at most kBoundRows rows): the other logits are upper bounds from
+/// both bits, below that margin, in place of -inf. Every one of a row's
+/// 262,144 bounds holds at once but with a probability of 2^-32.
 void ScreenHead(hipStream_t s, const Q8Matrix& w, const ScreenMatrix& screen,
                 const float* x, int ldx, float* logits, int ldy, int rows,
-                void* scratch, float margin, const float* delta = nullptr);
+                void* scratch, float margin, const float* delta = nullptr,
+                bool bounds = false);
 
 }  // namespace gufo::models::nemochonk::hipk

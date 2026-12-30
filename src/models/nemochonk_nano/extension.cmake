@@ -251,6 +251,19 @@ if(TARGET nemochonk_nano_waits_test)
     LABELS "gpu;hip;rdna35;nemochonk-nano;nemochonk-nano-gpu")
 endif()
 
+# GPU test: decode products with a BF16 matrix's 12-bit copy, bit for bit.
+# Random inputs, no model.
+gufo_extension_target(
+  NAME nemochonk_nano_dense_test
+  SOURCES tests/nemochonk_dense_test.cpp
+  LINK_LIBRARIES gufo_nemochonk_nano_hip hip::host
+)
+if(TARGET nemochonk_nano_dense_test)
+  add_test(NAME nemochonk_nano.dense COMMAND nemochonk_nano_dense_test)
+  set_tests_properties(nemochonk_nano.dense PROPERTIES
+    LABELS "gpu;hip;rdna35;nemochonk-nano;nemochonk-nano-gpu")
+endif()
+
 # Host test of coupled (Gumbel-max) sampling: token frequencies against
 # softmax over the min-p set, independence across positions and seeds, the
 # uniforms, and the draft pick. No GPU or model.

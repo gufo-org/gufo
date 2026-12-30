@@ -175,22 +175,34 @@ std::optional<FilteredRows> MakeFilteredRows(
       (c.top_k <= 0 && c.top_p >= 1.0F) || c.penalties_enabled() ||
       c.constraint != nullptr || c.reasoning_budget != nullptr)
     return std::nullopt;
-  // Down to the min-p threshold, or to weights of 1e-5 of the best one's.
+  // Down to the min-p threshold, or to weights of 1e-5 of the best one's: also
+  // with min-p where the window bounds what top-k keeps outside the list, which
+  // top-p needs.
+  const float deep = c.temperature * -11.5F;
+  // Exact values down to 3e-7 of the best weight leave the bounds little mass
+  // (11.5 to 18 temperatures measured: 15 is fastest).
+  const float exact = c.temperature * -15.0F;
+  const bool bounds = c.top_p < 1.0F && c.top_k <= 0;
+  const bool sums = c.top_k > 0 && c.top_p < 1.0F;
   const float depth =
-      c.temperature * (c.min_p > 0.0F ? std::log(c.min_p) : -11.5F);
+      c.min_p > 0.0F && !sums ? c.temperature * std::log(c.min_p) : deep;
   const FilteredRows out{.window = depth - Slack(depth),
-                         .inv_t = c.top_p < 1.0F ? 1.0F / c.temperature : 0.0F};
+                         .inv_t = c.top_p < 1.0F ? 1.0F / c.temperature : 0.0F,
+                         .bounded = bounds ? deep - Slack(deep) : 0.0F,
+                         .margin = bounds ? exact : 0.0F};
   if (!std::isfinite(out.window) || !std::isfinite(out.inv_t))
     return std::nullopt;
   return out;
 }
 
-ListedRow MakeListedRow(const hipk::NearRow& row) {
+ListedRow MakeListedRow(const hipk::NearRow& row, bool bounded) {
   ListedRow out;
+  out.bounded = bounded;
   if (!std::isfinite(row.max) || row.count < 1 || row.count > hipk::kNearCap)
     return out;
   out.whole = true;
   out.mass = row.mass;
+  out.least = row.least;
   out.top.resize(static_cast<std::size_t>(row.count));
   for (std::size_t i = 0; i < out.top.size(); ++i)
     out.top[i] = {static_cast<sampling::TokenId>(row.ids[i]), row.values[i]};
@@ -209,6 +221,7 @@ std::optional<sampling::SamplingDistribution> FilteredDistribution(
   if (!row.whole || n < least)
     return std::nullopt;
   const double t = c.temperature, best = row.top.front().value;
+  const double window = row.bounded ? rule.bounded : rule.window;
   const auto weight = [&](double value) {
     return std::exp((value - best) / t);
   };
@@ -224,11 +237,10 @@ std::optional<sampling::SamplingDistribution> FilteredDistribution(
     if (c.top_k > 0) {
       for (std::size_t i = 0; i < keep; ++i)
         low += weight(row.top[i].value);
-      high = low + static_cast<double>(k - keep) *
-                       std::exp(static_cast<double>(rule.window) / t) *
+      high = low + static_cast<double>(k - keep) * std::exp(window / t) *
                        (1.0 + hipk::kNearMassError);
     } else {
-      low = row.mass * (1.0 - hipk::kNearMassError);
+      low = row.least * (1.0 - hipk::kNearMassError);
       high = row.mass * (1.0 + hipk::kNearMassError);
     }
     const double p = c.top_p;
@@ -255,9 +267,9 @@ std::optional<sampling::SamplingDistribution> FilteredDistribution(
     std::size_t above = 0;
     while (above < keep && row.top[above].value >= threshold)
       ++above;
-    proven = proven || above < keep ||
-             threshold - best >=
-                 static_cast<double>(rule.window) + 0.5 * Slack(rule.window);
+    proven =
+        proven || above < keep ||
+        threshold - best >= window + 0.5 * Slack(static_cast<float>(window));
     keep = std::min(keep, std::max(above, least));
   }
   if (!proven)
@@ -492,39 +504,46 @@ CoupledDraft CoupledDraftPick(const std::int32_t* ids, const float* logits,
   const float m = logits[0];
   const float inv_t = 1.0f / c.temperature;
   const auto key = c.expanded();
+  // Candidates are ranked by the sharpened score and weighed by the rule's.
   float sb = -INFINITY, sa = -INFINITY;
   float score[Engine::kMaxDraftTop];
+  float best_score = 0.0f, alt_score = 0.0f;
   int n = 0;
   for (int i = 0; i < k; ++i) {
     const float d = logits[i] - m;
     if (ids[i] < 0 || static_cast<std::uint32_t>(ids[i]) >= c.vocab ||
         !(d >= c.delta) || !(d > -INFINITY))
       continue;
-    const float sc =
-        d * inv_t +
+    const float noise =
         hipk::CoupledGumbel(key, pos, static_cast<std::uint32_t>(ids[i]));
-    score[n++] = sc;
+    const float rule = d * inv_t + noise;
+    const float sc = kCoupledDraftSharpness * d * inv_t + noise;
+    score[n++] = rule;
     // Candidates come best logit first, so a later equal score has the
     // larger position; ties keep the earlier one.
     if (sc > sb) {
       sa = sb;
       out.alt = out.best;
+      alt_score = best_score;
       sb = sc;
       out.best = ids[i];
+      best_score = rule;
     } else if (sc > sa) {
       sa = sc;
       out.alt = ids[i];
+      alt_score = rule;
     }
   }
   if (out.best < 0)
     return out;
   double z = 0.0;
   for (int i = 0; i < n; ++i)
-    z += std::exp(static_cast<double>(score[i] - sb));
+    z += std::exp(static_cast<double>(score[i] - best_score));
   out.p_best = static_cast<float>(1.0 / z);
   out.p_alt =
       out.alt >= 0
-          ? static_cast<float>(std::exp(static_cast<double>(sa - sb)) / z)
+          ? static_cast<float>(
+                std::exp(static_cast<double>(alt_score - best_score)) / z)
           : 0.0f;
   return out;
 }
@@ -894,12 +913,12 @@ std::vector<int> BatchVerifyPlanner::Choose() const {
 ContextCopy FindCopy(std::span<const std::int32_t> history,
                      std::int32_t current, std::size_t least,
                      std::size_t depth) {
-  constexpr std::size_t kLongest = kCopyLongest, kWindow = 16384;
+  constexpr std::size_t kLongest = kCopyLongest;
   const std::size_t n = history.size() + 1;
   const auto at = [&](std::size_t i) {
     return i + 1 == n ? current : history[i];
   };
-  const std::size_t lo = n > kWindow ? n - kWindow : 0;
+  const std::size_t lo = n > kCopyWindow ? n - kCopyWindow : 0;
   // An occurrence ends before i, and token i follows it.
   ContextCopy out;
   std::size_t from = 0;
@@ -928,7 +947,7 @@ ContextCopy FindCopy(std::span<const std::int32_t> history,
 NemoChonkTreeStep RunNemoChonkTreeStep(
     Engine& e, Session& s, std::int32_t current, float* verify_logits,
     const CoupledSampling* coupled, const GuidedDrafting* guide, int max_rows,
-    std::optional<float> screen,
+    std::optional<HeadScreen> screen,
     const std::function<void(std::size_t)>& begin_pass,
     const NemoChonkPredict& predict,
     const std::function<bool(std::int32_t)>& is_stop, const ContextCopy& copy) {

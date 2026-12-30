@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "src/models/nemochonk_nano/hip/nemochonk_head_screen.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_load_once.hpp"
 
 namespace gufo::models::nemochonk::hipk {
 
@@ -36,6 +37,8 @@ constexpr int kRestWords = kSignWords + kWords;    // and its second bits
 constexpr float kMeanScale = 0.3f;
 /// Blocks an input that take the rows the first sketch leaves.
 constexpr int kRestBlocks = 64;
+/// Blocks that bound every row with both bits.
+constexpr int kBoundBlocks = 160;
 /// Bits of a rotated input value (two's complement).
 constexpr int kPlanes = 5;
 constexpr int kInputMax = (1 << (kPlanes - 1)) - 1;
@@ -489,7 +492,7 @@ __global__ __launch_bounds__(kThreads) void ScreenKernel(
     uint4 c[kChunk];
 #pragma unroll
     for (int j = 0; j < kChunk; ++j)
-      c[j] = at[(from + j) * kThreads];
+      c[j] = LoadOnce(at + (from + j) * kThreads);
 #pragma unroll
     for (int j = 0; j < kChunk; ++j) {
       const std::uint32_t bits[4] = {c[j].x, c[j].y, c[j].z, c[j].w};
@@ -758,6 +761,75 @@ __global__ __launch_bounds__(256) void ScreenExactKernel(
   }
 }
 
+/// Every row's two-bit bound (a wave a row: the other sign bits and the second
+/// bits, with the first sketch's sum taken back from y), or its logit in
+/// GemvQ8's arithmetic where the bound reaches the threshold.
+template<int kT, bool kDelta>
+__global__ __launch_bounds__(kThreads) void ScreenBoundKernel(
+    const std::int8_t* __restrict__ qs, const __half* __restrict__ d, int n,
+    int k, int ldq, const std::uint32_t* __restrict__ rest,
+    const float* __restrict__ prefix_scales, const float2* __restrict__ scales,
+    const float* __restrict__ x, int ldx, float* __restrict__ y, int ldy,
+    const Scratch* __restrict__ sc, float margin,
+    const float* __restrict__ delta) {
+  static_assert(kRestWords == 4 * kWave && kSignWords % 4 == 0);
+  const int lane = threadIdx.x % kWave;
+  const int waves = gridDim.x * (kThreads / kWave);
+  // The lane's four words: signs of the values the first sketch leaves out, or
+  // second bits, which count half as much.
+  const bool sign = lane < kSignWords / 4;
+  const int word0 = 4 * lane + (sign ? kPrefixWords : -kSignWords);
+  std::uint32_t planes[kT][4][kPlanes];
+#pragma unroll
+  for (int t = 0; t < kT; ++t)
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+#pragma unroll
+      for (int b = 0; b < kPlanes; ++b)
+        planes[t][i][b] = sc->query[t].planes[word0 / 4][b][i];
+  for (int row = blockIdx.x * (kThreads / kWave) + threadIdx.x / kWave; row < n;
+       row += waves) {
+    const uint4 c = LoadOnce(reinterpret_cast<const uint4*>(
+                                 rest + static_cast<std::size_t>(row) *
+                                            kRestWords) +
+                             lane);
+    const std::uint32_t bits[4] = {c.x, c.y, c.z, c.w};
+    const float f0 = prefix_scales[row], f = scales[row].y;
+#pragma unroll
+    for (int t = 0; t < kT; ++t) {
+      const Query& q = sc->query[t];
+      int s = 0;
+#pragma unroll
+      for (int b = 0; b < kPlanes; ++b) {
+        int ones = 0;
+#pragma unroll
+        for (int i = 0; i < 4; ++i)
+          ones += __builtin_popcount(bits[i] & planes[t][i][b]);
+        s += PlaneWeight(b) * ones;
+      }
+      s = WaveSum(sign ? 2 * s : s);
+      float* out = y + static_cast<std::size_t>(t) * ldy + row;
+      const float first = f0 > 0.0f ? *out / f0 - q.add[0] : 0.0f;
+      float v = f * (2.0f * first +
+                     q.delta * static_cast<float>(
+                                   2 * s + 2 * q.prefix_sum - 3 * q.sum) +
+                     q.add[2]);
+      float update = 0.0f;
+      if constexpr (kDelta)
+        update = delta[static_cast<std::size_t>(t) * ldy + row];
+      // A NaN bound (an input that is not finite) computes the row.
+      if (__builtin_amdgcn_readfirstlane(
+              v + update < Unkey(sc->lmax[t]) + margin ? 0 : 1) != 0)
+        v = ExactLogit(qs, d, k, ldq, row,
+                       x + static_cast<std::size_t>(t) * ldx, lane);
+      if constexpr (kDelta)
+        v += update;
+      if (lane == 0)
+        *out = v;
+    }
+  }
+}
+
 int Blocks(int n, int per) {
   return (n + per - 1) / per;
 }
@@ -838,8 +910,9 @@ std::size_t ScreenScratchBytes(int n, int rows) {
 
 void ScreenHead(hipStream_t s, const Q8Matrix& w, const ScreenMatrix& screen,
                 const float* x, int ldx, float* logits, int ldy, int rows,
-                void* scratch, float margin, const float* delta) {
-  if (rows < 1 || rows > kScreenTokens || screen.n != w.n || screen.k != w.k)
+                void* scratch, float margin, const float* delta, bool bounds) {
+  if (rows < 1 || rows > (bounds ? kBoundRows : kScreenTokens) ||
+      screen.n != w.n || screen.k != w.k)
     throw std::invalid_argument("nemochonk: screened head shape");
   const std::size_t entries = static_cast<std::size_t>(w.n) * kScreenTokens;
   auto* sc = static_cast<Scratch*>(scratch);
@@ -863,6 +936,18 @@ void ScreenHead(hipStream_t s, const Q8Matrix& w, const ScreenMatrix& screen,
     const dim3 peaks(Blocks(shards, 256 / kWave), rows);
     ScreenPeakKernel<kDelta><<<peaks, 256, 0, s>>>(
         w.qs, w.d, w.k, w.ldq, x, ldx, best, blocks, sc, delta, ldy);
+    if (bounds) {
+      const auto bound_rows = [&]<int kT>() {
+        ScreenBoundKernel<kT, kDelta><<<kBoundBlocks, kThreads, 0, s>>>(
+            w.qs, w.d, w.n, w.k, w.ldq, screen.rest, screen.prefix_scales,
+            screen.scales, x, ldx, logits, ldy, sc, margin, delta);
+      };
+      [&]<int... kI>(std::integer_sequence<int, kI...>) {
+        ((rows == kI + 1 ? bound_rows.template operator()<kI + 1>() : void()),
+         ...);
+      }(std::make_integer_sequence<int, kBoundRows>());
+      return;
+    }
     ScreenSelectKernel<kDelta><<<dim3(rows, Blocks(w.n, 256)), 256, 0, s>>>(
         w.n, logits, ldy, sc, left, margin, delta);
     ScreenRestKernel<kDelta><<<dim3(rows, kRestBlocks), kThreads, 0, s>>>(
