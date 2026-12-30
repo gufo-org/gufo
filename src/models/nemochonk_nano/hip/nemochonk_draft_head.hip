@@ -1,5 +1,4 @@
 #include "src/models/nemochonk_nano/hip/nemochonk_draft_head.hpp"
-#include "src/models/nemochonk_nano/hip/nemochonk_load_once.hpp"
 
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
@@ -8,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "src/models/nemochonk_nano/hip/nemochonk_load_once.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_sign_keep.hpp"
 
 namespace gufo::models::nemochonk::hipk {
