@@ -1027,15 +1027,20 @@ int prepare(Cycle& c, char* error, size_t capacity) {
     const size_t own = s->dspark || s->tp_dspark ? sampled_lookup_source_end(s)
                                                  : Lookup::kNoResume;
     size_t agreed = 0;
+    size_t period = 0;
     const auto match =
         s->lookup.Find(s->tokens, std::span<const int>(&anchor, 1),
                        sampled ? Lookup::kSampledMinMatch : Lookup::kMinMatch,
-                       false, &agreed, own);
+                       false, &agreed, own, sampled ? nullptr : &period);
     const uint32_t cap = std::min(c.cap, room);
     if (match.length != 0) {
       c.copy_start = match.start;
       while (c.copied < std::min<size_t>(cap, agreed)) {
-        const int token = s->tokens[match.start + c.copied];
+        /* A loop's copy goes round it; its last token is the anchor. */
+        const size_t source =
+            match.start + (period != 0 ? c.copied % period : c.copied);
+        const int token =
+            source < s->tokens.size() ? s->tokens[source] : anchor;
         c.block[1 + c.copied++] = token;
         if (ds41_token_is_stop(s->engine, token))
           break;
