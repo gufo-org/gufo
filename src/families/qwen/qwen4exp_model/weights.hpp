@@ -3,7 +3,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <gufo/ext/experimental/tensor_format.hpp>
 #include <gufo/ext/gguf_reader.hpp>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -59,6 +61,13 @@ struct TensorRef {
   std::uint32_t shard{0};        ///< Mapped region index in the reader.
   std::string_view name;
   const void* format_state{nullptr};
+  /// Set when the file stores the tensor in a registered format
+  /// (tensor_format.hpp) that its place in the model does not run.
+  /// `type` is then the one the upload converts it to (Q8_0 or F32), which
+  /// sizes it and picks its kernels; `data` is not in that type, so the shard
+  /// is kHostShard and only ConvertRows reads it, from `converted_row` on.
+  std::shared_ptr<const quant::FormattedTensor> converted;
+  std::uint64_t converted_row{0};
 
   [[nodiscard]] bool empty() const noexcept {
     return data == nullptr && format_state == nullptr;

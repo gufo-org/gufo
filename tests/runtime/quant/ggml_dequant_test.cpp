@@ -296,6 +296,29 @@ void TestQ8_0() {
              expected_dot, "Q8_0 dot product");
 }
 
+void TestEncodeQ8_0() {
+  // A block with scale 0.5, whose values between two codes go away from zero,
+  // and one of zeros.
+  std::vector<float> values(64, 0.0F);
+  values[0] = -63.5F;
+  values[1] = 63.5F;
+  values[2] = 1.25F;
+  values[3] = -1.25F;
+  values[31] = 0.2F;
+  std::vector<std::uint8_t> bytes(68, 0xA5);
+  gufo::quant::EncodeQ8_0(values.data(), bytes.data(), values.size());
+  std::vector<std::uint8_t> expected(68, 0);
+  expected[1] = 0x38;
+  expected[2] = 0x81;
+  expected[3] = 0x7F;
+  expected[4] = 3;
+  expected[5] = 0xFD;
+  if (bytes != expected) {
+    std::cerr << "Q8_0 encoding differs\n";
+    std::exit(1);
+  }
+}
+
 void TestQ5_K() {
   constexpr std::size_t kQ5Elements = 256;
   struct Q5Block {
@@ -590,6 +613,7 @@ int main() {
   TestQ3();
   TestQ8();
   TestQ8_0();
+  TestEncodeQ8_0();
   TestQ5_K();
   TestDequantizeRowMatchesGgufPy();
   if (const char* model = std::getenv("GUFO_MTP_MODEL");

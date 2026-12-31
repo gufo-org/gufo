@@ -138,6 +138,10 @@ float DotProductQ8_K(const void* row_data, std::span<const float> vec,
 // Dequantize row of Q8_0 to float
 void DequantizeQ8_0(const void* src, float* dst, std::size_t k);
 
+// Encode k floats, whole blocks of 32, as Q8_0. False when one is not finite,
+// or a block's scale is too large for F16; the bytes are then not valid.
+bool EncodeQ8_0(const float* src, void* dst, std::size_t k);
+
 // Dequantize row of Q5_1 to float
 void DequantizeQ5_1(const void* src, float* dst, std::size_t k);
 
