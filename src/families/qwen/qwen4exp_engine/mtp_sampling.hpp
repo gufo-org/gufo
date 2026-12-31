@@ -138,32 +138,34 @@ inline MtpVerification VerifyMtpProposal(
   });
 }
 
-/// A wide copy shares the compact verifier's seven-row download buffer.
-/// Keep each piece before the next download and advance only a sampler copy.
-template<class Download>
+/// The compact verifier transfers candidate logits from GPU to CPU for up
+/// to seven draft tokens at a time. Save each chunk before reusing the buffer
+/// and advance only a copy of the sampler.
+template<class FetchCandidates>
 bool WideMtpCandidates(
     std::span<std::span<const sampling::LogitCandidate>> output,
     const sampling::SamplerState& sampler, std::span<const std::int32_t> drafts,
     std::vector<std::vector<sampling::LogitCandidate>>& kept,
-    Download download) {
+    FetchCandidates fetch_candidates) {
   auto tentative = sampler.WithoutConstraint();
   kept.resize(std::max(kept.size(), output.size()));
   for (std::size_t first = 0; first < output.size(); first += 7) {
-    // A draft prefix can exhaust the reasoning budget between pieces. Leave
-    // the suffix for full-row verification, not a failed compact request.
+    // If the reasoning budget runs out between chunks, verify the remaining
+    // draft tokens using full logits.
     if (tentative.ForcedToken()) {
       for (auto& row : output.subspan(first))
         row = {};
       break;
     }
     const auto count = std::min<std::size_t>(7, output.size() - first);
-    auto piece = output.subspan(first, count);
-    if (!download(first, piece, tentative, drafts.subspan(first, count)))
+    auto chunk = output.subspan(first, count);
+    if (!fetch_candidates(first, chunk, tentative,
+                          drafts.subspan(first, count)))
       return false;
     for (std::size_t i = 0; i < count; ++i) {
       auto& row = kept[first + i];
-      row.assign(piece[i].begin(), piece[i].end());
-      piece[i] = row;
+      row.assign(chunk[i].begin(), chunk[i].end());
+      chunk[i] = row;
       tentative.Accept(static_cast<sampling::TokenId>(drafts[first + i]));
     }
   }
