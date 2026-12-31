@@ -108,6 +108,7 @@ struct BackingState : std::enable_shared_from_this<BackingState> {
       std::numeric_limits<std::size_t>::max()};
   cache::ResourceLedger* ledger{};
   std::function<bool(std::size_t)> admit_segment;
+  std::function<bool(std::size_t)> admit_recommit_segment;
   std::function<bool(std::size_t, std::size_t, std::size_t)> keep_segment;
   std::mutex growth;
   std::atomic<bool> growing_ahead{};
@@ -136,6 +137,7 @@ struct BackingState : std::enable_shared_from_this<BackingState> {
   std::vector<std::size_t> surrendered_pages;
   std::unique_ptr<cache::ResourceReservation[]> surrendered_segments;
   std::atomic<std::size_t> surrendered_bytes{};
+  std::atomic<std::size_t> retired_bytes{};
   // A segment of pinned host pages has its own address; one of state pages
   // lives in the range.
   std::byte* SegmentData(std::size_t segment) const {
@@ -180,14 +182,14 @@ struct BackingState : std::enable_shared_from_this<BackingState> {
   }
   // Commits the next segment unless another thread already grew past `seen`.
   // True means the caller should search again.
-  bool Grow(std::size_t seen) {
+  bool Grow(std::size_t seen, std::size_t min_blocks = 1) {
     const std::lock_guard lock(growth);
     const auto first = committed.load(std::memory_order_acquire);
     if (first != seen)
       return true;
     // Units given back under pressure come back first, under the same rules
     // as new ones.
-    if (const auto again = Recommit())
+    if (const auto again = Recommit(min_blocks))
       return *again;
     if (first == capacity)
       return false;
@@ -257,32 +259,133 @@ struct BackingState : std::enable_shared_from_this<BackingState> {
                                               (first + count) * block_bytes);
     return true;
   }
+  // Index in `surrendered_pages` of a page belonging to a contiguous run of at
+  // least `min_blocks` formed by surrendered state pages plus currently free
+  // blocks in the same segment, or surrendered_pages.size() if none can. Call
+  // with `growth` held.
+  std::size_t FindRecommitPage(std::size_t min_blocks) const {
+    if (surrendered_pages.empty())
+      return 0;
+    if (min_blocks <= page_blocks || !page_blocks)
+      return surrendered_pages.size() - 1;
+    const auto count = committed.load(std::memory_order_acquire);
+    std::vector<std::pair<std::size_t, std::size_t>> by_page;
+    by_page.reserve(surrendered_pages.size());
+    for (std::size_t i = 0; i < surrendered_pages.size(); ++i)
+      by_page.emplace_back(surrendered_pages[i], i);
+    std::ranges::sort(by_page);
+    const auto total_free_blocks =
+        ledger->Snapshot().bytes[static_cast<std::size_t>(
+            cache::ResourceCategory::kBackingFree)] /
+        block_bytes;
+    std::vector<std::uint8_t> free_mask;
+    for (std::size_t g_end = by_page.size(); g_end > 0;) {
+      const auto seg =
+          (by_page[g_end - 1].first * page_blocks) / segment_blocks;
+      std::size_t g_begin = g_end - 1;
+      while (g_begin > 0 &&
+             (by_page[g_begin - 1].first * page_blocks) / segment_blocks == seg)
+        --g_begin;
+      const auto seg_begin = seg * segment_blocks;
+      const auto seg_end = std::min(count, seg_begin + segment_blocks);
+      if (seg_end - seg_begin < min_blocks) {
+        g_end = g_begin;
+        continue;
+      }
+      // Fast path: contiguous surrendered pages alone already satisfy
+      // min_blocks (zero ledger locks).
+      std::size_t seg_surrendered_blocks = 0;
+      std::size_t s_run = 0;
+      std::size_t prev_p = 0;
+      for (std::size_t k = g_begin; k < g_end; ++k) {
+        const auto p = by_page[k].first;
+        const auto p_begin = p * page_blocks;
+        const auto p_blocks =
+            std::min(seg_end, p_begin + page_blocks) - p_begin;
+        seg_surrendered_blocks += p_blocks;
+        s_run = (k > g_begin && p == prev_p + 1) ? s_run + p_blocks : p_blocks;
+        prev_p = p;
+        if (s_run >= min_blocks)
+          return by_page[k].second;
+      }
+      if (total_free_blocks == 0 ||
+          seg_surrendered_blocks + total_free_blocks < min_blocks) {
+        g_end = g_begin;
+        continue;
+      }
+      // Single-lock free-block snapshot for the candidate segment; skip whole
+      // surrendered pages in O(1) by page_blocks.
+      const auto seg_len = seg_end - seg_begin;
+      free_mask.resize(seg_len);
+      cache::ResourceCharge::InspectFreeBacking(
+          std::span(blocks.get() + seg_begin, seg_len), free_mask);
+      std::size_t run = 0;
+      std::optional<std::size_t> run_surrendered_idx;
+      std::size_t k = g_begin;
+      for (std::size_t b = seg_begin; b < seg_end;) {
+        while (k < g_end && (by_page[k].first + 1) * page_blocks <= b)
+          ++k;
+        if (k < g_end && b >= by_page[k].first * page_blocks) {
+          const auto page_end =
+              std::min(seg_end, (by_page[k].first + 1) * page_blocks);
+          run += page_end - b;
+          run_surrendered_idx = by_page[k].second;
+          b = page_end;
+          ++k;
+          if (run >= min_blocks)
+            return *run_surrendered_idx;
+          continue;
+        }
+        if (free_mask[b - seg_begin]) {
+          if (++run >= min_blocks && run_surrendered_idx)
+            return *run_surrendered_idx;
+        } else {
+          run = 0;
+          run_surrendered_idx.reset();
+        }
+        ++b;
+      }
+      g_end = g_begin;
+    }
+    return surrendered_pages.size();
+  }
   // Commits one surrendered unit again. Nullopt when none can come back
   // under its own rule; false when the host refuses a pinned segment. A
   // refused state page (free pages below the floor, as page cache leaves them
   // while serving) leaves pinned segments and new growth to their own rules,
   // as without state pages. Call with `growth` held.
-  std::optional<bool> Recommit() {
+  std::optional<bool> Recommit(std::size_t min_blocks = 1) {
     if (!surrendered_pages.empty()) {
-      const auto page = lendable->page_bytes();
-      const auto p = surrendered_pages.back();
-      if (admit_state_pages && admit_state_pages(page) &&
-          lendable->Commit(p, 1, !serving.load(std::memory_order_acquire))) {
-        surrendered_pages.pop_back();
-        surrendered_bytes.fetch_sub(page, std::memory_order_relaxed);
-        const std::lock_guard lock(lend_mutex);
-        lent[p] = {};
-        return true;
+      const auto idx = FindRecommitPage(min_blocks);
+      if (idx < surrendered_pages.size()) {
+        const auto page = lendable->page_bytes();
+        const auto p = surrendered_pages[idx];
+        if (admit_state_pages && admit_state_pages(page) &&
+            lendable->Commit(p, 1, !serving.load(std::memory_order_acquire))) {
+          surrendered_pages.erase(surrendered_pages.begin() + idx);
+          {
+            const std::lock_guard lock(lend_mutex);
+            lent[p] = {};
+          }
+          // Release the blocks before lowering surrendered_bytes so CanFit()
+          // never observes a window where blocks appear in neither counter.
+          surrendered_bytes.fetch_sub(page, std::memory_order_release);
+          return true;
+        }
       }
     }
     if (!surrendered_segments)
       return std::nullopt;
+    const auto& admit =
+        admit_recommit_segment ? admit_recommit_segment : admit_segment;
     const auto count = SegmentCount();
     for (std::size_t i = count; i-- > 0;) {
       if (!surrendered_segments[i])
         continue;
       const auto bytes = SegmentBytes(i);
-      if (admit_segment && !admit_segment(bytes))
+      if (bytes / block_bytes < min_blocks)
+        continue;
+      if (admit && !admit(bytes))
         return false;
       std::size_t heap_before = 0, heap_after = 0;
       if (keep_segment && !HeapFree(heap_before))
@@ -298,8 +401,8 @@ struct BackingState : std::enable_shared_from_this<BackingState> {
       segments[i] = data;
       if (data.pin >= 0)
         pinned_bytes.fetch_add(bytes, std::memory_order_relaxed);
-      surrendered_bytes.fetch_sub(bytes, std::memory_order_relaxed);
       surrendered_segments[i] = {};
+      surrendered_bytes.fetch_sub(bytes, std::memory_order_release);
       return true;
     }
     return std::nullopt;
@@ -347,8 +450,11 @@ struct BackingState : std::enable_shared_from_this<BackingState> {
         }
         for (const auto p : result.retired)
           mark(p);
+        if (!result.retired.empty())
+          retired_bytes.fetch_add(result.retired.size() * page,
+                                  std::memory_order_release);
         surrendered_bytes.fetch_add(result.released.size() * page,
-                                    std::memory_order_relaxed);
+                                    std::memory_order_release);
         const std::lock_guard lock(lend_mutex);
         for (std::size_t i = 0; i < chosen.size(); ++i)
           if (kept[i])
@@ -383,7 +489,7 @@ struct BackingState : std::enable_shared_from_this<BackingState> {
         segment_owners[i].reset();
       }
       released += bytes;
-      surrendered_bytes.fetch_add(bytes, std::memory_order_relaxed);
+      surrendered_bytes.fetch_add(bytes, std::memory_order_release);
     }
     return released;
   }
@@ -421,7 +527,7 @@ struct BackingState : std::enable_shared_from_this<BackingState> {
             continue;  // A capture took one of them meanwhile.
           }
           out.push_back(p);
-          lent_pages.fetch_add(1, std::memory_order_relaxed);
+          lent_pages.fetch_add(1, std::memory_order_release);
           lent_total.fetch_add(1, std::memory_order_relaxed);
         }
       }
@@ -438,8 +544,10 @@ struct BackingState : std::enable_shared_from_this<BackingState> {
   void Restore(std::size_t page) {
     const std::lock_guard lock(lend_mutex);
     if (lent[page]) {
+      // Lower lent_pages before releasing kBackingAssigned so StagedBytes()
+      // cannot observe the released block alongside a stale lent count.
+      lent_pages.fetch_sub(1, std::memory_order_release);
       lent[page] = {};
-      lent_pages.fetch_sub(1, std::memory_order_relaxed);
     }
   }
   ~BackingState() {
@@ -578,6 +686,7 @@ CommittedBackingPool::CommittedBackingPool(cache::ResourceLedger& ledger,
           (count + state->segment_blocks - 1) / state->segment_blocks + 1);
   state->ledger = &ledger;
   state->admit_segment = std::move(config.admit_segment);
+  state->admit_recommit_segment = std::move(config.admit_recommit_segment);
   state->keep_segment = std::move(config.keep_segment);
   if (config.lendable && config.segment_bytes && count &&
       config.lendable->page_bytes() % config.block_bytes == 0 &&
@@ -640,8 +749,8 @@ CommittedBackingPool::CommittedBackingPool(cache::ResourceLedger& ledger,
   state_ = std::move(state);
 }
 bool CommittedBackingPool::CanFit(
-    std::span<const cache::PayloadRequest> payloads,
-    std::size_t held_bytes) const {
+    std::span<const cache::PayloadRequest> payloads, std::size_t held_bytes,
+    bool include_surrendered) const {
   std::size_t needed = 0;
   for (const auto& payload : payloads) {
     const auto blocks =
@@ -651,21 +760,32 @@ bool CommittedBackingPool::CanFit(
       return false;
     needed += blocks;
   }
-  // Read the committed frontier first. Concurrent growth can then only
-  // overestimate available space, leaving final admission to TryAcquire.
+  // Read committed, then surrendered, then free backing. Recommit clears a
+  // unit's reservation before lowering surrendered_bytes, so this order never
+  // loses blocks in flight between the two counters.
   const auto growable =
       state_->capacity - state_->committed.load(std::memory_order_acquire);
   // Payloads kept outside the pool hold budget the pool cannot grow into.
+  // They never overlap committed (including surrendered) blocks.
   const auto held = held_bytes ? 1 + (held_bytes - 1) / state_->block_bytes : 0;
   const auto uncommitted = growable - std::min(growable, held);
   if (needed <= uncommitted)
     return true;
+  auto remaining = needed - uncommitted;
+  if (include_surrendered) {
+    const auto surrendered_blocks =
+        state_->surrendered_bytes.load(std::memory_order_acquire) /
+        state_->block_bytes;
+    if (remaining <= surrendered_blocks)
+      return true;
+    remaining -= surrendered_blocks;
+  }
   // Other pools on this ledger can also make this bound optimistic. It must
   // never reject a capture whose physical allocations could fit.
   const auto free = state_->ledger->Snapshot().bytes[static_cast<std::size_t>(
                         cache::ResourceCategory::kBackingFree)] /
                     state_->block_bytes;
-  return needed - uncommitted <= free;
+  return remaining <= free;
 }
 std::optional<BackingBlock> CommittedBackingPool::TryAcquire(
     cache::ResourceCategory category, std::size_t payload_bytes) {
@@ -734,7 +854,7 @@ std::optional<BackingBlock> CommittedBackingPool::TryAcquire(
       i = from_end ? (step > i ? count - 1 : i - step)
                    : (i + step >= count ? 0 : i + step);
     }
-    if (!state_->Grow(count))
+    if (!state_->Grow(count, blocks))
       return std::nullopt;
   }
 }
@@ -742,7 +862,7 @@ void CommittedBackingPool::GrowAhead(std::size_t reserve_bytes) {
   // Units surrendered under host pressure can come back below capacity.
   if (!reserve_bytes ||
       (state_->committed.load(std::memory_order_acquire) == state_->capacity &&
-       !state_->surrendered_bytes.load(std::memory_order_relaxed)))
+       !state_->surrendered_bytes.load(std::memory_order_acquire)))
     return;
   const auto free_bytes = [](const detail::BackingState& state) {
     return state.ledger->Snapshot()
@@ -826,7 +946,7 @@ bool CommittedBackingPool::Lends() const noexcept {
   return state_->lendable != nullptr;
 }
 std::size_t CommittedBackingPool::LentPages() const noexcept {
-  return state_->lent_pages.load(std::memory_order_relaxed);
+  return state_->lent_pages.load(std::memory_order_acquire);
 }
 std::size_t CommittedBackingPool::LentPagesTotal() const noexcept {
   return state_->lent_total.load(std::memory_order_relaxed);
@@ -842,7 +962,15 @@ std::size_t CommittedBackingPool::Surrender(std::size_t bytes) {
   return bytes ? state_->Surrender(bytes) : 0;
 }
 std::size_t CommittedBackingPool::SurrenderedBytes() const noexcept {
-  return state_->surrendered_bytes.load(std::memory_order_relaxed);
+  return state_->surrendered_bytes.load(std::memory_order_acquire);
+}
+std::size_t CommittedBackingPool::LentBytes() const noexcept {
+  return state_->lendable ? state_->lent_pages.load(std::memory_order_acquire) *
+                                state_->lendable->page_bytes()
+                          : 0;
+}
+std::size_t CommittedBackingPool::RetiredBytes() const noexcept {
+  return state_->retired_bytes.load(std::memory_order_acquire);
 }
 
 }  // namespace gufo::hip

@@ -914,6 +914,7 @@ struct ComponentTextCache::Impl {
           resources->prepare_capture = nullptr;
           resources->await_capture = nullptr;
           resources->can_capture = nullptr;
+          resources->can_capture_headroom = nullptr;
           resources->allocate =
               [](const cache::PayloadRequest&) -> ComponentCaptureBuffer {
             throw cache::ResourceExhausted();
@@ -1624,7 +1625,7 @@ struct ComponentTextCache::Impl {
   // False when no capture holds any, or at the deadline.
   bool AwaitStaging(Clock::time_point deadline) {
     const auto now = Clock::now();
-    if (now >= deadline || !StagedBytes(ledger))
+    if (now >= deadline || !StagedBytes(ledger, resources.get()))
       return false;
     std::unique_lock lock(staging_mutex);
     staging_released.wait_until(
@@ -2259,25 +2260,14 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
       }
       // Staging allocates from the RAM budget when the RAM cache is on, else
       // from the disk-only backing. A failed log must not replace the refusal.
-      try {
-        const auto backing =
-            cache->ram_enabled ? cache->budget : cache->disk_backing;
-        Logger::Info(
-            "cache",
-            "schema=component-cache-v1 event=staging_exhausted tokens=" +
-                std::to_string(capture_tokens.size()) +
-                " staged_bytes=" + std::to_string(staged) +
-                " held_bytes=" + std::to_string(StagedBytes(cache->ledger)) +
-                " backing_bytes=" + std::to_string(backing) +
-                " waited_ms=" + std::to_string(MillisecondsSince(wait_start)) +
-                " frontier=" + (generated_frontier ? "1" : "0") + " ram=" +
-                (cache->ram_enabled ? "1" : "0") + " ancestor_tokens=" +
-                std::to_string(pending_ancestor
-                                   ? pending_ancestor->manifest.tokens.size()
-                               : ancestor ? ancestor->TokenCount()
-                                          : 0));
-      } catch (...) {
-      }
+      LogStagingExhausted(
+          capture_tokens.size(), staged,
+          StagedBytes(cache->ledger, cache->resources.get()),
+          cache->ram_enabled ? cache->budget : cache->disk_backing, wait_start,
+          generated_frontier, cache->ram_enabled,
+          pending_ancestor ? pending_ancestor->manifest.tokens.size()
+          : ancestor       ? ancestor->TokenCount()
+                           : 0);
       throw DurableCaptureRefused(
           reclaim == ComponentTextCache::Impl::Reclaim::kPendingFull
               ? "pending_full"
@@ -3656,7 +3646,8 @@ std::unique_ptr<ContinuationSnapshot> ComponentTextCache::Lease::Capture() {
             while (true) {
               try {
                 if (request.generated_frontier &&
-                    cache.resources->can_capture) {
+                    (cache.resources->can_capture_headroom ||
+                     cache.resources->can_capture)) {
                   auto metadata = cache.ledger.Reserve(
                       cache::ResourceCategory::kMetadata,
                       2 * payloads.size() * sizeof(cache::PayloadRequest));
@@ -3664,7 +3655,11 @@ std::unique_ptr<ContinuationSnapshot> ComponentTextCache::Lease::Capture() {
                       payloads.begin(), payloads.end());
                   with_headroom.insert(with_headroom.end(), payloads.begin(),
                                        payloads.end());
-                  if (!cache.resources->can_capture(with_headroom)) {
+                  const auto& headroom_check =
+                      cache.resources->can_capture_headroom
+                          ? cache.resources->can_capture_headroom
+                          : cache.resources->can_capture;
+                  if (!headroom_check(with_headroom)) {
                     if (reclaim())
                       continue;
                     throw FrontierHeadroomRefused();

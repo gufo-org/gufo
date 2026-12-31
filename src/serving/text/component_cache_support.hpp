@@ -295,9 +295,16 @@ inline void TrimTails(const SessionTails& tails) {
                                         .count()));
 }
 
-// Backing bytes that captures hold. Without the RAM cache only captures on
-// their way to disk hold any.
-inline std::size_t StagedBytes(const cache::ResourceLedger& ledger) {
+// Backing bytes that active captures hold. Excludes surrendered, lent, and
+// retired blocks (all reserved as kBackingAssigned) using saturating
+// subtraction. Reading the ledger snapshot before the atomic counters avoids
+// under-counting during Surrender/SelectPages/Restore; during the narrow
+// Recommit window (which frees kBackingAssigned before lowering
+// surrendered_bytes so CanFit never misses blocks in flight) saturating
+// subtraction prevents underflow.
+inline std::size_t StagedBytes(
+    const cache::ResourceLedger& ledger,
+    const cache::ComponentCacheResources* resources = nullptr) {
   const auto snapshot = ledger.Snapshot();
   std::size_t held = 0;
   for (const auto category : {cache::ResourceCategory::kBackingAssigned,
@@ -305,7 +312,38 @@ inline std::size_t StagedBytes(const cache::ResourceLedger& ledger) {
                               cache::ResourceCategory::kPrivateState,
                               cache::ResourceCategory::kPrivateTail})
     held += snapshot.bytes[static_cast<std::size_t>(category)];
-  return held;
+  std::size_t non_staged = 0;
+  if (resources) {
+    if (resources->surrendered_backing_bytes)
+      non_staged =
+          SaturatingAdd(non_staged, resources->surrendered_backing_bytes());
+    if (resources->lent_backing_bytes)
+      non_staged = SaturatingAdd(non_staged, resources->lent_backing_bytes());
+    if (resources->retired_backing_bytes)
+      non_staged =
+          SaturatingAdd(non_staged, resources->retired_backing_bytes());
+  }
+  return held > non_staged ? held - non_staged : 0;
+}
+
+inline void LogStagingExhausted(std::size_t tokens, std::size_t staged,
+                                std::size_t held, std::size_t backing,
+                                Clock::time_point wait_start,
+                                bool generated_frontier, bool ram_enabled,
+                                std::size_t ancestor_tokens) noexcept {
+  try {
+    Logger::Info(
+        "cache",
+        "schema=component-cache-v1 event=staging_exhausted tokens=" +
+            std::to_string(tokens) + " staged_bytes=" + std::to_string(staged) +
+            " held_bytes=" + std::to_string(held) +
+            " backing_bytes=" + std::to_string(backing) +
+            " waited_ms=" + std::to_string(MillisecondsSince(wait_start)) +
+            " frontier=" + (generated_frontier ? "1" : "0") +
+            " ram=" + (ram_enabled ? "1" : "0") +
+            " ancestor_tokens=" + std::to_string(ancestor_tokens));
+  } catch (...) {
+  }
 }
 
 // Keeps published chunks on disk for the captures that inherit them: pins on
@@ -672,11 +710,15 @@ inline std::string BackingFields(
   const auto bytes = [](const std::function<std::size_t()>& field) {
     return std::to_string(field ? field() : 0);
   };
+  const std::size_t retired =
+      resources.retired_backing_bytes ? resources.retired_backing_bytes() : 0;
   return " backing_committed_bytes=" +
          std::to_string(resources.committed_backing_bytes()) +
          " backing_surrendered_bytes=" +
          bytes(resources.surrendered_backing_bytes) +
          " backing_lent_bytes=" + bytes(resources.lent_backing_bytes) +
+         (retired ? " backing_retired_bytes=" + std::to_string(retired)
+                  : std::string()) +
          " backing_capacity_bytes=" + bytes(resources.backing_capacity_bytes) +
          " backing_limited=" + (limit ? limit : "none");
 }

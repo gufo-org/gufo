@@ -85,6 +85,8 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
     // What stops the backing from growing now, or null: set once when the
     // backing commits, read when a capture is refused.
     std::function<const char*()> growth_limit;
+    // Whether growth is actively latched refused (within the 1 s cooldown).
+    std::function<bool()> growth_latched;
     // What stopped load-time growth, kept after serving clears growth_limit.
     std::function<const char*()> load_limit;
   };
@@ -153,9 +155,23 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
       bool charged{};
     };
     const auto limited = std::make_shared<Limited>();
-    backing->growth_limit = [limited]() -> const char* {
+    backing->growth_limit =
+        [limited, weak = std::weak_ptr<Backing>(backing)]() -> const char* {
       const std::lock_guard lock(limited->mutex);
-      return limited->active ? limited->kind : nullptr;
+      if (limited->active)
+        return limited->kind;
+      if (const auto owner = weak.lock();
+          owner && owner->pool &&
+          owner->pool->CommittedBytes() == owner->payload_capacity &&
+          owner->pool->SurrenderedBytes() > 0 && limited->state_kind)
+        return limited->state_kind;
+      return nullptr;
+    };
+    backing->growth_latched = [limited]() -> bool {
+      const std::lock_guard lock(limited->mutex);
+      return limited->active &&
+             std::chrono::steady_clock::now() - limited->refused <
+                 std::chrono::seconds(1);
     };
     backing->load_limit = [limited]() -> const char* {
       const std::lock_guard lock(limited->mutex);
@@ -191,6 +207,77 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
       limited->refused = std::chrono::steady_clock::now();
       return false;
     };
+    auto admit_host_segment = [limited, refuse, hooks, lends,
+                               weak = std::weak_ptr<Backing>(backing)](
+                                  std::size_t bytes, bool recommit) {
+      // Payloads that share session pages hold the uncommitted part of the
+      // budget. A recommit of a surrendered segment adds no bytes to
+      // CommittedBytes() or ResourceLedger, so only new growth checks
+      // payload_capacity. The capture evicts and asks again, so no latch: the
+      // answer changes with the next eviction.
+      if (!recommit) {
+        if (const auto owner = weak.lock();
+            owner && owner->pool &&
+            owner->pool->CommittedBytes() + bytes +
+                    owner->shared_bytes.load(std::memory_order_relaxed) >
+                owner->payload_capacity) {
+          const std::lock_guard lock(limited->mutex);
+          limited->state_kind = nullptr;
+          return false;
+        }
+      }
+      const std::lock_guard lock(limited->mutex);
+      if (limited->active &&
+          std::chrono::steady_clock::now() - limited->refused <
+              std::chrono::seconds(1)) {
+        limited->state_kind = nullptr;
+        return false;
+      }
+      const auto ceiling = hooks.host_ceiling();
+      const auto state_kind = limited->state_kind;
+      limited->state_kind = nullptr;
+      if (ceiling < bytes)
+        return refuse(state_kind ? state_kind : "host_reserve",
+                      "segment_bytes=" + std::to_string(bytes) +
+                          " host_headroom_bytes=" + std::to_string(ceiling));
+      // On Windows commit can run out before RAM does, as GPU memory
+      // counts against it. Taking the last of it would fail the
+      // server's own allocations and the GPU driver's (#2500).
+      const auto reserve = mem::HostReserveBytes();
+      if (const auto commit = hooks.available_commit();
+          commit && (*commit < reserve || *commit - reserve < bytes))
+        return refuse("commit_reserve",
+                      "segment_bytes=" + std::to_string(bytes) +
+                          " commit_available_bytes=" + std::to_string(*commit) +
+                          " host_reserve_bytes=" + std::to_string(reserve));
+      // Pinned host pages beside state pages: within the cache's own share,
+      // counting active (non-surrendered) committed bytes so recommitting a
+      // surrendered host segment does not double-count itself.
+      if (const auto owner = weak.lock(); lends && owner && owner->pool) {
+        const auto committed = owner->pool->CommittedBytes();
+        const auto surrendered = owner->pool->SurrenderedBytes();
+        const auto active =
+            committed > surrendered ? committed - surrendered : 0;
+        if (active + bytes > mem::StateLedger::Process().LenderGrantBytes())
+          return refuse(
+              "own_share",
+              "segment_bytes=" + std::to_string(bytes) +
+                  " committed_bytes=" + std::to_string(committed) +
+                  " active_bytes=" + std::to_string(active) +
+                  " surrendered_bytes=" + std::to_string(surrendered));
+      }
+      if (!limited->charged)
+        return true;
+      // On a charging host, refuse before committing and registering a
+      // segment that would only be released again.
+      std::size_t heap_free = 0, heap_total = 0;
+      if (mem::MemGetInfo(&heap_free, &heap_total) == hipSuccess &&
+          hip::HeapFitsAboveReserve(heap_free, bytes))
+        return true;
+      return refuse("device_heap_reserve",
+                    "segment_bytes=" + std::to_string(bytes) +
+                        " device_heap_free_bytes=" + std::to_string(heap_free));
+    };
     backing->payload_capacity = allocation.blocks * allocation.block_bytes;
     backing->pool = std::make_unique<hip::CommittedBackingPool>(
         ledger,
@@ -198,64 +285,8 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
             allocation.blocks * allocation.block_bytes +
                 allocation.metadata_bytes,
             allocation.block_bytes, allocation.metadata_bytes, segment,
-            [limited, refuse, hooks, lends,
-             weak = std::weak_ptr<Backing>(backing)](std::size_t bytes) {
-              // Payloads that share session pages hold this part of the
-              // budget. The capture evicts and asks again, so no latch: the
-              // answer changes with the next eviction.
-              if (const auto owner = weak.lock();
-                  owner && owner->pool &&
-                  owner->pool->CommittedBytes() + bytes +
-                          owner->shared_bytes.load(std::memory_order_relaxed) >
-                      owner->payload_capacity)
-                return false;
-              const std::lock_guard lock(limited->mutex);
-              if (limited->active &&
-                  std::chrono::steady_clock::now() - limited->refused <
-                      std::chrono::seconds(1))
-                return false;
-              const auto ceiling = hooks.host_ceiling();
-              const auto state_kind = limited->state_kind;
-              limited->state_kind = nullptr;
-              if (ceiling < bytes)
-                return refuse(
-                    state_kind ? state_kind : "host_reserve",
-                    "segment_bytes=" + std::to_string(bytes) +
-                        " host_headroom_bytes=" + std::to_string(ceiling));
-              // On Windows commit can run out before RAM does, as GPU memory
-              // counts against it. Taking the last of it would fail the
-              // server's own allocations and the GPU driver's (#2500).
-              const auto reserve = mem::HostReserveBytes();
-              if (const auto commit = hooks.available_commit();
-                  commit && (*commit < reserve || *commit - reserve < bytes))
-                return refuse(
-                    "commit_reserve",
-                    "segment_bytes=" + std::to_string(bytes) +
-                        " commit_available_bytes=" + std::to_string(*commit) +
-                        " host_reserve_bytes=" + std::to_string(reserve));
-              // Pinned host pages beside state pages: within the cache's own
-              // share, as without state pages. Only state pages borrow.
-              if (const auto owner = weak.lock();
-                  lends && owner && owner->pool &&
-                  owner->pool->CommittedBytes() + bytes >
-                      mem::StateLedger::Process().LenderGrantBytes())
-                return refuse(
-                    "own_share",
-                    "segment_bytes=" + std::to_string(bytes) +
-                        " committed_bytes=" +
-                        std::to_string(owner->pool->CommittedBytes()));
-              if (!limited->charged)
-                return true;
-              // On a charging host, refuse before committing and registering
-              // a segment that would only be released again.
-              std::size_t heap_free = 0, heap_total = 0;
-              if (mem::MemGetInfo(&heap_free, &heap_total) == hipSuccess &&
-                  hip::HeapFitsAboveReserve(heap_free, bytes))
-                return true;
-              return refuse(
-                  "device_heap_reserve",
-                  "segment_bytes=" + std::to_string(bytes) +
-                      " device_heap_free_bytes=" + std::to_string(heap_free));
+            [admit_host_segment](std::size_t bytes) {
+              return admit_host_segment(bytes, false);
             },
             // Registered pages are charged to the device heap on some hosts
             // only. Where they are, keep its dispatch reserve so session and
@@ -289,15 +320,17 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
               const bool loaded = serving->load(std::memory_order_acquire);
               const auto& state = mem::StateLedger::Process();
               const auto ceiling = hooks.host_ceiling();
-              const auto remember = [limited](const char* kind) {
+              const auto remember = [limited](const char* kind, bool ok) {
                 const std::lock_guard lock(limited->mutex);
                 limited->state_kind = kind;
+                if (ok)
+                  limited->active = false;
               };
               if (!loaded &&
                   state.Totals().lendable_bytes + bytes <=
                       state.LenderGrantBytes() &&
                   ceiling >= bytes) {
-                remember(nullptr);
+                remember(nullptr, true);
                 return true;
               }
               const auto free_bytes =
@@ -307,10 +340,10 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
                   (!loaded || mem::CanCreatePagesWithoutReclaim(bytes));
               if (above_floor &&
                   (ceiling >= bytes || state.OutstandingBytes() >= bytes)) {
-                remember(nullptr);
+                remember(nullptr, true);
                 return true;
               }
-              remember(above_floor ? "host_reserve" : "host_free_floor");
+              remember(above_floor ? "host_reserve" : "host_free_floor", false);
               return false;
             },
             [weak = std::weak_ptr<Backing>(backing)] {
@@ -346,6 +379,9 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
                     "segment_bytes=" +
                     std::to_string(segment_bytes) +
                     " committed_bytes=" + std::to_string(committed_bytes));
+            },
+            [admit_host_segment](std::size_t bytes) {
+              return admit_host_segment(bytes, true);
             }});
     // Prepare a bounded reserve before readiness. The first shared-prefix
     // capture needs more than one segment; preparing 2 GiB avoids moving
@@ -363,6 +399,7 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
       // A refusal while loading is not a refusal while serving.
       const std::lock_guard lock(limited->mutex);
       limited->active = false;
+      limited->state_kind = nullptr;
     }
     // Afterwards the cache grows as captures need it, as without state
     // pages: state pages from free 2 MiB blocks above the free floor, else
@@ -496,7 +533,10 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
     return backing->pool ? backing->pool->SurrenderedBytes() : 0;
   };
   result->lent_backing_bytes = [backing]() -> std::size_t {
-    return backing->pool ? backing->pool->LentPages() * mem::kPageBytes : 0;
+    return backing->pool ? backing->pool->LentBytes() : 0;
+  };
+  result->retired_backing_bytes = [backing]() -> std::size_t {
+    return backing->pool ? backing->pool->RetiredBytes() : 0;
   };
   result->backing_capacity_bytes = [backing]() -> std::size_t {
     return backing->pool ? backing->payload_capacity : 0;
@@ -525,8 +565,16 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
   };
   result->await_capture = [backing] { backing->pool->WaitWhileGrowingAhead(); };
   result->can_capture = [backing](auto payloads) {
+    const bool include_surrendered =
+        !(backing->growth_latched && backing->growth_latched());
     return backing->pool->CanFit(
-        payloads, backing->shared_bytes.load(std::memory_order_relaxed));
+        payloads, backing->shared_bytes.load(std::memory_order_relaxed),
+        include_surrendered);
+  };
+  result->can_capture_headroom = [backing](auto payloads) {
+    return backing->pool->CanFit(
+        payloads, backing->shared_bytes.load(std::memory_order_relaxed),
+        /*include_surrendered=*/false);
   };
   result->owner = backing;
   result->stream = [backing]() -> std::unique_ptr<cache::Stream> {

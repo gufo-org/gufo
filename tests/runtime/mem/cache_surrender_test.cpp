@@ -12,6 +12,7 @@
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "src/runtime/cache/ledger.hpp"
@@ -134,6 +135,33 @@ int main() {
     assert(held[i] && Holds(*held[i], std::byte{0x5a}));
   // A second call finds nothing more.
   assert(backing->Surrender(capacity) == 0);
+
+  // CanFit includes surrendered bytes by default when CommittedBytes() ==
+  // capacity, and excludes them when checking speculative frontier headroom.
+  host_has_room = true;
+  state_pages_free = true;
+  const gufo::cache::PayloadRequest req{
+      {1}, ResourceCategory::kBackingAssigned, 0, 1, kPageBytes};
+  const bool can_fit = backing->CanFit(std::span(&req, 1));
+  const bool can_fit_headroom =
+      backing->CanFit(std::span(&req, 1), 0, /*include_surrendered=*/false);
+  assert(can_fit);
+  assert(!can_fit_headroom);
+
+  // Fragmented-page storm guard: with alternating 2 MiB surrendered state
+  // pages and live odd pages, requesting a contiguous 4 MiB block must skip
+  // isolated 2 MiB islands and recommit the contiguous pinned host segment.
+  {
+    auto big =
+        backing->TryAcquire(ResourceCategory::kPrivateState, 2 * kPageBytes);
+    assert(big);
+    assert(backing->SurrenderedBytes() == state_pages / 2 * kPageBytes);
+    big.reset();
+    // Re-surrender the host segment so the existing test steps below run from
+    // the exact state they expect.
+    assert(backing->Surrender(kSegment) == kSegment);
+    assert(backing->SurrenderedBytes() == released);
+  }
 
   // While the host refuses new pages, nothing comes back.
   host_has_room = false;

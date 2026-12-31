@@ -370,6 +370,155 @@ FakeEngine* device_engine{};
 // native stream, so nothing waits behind work queued there. Native work in the
 // same lease is covered too. Every lease drains its engine copies before its
 // slot returns, and the pool's fences go with the pool.
+void SurrenderedPinnedSegmentRecommitsAtCapacity() {
+  using namespace gufo;
+  cache::ResourceLedger ledger(
+      {kBudgetBytes, kBudgetBytes, kBudgetBytes, kBudgetBytes});
+  hip::ComponentCacheHooks hooks;
+  hooks.transfer_streams = 1;
+  hooks.host_ceiling = [] { return kBudgetBytes; };
+  hooks.warn = [](std::string_view) {};
+  hooks.info = [](std::string_view) {};
+  auto resources = hip::CreateHipComponentCacheResources(
+      std::make_unique<Adapter>(), ledger, std::move(hooks));
+  resources->commit_backing(kBudgetBytes);
+  const std::size_t capacity = resources->backing_capacity_bytes();
+  assert(capacity == 16384);
+  const cache::PayloadRequest req{cache::testing::kRecurrent,
+                                  cache::ResourceCategory::kPrivateState, 0, 0,
+                                  32};
+  {
+    std::vector<cache::ComponentCaptureBuffer> held;
+    for (std::size_t i = 0; i < 4; ++i)
+      held.push_back(resources->allocate(req));
+    assert(resources->committed_backing_bytes() == capacity);
+  }
+  const std::size_t released = resources->release_host(capacity);
+  assert(released == capacity);
+  assert(resources->surrendered_backing_bytes() == capacity);
+  assert(resources->committed_backing_bytes() == capacity);
+  assert(resources->can_capture(std::span(&req, 1)));
+  resources->prepare_capture(4096);
+  resources->await_capture();
+  assert(resources->surrendered_backing_bytes() < capacity);
+  {
+    auto buf = resources->allocate(req);
+    assert(!buf.bytes.empty());
+  }
+  assert(resources->surrendered_backing_bytes() == 0);
+  resources.reset();
+  assert(registered.empty() && registered_bytes == 0);
+}
+
+void SurrenderedRecommitHeadroomAndGrowCap() {
+  using namespace gufo;
+  // 1) can_capture_headroom must exclude surrendered backing even when
+  // can_capture includes it.
+  {
+    cache::ResourceLedger ledger(
+        {kBudgetBytes, kBudgetBytes, kBudgetBytes, kBudgetBytes});
+    hip::ComponentCacheHooks hooks;
+    hooks.transfer_streams = 1;
+    hooks.host_ceiling = [] { return kBudgetBytes; };
+    hooks.warn = [](std::string_view) {};
+    hooks.info = [](std::string_view) {};
+    auto resources = hip::CreateHipComponentCacheResources(
+        std::make_unique<Adapter>(), ledger, std::move(hooks));
+    resources->commit_backing(kBudgetBytes);
+    const std::size_t capacity = resources->backing_capacity_bytes();
+    const cache::PayloadRequest req{cache::testing::kRecurrent,
+                                    cache::ResourceCategory::kPrivateState, 0,
+                                    0, 32};
+    assert(resources->release_host(capacity) == capacity);
+    assert(resources->surrendered_backing_bytes() == capacity);
+    assert(resources->can_capture(std::span(&req, 1)));
+    assert(resources->can_capture_headroom &&
+           !resources->can_capture_headroom(std::span(&req, 1)));
+    // Once recommitted, can_capture_headroom accepts it again.
+    {
+      auto block = resources->allocate(req);
+      assert(!block.bytes.empty());
+      assert(resources->can_capture_headroom(std::span(&req, 1)));
+    }
+    resources.reset();
+    assert(registered.empty() && registered_bytes == 0);
+  }
+  // 2) Direct CommittedBackingPool::admit_segment vs admit_recommit_segment:
+  // segment 0 commits via admit_segment, surrenders, recommits via
+  // admit_recommit_segment, and growing segment 1 still routes through
+  // admit_segment (never bypassing payload_capacity via surrendered bytes).
+  {
+    constexpr std::size_t kBlock = 4096;
+    constexpr std::size_t kCap = 2 * kBlock;
+    constexpr std::size_t kMeta = 16384;
+    cache::ResourceLedger ledger({kCap + kMeta, kCap + kMeta, 0, kCap + kMeta});
+    std::size_t grow_admits = 0, recommit_admits = 0;
+    hip::BackingPoolConfig cfg{};
+    cfg.ram_bytes = kCap + kMeta;
+    cfg.block_bytes = kBlock;
+    cfg.metadata_headroom_bytes = kMeta;
+    cfg.segment_bytes = kBlock;
+    cfg.admit_segment = [&](std::size_t) {
+      ++grow_admits;
+      return grow_admits == 1;
+    };
+    cfg.admit_recommit_segment = [&](std::size_t) {
+      ++recommit_admits;
+      return true;
+    };
+    hip::CommittedBackingPool pool(ledger, std::move(cfg));
+    {
+      auto first = pool.TryAcquire(cache::ResourceCategory::kPrivateState, 32);
+      assert(first && grow_admits == 1 && recommit_admits == 0);
+    }
+    assert(pool.Surrender(kBlock) == kBlock);
+    assert(pool.SurrenderedBytes() == kBlock);
+    // Re-acquiring fits in surrendered segment 0 via admit_recommit_segment.
+    auto recommitted =
+        pool.TryAcquire(cache::ResourceCategory::kPrivateState, 32);
+    assert(recommitted && grow_admits == 1 && recommit_admits == 1);
+    assert(pool.SurrenderedBytes() == 0);
+    // A second concurrent block requires new segment 1 via admit_segment, which
+    // refuses cleanly.
+    assert(!pool.TryAcquire(cache::ResourceCategory::kPrivateState, 32));
+    assert(grow_admits == 2 && recommit_admits == 1);
+  }
+  // 3) Partial tail segment smaller than min_blocks is skipped during Recommit.
+  {
+    constexpr std::size_t kBlock = 4096;
+    constexpr std::size_t kSeg = 2 * kBlock;
+    constexpr std::size_t kCap = 3 * kBlock;  // seg 0 = 2 blocks, seg 1 = 1
+    constexpr std::size_t kMeta = 16384;
+    cache::ResourceLedger ledger({kCap + kMeta, kCap + kMeta, 0, kCap + kMeta});
+    hip::BackingPoolConfig cfg{};
+    cfg.ram_bytes = kCap + kMeta;
+    cfg.block_bytes = kBlock;
+    cfg.metadata_headroom_bytes = kMeta;
+    cfg.segment_bytes = kSeg;
+    hip::CommittedBackingPool pool(ledger, std::move(cfg));
+    {
+      auto a = pool.TryAcquire(cache::ResourceCategory::kPrivateState, kSeg);
+      auto b = pool.TryAcquire(cache::ResourceCategory::kPrivateState, kBlock);
+      assert(a && b);
+      // Surrender only the 1-block tail segment while seg 0 stays occupied.
+      b.reset();
+      assert(pool.Surrender(kBlock) == kBlock);
+      assert(pool.SurrenderedBytes() == kBlock);
+      // Requesting a 2-block allocation must not recommit the 1-block tail.
+      assert(!pool.TryAcquire(cache::ResourceCategory::kPrivateState, kSeg));
+      assert(pool.SurrenderedBytes() == kBlock);
+    }
+    // Releasing seg 0 and surrendering it lets a 2-block allocation skip tail
+    // seg 1 and recommit full seg 0 directly.
+    assert(pool.Surrender(kSeg) == kSeg);
+    assert(pool.SurrenderedBytes() == kCap);
+    auto big = pool.TryAcquire(cache::ResourceCategory::kPrivateState, kSeg);
+    assert(big);
+    assert(pool.SurrenderedBytes() == kBlock);
+  }
+  assert(registered.empty() && registered_bytes == 0);
+}
+
 void EngineTransfers() {
   using namespace gufo;
   FakeEngine engine;
@@ -1179,5 +1328,7 @@ int main() {
   StagingBackingStaysUnderPressure();
   EngineTransfers();
   ComponentRestoreEngine();
+  SurrenderedPinnedSegmentRecommitsAtCapacity();
+  SurrenderedRecommitHeadroomAndGrowCap();
   assert(!live_streams && !live_events);
 }
