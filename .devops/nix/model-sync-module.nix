@@ -22,7 +22,11 @@ in
     models = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
-      description = "Model IDs to track; each must be offered by an extension built into the package.";
+      description = ''
+        Model IDs to track, each offered by an extension built into the
+        package, and links to LoRA adapters on huggingface.co. A link to a
+        branch follows it; a link to a commit never changes.
+      '';
     };
     directory = lib.mkOption {
       type = lib.types.str;

@@ -18,13 +18,15 @@ let
     gufo.extensionMetadata.models
       or (throw "gufo model sync: the Gufo package exposes no extensionMetadata; build it with extensions instead of wrapping it")
   );
-  unknown = lib.subtractLists known models;
+  # A LoRA adapter's link needs no extension; the CLI checks what it names.
+  isLink = model: builtins.match "https://(huggingface|hf)\\.co/[^/]+/[^/]+/(blob|resolve|tree)/.+" model != null;
+  unknown = lib.filter (model: !isLink model) (lib.subtractLists known models);
   specification = builtins.toJSON (lib.unique models);
 in
 assert lib.assertMsg (lib.all builtins.isString models) "gufo model sync: models must be strings";
 assert lib.assertMsg (
   lib.filter (model: !(lib.hasPrefix "loom-fun/" model)) unknown == [ ]
-) "gufo model sync: the Gufo package offers no models ${lib.concatStringsSep ", " unknown}; it offers ${lib.concatStringsSep ", " known}";
+) "gufo model sync: the Gufo package offers no models ${lib.concatStringsSep ", " unknown}; give a LoRA adapter as its https://huggingface.co/<OWNER>/<NAME>/blob/<REVISION>/<FILE> link; it offers ${lib.concatStringsSep ", " known}";
 assert lib.assertMsg (lib.hasPrefix "/" directory) "gufo model sync: directory must be absolute";
 assert lib.assertMsg (builtins.isBool clean) "gufo model sync: clean must be a boolean";
 # Without a model to keep, clean would keep every installed one.

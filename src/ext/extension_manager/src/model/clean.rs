@@ -9,17 +9,13 @@
 //! top-level entry is listed but never deleted; hidden ones (the store lock,
 //! locks of the tools that drive gufo) are not even listed.
 
-use super::{Locked, bytes, catalog, find_installed, lock, store};
+use super::{Locked, RESERVED, bytes, catalog, find_installed, is_reserved, lock, store};
 use crate::config::Config;
 use crate::error::{Error, Result, fail};
 use crate::fs;
 use crate::host::{Host, Stream, print};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-
-/// The store's own top-level entries; a model ID equal to one never names
-/// a model directory clean may delete.
-const RESERVED: [&[u8]; 3] = [b"installed.json", b"blobs", b"downloads"];
 
 /// One listed path.
 struct Entry {
@@ -173,7 +169,7 @@ pub fn clean(host: &mut impl Host, config: &Config, keep: &[&[u8]], delete: bool
             }
         }
         let path = fs::path(model.id.as_bytes());
-        let reserved = RESERVED.contains(&model.id.as_bytes());
+        let reserved = is_reserved(model.id.as_bytes());
         let reason = match reserved {
             true => "installed, not kept; its ID is a store entry, so remove it by hand",
             false => "installed, not kept",
