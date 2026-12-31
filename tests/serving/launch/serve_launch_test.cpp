@@ -322,6 +322,17 @@ void TestStopEndsPairWatch() {
           "a normal stop ends the pair watch");
 }
 
+/// httpx, and so the OpenAI SDK, reuses a connection for up to 5 s, aiohttp for
+/// up to 15 s. Closing one at the same moment loses the request sent on it.
+void TestIdleConnectionsOutliveClientPools() {
+  const ext::Registry registry;
+  server::ServeLaunchContext context(registry, {},
+                                     {.command = "serve llm", .tokens = {}});
+  const auto config = context.Served().config;
+  Require(config.keep_alive == 1 && config.keep_alive_idle_timeout_ms > 15'000,
+          "the server keeps idle connections longer than its clients do");
+}
+
 int main() {
   TestCheckOnly();
   TestModelOwnership();
@@ -330,6 +341,7 @@ int main() {
   TestTextErrors();
   TestProviderOptions();
   TestStopEndsPairWatch();
+  TestIdleConnectionsOutliveClientPools();
   std::cout << "serve_launch_test passed\n";
   return 0;
 }
