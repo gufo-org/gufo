@@ -229,9 +229,11 @@ void ds41_engine_prepare_route_guesses(ds41_engine* engine);
 /* Device features [rows][3 * dim] of positions [*pos0, *pos0 + *rows). */
 const float* ds41_decoder_features(const ds41_decoder* d, uint32_t* pos0,
                                    uint32_t* rows);
-/* Row-major out[t] = W x[t] for a [rows, k] weight of GGUF `type`. */
+/* Row-major out[t] = W x[t] for a [rows, k] weight of GGUF `type`, on the
+ * kernels of a decode batch or, with `prompt`, of a prompt pass. */
 bool ds41_v41_linear(uint32_t type, const void* w, uint32_t rows, uint32_t k,
-                     const float* x, float* out, uint32_t n);
+                     const float* x, float* out, uint32_t n,
+                     bool prompt = false);
 /* The target's output head and token embedding. */
 bool ds41_decoder_output_head(const ds41_decoder* d, const float* x,
                               float* logits, uint32_t n);

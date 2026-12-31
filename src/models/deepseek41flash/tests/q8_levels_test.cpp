@@ -1,5 +1,6 @@
 // Q8_0 matrices packed as FP8 levels (ds41_q8_levels.hpp) against the Q8_0
-// matrices themselves: every kernel that takes both must return the same bits.
+// matrices themselves: every kernel that takes both must return the same bits,
+// and the decoder must have one for every row count.
 #include <hip/hip_runtime.h>
 
 #include <cmath>
@@ -12,6 +13,7 @@
 #include <vector>
 
 #include "ds41_v41.h"
+#include "v41_dspark.h"
 
 namespace {
 
@@ -127,7 +129,7 @@ void TestShape(std::mt19937& rng, const Buffer& x, uint32_t m, uint32_t k,
     return type == kQ8 ? pair.q8.data() : pair.levels.data();
   };
   const std::string shape = std::to_string(m) + " x " + std::to_string(k);
-  for (const uint32_t n : {1u, 2u, 3u, 4u, 6u, 8u, 16u}) {
+  for (const uint32_t n : {1u, 2u, 3u, 4u, 6u, 7u, 8u, 16u}) {
     const std::string at = shape + ", " + std::to_string(n) + " tokens, ";
     Same(at + "gemv", static_cast<uint64_t>(n) * m, [&](int type, float* y) {
       return ds41_v41_gemv(type, of(w, type), x.floats(), y, m, k, 0, slices, n,
@@ -164,6 +166,33 @@ void TestChain(std::mt19937& rng, const Buffer& x) {
   });
 }
 
+// The decoder's choice of kernel, in decode batches and in prompt passes of
+// every width around the limits between its kernels. A prompt pass of 7-8 rows
+// runs Q8_0 on a Q8_1 kernel that packed matrices do not have: they keep the
+// arithmetic of a decode batch.
+void TestDecoderRows(std::mt19937& rng, const Buffer& x, uint32_t m,
+                     uint32_t k) {
+  const Pair w(Fp8Matrix(rng, m, k), m, k);
+  const std::string shape = std::to_string(m) + " x " + std::to_string(k);
+  const auto run = [&](int type, uint32_t n, bool prompt) {
+    const uint64_t count = static_cast<uint64_t>(n) * m;
+    const Buffer out(count * sizeof(float));
+    Check(ds41_v41_linear(type, type == kQ8 ? w.q8.data() : w.levels.data(), m,
+                          k, x.floats(), out.floats(), n, prompt),
+          shape + ", " + std::to_string(n) + " rows of type " +
+              std::to_string(type) + (prompt ? ", prompt" : ", decode") +
+              ": no kernel");
+    return out.Read<uint32_t>(count);
+  };
+  for (uint32_t n = 1; n <= 20; ++n) {
+    const std::string at = shape + ", " + std::to_string(n) + " rows, ";
+    const auto decode = run(kLevels, n, false), prompt = run(kLevels, n, true);
+    Check(decode == run(kQ8, n, false), at + "decode: results differ");
+    Check(prompt == (n == 7 || n == 8 ? decode : run(kQ8, n, true)),
+          at + "prompt: results differ");
+  }
+}
+
 // One value that no FP8 weight gives keeps the whole matrix as it was.
 void TestOtherValues(std::mt19937& rng) {
   constexpr uint32_t m = 128, k = 1024;
@@ -198,6 +227,8 @@ int main() {
     TestShape(rng, x, 128, 768, 2);
     TestShape(rng, x, 128, 512, 1);
     TestChain(rng, x);
+    TestDecoderRows(rng, x, 256, 1280);
+    TestDecoderRows(rng, x, 512, 4096);
     TestOtherValues(rng);
   } catch (const std::exception& error) {
     std::fprintf(stderr, "FAIL: %s\n", error.what());

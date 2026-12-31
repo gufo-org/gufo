@@ -127,7 +127,10 @@ context, or one whose runner declares it independent of the tokenization, as
 Inkling 2 does for prompts without images. An unchanged retry of such a
 prompt is rewritten to the same tokens when a checkpoint retains them, so an
 identical request samples identical output. A prompt whose own tokens already
-begin a frontier is never rewritten. Only frontiers that ran the prompt's text
+begin a frontier is never rewritten. Whitespace that the reply had and the
+prompt lacks still repeats it where the template or the response parser trimmed
+it: at the start and end of a reply and before the token that closes its
+reasoning. A TP=2 pair rewrites no prompt. Only frontiers that ran the prompt's text
 adapter selection count, live, retained or on disk: another selection's
 frontier neither rewrites the prompt nor keeps its tokens.
 An adapted prompt with image positions is never rewritten: its selection's input identity covers the whole prompt, so only a context independent of the tokenization can follow a rewrite.

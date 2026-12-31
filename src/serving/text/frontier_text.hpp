@@ -36,9 +36,10 @@ struct TrimEdges {
 // of the frontier, ending at one of its token boundaries, covers that prefix.
 // Only tokens past an ID mismatch are decoded; equal IDs at a shared boundary
 // are skipped as they are. The template trims whitespace
-// around message content, so frontier whitespace the prompt lacks matches
-// only at the edges of a reply, where the frontier ends or both continue with
-// the same token. Whitespace a client removed elsewhere is an edit.
+// around message content, and the response parser around reasoning, so frontier
+// whitespace the prompt lacks matches only at the edges of a reply or at the
+// end of its reasoning, where the frontier ends or both continue with the same
+// token. Whitespace a client removed elsewhere is an edit.
 std::optional<FrontierEnd> FrontierTextEnd(
     std::span<const ContinuationToken> frontier,
     std::span<const ContinuationToken> prompt, std::size_t common,

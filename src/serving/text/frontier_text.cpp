@@ -52,6 +52,15 @@ std::optional<FrontierEnd> FrontierTextEnd(
   const auto piece = [&](ContinuationToken token) {
     return runner.Decode(std::span<const ContinuationToken>(&token, 1));
   };
+  // Whether frontier token `at` closes a reply's reasoning, whose end the
+  // client got without its whitespace.
+  const auto closes_reasoning = [&](std::size_t at) {
+    if (edges.starts.empty() || at < edges.starts.front() ||
+        at == frontier.size())
+      return false;
+    const auto close = runner.ReasoningDelimiters().close;
+    return !close.empty() && piece(frontier[at]) == close;
+  };
   std::size_t f = common, p = common;
   // Bytes one side has consumed past the other's last token boundary.
   std::string ahead;
@@ -104,7 +113,8 @@ std::optional<FrontierEnd> FrontierTextEnd(
         return std::nullopt;
       if (std::ranges::find(edges.ends, f) == edges.ends.end() &&
           (!whole ||
-           std::ranges::find(edges.starts, first) == edges.starts.end()))
+           std::ranges::find(edges.starts, first) == edges.starts.end()) &&
+          !closes_reasoning(f))
         return std::nullopt;
       trimmed = true;
       ahead.clear();
