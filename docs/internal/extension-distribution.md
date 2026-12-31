@@ -150,6 +150,11 @@ cmake --install build/release --prefix /absolute/path/to/install
 /absolute/path/to/install/bin/gufo diagnose --section extensions --json
 ```
 
+`--target gufo` doesn't compile the NPU designs, so this install has none. To
+use `--npu`, add `npu_designs` to the targets, here and in the Windows recipe
+below. The target exists when configure finds a Python with mlir-aie, as in
+`nix develop`.
+
 `-DGUFO_EXTENSIONS=<names>` selects an exact set; include every `depends`.
 Official builds use `-DGUFO_EXTENSIONS_FROM_LOCK=ON`, which excludes anything
 not in the lock. A redistributor wanting its own curated set maintains its own

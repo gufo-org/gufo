@@ -128,6 +128,29 @@ class NpuArtifactsTest(unittest.TestCase):
                 self.assertTrue(missing.is_file())
                 self.assertEqual(unchanged.stat().st_mtime_ns, before)
 
+    def test_install_without_built_designs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'aie').mkdir()
+            (root / 'aie/__init__.py').touch()
+            (root / 'aie/iron.py').touch()
+            (root / 'CMakeLists.txt').write_text(
+                'cmake_minimum_required(VERSION 3.25)\nproject(test NONE)\n'
+                f'include("{ROOT.as_posix()}/cmake/GufoNpuDesigns.cmake")\n'
+                f'include("{ROOT.as_posix()}/cmake/GufoNpuDesignList.cmake")\n')
+            for required in ('OFF', 'ON'):
+                build = root / f'build-{required}'
+                with patch.dict(os.environ, {'PEANO_INSTALL_DIR': str(root), 'PYTHONPATH': str(root)}):
+                    subprocess.run(['cmake', '-S', str(root), '-B', str(build),
+                                    '-DCMAKE_SYSTEM_NAME=Linux', f'-DGUFO_IRON_PYTHON={sys.executable}',
+                                    f'-DGUFO_NPU_DESIGNS_REQUIRED={required}'],
+                                   check=True, capture_output=True)
+                result = subprocess.run(['cmake', '--install', str(build), '--prefix',
+                                         str(root / f'installed-{required}')],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, required == 'OFF', result.stdout + result.stderr)
+                self.assertEqual('INSTALL cannot find' in result.stderr, required == 'ON', result.stderr)
+
     def test_prebuilt_install_and_completeness(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

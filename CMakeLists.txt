@@ -890,6 +890,11 @@ if (WIN32)
   target_sources(gufo PRIVATE src/platform/os/windows.manifest)
 endif()
 
+# Installing gufo installs its shell completions, so building it writes them.
+if (TARGET gufo_completions)
+  add_dependencies(gufo gufo_completions)
+endif()
+
 if (NOT WIN32)
   add_custom_target(gufo-server ALL
     COMMAND ${CMAKE_COMMAND} -E create_symlink $<TARGET_FILE_NAME:gufo> ${CMAKE_CURRENT_BINARY_DIR}/gufo-server

@@ -7,7 +7,8 @@
 # Peano from PEANO_INSTALL_DIR (default: the llvm-aie wheel in that Python).
 # Without one, designs and their device tests are skipped; runtimes then load
 # designs from directories given at run time.
-# GUFO_NPU_DESIGNS_REQUIRED=ON (release builds) makes a missing IRON an error.
+# GUFO_NPU_DESIGNS_REQUIRED=ON (release builds) makes a missing IRON an error,
+# and installing without the compiled designs too.
 # GUFO_NPU_PREBUILT_DESIGNS=<dir> installs designs compiled elsewhere
 # (<dir>/<name>/, e.g. the Nix npu-designs derivation) instead.
 include_guard(GLOBAL)
@@ -33,7 +34,7 @@ if(NOT _gufo_iron_default AND WIN32 AND EXISTS "C:/iron/Scripts/python.exe")
 endif()
 set(GUFO_IRON_PYTHON "${_gufo_iron_default}" CACHE FILEPATH
   "Python with mlir-aie (IRON) for compiling NPU designs; empty skips them")
-option(GUFO_NPU_DESIGNS_REQUIRED "Fail configure when the NPU designs cannot be compiled" OFF)
+option(GUFO_NPU_DESIGNS_REQUIRED "Fail when the NPU designs cannot be compiled or, at install, were not" OFF)
 # IRON caches compiled designs and kernel objects here, keyed on their inputs;
 # CI keeps it across runs so unchanged designs are not recompiled. Default:
 # the build tree (sandboxed builds have no writable home).
@@ -116,8 +117,9 @@ endif()
 # OUTPUTS names, plus EXTRA_OUTPUTS. VARIANTS
 # get separate build rules passing the variant as the second script argument.
 # All declared files install to
-# share/gufo/npu/<name> (Windows: bin/npu/<name>, beside gufo.exe). Sets
-# <name>_NPU_DIR in the caller's scope.
+# share/gufo/npu/<name> (Windows: bin/npu/<name>, beside gufo.exe). A build of
+# selected targets may leave them out: installing it then skips them, unless
+# GUFO_NPU_DESIGNS_REQUIRED is on. Sets <name>_NPU_DIR in the caller's scope.
 function(gufo_npu_design name)
   if(GUFO_NPU_DESIGN AND NOT name STREQUAL GUFO_NPU_DESIGN)
     return()
@@ -226,5 +228,9 @@ function(gufo_npu_design name)
   endif()
   add_custom_target(npu_design_${name} ALL DEPENDS ${outputs})
   add_dependencies(npu_designs npu_design_${name})
-  install(FILES ${outputs} DESTINATION "${destination}")
+  set(optional OPTIONAL)
+  if(GUFO_NPU_DESIGNS_REQUIRED)
+    set(optional)
+  endif()
+  install(FILES ${outputs} DESTINATION "${destination}" ${optional})
 endfunction()
