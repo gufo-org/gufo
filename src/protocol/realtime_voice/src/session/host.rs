@@ -1,0 +1,39 @@
+use super::{DuplexState, Settings, Transcription, VadSettings};
+
+pub trait Host {
+    fn send_event(&mut self, json: &str) -> bool;
+    /// Turn-based, or the state after the last continuous append.
+    fn duplex_state(&self) -> DuplexState {
+        DuplexState::TurnBased
+    }
+    /// Mono samples at the wire rate. Zero means no fixed unit size.
+    fn duplex_unit_samples(&self) -> usize {
+        0
+    }
+    /// Serialized with appends, including when no Respond is running.
+    fn interrupt(&mut self) -> Result<(), String> {
+        Err("this conversation cannot be interrupted".into())
+    }
+    /// One asynchronous duplex result, identified by the original call.
+    fn add_tool_output(&mut self, _call_id: &str, _output: &str) -> Result<(), String> {
+        Err("this conversation cannot accept duplex tool results".into())
+    }
+    fn configure(&mut self, settings: &Settings) -> Result<(), String>;
+    fn on_vad_settings(&mut self, vad: Option<VadSettings>);
+    /// `record`: the host keeps the turn's audio for `transcribe_turn`.
+    fn append_audio(&mut self, pcm: &[u8], record: bool) -> Result<(), String>;
+    fn commit_audio(&mut self) -> Result<bool, String>;
+    fn clear_audio(&mut self) -> Result<(), String>;
+    fn truncate_reply(&mut self, samples: usize) -> Result<(), String>;
+    fn add_user_text(&mut self, text: &str) -> Result<(), String>;
+    fn add_tool_outputs(&mut self, outputs: &[String]) -> Result<(), String>;
+    /// Whether `name` names the served model (`audio.input.transcription.model`).
+    fn serves_model(&mut self, name: &str) -> bool;
+    /// Transcribes the recorded audio of the user turn committed last.
+    fn transcribe_turn(&mut self, transcription: &Transcription) -> Result<String, String>;
+    /// Removes the latest user turn, which nothing has followed.
+    fn delete_user_turn(&mut self) -> Result<(), String>;
+    /// Whether replies honour `response_instructions`, `out_of_band` and
+    /// `call_tools`.
+    fn supports_response_options(&mut self) -> bool;
+}

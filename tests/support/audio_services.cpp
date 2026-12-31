@@ -369,13 +369,14 @@ GufoAudioReplyEvents ReplyEvents(ReplyCall& call) {
         });
       },
       .on_tool_call =
-          [](void* call, GufoServeBytes name,
-             GufoServeBytes arguments) noexcept {
+          [](void* call, GufoServeBytes name, GufoServeBytes arguments,
+             GufoServeBytes call_id) noexcept {
             core::ffi::Call<ReplyCall>(call, [&](ReplyCall& self) {
               if (self.reply != nullptr)
                 self.reply->calls.push_back(
                     {.name = std::string(ServeText(name)),
-                     .arguments = std::string(ServeText(arguments))});
+                     .arguments = std::string(ServeText(arguments)),
+                     .call_id = std::string(ServeText(call_id))});
             });
           },
   };
@@ -417,6 +418,32 @@ public:
       bytes.push_back(ServeBytes(output));
     return Ask(error, model_.add_tool_outputs, bytes.data(), bytes.size());
   }
+  DuplexState duplex_state() const noexcept override {
+    if (!model_.duplex_state)
+      return DuplexState::kTurnBased;
+    switch (model_.duplex_state(conversation_.get())) {
+      case GUFO_AUDIO_LISTENING:
+        return DuplexState::kListening;
+      case GUFO_AUDIO_REPLY_READY:
+        return DuplexState::kReplyReady;
+      case GUFO_AUDIO_TURN_BASED:
+        break;
+    }
+    return DuplexState::kTurnBased;
+  }
+  std::size_t duplex_unit_samples() const noexcept override {
+    return model_.duplex_unit_samples
+               ? model_.duplex_unit_samples(conversation_.get())
+               : 0;
+  }
+  bool Interrupt(std::string* error) override {
+    return Ask(error, model_.interrupt);
+  }
+  bool AddToolOutput(std::string_view call_id, std::string_view output,
+                     std::string* error) override {
+    return Ask(error, model_.add_tool_output, ServeBytes(call_id),
+               ServeBytes(output));
+  }
   bool Respond(const Settings& settings, const Callbacks& callbacks,
                Reply* reply, std::string* error) override {
     const TableSettings raw(settings);
@@ -436,6 +463,17 @@ public:
       reply->first_text_ms = facts.first_text_ms;
       reply->first_audio_ms = facts.first_audio_ms;
       reply->total_ms = facts.total_ms;
+      switch (facts.turn) {
+        case GUFO_AUDIO_TURN_ENDED:
+          reply->turn = Turn::kEnded;
+          break;
+        case GUFO_AUDIO_TURN_CONTINUES:
+          reply->turn = Turn::kContinues;
+          break;
+        case GUFO_AUDIO_TURN_YIELDED:
+          reply->turn = Turn::kYielded;
+          break;
+      }
     }
     return answer.End(ok, error);
   }

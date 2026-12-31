@@ -1581,6 +1581,13 @@ endfunction()
   set_tests_properties(late_cancellation_test PROPERTIES
     LABELS "cpu;server;audio" TIMEOUT 30)
 
+  add_executable(voice_duplex_test
+    tests/serving/audio/voice_duplex_test.cpp)
+  target_link_libraries(voice_duplex_test PRIVATE gufo_test_text)
+  add_test(NAME voice_duplex_test COMMAND voice_duplex_test)
+  set_tests_properties(voice_duplex_test PROPERTIES
+    LABELS "cpu;server;audio" TIMEOUT 30)
+
   add_executable(voice_clear_desync_test
     tests/serving/audio/voice_clear_desync_test.cpp)
   target_link_libraries(voice_clear_desync_test PRIVATE gufo_test_text)

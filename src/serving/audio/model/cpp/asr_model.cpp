@@ -201,6 +201,18 @@ Conversation::Settings SettingsOf(const GufoAudioConversationSettings& raw) {
   return settings;
 }
 
+GufoAudioTurn TurnOf(Conversation::Turn turn) {
+  switch (turn) {
+    case Conversation::Turn::kContinues:
+      return GUFO_AUDIO_TURN_CONTINUES;
+    case Conversation::Turn::kYielded:
+      return GUFO_AUDIO_TURN_YIELDED;
+    case Conversation::Turn::kEnded:
+      break;
+  }
+  return GUFO_AUDIO_TURN_ENDED;
+}
+
 bool Respond(void* conversation, const GufoAudioConversationSettings* settings,
              const GufoAudioReplyEvents* events, GufoAudioReply* facts,
              const GufoAudioModelOut* out) noexcept {
@@ -231,10 +243,12 @@ bool Respond(void* conversation, const GufoAudioConversationSettings* settings,
         .first_text_ms = reply.first_text_ms,
         .first_audio_ms = reply.first_audio_ms,
         .total_ms = reply.total_ms,
+        .turn = TurnOf(reply.turn),
     };
     for (const auto& call : reply.calls)
       events->on_tool_call(events->call, ServeBytes(call.name),
-                           ServeBytes(call.arguments));
+                           ServeBytes(call.arguments),
+                           ServeBytes(call.call_id));
     return ok;
   });
 }
@@ -318,6 +332,34 @@ void AddConversationCalls(GufoAsrModel& table) {
     });
   };
   table.respond = Respond;
+  table.duplex_state = [](void* conversation) noexcept {
+    switch (ConversationOf(conversation).duplex_state()) {
+      case Conversation::DuplexState::kListening:
+        return GUFO_AUDIO_LISTENING;
+      case Conversation::DuplexState::kReplyReady:
+        return GUFO_AUDIO_REPLY_READY;
+      case Conversation::DuplexState::kTurnBased:
+        break;
+    }
+    return GUFO_AUDIO_TURN_BASED;
+  };
+  table.duplex_unit_samples = [](void* conversation) noexcept {
+    return ConversationOf(conversation).duplex_unit_samples();
+  };
+  table.interrupt = [](void* conversation,
+                       const GufoAudioModelOut* out) noexcept {
+    return ModelCall(out, [&](std::string* error) {
+      return ConversationOf(conversation).Interrupt(error);
+    });
+  };
+  table.add_tool_output = [](void* conversation, GufoServeBytes call_id,
+                             GufoServeBytes output,
+                             const GufoAudioModelOut* out) noexcept {
+    return ModelCall(out, [&](std::string* error) {
+      return ConversationOf(conversation)
+          .AddToolOutput(ServeText(call_id), ServeText(output), error);
+    });
+  };
 }
 
 }  // namespace

@@ -66,6 +66,48 @@ gufo serve --max-request-bytes 268435456 asr --model qwen3-asr
 
 Messages are limited to 4 MiB, and queued input to 8 MiB or 128 messages.
 
+### Continuous duplex
+
+Connect to `/v1/realtime` without `intent`. A `duplex` object in the
+session on `session.created` and `session.updated` means the model listens
+while it speaks and decides when to answer. Its `unit_samples` is the
+number of mono 24 kHz samples per model step, or `null` for an unspecified
+size. For example, 1920 samples take 80 ms. Smaller packets can add up to
+one unit. Send at most one unit per append. A provider can refuse more,
+which ends the reply in progress as failed.
+
+Keep sending signed 16-bit little-endian PCM, including silence, even
+during playback. Each append holds base64 audio. These three silent
+samples show the wire format.
+
+```json
+{"type":"input_audio_buffer.append","audio":"AAAAAAAA"}
+```
+
+Leave `audio.input.turn_detection` and `audio.input.transcription` at
+`null`. Read replies concurrently. A turn can span many input units
+between `response.created` and `response.done`. Play chunks from
+`response.output_audio.delta` in the same PCM format and read
+`response.output_audio_transcript.delta` for text.
+
+Use `conversation.item.create` with a `function_call_output` item to
+return a result while audio streams. Echo the original `call_id`.
+A partial input unit allows tool results and `session.update`. Providers
+can still reject changes. Manual commits, `response.create` and audio
+message items are unavailable. The browser page at `/voice` uses
+turn-based controls.
+
+When interrupting, discard queued playback locally and send
+`response.cancel`. Without a response ID it can interrupt work between
+units. A targeted ID must match the current response, or the error code is
+`response_cancel_not_active`. If the model yields, `response.done` carries
+status `cancelled` with `status_details.reason` set to `turn_detected`.
+Drop all queued playback, including audio from earlier responses. The
+response can be empty. Any cancelled response can carry function calls, also
+after `response.cancel`. Still run them and return their results.
+`input_audio_buffer.clear` drops buffered input and cannot retract audio
+already processed.
+
 ## Speech synthesis
 
 `POST /v1/audio/speech` takes `model`, `input`, `voice`, `response_format`,

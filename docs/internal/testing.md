@@ -199,7 +199,10 @@ seeded random texts over a speech socket and compares each segment with a frozen
 copy of the C++ segmenter. `websocket_queue_test` pins how many messages a
 client may be ahead of a session, and that a refused client still reads all it
 was sent. `late_cancellation_test` keeps the cancellation check of a call and
-polls it after the call is over.
+polls it after the call is over. `voice_duplex_test` runs a continuous
+provider behind the socket worker, with cancels that arrive during inference,
+during a reply and after its last poll, a yield that calls tools and results
+in reverse order.
 
 `gguf_header_test` checks the Rust GGUF header parser through its C++ caller,
 `GgufReader::OpenMemory`, with expected results: every metadata value type as

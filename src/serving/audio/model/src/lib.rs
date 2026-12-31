@@ -102,6 +102,17 @@ pub struct GufoAudioConversationSettings {
     pub out_of_band: bool,
 }
 
+/// C enums cross as raw integers, including any unknown variants.
+pub type GufoAudioDuplexState = u32;
+pub const GUFO_AUDIO_TURN_BASED: GufoAudioDuplexState = 0;
+pub const GUFO_AUDIO_LISTENING: GufoAudioDuplexState = 1;
+pub const GUFO_AUDIO_REPLY_READY: GufoAudioDuplexState = 2;
+
+pub type GufoAudioTurn = u32;
+pub const GUFO_AUDIO_TURN_ENDED: GufoAudioTurn = 0;
+pub const GUFO_AUDIO_TURN_CONTINUES: GufoAudioTurn = 1;
+pub const GUFO_AUDIO_TURN_YIELDED: GufoAudioTurn = 2;
+
 /// How a reply went.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
@@ -114,6 +125,7 @@ pub struct GufoAudioReply {
     pub first_text_ms: f64,
     pub first_audio_ms: f64,
     pub total_ms: f64,
+    pub turn: GufoAudioTurn,
 }
 
 /// Takes a reply while it is made.
@@ -126,8 +138,12 @@ pub struct GufoAudioReplyEvents {
     pub on_audio:
         unsafe extern "C" fn(call: *mut c_void, samples: *const f32, sample_count: usize) -> bool,
     pub cancelled: unsafe extern "C" fn(call: *mut c_void) -> bool,
-    pub on_tool_call:
-        unsafe extern "C" fn(call: *mut c_void, name: GufoServeBytes, arguments: GufoServeBytes),
+    pub on_tool_call: unsafe extern "C" fn(
+        call: *mut c_void,
+        name: GufoServeBytes,
+        arguments: GufoServeBytes,
+        call_id: GufoServeBytes,
+    ),
 }
 
 type FreeFn = unsafe extern "C" fn(handle: *mut c_void);
@@ -247,6 +263,18 @@ pub struct GufoAsrModel {
             out: *const GufoAudioModelOut,
         ) -> bool,
     >,
+    pub duplex_state:
+        Option<unsafe extern "C" fn(conversation: *mut c_void) -> GufoAudioDuplexState>,
+    pub duplex_unit_samples: Option<unsafe extern "C" fn(conversation: *mut c_void) -> usize>,
+    pub interrupt: Option<SimpleFn>,
+    pub add_tool_output: Option<
+        unsafe extern "C" fn(
+            conversation: *mut c_void,
+            call_id: GufoServeBytes,
+            output: GufoServeBytes,
+            out: *const GufoAudioModelOut,
+        ) -> bool,
+    >,
 }
 
 impl GufoAsrModel {
@@ -285,6 +313,10 @@ impl GufoAsrModel {
         add_tool_outputs: None,
         delete_user_turn: None,
         respond: None,
+        duplex_state: None,
+        duplex_unit_samples: None,
+        interrupt: None,
+        add_tool_output: None,
     };
 }
 
