@@ -150,7 +150,7 @@ fn duplex_cancel_queues_during_input_and_reaches_the_provider_between_replies() 
 }
 
 #[test]
-fn cancel_after_last_provider_poll_suppresses_calls_and_preserves_usage() {
+fn cancel_after_last_provider_poll_still_publishes_calls_and_usage() {
     let (session, mut host) = streaming();
     let id = start(&session, &mut host);
     session.response_text("Wait", &mut |event| host.send_event(event)).unwrap();
@@ -170,17 +170,47 @@ fn cancel_after_last_provider_poll_suppresses_calls_and_preserves_usage() {
     session
         .cancel_before_finish(cancel.replace(&id, "stale").as_bytes(), &mut host, &mut outcome)
         .unwrap();
-    assert!(!outcome.cancelled);
+    assert_eq!(outcome.turn, Turn::Ended);
     assert_eq!(host.interrupts, 0);
     session.cancel_before_finish(cancel.as_bytes(), &mut host, &mut outcome).unwrap();
-    assert!(outcome.cancelled);
+    assert_eq!(outcome.turn, Turn::Interrupted);
     assert!(session.has_response());
     assert_eq!(host.interrupts, 1);
     session.response_finish(&outcome, &mut |event| host.send_event(event)).unwrap();
     assert_eq!(event_types(&host).iter().filter(|e| *e == "response.done").count(), 1);
     let done = host.events.last().unwrap();
     assert!(done.contains(r#""status":"cancelled""#));
+    assert!(done.contains(r#""reason":"client_cancelled""#));
     assert!(done.contains(r#""total_tokens":9"#));
-    assert!(host.events.iter().all(|e| !e.contains("forecast")));
+    assert!(done.contains(r#""call_id":"late""#));
+    assert_eq!(session.state.lock().unwrap().pending_calls, ["late"]);
+    host.events.clear();
+    let result = r#"{"type":"conversation.item.create","item":{"type":"function_call_output","call_id":"late","output":"ok"}}"#;
+    send(&session, &mut host, result);
+    assert_eq!(event_types(&host), ["conversation.item.created"]);
+    assert_eq!(host.duplex_results, [("late".to_string(), "ok".to_string())]);
+}
+
+#[test]
+fn a_cancel_the_provider_reported_drops_its_calls_even_when_applied_again() {
+    let (session, mut host) = streaming();
+    start(&session, &mut host);
+    let mut outcome = ResponseOutcome {
+        ok: true,
+        cancelled: true,
+        calls: vec![FunctionCall {
+            name: "forecast".into(),
+            arguments: "{}".into(),
+            call_id: "dropped".into(),
+        }],
+        ..Default::default()
+    };
+    // The cancel Respond polled is still queued when it returns.
+    let cancel = br#"{"type":"response.cancel"}"#;
+    session.cancel_before_finish(cancel, &mut host, &mut outcome).unwrap();
+    session.response_finish(&outcome, &mut |event| host.send_event(event)).unwrap();
+    assert_eq!(event_types(&host), ["response.created", "response.done"]);
+    assert!(host.events[1].contains(r#""reason":"client_cancelled""#));
+    assert!(host.events[1].contains(r#""output":[]"#));
     assert!(session.state.lock().unwrap().pending_calls.is_empty());
 }

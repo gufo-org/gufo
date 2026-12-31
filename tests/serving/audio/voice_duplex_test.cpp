@@ -99,6 +99,10 @@ public:
     } else if (unit_ == 3) {
       reply->turn = Turn::kYielded;
       reply->calls = {{"lookup", "{}", "a"}, {"lookup", "{}", "b"}};
+    } else if (unit_ == 4) {
+      // Returns without another poll, so it never sees the cancel.
+      script_.respond.Block();
+      reply->calls = {{"lookup", "{}", "c"}};
     }
     return true;
   }
@@ -170,25 +174,44 @@ int main() {
     script.respond.proceed.release();
     cancelled("client_cancelled");
 
-    // A yield still publishes its calls, and results match by ID.
-    unit();
-    client.Event("response.created");
-    for (const auto* call : {"a", "b"}) {
+    const auto called = [&](std::string_view call) {
       client.Event("response.output_item.added");
       assert(client.Event("response.function_call_arguments.done")
                  .member_str("call_id") == call);
       client.Event("response.output_item.done");
-    }
-    cancelled("turn_detected");
-    assert(script.interrupts == 2 && script.replies == 2);
-    client.Text(packet);
-    for (const auto* call : {"b", "a"}) {
+    };
+    const auto answer = [&](std::string_view call) {
       client.Text(
           R"({"type":"conversation.item.create","item":{"type":"function_call_output","output":"ok","call_id":")" +
           std::string(call) + "\"}}");
       client.Event("conversation.item.created");
-    }
+    };
+
+    // A yield still publishes its calls, and results match by ID.
+    unit();
+    client.Event("response.created");
+    called("a");
+    called("b");
+    cancelled("turn_detected");
+    assert(script.interrupts == 2 && script.replies == 2);
+    client.Text(packet);
+    answer("b");
+    answer("a");
     assert(script.results == "b=ok;a=ok;");
+
+    // So does a cancel that lands after the last poll of Respond.
+    client.Text(packet);
+    client.Event("response.created");
+    script.respond.entered.acquire();
+    client.Text(R"({"type":"response.cancel"})");
+    queued();
+    script.respond.proceed.release();
+    called("c");
+    cancelled("client_cancelled");
+    assert(script.interrupts == 3 && script.replies == 3);
+    client.Text(packet);
+    answer("c");
+    assert(script.results == "b=ok;a=ok;c=ok;");
   }
   server.stop();
 }

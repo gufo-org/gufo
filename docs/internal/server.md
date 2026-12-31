@@ -831,7 +831,9 @@ The worker passes validated input to `AppendAudio` and invokes `Respond`
 on `kReplyReady`. Set `Reply::turn` to `kContinues` to keep the current
 response open, `kEnded` to finish normally or `kYielded` to cancel playback
 when the model gives the floor back. Calls returned with a yield are still
-published. Keep tool call IDs unique throughout the session. Gufo checks only
+published, and so are calls from a `Respond` that returned before it saw a
+cancel. Only a reply that reports `cancelled`, `incomplete` or an error drops
+its calls. Keep tool call IDs unique throughout the session. Gufo checks only
 pending calls. Cancellation leaves published calls pending.
 `AddToolOutput` receives the original ID and result on
 the worker, including when results arrive out of order.

@@ -268,6 +268,8 @@ public:
   /// with AppendAudio and Respond, including after inference. Preserve any
   /// partial input for the next append. Continuous providers implement
   /// this. It can run with no reply open or after a cancelled Respond.
+  /// Keep calls that a Respond returned without `cancelled` or
+  /// `incomplete`: the client still receives them and can answer.
   virtual bool Interrupt(std::string* error) {
     *error = "this conversation cannot be interrupted";
     return false;

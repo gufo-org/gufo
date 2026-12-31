@@ -428,7 +428,8 @@ impl Session {
     }
 
     /// Apply a queued cancellation after Respond returns but before
-    /// response_finish publishes this unit's calls, usage and status.
+    /// response_finish publishes this unit's calls, usage and status. Calls
+    /// from a Respond that did not report the cancel are still published.
     pub fn cancel_before_finish(
         &self,
         raw: &[u8],
@@ -632,7 +633,7 @@ impl Session {
                 }
                 host.interrupt()?;
                 if let Some(outcome) = finishing {
-                    outcome.cancelled = true;
+                    outcome.turn = Turn::Interrupted;
                 } else {
                     self.cancel_duplex_response(state, host)?;
                 }

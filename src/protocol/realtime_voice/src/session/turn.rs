@@ -14,6 +14,8 @@ pub enum Turn {
     Ended,
     Continues,
     Yielded,
+    /// The client cancelled after Respond had already returned.
+    Interrupted,
 }
 
 type PreparedCall<'a> = (String, String, &'a FunctionCall);
@@ -160,11 +162,12 @@ impl Session {
         };
         active.input_tokens = active.input_tokens.saturating_add(outcome.input_tokens);
         active.output_tokens = active.output_tokens.saturating_add(outcome.output_tokens);
-        let yielded = active.duplex && outcome.turn == Turn::Yielded;
-        let cancelled = outcome.cancelled || yielded;
+        let stopped = matches!(outcome.turn, Turn::Yielded | Turn::Interrupted);
+        let cancelled = outcome.cancelled || (active.duplex && stopped);
         let mut failure = (!outcome.ok).then_some(outcome.failure.as_str());
-        // A yield ends the speech, not the work. The provider already waits
-        // for these results, so only a client cancel or a failure drops them.
+        // A yield or a late cancel ends the speech, not the work. The provider
+        // already waits for these results. It knows they are dropped when it
+        // reported the cancel itself.
         let dropped = outcome.cancelled || failure.is_some() || outcome.incomplete;
         let calls = if active.duplex && dropped {
             Vec::new()
@@ -307,7 +310,8 @@ impl Session {
             set_member(&mut active.response, "status_details", Value::Object(details));
         } else {
             if active.duplex && cancelled {
-                let reason = if outcome.cancelled { "client_cancelled" } else { "turn_detected" };
+                let yielded = !outcome.cancelled && outcome.turn == Turn::Yielded;
+                let reason = if yielded { "turn_detected" } else { "client_cancelled" };
                 let mut details = Object::new();
                 push_member(&mut details, "type", Value::String("cancelled".to_string()));
                 push_member(&mut details, "reason", Value::String(reason.to_string()));

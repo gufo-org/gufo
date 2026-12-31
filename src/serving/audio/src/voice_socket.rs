@@ -620,7 +620,7 @@ impl Worker<'_> {
             calls,
             failure: result.err().map(reason).unwrap_or_default(),
         };
-        // Apply cancels that reached this unit before publishing calls, also
+        // Apply cancels that reached this unit before its status goes out, also
         // when Respond already polled one: it is still queued and would
         // otherwise count against the next reply.
         if shared.session.is_duplex()
@@ -636,7 +636,9 @@ impl Worker<'_> {
         }
         let status = if !outcome.ok {
             "failed"
-        } else if outcome.cancelled || turn == session::Turn::Yielded {
+        } else if outcome.cancelled
+            || matches!(outcome.turn, session::Turn::Yielded | session::Turn::Interrupted)
+        {
             "cancelled"
         } else if reply.incomplete {
             "incomplete"

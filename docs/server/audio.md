@@ -102,8 +102,9 @@ When interrupting, discard queued playback locally and send
 units. A targeted ID must match the current response, or the error code is
 `response_cancel_not_active`. If the model yields, `response.done` carries
 status `cancelled` with `status_details.reason` set to `turn_detected`.
-Drop all queued playback, including audio from earlier responses, and still
-run any function calls it carries. The response can be empty.
+Drop all queued playback, including audio from earlier responses. The
+response can be empty. Any cancelled response can carry function calls, also
+after `response.cancel`. Still run them and return their results.
 `input_audio_buffer.clear` drops buffered input and cannot retract audio
 already processed.
 
