@@ -3,7 +3,9 @@
 
 use super::catalog::{self, Component, Model};
 use super::store::{self, Installed};
-use super::{Locked, bytes, find_installed, link, lock, require, size, source};
+use super::{
+    Locked, bytes, find_installed, is_adapter, is_from, link, lock, require, size, source,
+};
 use crate::config::Config;
 use crate::error::{Error, Result, fail};
 use crate::fs;
@@ -142,7 +144,7 @@ fn install_pinned(
     connections: u32,
 ) -> Result<String> {
     let existing = find_installed(&store.installed, model.id.as_bytes());
-    if existing.is_some_and(|m| !m.source.as_bytes().eq_ignore_ascii_case(reference)) {
+    if existing.is_some_and(|m| !is_from(m, reference)) {
         let id = &model.id;
         return Err(message!(
             "model {id} is already installed from another source; remove it first"
@@ -204,7 +206,12 @@ pub fn install(
     }
     let model = require(&models, id)?;
     let mut store = lock(host, config)?;
-    let existing = find_installed(&store.installed, id).map(|m| m.components.as_slice());
+    let existing = find_installed(&store.installed, id);
+    if existing.is_some_and(is_adapter) {
+        let text = b" is the ID of an installed LoRA adapter; remove that first";
+        return Err(fail(&[id, text]));
+    }
+    let existing = existing.map(|m| m.components.as_slice());
     let selected: Vec<&Component> = model
         .components
         .iter()

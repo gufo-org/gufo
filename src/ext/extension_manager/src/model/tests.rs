@@ -1023,21 +1023,20 @@ fn update_of_resolved_models() {
 
 const ADAPTER: &str = "https://huggingface.co/O/N/blob/main/lora/Style.gguf";
 
-/// The Hub's answers for `O/N` at branch `main`, whose folder `lora` holds
+/// The Hub's answer for `O/N` at branch `main`, whose folder `lora` holds
 /// `files` (name, sha digit).
 fn adapter_hub(host: &mut Script, commit: &str, files: &[(&str, u8)]) {
-    let about = format!(r#"{{"sha":"{commit}","cardData":{{"license":"mit"}}}}"#);
-    host.hub.insert(b"models/O/N/revision/main".to_vec(), about.into_bytes());
     let files: Vec<String> = (files.iter())
         .map(|(name, n)| {
             let sha = sha(*n);
-            format!(r#"{{"type":"file","path":"lora/{name}","size":4,"lfs":{{"oid":"{sha}"}}}}"#)
+            format!(r#"{{"rfilename":"lora/{name}","size":4,"lfs":{{"sha256":"{sha}"}}}}"#)
         })
-        .chain([r#"{"type":"file","path":"lora/card.json","size":4,"oid":"x"}"#.to_owned()])
+        .chain([r#"{"rfilename":"lora/card.json","size":4,"blobId":"x"}"#.to_owned()])
         .collect();
-    let tree = format!("[{}]", files.join(","));
-    let path = format!("models/O/N/tree/{commit}/lora?recursive=true");
-    host.hub.insert(path.into_bytes(), tree.into_bytes());
+    let siblings = files.join(",");
+    let about =
+        format!(r#"{{"sha":"{commit}","cardData":{{"license":"mit"}},"siblings":[{siblings}]}}"#);
+    host.hub.insert(b"models/O/N/revision/main?blobs=true".to_vec(), about.into_bytes());
 }
 
 #[test]
@@ -1059,16 +1058,8 @@ fn an_adapter_installs_and_updates_by_its_link() {
     assert_eq!(store::read(&store).unwrap()[0].source, ADAPTER);
     // Installing it again keeps its ID; the same file in another repository gets a longer one.
     assert_eq!(run_with(host, &config, &["install", ADAPTER]), 0, "{}", host.err_text());
-    for (from, to) in [
-        ("models/O/N/revision/main".to_owned(), "models/P/N/revision/main".to_owned()),
-        (
-            format!("models/O/N/tree/{REV}/lora?recursive=true"),
-            format!("models/P/N/tree/{REV}/lora?recursive=true"),
-        ),
-    ] {
-        let body = host.hub[from.as_bytes()].clone();
-        host.hub.insert(to.into_bytes(), body);
-    }
+    let body = host.hub[&b"models/O/N/revision/main?blobs=true"[..]].clone();
+    host.hub.insert(b"models/P/N/revision/main?blobs=true".to_vec(), body);
     assert_eq!(run_with(host, &config, &["install", &ADAPTER.replace("/O/", "/P/")]), 0);
     let ids = || store::read(&store).unwrap().into_iter().map(|m| m.id).collect::<Vec<_>>();
     assert_eq!(ids(), ["p-n-style", "style"]);
@@ -1133,6 +1124,56 @@ fn a_link_must_name_one_adapter() {
 }
 
 #[test]
+fn adapters_stay_apart_from_each_other_and_from_models() {
+    let fixture = Fixture::new("model-adapter-apart");
+    let store = fixture.store();
+    let host = &mut Script::default();
+    adapter_hub(host, REV, &[("Style.gguf", 1), ("style.gguf", 2), ("Bad.gguf", 3)]);
+    let lower = ADAPTER.replace("Style", "style");
+    for link in [ADAPTER, &lower] {
+        assert_eq!(run_with(host, &config("[]"), &["install", link]), 0, "{}", host.err_text());
+    }
+    let ids = || store::read(&store).unwrap().into_iter().map(|m| m.id).collect::<Vec<_>>();
+    assert_eq!(ids(), ["o-n-style", "style"]);
+
+    // An extension offers a model `style` later: neither stands for the other.
+    let offered = config(&format!("[{}]", builtin("e", "style", &[("a.bin", 1, 3)])));
+    host.out.clear();
+    assert_eq!(run_with(host, &offered, &["list"]), 0);
+    let listed = host.out_text();
+    assert!(listed.contains("available") && !listed.contains("update available"), "{listed}");
+    assert!(listed.contains(ADAPTER), "{listed}");
+    host.err.clear();
+    assert_eq!(run_with(host, &offered, &["install", "style"]), 1);
+    assert_eq!(
+        host.err_text(),
+        "Error: style is the ID of an installed LoRA adapter; remove that first\n"
+    );
+    assert_eq!(run_with(host, &offered, &["remove", "style"]), 0);
+    assert_eq!(run_with(host, &offered, &["install", "style"]), 0, "{}", host.err_text());
+
+    // A link to a commit needs no network to be up to date.
+    let body = host.hub[&b"models/O/N/revision/main?blobs=true"[..]].clone();
+    let pinned = format!("models/O/N/revision/{REV}?blobs=true").into_bytes();
+    host.hub.insert(pinned, body.clone());
+    let commit = lower.replace("/main/", &format!("/{REV}/"));
+    assert_eq!(run_with(host, &offered, &["remove", "o-n-style"]), 0);
+    assert_eq!(run_with(host, &offered, &["install", &commit]), 0, "{}", host.err_text());
+    host.hub.clear();
+    host.out.clear();
+    assert_eq!(run_with(host, &offered, &["update", &commit]), 0, "{}", host.err_text());
+    assert_eq!(host.out_text(), "o-n-style is up to date\n");
+
+    // The Hub's SHA-256 names a file in the store.
+    let hostile = String::from_utf8(body).unwrap().replace(&sha(3), &"../".repeat(22)[..64]);
+    host.hub.insert(b"models/O/N/revision/main?blobs=true".to_vec(), hostile.into_bytes());
+    host.err.clear();
+    let bad = ADAPTER.replace("Style", "Bad");
+    assert_eq!(run_with(host, &offered, &["install", &bad]), 1);
+    assert_eq!(host.err_text(), "Error: O/N: no SHA-256 for lora/Bad.gguf\n");
+}
+
+#[test]
 fn lora_options_take_an_installed_adapter() {
     let fixture = Fixture::new("model-adapter-option");
     let config = config("[]");
@@ -1166,6 +1207,7 @@ fn lora_options_take_an_installed_adapter() {
         (&["--lora-scaled", &link], vec!["--lora-scaled".to_owned(), format!("{path}:-0.5")]),
         (&["--lora", "other.gguf,style"], vec!["--lora".to_owned(), format!("other.gguf,{path}")]),
         (&["--lora", "\"style\""], vec!["--lora".to_owned(), "\"style\"".to_owned()]),
+        (&["--", "--lora", "style"], ["--", "--lora", "style"].map(str::to_owned).to_vec()),
         (&["--lora", "unknown"], vec!["--lora".to_owned(), "unknown".to_owned()]),
         (&["--lora"], vec!["--lora".to_owned()]),
     ] {

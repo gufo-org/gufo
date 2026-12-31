@@ -3,10 +3,10 @@
 //! folder holding the only adapter. Installing records the link, so an update
 //! asks the Hub what it names now; a link to a commit never changes.
 
-use super::catalog::{Component, File, Model, safe_relative_path};
+use super::catalog::{Component, Model, safe_relative_path};
 use super::{is_reserved, pattern, source};
 use crate::error::{Result, parse};
-use crate::fields::member_str;
+use crate::fields::{array, member_str};
 use crate::host::Host;
 use std::path::Path;
 
@@ -18,7 +18,7 @@ pub const OPTION: &str = "--lora";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Link {
     pub repo: String,
-    /// A branch, a tag or a commit.
+    /// A branch, a tag or a commit, percent-encoded: `refs%2Fpr%2F1`.
     pub revision: String,
     /// The path in the repository, without percent encoding; empty for the
     /// whole repository.
@@ -72,8 +72,10 @@ impl Link {
             false => safe_relative_path(path.as_bytes()),
         };
         // The revision goes into the Hub's API path as it is.
-        let revision_valid = !revision.is_empty()
-            && revision.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c));
+        let revision_valid = decode(&revision).is_some_and(|name| {
+            let plain = |c: u8| c.is_ascii_alphanumeric() || b"._-/".contains(&c);
+            name.bytes().all(plain) && safe_relative_path(name.as_bytes())
+        });
         (pattern::repo(repo.as_bytes()) && revision_valid && valid).then_some(Self {
             repo,
             revision,
@@ -82,32 +84,34 @@ impl Link {
         })
     }
 
+    /// True when the link names a commit, whose files never change.
+    pub fn is_pinned(&self) -> bool {
+        pattern::hex(self.revision.as_bytes(), 40)
+    }
+
+    /// True for links to the same file or folder: the Hub ignores the case of
+    /// a repository's name only.
+    pub fn same(&self, other: &Self) -> bool {
+        self.repo.eq_ignore_ascii_case(&other.repo)
+            && (&self.revision, &self.path, self.folder)
+                == (&other.revision, &other.path, other.folder)
+    }
+
     /// The one spelling installed.json records.
     pub fn canonical(&self) -> String {
         let kind = if self.folder { "tree" } else { "blob" };
-        let at = below(&self.revision, &self.path);
-        format!("{}{}/{kind}/{at}", SITES[0], self.repo)
-    }
-}
-
-/// `<revision>/<path>` with the path percent-encoded, or the revision alone.
-fn below(revision: &str, path: &str) -> String {
-    let mut text = revision.to_owned();
-    for part in path.split('/').filter(|part| !part.is_empty()) {
-        text.push('/');
-        for c in part.bytes() {
-            match c.is_ascii_alphanumeric() || b"._-~".contains(&c) {
-                true => text.push(char::from(c)),
-                false => text += &format!("%{c:02X}"),
+        let mut text = format!("{}{}/{kind}/{}", SITES[0], self.repo, self.revision);
+        for part in self.path.split('/').filter(|part| !part.is_empty()) {
+            text.push('/');
+            for c in part.bytes() {
+                match c.is_ascii_alphanumeric() || b"._-~".contains(&c) {
+                    true => text.push(char::from(c)),
+                    false => text += &format!("%{c:02X}"),
+                }
             }
         }
+        text
     }
-    text
-}
-
-/// The canonical spelling of a link, and any other name as it is.
-pub fn canonical(name: &[u8]) -> Vec<u8> {
-    Link::parse(name).map_or_else(|| name.to_vec(), |link| link.canonical().into_bytes())
 }
 
 fn is_adapter(path: &str) -> bool {
@@ -135,16 +139,16 @@ fn id(text: &str) -> String {
     id.trim_start_matches(['.', '_', '-']).to_owned()
 }
 
-/// The ID of the adapter `path` of `repo`: its file name, else, when `taken`,
-/// the repository and the file name.
+/// The ID of the adapter `path` of `repo`: its file name; when that is
+/// `taken`, with the repository in front, then also with the folder.
 fn free_id(repo: &str, path: &str, taken: &dyn Fn(&str) -> bool) -> Result<String> {
-    let file = path.rsplit('/').next().unwrap_or(path);
-    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-    let candidates = [id(stem), id(&format!("{}-{stem}", repo.replace('/', "-")))];
+    let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
+    let file = stem.rsplit('/').next().unwrap_or(stem);
+    let candidates = [id(file), id(&format!("{repo}-{file}")), id(&format!("{repo}-{stem}"))];
     let free =
         |id: &String| pattern::id(id.as_bytes()) && !is_reserved(id.as_bytes()) && !taken(id);
     candidates.into_iter().find(free).ok_or_else(|| {
-        message!("the ID of {file} from {repo} is already in use; remove that model first")
+        message!("the ID of {path} from {repo} is already in use; remove that model first")
     })
 }
 
@@ -157,28 +161,22 @@ pub fn resolve(
     taken: &dyn Fn(&str) -> bool,
 ) -> Result<Model> {
     let (shown, repo) = (link.canonical(), &link.repo);
-    let about = format!("models/{repo}/revision/{}", link.revision);
+    // Lists every file; the Hub's folder listing stops at 1,000 entries.
+    let about = format!("models/{repo}/revision/{}?blobs=true", link.revision);
     let about = parse(&host.hub_api(about.as_bytes(), source::API_LIMIT)?)?;
     let revision = member_str(&about, "sha").to_owned();
     if !pattern::hex(revision.as_bytes(), 40) {
         return Err(message!("{shown}: Hugging Face names no commit"));
     }
     let license = about.get("cardData").map_or("", |card| member_str(card, "license")).to_owned();
-    // The Hub lists at most 1,000 entries at once: ask for the folder only.
-    let parent = link.path.rsplit_once('/').map_or("", |(parent, _)| parent);
-    let folder = if link.folder { &link.path } else { parent };
-    let tree = source::tree(host, repo, &below(&revision, folder))?;
     let folder = format!("{}/", link.path);
     let within = |path: &str| match (link.folder, link.path.is_empty()) {
         (false, _) => path == link.path,
         (true, true) => is_adapter(path),
         (true, false) => path.starts_with(&folder) && is_adapter(path),
     };
-    let entries: Vec<_> = tree.as_array().unwrap_or_default().iter().collect();
-    let found: Vec<_> = entries
-        .into_iter()
-        .filter(|e| member_str(*e, "type") == "file" && within(member_str(*e, "path")))
-        .collect();
+    let files = array(&about, "siblings").unwrap_or_default();
+    let found: Vec<_> = files.iter().filter(|e| within(member_str(*e, "rfilename"))).collect();
     let entry = match found[..] {
         [entry] => entry,
         [] if link.folder => {
@@ -189,7 +187,7 @@ pub fn resolve(
             return Err(message!("{shown} holds {} adapters; link to one file", found.len()));
         }
     };
-    let path = member_str(entry, "path").to_owned();
+    let path = member_str(entry, "rfilename").to_owned();
     if !is_adapter(&path) {
         return Err(message!(
             "{path} is no LoRA adapter: a link must name a .gguf or .safetensors file"
@@ -198,7 +196,14 @@ pub fn resolve(
     if is_shard(&path) {
         return Err(message!("{path} is a part of a model, not a LoRA adapter"));
     }
-    let file: File = source::pin(host, repo, &revision, entry, store)?;
+    let lfs = entry.get("lfs").filter(|lfs| lfs.as_object().is_some());
+    let listed = source::Listed {
+        path: &path,
+        size: entry.get("size"),
+        lfs: lfs.map(|lfs| member_str(lfs, "sha256")),
+        oid: member_str(entry, "blobId"),
+    };
+    let file = source::pin(host, repo, &revision, &listed, store)?;
     Ok(Model {
         id: free_id(repo, &path, taken)?,
         license,
@@ -230,11 +235,17 @@ mod tests {
             "https://huggingface.co/O/N/resolve/main/lora/A b.gguf?download=true",
             "https://huggingface.co/O/N/blob/main/lora/A%20b.gguf#x",
         ] {
-            assert_eq!(canonical(text.as_bytes()), file.as_bytes(), "{text}");
+            assert_eq!(Link::parse(text.as_bytes()).unwrap().canonical(), file, "{text}");
         }
         let folder = Link::parse(b"https://huggingface.co/O/N/tree/v1/lora/").unwrap();
         assert!(folder.folder && folder.path == "lora" && folder.revision == "v1");
         assert_eq!(folder.canonical(), "https://huggingface.co/O/N/tree/v1/lora");
+        let link = |text: &str| Link::parse(format!("https://hf.co/{text}").as_bytes()).unwrap();
+        let request = link("O/N/blob/refs%2Fpr%2F1/a.gguf");
+        assert_eq!(request.canonical(), "https://huggingface.co/O/N/blob/refs%2Fpr%2F1/a.gguf");
+        let (file, repo) = (link("O/N/blob/main/a.gguf"), link("o/n/blob/main/a.gguf"));
+        assert!(file.same(&repo) && !file.same(&link("O/N/blob/main/A.gguf")));
+        assert!(!file.is_pinned() && link(&format!("O/N/tree/{}", "a1".repeat(20))).is_pinned());
         let root = Link::parse(b"https://huggingface.co/O/N/tree/main").unwrap();
         assert_eq!(root.canonical(), "https://huggingface.co/O/N/tree/main");
         for text in [
@@ -245,11 +256,10 @@ mod tests {
             "https://huggingface.co/O/N/blob/main/../a.gguf",
             "https://huggingface.co/O/N/blob/main/%2e%2e/a.gguf",
             "https://huggingface.co/O/N/blob/main/a%2.gguf",
-            "https://huggingface.co/O/N/blob/a%2Fb/a.gguf",
+            "https://huggingface.co/O/N/blob/a%2F..%2Fb/a.gguf",
             "https://huggingface.co/datasets/O/N/blob/main/a.gguf",
         ] {
             assert_eq!(Link::parse(text.as_bytes()), None, "{text}");
-            assert_eq!(canonical(text.as_bytes()), text.as_bytes());
         }
     }
 
@@ -259,6 +269,7 @@ mod tests {
         assert_eq!(get("lora/DeepSeek-V4.1 LoRA.gguf", &[]).unwrap(), "deepseek-v4.1-lora");
         assert_eq!(get("a.gguf", &["a"]).unwrap(), "own-repo-a");
         assert_eq!(get("blobs.gguf", &[]).unwrap(), "own-repo-blobs");
+        assert_eq!(get("s/a.gguf", &["a", "own-repo-a"]).unwrap(), "own-repo-s-a");
         assert!(get("a.gguf", &["a", "own-repo-a"]).is_err());
         assert!(is_shard("x/m-00001-of-00007.gguf") && !is_shard("one-of-two.gguf"));
     }

@@ -29,7 +29,12 @@ pub fn update(
             // Like a declared model no extension offers any more, a
             // repository that cannot be resolved keeps its files.
             let shown = name(&old);
-            let resolved = match link::Link::parse(source.as_bytes()) {
+            let link = link::Link::parse(source.as_bytes());
+            if link.as_ref().is_some_and(link::Link::is_pinned) {
+                say!(host, Out, "{shown} is up to date\n")?;
+                continue;
+            }
+            let resolved = match link {
                 // An adapter keeps its ID, whatever its file is called now.
                 Some(link) => link::resolve(host, &link, &store.directory, &|_| false)
                     .map(|model| Model { id: id.to_owned(), ..model }),

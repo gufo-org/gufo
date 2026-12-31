@@ -85,7 +85,7 @@ fn size<'a>(components: impl IntoIterator<Item = &'a Component>) -> u64 {
 /// What users type for an installed model: its repository, else its ID. An
 /// adapter installed by its link goes by its ID.
 fn name(model: &Installed) -> &str {
-    let by_id = model.source.is_empty() || link::is_link(model.source.as_bytes());
+    let by_id = model.source.is_empty() || is_adapter(model);
     if by_id { &model.id } else { &model.source }
 }
 
@@ -97,12 +97,25 @@ fn is_reserved(id: &[u8]) -> bool {
     RESERVED.contains(&id)
 }
 
-/// The installed model `name` (an ID, its link, or its repository, whose
-/// case Hugging Face ignores) names.
+/// True for a model installed from `reference`, a link or a repository, whose
+/// case Hugging Face ignores.
+fn is_from(model: &Installed, reference: &[u8]) -> bool {
+    let source = model.source.as_bytes();
+    match (link::Link::parse(source), link::Link::parse(reference)) {
+        (Some(source), Some(reference)) => source.same(&reference),
+        (None, None) => !source.is_empty() && source.eq_ignore_ascii_case(reference),
+        _ => false,
+    }
+}
+
+/// True for a LoRA adapter installed by its link, which no extension offers.
+fn is_adapter(model: &Installed) -> bool {
+    link::is_link(model.source.as_bytes())
+}
+
+/// The installed model `name` (an ID, its link or its repository) names.
 fn find_installed<'a>(installed: &'a [Installed], name: &[u8]) -> Option<&'a Installed> {
-    let name = &link::canonical(name)[..];
-    let source = |model: &Installed| model.source.as_bytes().eq_ignore_ascii_case(name);
-    installed.iter().find(|m| m.id.as_bytes() == name || (!m.source.is_empty() && source(m)))
+    installed.iter().find(|m| m.id.as_bytes() == name || is_from(m, name))
 }
 
 /// The store IDs of `names`; fails for one that is not installed.

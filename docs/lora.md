@@ -38,8 +38,9 @@ gufo model install https://huggingface.co/OWNER/NAME/blob/main/lora/style.gguf
 gufo serve llm --model "$MODEL" --lora style
 ```
 
-The ID works in `--lora` and `--lora-scaled`, with every `gufo model` command,
-and for the `.safetensors` LoRAs of [image and video models](#image-adapters).
+The ID works in `--lora` and `--lora-scaled` and with every `gufo model` command.
+`.safetensors` LoRAs of [image](#image-adapters) and [video](#video-adapters)
+models install the same way; an image server takes `--lora NAME=style`.
 `gufo model update` moves the adapter to the file its link names by then; a
 link to a commit instead of `main` never changes. Gufo checks the download's
 SHA-256, but no extension reviewed the file: use adapters from people you trust.
