@@ -154,7 +154,8 @@ struct Stats {
   uint64_t narrow_bytes_read = 0;
   uint64_t narrow_read_wait_ns = 0;
   /* Cache pages mapped and the time it took (device page creation, mapping
-   * and any remap barrier): what this host charges for new GPU pages. */
+   * and any remap barrier, or managed allocation where the GPU heap is
+   * smaller than host memory): what this host charges for new GPU pages. */
   uint64_t map_bytes = 0;
   uint64_t map_ns = 0;
   /* The seed's reads: what the drive delivers for a bulk expert read. */

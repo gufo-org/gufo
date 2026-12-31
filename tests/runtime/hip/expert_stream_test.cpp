@@ -360,6 +360,9 @@ void OnePieceLayout(int32_t* routes) {
             store->GetStats().cache_bytes <= 4 * m.Slot(0),
         "one-piece fit bound");
   const auto fitted = store->GetStats();
+  Check(store->InDeviceMemory() ||
+            (fitted.map_bytes >= fitted.cache_bytes && fitted.map_ns > 0),
+        "the cache's pages count with the time they took");
   Check(fitted.uses == before.uses && fitted.bytes_read == before.bytes_read,
         "one-piece fit reads stay out of the stats");
   Check(run.Run(1, {5, 5}) && store->GetStats().hits == fitted.hits + 2,
