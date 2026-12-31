@@ -43,13 +43,15 @@ The local build and packaging script automates this setup on Windows with
 Visual Studio 2022, Git, Python 3 and Rust installed. From the repository root:
 
 ```powershell
-powershell -File tools/windows/build-strix-point.ps1 -Work D:\gufo-build
+powershell -ExecutionPolicy Bypass -File tools/windows/build-strix-point.ps1 -Work D:\gufo-build
 ```
 
-Use dedicated, short build paths without spaces. The script checks the SDK
-archives, builds Qwen4-35B-A3B by default and produces a ZIP and SHA-256 file.
+Use dedicated, short build paths without spaces and outside `C:\Users`. The
+script checks the SDK archives, builds Qwen4-35B-A3B by default and produces a
+ZIP and SHA-256 file.
 It does not include model weights. `-Extensions "*"` selects all model
 extensions; that configuration is not covered by the downstream hardware run.
+Without IRON (see below) the ZIP has no NPU designs, which `--npu` needs.
 This is a local packaging option, not an additional official release artifact.
 
 ## 1. Prerequisites
