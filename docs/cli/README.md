@@ -65,5 +65,6 @@ Options on the command line win over these.
 | `HF_TOKEN`, `HF_ENDPOINT` | The Hugging Face token `gufo model` sends for gated models and higher rate limits (else the one `hf auth login` saved), and a mirror to download from. |
 | `HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE` | Proxies and certificates for downloads; see [model files and downloads](models.md). |
 | `HOST`, `PORT` | The address and port `gufo serve` listens on when `--host` and `--port` aren't given. |
+| `GUFO_HOST_MARGIN_MIB` | Windows, integrated GPU: RAM in MiB that session memory leaves to the system. Default 5632, at least 1024. Less room for the system means paging sooner; the startup log shows it as `host_margin_bytes`. |
 | `GUFO_FFMPEG`, `GUFO_FFPROBE` | The `ffmpeg` and `ffprobe` programs used to decode audio and video and to write video files, when they aren't the ones Gufo was built with. |
 | `NO_COLOR` | Prints the banner without colors. |

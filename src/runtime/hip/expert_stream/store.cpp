@@ -2765,7 +2765,7 @@ uint64_t Store::AvailableBytes(uint64_t pinned_bytes) const {
   const auto local = gufo::hip::QueryDeviceLocalBudget();
   return local ? gufo::hip::SharedFreeBytes(
                      *local, impl_->stats.cache_bytes + pinned_bytes, host,
-                     gufo::hip::kAdmissionHostMarginBytes)
+                     gufo::hip::AdmissionHostMarginBytes())
                : host;
 }
 

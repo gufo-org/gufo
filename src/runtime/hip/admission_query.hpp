@@ -31,7 +31,7 @@ struct AdmissionMemory {
   /// Host RAM available; read only when `local` is set.
   std::optional<std::uint64_t> host_available_bytes;
   /// What the check may count on: AdmissionFreeBytes() of the fields above,
-  /// with kAdmissionHostMarginBytes.
+  /// with AdmissionHostMarginBytes().
   std::uint64_t free_bytes{0};
 };
 
@@ -105,7 +105,7 @@ QueryDeviceLocalBudget() {
   }
   memory.free_bytes = AdmissionFreeBytes(memory.hip_free_bytes, memory.local,
                                          memory.host_available_bytes,
-                                         kAdmissionHostMarginBytes);
+                                         AdmissionHostMarginBytes());
   return memory;
 }
 
@@ -127,7 +127,7 @@ inline void LogStateCapacity(const AdmissionMemory& memory,
           (memory.host_available_bytes.has_value()
                ? std::to_string(*memory.host_available_bytes)
                : std::string("unknown")) +
-          " host_margin_bytes=" + std::to_string(kAdmissionHostMarginBytes) +
+          " host_margin_bytes=" + std::to_string(AdmissionHostMarginBytes()) +
           " admission_free_bytes=" + std::to_string(memory.free_bytes) +
           " capacity_bytes=" + std::to_string(capacity) +
           " per_request_bytes=" + std::to_string(per_request) +

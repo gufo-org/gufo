@@ -243,5 +243,15 @@ int main() {
   Expect(SharedFreeBytes(kUnknown, 4 * kGiB, 70 * kGiB, kMargin) == 23 * kGiB,
          "an unknown shared size leaves the budget as the bound");
 
+  // GUFO_HOST_MARGIN_MIB: a plain number from 1024 up, else the default.
+  using gufo::hip::ParseHostMarginMib;
+  Expect(ParseHostMarginMib(nullptr) == kMargin, "no value keeps the default");
+  Expect(ParseHostMarginMib("2560") == 2560ull << 20, "2560 MiB is taken");
+  Expect(ParseHostMarginMib("1024") == kGiB, "1024 MiB is the least");
+  Expect(ParseHostMarginMib("8192") == 8 * kGiB, "a larger margin is taken");
+  for (const char* const bad :
+       {"", "1023", "0", "-1", "2560MB", " 2560", "2.5", "99999999999"})
+    Expect(ParseHostMarginMib(bad) == kMargin, "a bad value keeps the default");
+
   std::cout << "Admission memory checks passed.\n";
 }
