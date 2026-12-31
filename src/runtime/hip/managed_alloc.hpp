@@ -58,15 +58,27 @@ namespace gufo::hip {
 /// below physical unified memory (ttm.pages_limit, half of RAM by default)
 /// while managed allocations draw on the whole system pool. Both are the
 /// same DRAM, so kernels see identical memory either way.
+///
+/// Managed memory comes in the heap's whole 2 MiB blocks here, because
+/// sessions free it while others run. Two buffers in one huge page would make
+/// freeing either split that page, and the driver then takes every GPU queue
+/// of the process off the GPU to map the other one again. After 2 of 15,914
+/// forced evictions a kernel's end was counted twice, and the queue that
+/// waited for it stopped for good (#2721). Linux aligns mappings of whole
+/// blocks to them.
 [[nodiscard]] inline hipError_t AllocateDevice(void** pointer,
                                                std::size_t bytes) {
   std::size_t free_bytes = 0;
   std::size_t total_bytes = 0;
-  if (mem::MemGetInfo(&free_bytes, &total_bytes) != hipSuccess ||
-      !HeapFitsAboveReserve(free_bytes, bytes)) {
-    return AllocateManaged(pointer, bytes);
+  if (mem::MemGetInfo(&free_bytes, &total_bytes) == hipSuccess &&
+      HeapFitsAboveReserve(free_bytes, bytes)) {
+    const hipError_t status = hipMalloc(pointer, bytes);
+    if (status != hipErrorOutOfMemory)
+      return status;
+    // Clear the error as it remains sticky
+    (void)hipGetLastError();
   }
-  return AllocateDeviceOrManaged(pointer, bytes);
+  return AllocateManaged(pointer, DeviceHeapBytes(bytes));
 }
 
 /// Typed-pointer overloads; hipMalloc itself accepts T**, so match it.
