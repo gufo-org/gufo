@@ -464,6 +464,17 @@ public:
   }
 };
 
+/// Bytes a disk cache holds in its managed files.
+[[maybe_unused]] std::uintmax_t ManagedBytes(
+    const std::filesystem::path& directory) {
+  std::uintmax_t bytes{};
+  for (const auto& file :
+       std::filesystem::recursive_directory_iterator(directory / "v2"))
+    if (file.is_regular_file())
+      bytes += file.file_size();
+  return bytes;
+}
+
 // Process-wide outstanding session state for one test: removes it and
 // restores the lending flag when the scope ends.
 class OutstandingStateScope final {

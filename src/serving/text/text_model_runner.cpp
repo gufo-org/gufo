@@ -392,7 +392,8 @@ struct TextRunnerPool::Impl {
        std::function<std::size_t()> automatic_ram_limit)
       : validated(ValidateRunner(std::move(model_runner), state_count)),
         shared_state_cap(validated.shared_state, state_count,
-                         validated.descriptor.max_context) {
+                         validated.descriptor.max_context),
+        min_checkpoint_prompt_tokens(ram_cache_options.min_prompt_tokens) {
     {
       const auto resources = validated.runner->ResourceClaim();
       // State sessions were promised but have not written can hold cache
@@ -476,6 +477,8 @@ struct TextRunnerPool::Impl {
   ExpertCacheRelief expert_relief{validated.resources.expert_cache.store};
   // Declared before the cache: the cap outlives the sessions' regions.
   SharedStateCap shared_state_cap;
+  // Shorter prompts keep no checkpoint; 0 disables the limit.
+  std::size_t min_checkpoint_prompt_tokens;
   std::unique_ptr<ComponentTextCache> component_cache;
   // Publish a live checkpoint before another admission can fall back to the
   // older prompt snapshot. Decode/prefill work never holds this mutex.
@@ -575,9 +578,10 @@ struct TextRunnerPool::Request::Impl {
       }
     }
     snapshot_tokens.reserve(prompt.size());
-    // A runner without prefix reuse, or a read-only request, captures nothing:
+    // A runner without prefix reuse, or a request that keeps no checkpoint:
     // an earlier snapshot target would only end the first prefill pass there.
-    if (!runner->Descriptor().capabilities.prefix_reuse || !lease->capturing())
+    if (!runner->Descriptor().capabilities.prefix_reuse ||
+        !lease->keeps_checkpoints())
       count = prompt.size();
     snapshot_tokens.assign(prompt.begin(), prompt.begin() + count);
     // A live continuation can already be beyond the desired snapshot point.
@@ -676,7 +680,7 @@ struct TextRunnerPool::Request::Impl {
   }
 
   void CapturePromptSnapshot(bool wait = true) noexcept {
-    if (!lease->capturing())
+    if (!lease->keeps_checkpoints())
       return;
     if (boundary_capture) {
       if (!wait && snapshot_future.wait_for(std::chrono::seconds(0)) !=
@@ -1120,10 +1124,14 @@ std::span<const std::uint8_t> TextRunnerPool::Request::input_identity(
                           : std::span<const std::uint8_t>{};
 }
 
+bool TextRunnerPool::Request::keeps_checkpoints() const noexcept {
+  return impl_ != nullptr && impl_->lease->keeps_checkpoints();
+}
+
 std::size_t TextRunnerPool::Request::ShareCheckpoint(
     std::size_t common_tokens) {
   if (!*this || impl_->decode_ready || impl_->stopped ||
-      !impl_->lease->capturing())
+      !impl_->lease->keeps_checkpoints())
     return 0;
   const auto capabilities = impl_->runner->Descriptor().capabilities;
   if (!capabilities.incremental_prefill || !capabilities.prefix_reuse)
@@ -2034,6 +2042,8 @@ TextRunnerPool::Request TextRunnerPool::Acquire(
         state ? &state->pinned_slot : nullptr, capture, lora);
     if (!lease)
       return {};
+    if (prompt.size() < impl_->min_checkpoint_prompt_tokens)
+      lease->DisableCheckpoints();
     Request request(std::make_unique<Request::Impl>(
         impl_->validated.runner, std::move(lease), std::move(prompt),
         sampling_config, std::move(context), cache_prefix_tokens,

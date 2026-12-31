@@ -159,6 +159,14 @@ fn cache_events_is_an_off_by_default_flag() {
 }
 
 #[test]
+fn cache_min_tokens_is_unset_by_default() {
+    let min = |argv: &[&str]| llm(argv).1.cache_min_tokens;
+    assert_eq!(min(&["-m", "a.gguf"]), None);
+    assert_eq!(min(&["-m", "a.gguf", "--cache-min-tokens", "0"]), Some(0));
+    assert_eq!(min(&["-m", "a.gguf", "--cache-min-tokens", "4096"]), Some(4096));
+}
+
+#[test]
 fn cache_disk_max_age_takes_a_unit() {
     let max_age = |value: &str| {
         llm(&["-m", "a.gguf", "--cache-disk-max-age", value]).1.cache_disk_max_age_seconds

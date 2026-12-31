@@ -428,14 +428,6 @@ TEST_CASE("DiskBudgetEvictsAnUnpinnedConversation") {
   std::filesystem::remove_all(directory);
 }
 
-std::uintmax_t ManagedBytes(const std::filesystem::path& directory) {
-  std::uintmax_t bytes{};
-  for (const auto& file :
-       std::filesystem::recursive_directory_iterator(directory / "v2"))
-    if (file.is_regular_file())
-      bytes += file.file_size();
-  return bytes;
-}
 TEST_CASE("UnpersistedRequestStaysOffDisk") {
   const TemporaryDirectory temp("gufo-component-unpersisted-test");
   const std::filesystem::path directory = temp.path();

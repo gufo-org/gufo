@@ -108,6 +108,11 @@ pub(crate) struct Config {
     /// cap; the cache gives memory back when other processes push free RAM below it
     #[arg(long = "cache-ram-reserve-bytes", value_name = "N", help_heading = "Cache")]
     pub cache_ram_reserve_bytes: Option<u64>,
+    /// Prompts shorter than N tokens keep no checkpoint in RAM or on disk, so they never displace
+    /// another conversation's. They still reuse existing checkpoints and their session's live state
+    /// (default: 0 = every prompt may keep checkpoints)
+    #[arg(long = "cache-min-tokens", value_name = "N", help_heading = "Cache")]
+    pub cache_min_tokens: Option<u64>,
     /// Opt-in restart-safe continuation cache directory (Flash-Next: owned by one process)
     #[arg(long = "cache-disk", value_name = "DIR", value_parser = path(), help_heading = "Cache")]
     pub cache_disk_directory: Option<Bytes>,
@@ -250,6 +255,7 @@ impl Config {
             }),
             cache_disk_directory: bytes(&self.cache_disk_directory),
             cache_ram_reserve_bytes: unsigned(self.cache_ram_reserve_bytes),
+            cache_min_tokens: unsigned(self.cache_min_tokens),
             cache_disk_bytes: unsigned(self.cache_disk_bytes),
             cache_disk_staging_bytes: unsigned(self.cache_disk_staging_bytes),
             cache_disk_max_age_seconds: unsigned(self.cache_disk_max_age_seconds),

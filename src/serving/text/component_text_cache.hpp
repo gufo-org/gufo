@@ -53,6 +53,11 @@ public:
     [[nodiscard]] double restore_ms() const noexcept;
     [[nodiscard]] bool restored_from_disk() const noexcept;
     [[nodiscard]] bool capturing() const noexcept;
+    // Keeps no checkpoint of this lease in RAM or on disk. Unlike a read-only
+    // lease, it still leaves its live frontier in the session.
+    void DisableCheckpoints() noexcept;
+    // False for a read-only lease too.
+    [[nodiscard]] bool keeps_checkpoints() const noexcept;
     [[nodiscard]] ContinuationLookup lookup() const noexcept;
     [[nodiscard]] bool HasSnapshotFor(std::span<const ContinuationToken>) const;
     [[nodiscard]] bool TryReserveSnapshot(

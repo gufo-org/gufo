@@ -323,6 +323,13 @@ again. Several such conversations still leave least recently used first. A
 restore alone does not count, such as of a shared system prompt that another
 conversation starts from.
 
+`--cache-min-tokens N` keeps prompts shorter than `N` tokens out of this
+competition: they capture no prompt, grid, branch or generated-frontier
+checkpoint in either tier, plan no prefill split for one, and share none with
+concurrent requests. Lookup, restore and the session's live frontier are
+unchanged, unlike `cache_capture: false`. The limit applies to the prompt, not
+to the checkpoint's position, so a longer prompt keeps its early boundaries.
+
 Under entry pressure, an edited branch can first replace its incompatible
 tail, preserving earlier shared checkpoints. Optional history/retry copies
 are skipped rather than removing another prefix family's last useful copy.

@@ -103,6 +103,8 @@ public:
     [[nodiscard]] std::span<const TextRunnerToken> prompt() const noexcept;
     /// Prompt tokens already in model state, restored or prefilled.
     [[nodiscard]] std::size_t prefill_position() const noexcept;
+    /// Whether this request may leave checkpoints other requests restore.
+    [[nodiscard]] bool keeps_checkpoints() const noexcept;
     [[nodiscard]] std::span<const std::uint8_t> input_identity(
         std::size_t token_count) const;
 
