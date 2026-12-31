@@ -28,6 +28,7 @@
 #include "ds41_launch.hpp"
 #include "ds41_mxfp4_rows.hpp"
 #include "ds41_v41.h"
+#include "ds41_wave.hpp"
 #include "mmq/ggml-common.h"
 
 namespace {
@@ -1377,9 +1378,9 @@ __global__ void __launch_bounds__(kWave* kWaves)
     }
 #pragma unroll
     for (int offset = 4; offset > 0; offset >>= 1) {
-      acc += __shfl_xor(acc, offset, kWave);
+      acc += ds41_xor_lane(acc, offset);
       if constexpr (kTwo)
-        acc_up += __shfl_xor(acc_up, offset, kWave);
+        acc_up += ds41_xor_lane(acc_up, offset);
     }
     if (t == 0) {
       if constexpr (kPair) {
@@ -1602,7 +1603,7 @@ __global__ void __launch_bounds__(kWave* kWaves)
     }
 #pragma unroll
     for (int o = 4; o > 0; o >>= 1)
-      acc += __shfl_xor(acc, o, kWave);
+      acc += ds41_xor_lane(acc, o);
     sum[part] = acc;
   }
   if (lane != 0)
@@ -1669,7 +1670,7 @@ __global__ void __launch_bounds__(kWave* kDownWaves)
     acc = AddSharedBlock<8>(acc, row.Block(b, t), xs + b * 64 + t);
 #pragma unroll
   for (int o = 4; o > 0; o >>= 1)
-    acc += __shfl_xor(acc, o, kWave);
+    acc += ds41_xor_lane(acc, o);
   if (t == 0)
     *y = acc;
 }
@@ -1749,11 +1750,49 @@ __global__ void expert_plan_kernel(const int32_t* __restrict__ ids,
   }
 }
 
-/* Group `g` of `plan`, or null past the last one. */
-__device__ __forceinline__ const int32_t* PlanGroup(const int32_t* plan,
-                                                    uint32_t g) {
-  return (int32_t)g < plan[0] ? plan + 1 + g * kPlanGroup : nullptr;
-}
+/* The tiles of a plan's groups that a workgroup takes in turn. A launch sized
+ * for the plan's slots would be a third empty workgroups at six tokens, which
+ * wait for wave slots and LDS as the others do: it has one for each tile of the
+ * experts of one token (kLaunchGroups), which every plan has, and they share
+ * the rest. */
+class GroupTiles {
+public:
+  __device__ __forceinline__ GroupTiles(const int32_t* plan, uint32_t slots,
+                                        uint32_t tiles,
+                                        const ds41_read_meter& meter)
+      : groups_((uint32_t)plan[0]),
+        end_(groups_ * tiles),
+        all_(slots * tiles),
+        at_(blockIdx.x),
+        meter_(meter) {
+    Count();
+  }
+  __device__ __forceinline__ bool more() const { return at_ < end_; }
+  __device__ __forceinline__ void next() {
+    at_ += gridDim.x;
+    Count();
+  }
+  __device__ __forceinline__ uint32_t at() const { return at_; }
+  __device__ __forceinline__ uint32_t groups() const { return groups_; }
+
+private:
+  /* The tiles of groups that the plan does not have count at the end. */
+  __device__ __forceinline__ void Count() {
+    if (threadIdx.x != 0 || !meter_.started)
+      return;
+    uint32_t tiles = at_ < all_;
+    if (at_ >= end_ && tiles)
+      tiles = (all_ - at_ + gridDim.x - 1) / gridDim.x;
+    if (tiles)
+      __hip_atomic_fetch_add(meter_.started,
+                             (uint64_t)meter_.group_bytes * tiles,
+                             __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+  }
+
+  uint32_t groups_, end_, all_, at_;
+  const ds41_read_meter& meter_;
+};
+constexpr uint32_t kLaunchGroups = 6;
 
 /* expert_row_pair_kernel for a plan's groups: the workgroup reads its rows once
  * and takes the group's slots in turn, each slot's activations in LDS while the
@@ -1769,7 +1808,8 @@ __global__ void __launch_bounds__(kWave* kWaves)
                              uint32_t m, const int32_t* __restrict__ plan,
                              uint64_t expert_bytes, uint32_t x_slot,
                              uint32_t slots_per_x, int zero_dropped,
-                             ds41_launch_steps steps, ds41_read_meter meter) {
+                             uint32_t groups, ds41_launch_steps steps,
+                             ds41_read_meter meter) {
   ds41_steps_wait(steps);
   plan = ds41_settled(plan);
   using Row = SharedRow<kType, kPairK / 256>;
@@ -1779,81 +1819,84 @@ __global__ void __launch_bounds__(kWave* kWaves)
   constexpr int kCols = 8;
   __shared__ uint4 rows[(kBytes + kLine) / 16];
   __shared__ float4 xs[kPairK / 4];
-  ds41_meter_add(meter);
-  const int32_t* const g = PlanGroup(plan, blockIdx.x);
-  if (!g)
-    return;
-  const int32_t id = g[0];
-  const int cols = min(g[1], kCols);
   const uint32_t lane = threadIdx.x % kWave;
   const uint32_t wave = threadIdx.x / kWave;
-  y += blockIdx.y * kWaves + wave;
-  if (id < 0) {
-    if (zero_dropped && lane == 0)
-      for (int c = 0; c < cols; ++c)
-        y[(uint64_t)g[2 + c] * m] = 0.0f;
-    return;
-  }
-  const auto stage = [&](int c) {
-    const auto* const from = reinterpret_cast<const float4*>(
-        x + (uint64_t)((uint32_t)g[2 + c] / slots_per_x) * x_slot);
+  GroupTiles tiles(plan, groups, m / kWaves, meter);
+  for (; tiles.more(); tiles.next()) {
+    const uint32_t tile = tiles.at() / tiles.groups();
+    const int32_t* const g =
+        plan + 1 + tiles.at() % tiles.groups() * kPlanGroup;
+    float* const out = y + tile * kWaves + wave;
+    const int32_t id = g[0];
+    const int cols = min(g[1], kCols);
+    if (id < 0) {
+      if (zero_dropped && lane == 0)
+        for (int c = 0; c < cols; ++c)
+          out[(uint64_t)g[2 + c] * m] = 0.0f;
+      continue;
+    }
+    const auto stage = [&](int c) {
+      const auto* const from = reinterpret_cast<const float4*>(
+          x + (uint64_t)((uint32_t)g[2 + c] / slots_per_x) * x_slot);
 #pragma unroll
-    for (uint32_t s = 0; s < kSteps; ++s)
-      xs[s * 256 + wave * kWave + lane] = from[s * 256 + lane * 8 + wave];
-  };
-  stage(0);
-  const uint64_t at = (uint64_t)blockIdx.y * kBytes;
-  float sum[2][kCols];
+      for (uint32_t s = 0; s < kSteps; ++s)
+        xs[s * 256 + wave * kWave + lane] = from[s * 256 + lane * 8 + wave];
+    };
+    stage(0);
+    const uint64_t at = (uint64_t)tile * kBytes;
+    float sum[2][kCols];
 #pragma unroll
-  for (int part = 0; part < 2; ++part) {
-    if (part)
-      __syncthreads();
-    Row row(rows,
-            wave * kRowBytes +
-                ShareLines<kWave * kWaves, kBytes>(
-                    (kTable ? table_row(part ? w_up_table : w_table, id)
-                            : (part ? w_up : w) + (uint64_t)id * expert_bytes) +
-                        at,
-                    rows));
-    for (int i = 0; i < cols; ++i) {
-      /* The up rows take the slots backwards, from the staged one. */
-      const int c = part ? cols - 1 - i : i;
-      if (i) {
+    for (int part = 0; part < 2; ++part) {
+      if (part)
         __syncthreads();
-        stage(c);
-      }
-      __syncthreads();
-      if (!i)
-        row.Start(lane % 8);
-      float acc = 0.0f;
-      for (uint32_t s = 0; s < kSteps; ++s) {
+      Row row(rows, wave * kRowBytes +
+                        ShareLines<kWave * kWaves, kBytes>(
+                            (kTable ? table_row(part ? w_up_table : w_table, id)
+                                    : (part ? w_up : w) +
+                                          (uint64_t)id * expert_bytes) +
+                                at,
+                            rows));
+      for (int i = 0; i < cols; ++i) {
+        /* The up rows take the slots backwards, from the staged one. */
+        const int c = part ? cols - 1 - i : i;
+        if (i) {
+          __syncthreads();
+          stage(c);
+        }
+        __syncthreads();
+        if (!i)
+          row.Start(lane % 8);
+        float acc = 0.0f;
+        for (uint32_t s = 0; s < kSteps; ++s) {
 #pragma clang fp reassociate(off)
-        const float p = AddSharedBlock<kWave>(
-            0.0f, row.Block(s * kPairBlocks + lane / 8, lane % 8),
-            xs + s * 256 + lane);
-        const float p1 = XorLane<8>(p);
-        acc += p;
-        acc += p1;
-        acc += XorLane<16>(p);
-        acc += XorLane<16>(p1);
-      }
+          const float p = AddSharedBlock<kWave>(
+              0.0f, row.Block(s * kPairBlocks + lane / 8, lane % 8),
+              xs + s * 256 + lane);
+          const float p1 = XorLane<8>(p);
+          acc += p;
+          acc += p1;
+          acc += XorLane<16>(p);
+          acc += XorLane<16>(p1);
+        }
 #pragma unroll
-      for (int o = 4; o > 0; o >>= 1)
-        acc += __shfl_xor(acc, o, kWave);
-      sum[part][c] = acc;
+        for (int o = 4; o > 0; o >>= 1)
+          acc += ds41_xor_lane(acc, o);
+        sum[part][c] = acc;
+      }
     }
-  }
-  if (lane != 0)
-    return;
-  for (int c = 0; c < cols; ++c) {
-    float gv = sum[0][c];
-    float uv = sum[1][c];
-    if (limit > 0.0f) {
-      uv = fminf(fmaxf(uv, -limit), limit);
-      gv = fminf(gv, limit);
+    __syncthreads();  // the next tile takes the rows' and activations' place
+    if (lane != 0)
+      continue;
+    for (int c = 0; c < cols; ++c) {
+      float gv = sum[0][c];
+      float uv = sum[1][c];
+      if (limit > 0.0f) {
+        uv = fminf(fmaxf(uv, -limit), limit);
+        gv = fminf(gv, limit);
+      }
+      const float h = gv / (1.0f + expf(-gv)) * uv;
+      out[(uint64_t)g[2 + c] * m] = route_w ? route_w[g[2 + c]] * h : h;
     }
-    const float h = gv / (1.0f + expf(-gv)) * uv;
-    y[(uint64_t)g[2 + c] * m] = route_w ? route_w[g[2 + c]] * h : h;
   }
 }
 
@@ -1871,9 +1914,9 @@ bool launch_group_pair(const void* w, const void* w_up,
     return false;
   const auto* table = reinterpret_cast<const uint8_t* const*>(w_table);
   const auto* table_up = reinterpret_cast<const uint8_t* const*>(w_up_table);
-  const dim3 blocks(groups, m / kWaves);
+  const dim3 blocks(std::min(groups, kLaunchGroups) * (m / kWaves));
   const ds41_read_meter meter =
-      ds41_meter_launch((uint64_t)blocks.x * blocks.y,
+      ds41_meter_launch((uint64_t)groups * (m / kWaves),
                         2ull * kWaves * RowReader<kType>::Bytes(kPairK / 256));
   const auto start = [&](auto kernel, auto... args) {
     if (unordered || after)
@@ -1886,7 +1929,7 @@ bool launch_group_pair(const void* w, const void* w_up,
               : expert_group_pair_kernel<kType, false>,
         static_cast<const uint8_t*>(w), static_cast<const uint8_t*>(w_up),
         table, table_up, route_w, limit, x, y, m, plan, expert_bytes, x_slot,
-        slots_per_x, zero_dropped,
+        slots_per_x, zero_dropped, groups,
         ds41_launch_steps{after ? after->done : nullptr,
                           after ? after->count : 0, nullptr},
         meter);
@@ -2052,6 +2095,9 @@ __global__ void __launch_bounds__(kWave* kWaves)
       }
     }
   }
+  /* Not ds41_xor_lane: with it the compiler moves every load of the loop above
+   * to its start for the Q2_K and Q4_K kernels of four and more columns, which
+   * takes 70 to 160 registers more, and some spill. */
 #pragma unroll
   for (int c = 0; c < kCols; ++c) {
 #pragma unroll

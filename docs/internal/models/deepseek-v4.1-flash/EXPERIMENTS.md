@@ -230,6 +230,14 @@ may differ from later ones.
 | Prefill and decode | All prefill and decode changes of December 28 and 29 for a pair together, including the gap between attention's rows and the BF16 matvecs beside `q_b` | Same greedy text as main. Pair, `UD-Q2_K_XL`, 262,144-token context, plain, two alternated starts per build, both GPUs idle at rest, medians and range in tok/s. Prefill: 2,554 tokens 1,727 (1,713-1,739) → 2,058 (2,031-2,075), 7,676 tokens 2,074 (2,064-2,085) → 2,506 (2,492-2,527), 25,253 tokens 2,065 (2,057-2,068) → 2,522 (2,510-2,538), 99,574 tokens 1,993 → 2,421 (2,416-2,425), 233,380 tokens 1,824 → 2,316 (2,309-2,324). Decode: 25,253 tokens 31.1 (30.8-32.0) → 32.1 (31.4-32.7), 99,574 tokens 28.8 → 31.3 (31.2-31.4), 233,380 tokens 27.8 → 30.9 (30.6-31.3); at shorter lengths within 1%. Main's two longest prompts are one request each: an hourly backup on one host voided the other start's. Repeated on December 30 with the fixes for short passes and divided index scores, 7,379 tokens, four alternated starts of ten requests per build: prefill 2,086 (2,052-2,118) → 2,561 (2,517-2,609), plain decode 31.6 (30.4-32.0) → 32.1 (31.3-32.4) |
 | Decode | The same changes by kind of text, with the 24-token rule for copies | Same greedy text as main. Pair, `UD-Q2_K_XL`, December 30, 139,264-token context, one start per build and mode, four texts of 450 tokens per cell, tok/s without and with DSpark. Prose: short 32.1 → 32.4 and 39.0 → 39.4, 26K context 30.8 → 31.8 and 38.4 → 40.1, 78K 29.7 → 31.7 and 35.3 → 37.6. Code: short 32.3 → 32.6 and 63.1 → 63.9, 23K 31.3 → 32.2 and 52.4 → 55.4, 79K 30.7 → 32.3 and 48.6 → 53.1. Repetitive: short 66.2 → 66.6 and 102.3 → 101.3, 24K 100.4 → 106.3 and 110.0 → 116.2, 79K 91.9 → 104.2 and 97.9 → 111.7. Short chat 32.1 → 32.5 and 42.9 → 42.6, short JSON 32.6 → 32.8 and 69.7 → 71.2. Differences of about 2% are within the noise |
 | Decode | The shared expert's gate and up split 1,152 + 1,152 rows (was 1,280 + 1,024): rank 0's larger share made it ~12 us late at every gate/up exchange (shared GEMV 66.8 against 54.4 us). The dense FP16 kernel runs the ranks' 1,152 prefill rows with a 128-row last block, whose other waves store nothing | Hashes unchanged (12 AR and DSpark replies, long greedy replies equal one host's). Alternated, 12 prompts: AR 26.82 / 26.70 / 26.86 → 27.03 / 26.95 / 27.04 tok/s (medians, +0.6%); DSpark 44.54 → 44.65 (+1.1% per prompt); warm prefill unchanged |
+| Link | A small exchange is read as it lands. The driver reports a message about 20 us after its data is in memory, so every 16 bytes carry three floats and a mark of the exchange's number, and the kernel that joins the rows takes each vector as soon as it holds the mark. The report only releases what never comes. The marks are a third more bytes on the link | December 31, unequal pair, `UD-Q4_K_XL`, the same process with the early reads off and on, code and chat: DSpark +4.3% greedy (± 1.0), +2.8% at default sampling (± 0.6); plain, greedy, +2.5% (± 0.1). A build that checked every vector again after the report found none torn. Same text. With the reads off the exchanges still carry the marks, so this overstates the gain over main; the last row of this group has the total |
+| Decode | A pair divides the rows of `q_a` and KV and of the hyper-connection mixes, which both ranks computed whole, for up to eight rows: one more exchange a layer, and the mix rows travel behind `o_a`'s and the experts' rows. In passes of two rows and more, the rank with the whole shared gate and up also runs the whole shared down projection ahead of the exchange and sends the other its half of the output, because that rank then waits for the other's routed rows | Same bits (`deepseek41flash.hc_state_pass`) and text. With the router screen and the row below, December 31, unequal pair, `UD-Q4_K_XL`: DSpark 51.4 → 52.5 tok/s greedy, 51.5 → 52.3 at default sampling |
+| Decode | The BF16 router reads a four-bit sketch of itself first and then only the rows of the experts that can still be routed, for up to eight rows. Wave sums take register moves (`v_permlanex16`, DPP) instead of `ds_bpermute`, but for the grouped expert kernels, where the compiler then took 70 to 160 registers more and spilled in some | Same routes and weights (`RouterSketchCase`). Measured with the row above |
+| Decode | The grouped gate and up of a verification launch the workgroups of six experts, which take the tiles of the pass's experts in turn. A launch had a workgroup for every routed slot and tile, a third of them without an expert of their own; each still reserved 41.6 KB of LDS, of which a WGP has room for three | December 31, unequal pair, `UD-Q4_K_XL`, median pass time by width weighted as in one set of replies: +1.0% with DSpark. Same text |
+| Link | A small exchange's 4 KiB frames go to the link's lanes in turn. The driver gives each lane one contiguous share of a message, and all messages of a pass have the length of its longest, so a short one lay in the first lane's share and took up to as long as the longest. The kernel also loads this rank's first rows while it asks host memory whether the window is free | As above: +1.2% (0.4% at one row, 1.6% at six), repeated within 0.1%. Same text. The layout is a new protocol version: two builds that differ in it do not pair |
+| Decode | A read-ahead that gives up because nothing starts says so, and the third in a row moves the next ones to a new queue. Now and then the matvecs' queue starts nothing while the read-ahead's kernel stays, in every layer of a whole request, most likely because the driver put both on one hardware pipe | December 31, unequal pair, plain, 500 requests of 48 tokens while another process made and destroyed GPU queues: one request at 2.8 instead of 37.6 tok/s without it (and one of 120 without the other process); with it none below 34.9, after 11 moves |
+| Decode | The decoder's, sessions' and drafter's pinned host buffers are pinned anonymous pages (`HostAllocations`), which memory compaction cannot move: moving registered pages takes the process's GPU queues off the hardware meanwhile. The rows of a long prompt, allocated for each one, stay `hipHostMalloc` memory: the pinned pages cost 3 ms a prompt | As for NemoChonk's buffers before |
+| Link and decode | The changes of December 31 for a pair together: the seven rows above, from the exchange that is read as it lands | Same text as main in all 12 prompts, with DSpark and plain, greedy and at default sampling. Unequal pair, `UD-Q4_K_XL`, 524,288-token context, code, chat, story, JSON and reasoning. Median gain of a prompt (range), one start per build: DSpark +4.9% greedy (2.4 to 8.9), +5.0% at default sampling (4.7 to 5.8); plain +4.6% greedy (4.0 to 10.1), +4.7% at default sampling (4.3 to 14.2). All prompts' tokens over their time: DSpark 51.4 → 53.9 and 51.3 → 53.9 tok/s, in the other of two starts 51.6 → 53.9 and 51.4 → 53.8; plain 36.4 → 38.3 and 36.3 → 38.4. Prompts, median of 24 fresh ones in two starts each: 2,306 tokens 1,129 → 1,135 ms; 13,755 tokens -0.2% (12 each) |
 | Link | Each rank moves its process, at communicator setup, off the CPUs that take its verbs devices' interrupts (`effective_affinity_list` of the PCI function's `msi_irqs`) and their SMT siblings: a Gufo thread on such a CPU delayed the driver's completion work by a scheduler slice, a 1-3 ms stall | AR median 24.12 → 26.27, DSpark 39.24 → 41.43 tok/s (12 prompts each, identical hashes), prefill unchanged in 4 alternated servers; sends over 1 ms 1.4 → 0.5 per token, `tx_wr` p99 2.05 → 0.48 ms. The worker thread alone: 24.41, no gain. An outside `taskset` to the same CPUs: 25.13 |
 | Link | Control and cache-notice frames over the RDMA queue pair by default (`--tp-transport rdma`) | December 18: +0.5% plain, +0.6% DSpark. December 19, alternated tcp/rdma/tcp/rdma, 4 warm greedy requests per start: plain 26.53 / 25.26 / 24.94 / 25.88, DSpark 41.12 / 42.06 / 42.57 / 41.54 tok/s, within the 5% spread between starts. One TCP start ran at 20.66-21.35 tok/s throughout, the control link's stall; no RDMA start did. Hashes equal on all |
 | Link | Rank 0 decides the control transport while the ranks pair, from both ranks' `--tp-transport`, `--tp-rdma-device` and devices: RDMA whenever the devices select a pair, named or by cable | December 20, no device named, alternated main/candidate, 5 greedy requests per start: main pairs on tcp, 26.27 / 26.65 / 26.15 / 26.92 / 26.45 and 26.82 / 26.86 / 26.44 / 27.11 / 26.82 tok/s; the candidate on rdma by cable, 26.75 / 27.15 / 26.52 / 26.78 / 26.74 and 26.92 / 26.94 / 26.12 / 26.80 / 26.77. Named on both, on rank 0 only, on rank 1 only, and `--tp-transport rdma` without names: rdma, 26.5-27.3 tok/s after the warm-up request. `--tp-transport tcp` on rank 0, or on rank 1 with devices named: tcp, 26.5-27.1. rdma on one rank and tcp on the other: both ranks fail at pairing. Hashes equal main on all |
@@ -304,6 +312,59 @@ Rejected or not taken:
 - **Weight prefetch at fixed places**, during an exchange or beside given small
   kernels: no gain, or a loss from the events that started it. The paced
   read-ahead above replaced it.
+- **Drafting policy on a pair** (December 31, `UD-Q4_K_XL`, 32 recorded replies,
+  every block drafted with 3, 4 and 5 rows and at five temperatures, replayed
+  offline; the replay gives the measured speed within 1%). Knowing every
+  acceptance in advance would gain 16%, but nothing measurable comes near it:
+  always five drafts -0.7 to +0.5%, a drafter temperature of 0.85 times the
+  request's +0.7% at best, acceptance fitted to the top score, the position, the
+  neighbours and the last blocks +0.4% at most, drafts continued from a match in
+  the text -1.2 to -0.2%. A second block behind the first gains 1.3% at most, if
+  it were as good as the first. None was built.
+- **More even ranks in decode** (December 31, unequal pair, pass times as
+  above). 262,080 exchanges were timed on each GPU. A layer of a one-row
+  pass takes 657 us: about 89 us are the latency of its five exchanges (6-8 us
+  of each in the driver's send call), and one rank waits 9 us for the other at
+  each. At six rows the 192 GiB rank needs 782 us for its rows of the experts'
+  gate and up and the other 616, because the shared expert, which evens them out
+  at one row, is then read once for six. The smaller host has no memory for more
+  rows. Tried against that:
+  - The least used experts whole on the larger rank and the others split more
+    evenly: -0.8% at best (55 of 384 whole, 1,408 + 896 rows of the others). A
+    longer middle message and a second launch cost 2.3% before the split gains
+    anything.
+  - 128 more rows of the down projections on the larger rank: 0.0 to +0.5% in
+    two starts, within their spread. 256 more of `o_b`: -0.8% in one start. Four
+    more of the hyper-connection mixes on top of the first: -0.2 to -0.4%.
+- **Shorter or fewer waits in a small exchange** (December 31, as above). The
+  middle exchange in two messages of half the length: -2.1%; the second
+  probably waits for a new receive credit. Messages 25% and 50% longer: -1.0% and
+  -1.8%, before their frames went to all lanes. The exchanges behind step
+  counters instead of the stream's barrier: -0.1%. All of a thread's vectors in
+  one wait for memory: -0.2%, and -2.2% while lanes without a vector loaded one
+  anyway: reads of the uncached window are that expensive. The read-ahead held
+  back while a rank stages its rows: 0.0%.
+- **Small exchanges without marks** (December 31, as above): four floats a vector
+  instead of three and a mark, in a window that was empty before, so that a
+  vector is there once it is not zero. While an exchange waits for the peer, it
+  empties the windows of the two before it. -0.2% in two starts: the message is
+  a quarter shorter, but three times a pass another kind of exchange leaves
+  windows that three exchanges then have to wait out. "Empty" has to be zero:
+  the driver fills a receive that it reserved for another length with zeros,
+  which overwrote a NaN in the same place and were taken for data. A build that
+  checked every vector against the finished message found none wrong in 360,070
+  exchanges.
+- **No draft where the last block already looked weak** (December 31, replay of
+  32 recorded replies): 23% of the drafter's passes end in a pass without
+  drafts, 2.1% of the time if they were known in advance. What the last block
+  says of the next token is there for one pass in five and saves 0.07% at best;
+  leaving out drafts after such passes costs 0.4% or more.
+- **The routed down projection's launch without empty workgroups** too: -1.1%
+  with six experts' workgroups, -1.3% with somewhat fewer than the distinct
+  experts of most passes, both against the retained gate and up launch.
+- **Sending before posting the next receives**: 0.0% (± 0.3) greedy and +0.5%
+  (± 0.2) at default sampling, for a weaker guarantee that the peer's message
+  finds a receive. **Touching both USB4 controllers, or more often**: no gain.
 - **Exchanges launched without the stream's barrier**, behind the matvec that
   fills their rows: 12 us less per layer, but one request in eleven then ran at
   25-27 tok/s throughout, with ~690 us lost at an exchange of every layer. That

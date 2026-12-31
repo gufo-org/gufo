@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "src/runtime/distributed/tp_exchange_protocol.hpp"
+
 namespace gufo::distributed {
 
 /// The arrived value of a failed communicator: it releases every wait, and
@@ -20,11 +22,12 @@ inline constexpr std::uint64_t kArrivedFailed = ~0ULL;
 /// `arrivals` is a zeroed device counter that the kernel resets. Once
 /// `*arrived` holds kArrivedFailed it copies nothing and publishes nothing:
 /// after a failure the NIC may still read the send window, and the peer must
-/// not accept a partial torn by a later copy.
+/// not accept a partial torn by a later copy. Before that it waits until
+/// `*arrived` reaches `after`, from when on the send window is free.
 void StagePartial(const float* partial, float* send, std::size_t count,
                   std::uint32_t* arrivals, std::uint64_t* ready,
                   const std::uint64_t* arrived, std::uint64_t value,
-                  hipStream_t stream);
+                  hipStream_t stream, std::uint64_t after = 0);
 
 /// StagePartial for `cols` columns of a row-major matrix that stay where they
 /// are: row r starts at `columns` + r * `stride` elements of `element_bytes`
@@ -33,7 +36,8 @@ void StageColumns(const void* columns, float* send, std::size_t rows,
                   std::size_t cols, std::size_t stride,
                   std::size_t element_bytes, std::uint32_t* arrivals,
                   std::uint64_t* ready, const std::uint64_t* arrived,
-                  std::uint64_t value, hipStream_t stream);
+                  std::uint64_t value, hipStream_t stream,
+                  std::uint64_t after = 0);
 
 /// Holds `stream` until `*flag` reaches `value`, or sets `*timed_out` after
 /// `ticks` of the device wall clock and lets it run on.
@@ -42,11 +46,18 @@ void WaitValue(const std::uint64_t* flag, std::uint64_t value,
                hipStream_t stream);
 
 /// StagePartial, WaitValue and GatherColumns of a small exchange in one
-/// launch: a decoded token makes about 160 of them, and each launch that
-/// waits for the one before costs about 2 us. `own`, `send` and `peer` hold up
-/// to kExchangeColumnsBlocks column blocks; every size and offset counts
+/// launch: a decoded token makes about 200 of them, and each launch that
+/// waits for the one before costs about 2 us. `own` and the regions hold up
+/// to kExchangeColumnsBlocks column blocks, whose sizes and offsets count
 /// 16-byte vectors, on which the buffers are aligned.
-inline constexpr std::uint32_t kExchangeColumnsBlocks = 2;
+///
+/// A message carries the region in marked vectors, three floats and a mark of
+/// the exchange each. A driver tells of a message several handoffs after its
+/// data landed, and a rank often finds its peer's there already: with `early`
+/// the kernel takes every vector as soon as it holds the exchange's mark, and
+/// `arrived` only releases what never comes. The mark is a NaN, which no
+/// earlier contents of the window hold.
+inline constexpr std::uint32_t kExchangeColumnsBlocks = 3;
 struct ExchangeColumnsJob {
   const float4* own{nullptr};
   float4* send{nullptr};
@@ -55,6 +66,7 @@ struct ExchangeColumnsJob {
   std::uint64_t* ready{nullptr};
   const std::uint64_t* arrived{nullptr};
   std::uint64_t value{0};
+  std::uint64_t after{0};  ///< as StagePartial's
   std::uint64_t wait_ticks{0};
   std::uint32_t* timed_out{nullptr};
   struct Block {
@@ -62,12 +74,18 @@ struct ExchangeColumnsJob {
     std::uint32_t offset0, offset1;  ///< in each rank's region
     std::uint32_t rows, cols0, cols1;
   } blocks[kExchangeColumnsBlocks]{};
-  std::uint32_t vectors{0};  ///< sent
+  std::uint32_t vectors{0};  ///< of the wider region, which both ranks send
   std::uint32_t count{0};    ///< blocks
   std::uint32_t rank{0};
+  std::uint32_t early{0};
+  LaneFrames lanes{};  ///< the frames of `send` and `peer`
   /// A device counter that gains a step once the rows are stored, or null.
   std::uint32_t* done{nullptr};
 };
+/// The bytes of the message for a region of `vectors`.
+[[nodiscard]] constexpr std::size_t MarkedBytes(std::size_t vectors) noexcept {
+  return (vectors * 4 + 2) / 3 * 16;
+}
 void ExchangeColumns(const ExchangeColumnsJob& job, hipStream_t stream);
 
 /// Up to kRowSpans copies made by one launch, in 16-byte vectors.
@@ -84,7 +102,8 @@ struct RowSpans {
 /// into the send window.
 void StageRows(const RowSpans& spans, std::uint32_t* arrivals,
                std::uint64_t* ready, const std::uint64_t* arrived,
-               std::uint64_t value, hipStream_t stream);
+               std::uint64_t value, hipStream_t stream,
+               std::uint64_t after = 0);
 void CopyRows(const RowSpans& spans, hipStream_t stream);
 
 /// Adds `count` floats of the peer's partial to this rank's in place. Both

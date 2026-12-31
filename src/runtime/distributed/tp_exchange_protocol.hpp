@@ -64,8 +64,8 @@ struct ExpectedMessage {
 };
 
 /// Device windows place each message at the start of a window, on a page as
-/// direct placement requires; lengths are padded to this.
-inline constexpr std::size_t kWindowLengthAlign = 32;
+/// direct placement requires; lengths are padded to whole frames of the link.
+inline constexpr std::size_t kWindowLengthAlign = 4096;
 /// Every message up to this size is sent at this length. The USB4 driver
 /// holds a receive credit only for a send of the same length as the
 /// previous one; a length change costs a release and a full handshake
@@ -120,6 +120,52 @@ private:
                                             std::uint64_t operation_id,
                                             std::size_t bytes,
                                             std::size_t length = 0) noexcept;
+
+/// The USB4 driver sends a message over all lanes of the cables at once, each
+/// lane one contiguous share of its frames. A partial shorter than its message
+/// would lie in the first lanes' shares and take up to as long as the whole
+/// message: its frames go to the lanes in turn instead, each to the next one of
+/// the lane's share.
+inline constexpr std::uint32_t kMaxLanes = 4;  // as many as it uses
+struct LaneFrames {
+  std::uint32_t lanes{1};
+  std::uint32_t rounds{0};            ///< frames that every lane has
+  std::uint32_t first[kMaxLanes]{};   ///< of each lane's share
+  std::uint32_t longer[kMaxLanes]{};  ///< the lanes with a frame more, in turn
+
+  /// Where the partial's frame `frame` lies in the message.
+  [[nodiscard]] constexpr std::uint32_t Place(
+      std::uint32_t frame) const noexcept {
+    if (lanes == 1) {
+      return frame;
+    }
+    const std::uint32_t round = frame / lanes;
+    const std::uint32_t lane = frame - round * lanes;
+    return first[round == rounds ? longer[lane] : lane] + round;
+  }
+};
+/// For a message of `length` bytes, whole frames. Every frame stays in its
+/// place with fewer than two lanes.
+[[nodiscard]] constexpr LaneFrames SplitLanes(std::size_t length,
+                                              std::uint32_t lanes) noexcept {
+  LaneFrames split;
+  if (lanes < 2 || length % kWindowLengthAlign != 0) {
+    return split;
+  }
+  lanes = std::min(lanes, kMaxLanes);
+  const auto frames = static_cast<std::uint32_t>(length / kWindowLengthAlign);
+  split.lanes = lanes;
+  split.rounds = frames / lanes;
+  std::uint32_t longer = 0;
+  for (std::uint32_t lane = 0; lane < lanes; ++lane) {
+    split.first[lane] = (frames * lane + lanes - 1) / lanes;
+    if ((frames * (lane + 1) + lanes - 1) / lanes - split.first[lane] >
+        split.rounds) {
+      split.longer[longer++] = lane;
+    }
+  }
+  return split;
+}
 
 /// A host window starts with the writer's header of its exchange; the
 /// partial follows at kHostDataOffset.

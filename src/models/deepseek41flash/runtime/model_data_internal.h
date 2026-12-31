@@ -184,6 +184,8 @@ struct ds41_weights {
   ds41_tensor* output_norm;
   ds41_tensor* output;
   ds41_layer_weights layer[DS41_MAX_LAYER];
+  /* The other rank's rows of ffn_down_shexp, on ds41_tp::shared_down_rank. */
+  ds41_tensor shared_down_peer[DS41_MAX_LAYER];
   /* Routed experts per layer: DS41_MAX_EXPERT, or fewer in an expert-pruned
    * build. Every router, bias and expert tensor holds this many. */
   uint32_t n_expert;

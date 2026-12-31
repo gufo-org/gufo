@@ -51,6 +51,12 @@ struct GatherBlock {
     std::size_t rows, std::size_t cols, std::size_t element_bytes) noexcept {
   return (rows * cols * element_bytes + 15) / 16 * 16;
 }
+/// The bytes that a small exchange of a region of `bytes` sends
+/// (ExchangeColumns).
+[[nodiscard]] constexpr std::size_t GatherMessageBytes(
+    std::size_t bytes) noexcept {
+  return (bytes / sizeof(float) + 2) / 3 * 16;
+}
 /// The bytes of the wider rank's region, which both ranks send.
 [[nodiscard]] std::size_t GatherRegionBytes(
     std::span<const GatherBlock> blocks) noexcept;

@@ -19,6 +19,7 @@
 #include <future>
 #include <gufo/ext/experimental/buffer_sink.hpp>
 #include <gufo/ext/experimental/device_lora.hpp>
+#include <gufo/ext/experimental/host_allocations.hpp>
 #include <gufo/ext/platform/fs.hpp>
 #include <limits>
 #include <memory>
@@ -750,6 +751,9 @@ struct SharedActivations {
    * slot, allocated while mapped. */
   float* engram_wide[2][DS41_N_ENGRAM_LAYER] = {};
   bool wide_mapped = false;
+  /* The pinned rows of narrow and the lookahead. Those of wide live for one
+   * prompt, and pages pinned for good take longer to get. */
+  gufo::hip::HostAllocations host;
   ~SharedActivations() {
     engram_pool.Wait(ahead.tickets[DS41_N_ENGRAM_LAYER - 1]);
     engram_pool.Shutdown();
@@ -759,16 +763,8 @@ struct SharedActivations {
           (void)hipHostFree(p);
     if (wide.embd_pinned)
       (void)hipHostFree(wide.embd_pinned);
-    for (float* p : engram_ahead)
-      if (p)
-        (void)hipHostFree(p);
     for (void* p : device)
       (void)hipFree(p);
-    for (float* p : narrow.engram_pinned)
-      if (p)
-        (void)hipHostFree(p);
-    if (narrow.embd_pinned)
-      (void)hipHostFree(narrow.embd_pinned);
     tail_pages.Unmap();
     narrow_pages.Unmap();
     if (wide_va)
@@ -897,6 +893,7 @@ struct ds41_decoder : Activations {
    * the rows launched. */
   int32_t* landed_routes = nullptr;  // host [kRankedRows][kRankedWidth]
   gufo::expert_stream::LandingRoutes landing;
+  gufo::hip::HostAllocations host;  // the pinned buffers below
   int32_t* pred_pinned =
       nullptr;  // pinned [DS41_N_LAYER][capacity][DS41_N_EXPERT_USED]
   hipEvent_t pred_events[DS41_N_LAYER] = {};
@@ -954,6 +951,7 @@ struct ds41_decoder : Activations {
     const float *fn = nullptr, *h = nullptr, *scale = nullptr, *base = nullptr;
     float *pre = nullptr, *post = nullptr, *comb = nullptr;
     uint32_t n = 0;
+    bool divided = false;  // start_mix_rows has run
   } mix;
   /* Batches of up to this many rows take the decode paths (FP32 GEMV,
    * grouped experts, per-row state mixes), where each row sees the
@@ -1013,11 +1011,12 @@ T* alloc(std::vector<void*>& owned, uint64_t count,
   return static_cast<T*>(p);
 }
 
-/* A pinned buffer, or its count. */
-bool alloc_pinned(void** p, uint64_t bytes, gufo::hip::BufferSink* counting) {
+/* A zeroed pinned buffer of `host`, or its count. */
+bool alloc_pinned(gufo::hip::HostAllocations& host, void** p, uint64_t bytes,
+                  gufo::hip::BufferSink* counting) {
   if (counting != nullptr)
     return counting->Pinned(p, bytes, "decoder");
-  return hipHostMalloc(p, bytes) == hipSuccess;
+  return host.Allocate(p, bytes) == hipSuccess;
 }
 
 const ds41_model* model(const ds41_decoder* d) {
@@ -1612,9 +1611,16 @@ bool hc_mix(ds41_decoder* d, const ds41_tensor* fn, const ds41_tensor* scale,
 }
 
 /* Launches the waiting mix, if any: right after an ordinary launch (one that
- * waited for the mix's input), beside it, or waiting for `after`. */
-bool start_mix(ds41_decoder* d, const ds41_v41_ticket* after = nullptr) {
+ * waited for the mix's input), beside it, or waiting for `after`. Of a mix that
+ * the ranks divided (start_mix_rows) only the rest is left, once the exchange
+ * with its rows, which counts on `arrived`, is in. */
+bool start_mix(ds41_decoder* d, const ds41_v41_ticket* after = nullptr,
+               const ds41_v41_ticket* arrived = nullptr) {
   const auto m = std::exchange(d->mix, {});
+  if (m.divided)
+    return ds41_v41_hc_mix_finish(d->mixes, m.scale, m.base, m.pre, m.post,
+                                  m.comb, kHc, DS41_N_HC_SINKHORN_ITER,
+                                  DS41_HC_EPS, m.n, arrived) == 0;
   return !m.n || ds41_v41_hc_mix(m.fn, m.h, m.scale, m.base, d->mixes, m.pre,
                                  m.post, m.comb, kHc, kDim, DS41_RMS_EPS,
                                  DS41_N_HC_SINKHORN_ITER, DS41_HC_EPS, m.n,
@@ -1627,6 +1633,31 @@ bool mix_in_exchange(const ds41_decoder* d, uint32_t n) {
   return d->engine->tp && n <= kDecodeRows;
 }
 
+/* A pair divides a waiting mix's rows: this rank's go to `own`, behind what
+ * the half's next exchange sends of its scratch, and start_mix ends the mix
+ * after that exchange (mix_block). As in start_mix, the launch before has seen
+ * the mix's input complete, or it waits for `after`. */
+bool start_mix_rows(ds41_decoder* d, float* own, const ds41_v41_ticket* after) {
+  auto& m = d->mix;
+  if (!m.n)
+    return true;
+  const uint32_t rank = d->engine->tp->rank;
+  const uint64_t width = (uint64_t)kHc * kDim;
+  m.divided = true;
+  return ds41_v41_hc_mix_rows(
+             m.fn + ds41_tp_first(ds41_tp_split::kMixRows, rank) * width, m.h,
+             own,
+             (uint32_t)ds41_tp_count(ds41_tp_split::kMixRows, kMixes, rank),
+             (uint32_t)width, DS41_RMS_EPS, m.n, after) == 0;
+}
+gufo::distributed::GatherBlock mix_block(const ds41_decoder* d) {
+  return {.out = d->mixes,
+          .rows = d->mix.n,
+          .cols0 = ds41_tp_split::kMixRows,
+          .cols1 = kMixes - ds41_tp_split::kMixRows,
+          .element_bytes = sizeof(float)};
+}
+
 /* Whether a pass of n rows reads weights ahead (ds41_v41_read_on): one whose
  * matvecs are all on the meter, so not a prompt pass past its decode rows,
  * whose experts are not: it would wait for them in every layer (7 rows of a
@@ -1634,6 +1665,16 @@ bool mix_in_exchange(const ds41_decoder* d, uint32_t n) {
  * the memory no time for it, and lost 4-6% to it. */
 bool reads_on(const ds41_decoder* d, uint32_t n) {
   return n <= std::min(d->decode_rows, d->engine->tp ? kDecodeRows : 2);
+}
+
+/* Layer il's router sketch for a launch of n rows, or null for one that reads
+ * the whole router. A trace takes every expert's logit. */
+void* router_sketch(const ds41_decoder* d, uint32_t il, uint32_t n) {
+  const ds41_engine* e = d->engine;
+  return e->router_sketches && n <= DS41_V41_ROUTER_SKETCH_TOKENS && !d->tracing
+             ? e->router_sketches + il * ds41_v41_router_sketch_bytes(
+                                             e->weights->n_expert, DS41_N_EMBD)
+             : nullptr;
 }
 
 /* The experts of a layer that a pair reads before its router has run
@@ -1652,7 +1693,7 @@ uint32_t route_guesses(const ds41_decoder* d, uint32_t n) {
 bool fill_exchange(ds41_decoder* d, const ds41_v41_ticket* arrived, uint32_t n,
                    std::initializer_list<const ds41_tensor*> next,
                    int router = -1) {
-  if (!start_mix(d))
+  if (!start_mix(d, nullptr, arrived))
     return false;
   if (!arrived || reads_on(d, n))
     return true;
@@ -2138,6 +2179,56 @@ bool compress_beside(ds41_decoder* d, uint32_t il, uint32_t n,
                              &start, chain) == 0;
 }
 
+/* The rows of attn_q_a that this rank computes in an evaluation of n rows whose
+ * inputs the pair divides, 0 where each rank computes all of them. */
+uint32_t divided_input_rows(const ds41_decoder* d, const ds41_layer_weights* l,
+                            uint32_t n) {
+  const ds41_tensor *qa = l->attn_q_a, *kv = l->attn_kv;
+  return mix_in_exchange(d, n) && n <= d->decode_rows && !d->lora &&
+                 qa->type == kv->type && qa->dim[0] == kv->dim[0] &&
+                 gemv_type(qa->type)
+             ? (uint32_t)ds41_tp_count(ds41_tp_split::kInputRows, DS41_N_LORA_Q,
+                                       d->engine->tp->rank)
+             : 0;
+}
+
+/* qa and kv of a pair's decode pass: each rank computes some of their rows, all
+ * by the kernel that takes the whole matrices, and one exchange joins them,
+ * which is `counted` on the decoder's ticket or an ordinary launch. */
+bool divided_inputs(ds41_decoder* d, const ds41_tensor* wqa,
+                    const ds41_tensor* wkv, uint32_t rows, uint32_t n,
+                    const ds41_v41_ticket* ready, bool counted) {
+  const uint32_t rank = d->engine->tp->rank;
+  const uint32_t k = (uint32_t)wqa->dim[0];
+  const uint64_t first = ds41_tp_first(ds41_tp_split::kInputRows, rank);
+  const int slices = gemv_slices(wqa->type, DS41_N_LORA_Q + kHeadDim, k);
+  const auto* wa = static_cast<const uint8_t*>(dev(d, wqa));
+  auto* const own = static_cast<float*>(tp_own(d));
+  if (!wa)
+    return false;
+  wa += wqa->bytes / DS41_N_LORA_Q * first;
+  if (rank == 0 ? ds41_v41_gemv((int)wqa->type, wa, d->xn, own, rows, k, 0,
+                                slices, n, k, rows, ready)
+                : ds41_v41_gemv_pair((int)wqa->type, wa, own, rows, dev(d, wkv),
+                                     own + (uint64_t)n * rows, kHeadDim, d->xn,
+                                     k, slices, n, ready))
+    return false;
+  const gufo::distributed::GatherBlock blocks[2] = {
+      {.out = d->qa,
+       .rows = n,
+       .cols0 = ds41_tp_split::kInputRows,
+       .cols1 = DS41_N_LORA_Q - ds41_tp_split::kInputRows,
+       .element_bytes = sizeof(float)},
+      {.out = d->kv,
+       .rows = n,
+       .cols0 = 0,
+       .cols1 = kHeadDim,
+       .element_bytes = sizeof(float)}};
+  const ds41_v41_ticket* arrived = nullptr;
+  return tp_queue(d, own, blocks, counted ? &arrived : nullptr) &&
+         (arrived || !counted);
+}
+
 bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
   d->out_chained = false;
   const ds41_layer_weights* l = &d->engine->weights->layer[il];
@@ -2169,7 +2260,18 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
           : nullptr;
   const ds41_v41_ticket input = std::exchange(d->attn_ready, {});
   const ds41_v41_ticket* const ready = steps && input.done ? &input : nullptr;
-  if (pair) {
+  /* Where this rank's rows of a waiting mix go: behind its block of oa. */
+  float* const mix_rows =
+      mix_in_exchange(d, n) && !attention_oa_half(d, l, n, joint)
+          ? static_cast<float*>(tp_own(d)) +
+                (uint64_t)n * ds41_tp_count(ds41_tp_split::kOutputARows,
+                                            DS41_N_OUT_GROUP * DS41_N_LORA_O,
+                                            d->engine->tp->rank)
+          : nullptr;
+  if (const uint32_t rows = divided_input_rows(d, l, n)) {
+    if (!divided_inputs(d, wqa, wkv, rows, n, ready, steps != nullptr))
+      return false;
+  } else if (pair) {
     const uint32_t k = (uint32_t)wqa->dim[0];
     const uint32_t m = (uint32_t)((wqa->elements + wkv->elements) / k);
     if (ds41_v41_gemv_pair((int)wqa->type, dev(d, wqa), d->qa, DS41_N_LORA_Q,
@@ -2197,7 +2299,8 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
                           d->xn + (uint64_t)mine.first * kDim, mine.count)) {
     return false;
   }
-  if (!mix_in_exchange(d, n) && !start_mix(d, ready))
+  if (mix_rows ? !start_mix_rows(d, mix_rows, nullptr)
+               : !mix_in_exchange(d, n) && !start_mix(d, ready))
     return false;
   /* A single batch on the matrix cores also gets qr as FP16 rows for q_b
    * (rounded as the dense kernel would stage them), in o: idle until the
@@ -2524,12 +2627,22 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
   float* oa = tp ? static_cast<float*>(tp_own(d)) : d->oa;
   const ds41_v41_ticket* arrived = nullptr;
   const auto gather_oa = [&](bool half) {
-    return !tp ||
-           tp_gather(d, oa, d->oa, n,
-                     (uint64_t)DS41_N_OUT_GROUP * DS41_N_LORA_O,
-                     ds41_tp_split::kOutputARows,
-                     half ? sizeof(uint16_t) : sizeof(float), &arrived) &&
-               fill_exchange(d, arrived, n, {wo_b});
+    if (!tp)
+      return true;
+    constexpr uint64_t kRows = (uint64_t)DS41_N_OUT_GROUP * DS41_N_LORA_O;
+    const gufo::distributed::GatherBlock blocks[2] = {
+        {.out = d->oa,
+         .rows = n,
+         .cols0 = ds41_tp_split::kOutputARows,
+         .cols1 = kRows - ds41_tp_split::kOutputARows,
+         .element_bytes = sizeof(float)},
+        mix_block(d)};
+    return (mix_rows
+                ? tp_queue(d, oa, blocks, &arrived)
+                : tp_gather(d, oa, d->oa, n, kRows, ds41_tp_split::kOutputARows,
+                            half ? sizeof(uint16_t) : sizeof(float),
+                            &arrived)) &&
+           fill_exchange(d, arrived, n, {wo_b});
   };
   /* o_b on the full oa (FP16 rows with oa_half), into attn_out. */
   const auto output_b = [&](bool half) {
@@ -2748,6 +2861,46 @@ bool shared_swiglu(const ds41_decoder* d, float* out, uint16_t* half,
                               count, m, DS41_N_FF_EXP, kSwigluLimit) == 0;
 }
 
+/* The rank that runs a pass's shared down projections ahead of the exchange of
+ * the SwiGLU rows (ds41_tp::shared_down_rank), or -1. One token's experts keep
+ * both ranks as busy without it. An adapter's update reads the shared SwiGLU
+ * rows on both. */
+int shared_down_rank(const ds41_decoder* d, uint32_t n) {
+  const ds41_tp* tp = d->engine->tp;
+  return tp && n > 1 && n <= kDecodeRows && n <= d->decode_rows && !d->lora &&
+                 gemv_type(d->engine->weights->layer[0].ffn_down_shexp->type)
+             ? tp->shared_down_rank
+             : -1;
+}
+
+/* The shared expert's columns that lead a TP2 decode pass's exchange of the
+ * SwiGLU rows, of each rank: its SwiGLU rows, or the output rows that the rank
+ * with the whole down projection computed for the other. */
+struct SharedColumns {
+  uint64_t cols[2];
+};
+SharedColumns shared_columns(const ds41_decoder* d, uint32_t n) {
+  const ds41_tp_rows& rows = d->engine->tp->rows;
+  const int whole = shared_down_rank(d, n);
+  if (whole < 0)
+    return {{rows.shared, DS41_N_FF_EXP - rows.shared}};
+  return {{whole == 0 ? kDim - rows.down : 0, whole == 1 ? rows.down : 0}};
+}
+
+/* The floats that a decode pass's exchange sends of a TP2 rank's SwiGLU rows:
+ * the shared expert's, then the routed ones. This rank's rows of the waiting
+ * mix follow them. */
+uint64_t mid_floats(const ds41_decoder* d, const ds41_layer_weights* l,
+                    uint32_t n) {
+  return (gufo::distributed::GatherBlockBytes(
+              n, shared_columns(d, n).cols[d->engine->tp->rank],
+              sizeof(float)) +
+          gufo::distributed::GatherBlockBytes((uint64_t)n * DS41_N_EXPERT_USED,
+                                              l->ffn_gate_exps->dim[1],
+                                              sizeof(float))) /
+         sizeof(float);
+}
+
 /* `act_only` (a TP2 rank): leaves the SwiGLU rows at the start of the
  * rank's scratch for moe() to gather beside the routed rows, or in the joined
  * FP16 rows `half` (shared_swiglu). `after` (one
@@ -2762,9 +2915,15 @@ bool shared_moe(ds41_decoder* d, const ds41_layer_weights* l, uint32_t n,
   /* A TP2 rank's SwiGLU rows land in its scratch; the down projection takes
    * the gathered rows and leaves this rank's output rows in sd. */
   ds41_tp* tp = d->engine->tp;
-  float* sm = tp ? static_cast<float*>(tp_own(d)) : d->sm;
+  /* The rank with the whole down projection sends its output rows instead. */
+  const bool whole_down = tp && shared_down_rank(d, n) == (int)tp->rank;
+  float* sm = tp && !whole_down ? static_cast<float*>(tp_own(d)) : d->sm;
   const uint32_t k = (uint32_t)sg->dim[0];
   const uint32_t m = (uint32_t)(sg->elements / k);
+  if (mix_in_exchange(d, n) && !x16 &&
+      !start_mix_rows(d, static_cast<float*>(tp_own(d)) + mid_floats(d, l, n),
+                      after))
+    return false;
   if (m == 0) {
     /* The other rank computes all rows. The router's launch has seen the
      * waiting mix's input complete. */
@@ -2802,6 +2961,17 @@ bool shared_moe(ds41_decoder* d, const ds41_layer_weights* l, uint32_t n,
   } else if (!linear_pair(d, sg, d->sg, su, d->su, d->xn, n) ||
              !shared_swiglu(d, sm, half, 0, n, m)) {
     return false;
+  }
+  if (whole_down) {
+    const ds41_weights* w = d->engine->weights;
+    const ds41_tensor* own = l->ffn_down_shexp;
+    const ds41_tensor* peer = &w->shared_down_peer[l - w->layer];
+    if (own->type != peer->type ||
+        ds41_v41_gemv_pair(
+            (int)own->type, dev(d, peer), static_cast<float*>(tp_own(d)),
+            (uint32_t)peer->dim[1], dev(d, own), d->sd, (uint32_t)own->dim[1],
+            sm, m, gemv_slices(own->type, kDim, m), n))
+      return false;
   }
   if ((beside && !beside()) || (!mix_in_exchange(d, n) && !start_mix(d, after)))
     return false;
@@ -3045,6 +3215,11 @@ struct ReadOn {
    * bring it; the one before would wait for them to end, and keep that one from
    * the routed down projection. */
   bool down_follows() const { return d->engine->tp && n > 1; }
+  /* That projection's rows on this rank, unless one computes all of them. */
+  void add_shared_down(const ds41_layer_weights* l) {
+    if (shared_down_rank(d, n) < 0)
+      add(l->ffn_down_shexp);
+  }
 
   /* Null weights: bytes that a matvec reads and this does not. */
   void add_bytes(const void* weights, uint64_t bytes,
@@ -3075,8 +3250,18 @@ struct ReadOn {
         for (uint32_t i = 0; i < kEngramParts; i++)
           add_bytes(engram_part(d, kv, i), kv->bytes / kEngramParts / 2);
     }
-    add(l->attn_q_a);
-    add(l->attn_kv);
+    if (const uint32_t rows = divided_input_rows(d, l, n)) {
+      const uint64_t row = l->attn_q_a->bytes / DS41_N_LORA_Q,
+                     rank = d->engine->tp->rank;
+      add_bytes(static_cast<const uint8_t*>(dev(d, l->attn_q_a)) +
+                    ds41_tp_first(ds41_tp_split::kInputRows, rank) * row,
+                rows * row);
+      if (rank != 0)
+        add(l->attn_kv);
+    } else {
+      add(l->attn_q_a);
+      add(l->attn_kv);
+    }
     const uint32_t ratio = ds41_layer_compress_ratio(il);
     const bool index_source = ratio && ds41_layer_is_index_source(il);
     if (index_source) {
@@ -3094,11 +3279,18 @@ struct ReadOn {
     add(l->attn_q_b);
     add(l->attn_output_a);
     add(l->attn_output_b);
-    if (w->router_bf16) {
+    if (const void* sketch = router_sketch(d, il, n)) {
+      add_bytes(sketch, ds41_v41_router_sketch_read(w->n_expert));
+    } else if (w->router_bf16) {
       const uint64_t floats = (uint64_t)w->n_expert * DS41_N_EMBD;
       add_bytes(w->router_bf16 + il * floats, floats * sizeof(uint16_t));
     }
     add(l->ffn_gate_shexp, l->ffn_up_shexp);
+    if (const int whole = shared_down_rank(d, n);
+        whole >= 0 && whole == (int)d->engine->tp->rank) {
+      add(&w->shared_down_peer[il]);
+      add(l->ffn_down_shexp);
+    }
     if (const ds41_engine* e = d->engine; e->tp) {
       const uint64_t bytes =
           expert_bytes_of((int)l->ffn_gate_exps->type, l->ffn_gate_exps->dim[1],
@@ -3123,7 +3315,7 @@ struct ReadOn {
       add_bytes(nullptr, 2 * (n * DS41_N_EXPERT_USED - guesses) * bytes);
     }
     if (!down_follows())
-      add(l->ffn_down_shexp);
+      add_shared_down(l);
   }
   bool launch() const { return ds41_v41_read_on(&list) == 0; }
 };
@@ -3144,7 +3336,7 @@ bool read_on(ds41_decoder* d, uint32_t il, uint32_t n, const void* down_exps) {
    * (read_on_pass). One host takes the shared expert whole, ahead of them. */
   const bool first = il == 0 && !std::exchange(d->passes_read_on, false);
   if (tp && (first || on.down_follows()))
-    on.add(l->ffn_down_shexp);
+    on.add_shared_down(l);
   else if (tp && gemv_type(l->ffn_down_shexp->type))
     on.add_bytes(nullptr, l->ffn_down_shexp->bytes);
   const ds41_tensor* down = l->ffn_down_exps;
@@ -3200,8 +3392,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   /* The shared expert's SwiGLU rows lead the scratch; the routed rows
    * follow, so one exchange gathers both. */
   const uint64_t mid_offset =
-      tp ? gufo::distributed::GatherBlockBytes(n, l->ffn_gate_shexp->dim[1],
-                                               sizeof(float))
+      tp ? gufo::distributed::GatherBlockBytes(
+               n, shared_columns(d, n).cols[tp->rank], sizeof(float))
          : 0;
   float* mid =
       tp ? reinterpret_cast<float*>(static_cast<char*>(tp_own(d)) + mid_offset)
@@ -3312,7 +3504,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
                  d->xn, d->router, f32(d, l->ffn_exp_probs_b), d->route_ids,
                  d->route_w, n_expert(d), DS41_N_EMBD, used,
                  DS41_EXPERT_WEIGHT_SCALE, n, stream, ranked, ranks, ticket,
-                 input, landing ? landing->count : nullptr) == 0 &&
+                 input, landing ? landing->count : nullptr,
+                 router_sketch(d, il, n)) == 0 &&
              (!ticket || !grouped ||
               ds41_v41_expert_plan(d->route_ids, (uint32_t)rows, d->expert_plan,
                                    ticket) == 0);
@@ -3749,6 +3942,9 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   if (!mid_done &&
       ds41_v41_swiglu(d->g6, d->u6, d->route_w, mid, rows, ff, kSwigluLimit))
     return false;
+  /* What the routed down projection waits for: the exchange of its rows, or the
+   * launch ahead of it. */
+  const ds41_v41_ticket* mids_ready = nullptr;
   /* A TP2 rank gathers the shared and routed SwiGLU rows, in one exchange
    * when they fit one, and runs the shared expert's down projection. */
   if (overlap) {
@@ -3828,29 +4024,44 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   } else if (tp) {
     const size_t mid_bytes = mid_half ? sizeof(uint16_t) : sizeof(float);
     void* mid_out = mid_half ? (void*)mid16 : (void*)d->mid6;
-    const gufo::distributed::GatherBlock blocks[2] = {
-        {.out = d->sm,
+    /* The shared expert's output rows for the rank without the whole down
+     * projection land where it would have computed them. */
+    const int whole = shared_down_rank(d, n);
+    const SharedColumns shared = shared_columns(d, n);
+    /* The rows of a waiting mix follow the others. */
+    const gufo::distributed::GatherBlock all[3] = {
+        {.out = whole < 0 || whole == (int)tp->rank ? d->sm : d->sd,
          .rows = n,
-         .cols0 = tp->rows.shared,
-         .cols1 = DS41_N_FF_EXP - tp->rows.shared,
+         .cols0 = shared.cols[0],
+         .cols1 = shared.cols[1],
          .element_bytes = sizeof(float)},
         {.out = mid_out,
          .rows = (size_t)rows,
          .cols0 = tp->rows.routed,
          .cols1 = DS41_N_FF_EXP - tp->rows.routed,
-         .element_bytes = mid_bytes}};
+         .element_bytes = mid_bytes},
+        mix_block(d)};
+    const std::span blocks(all, d->mix.divided ? 3 : 2);
     const ds41_v41_ticket* arrived = nullptr;
     const bool gathered =
         gufo::distributed::GatherRegionBytes(blocks) <=
                 tp->communicator->MaxPartialBytes()
             ? tp_queue(d, tp_own(d), blocks, &arrived)
-            : tp_gather(d, tp_own(d), d->sm, n, DS41_N_FF_EXP, tp->rows.shared,
+            : tp_gather(d, tp_own(d), all[0].out, n,
+                        shared.cols[0] + shared.cols[1], shared.cols[0],
                         sizeof(float)) &&
                   tp_gather(d, mid, mid_out, rows, DS41_N_FF_EXP,
-                            tp->rows.routed, mid_bytes);
-    if (!gathered || !fill_exchange(d, arrived, n, {l->ffn_down_shexp}) ||
-        !linear(d, l->ffn_down_shexp, d->sm, d->sd, n, arrived) ||
-        !lora_add(d, il, DS41_LORA_FFN_DOWN_SHEXP, d->sm, false, d->sd, n))
+                            tp->rows.routed, mid_bytes) &&
+                  (!d->mix.divided ||
+                   tp_queue(
+                       d, static_cast<float*>(tp_own(d)) + mid_floats(d, l, n),
+                       blocks.subspan(2)));
+    if (!gathered || !fill_exchange(d, arrived, n, {l->ffn_down_shexp}))
+      return false;
+    if (whole >= 0)
+      mids_ready = arrived;
+    else if (!linear(d, l->ffn_down_shexp, d->sm, d->sd, n, arrived) ||
+             !lora_add(d, il, DS41_LORA_FFN_DOWN_SHEXP, d->sm, false, d->sd, n))
       return false;
   }
   /* Each (token, slot) row multiplies its own expert's down projection
@@ -3860,7 +4071,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
     if (!grouped_gemv(down_type, down, nullptr, d->mid6, DS41_N_FF_EXP, 1,
                       d->down6, dim_out, DS41_N_FF_EXP, down_table, nullptr,
                       work.down_done ? small_plan : d->expert_plan,
-                      work.down_done ? 0 : 1))
+                      work.down_done ? 0 : 1, 0, mids_ready))
       return false;
   } else if (small) {
     int status = 0;
@@ -4476,11 +4687,13 @@ std::shared_ptr<SharedActivations> make_activations(
          a.expert_plan_split[1];
   }
   for (uint32_t slot = 0; slot < DS41_N_ENGRAM_LAYER && ok; slot++)
-    ok = alloc_pinned(reinterpret_cast<void**>(&a.engram_pinned[slot]),
-                      cap * kEngramIn * sizeof(float), counting) &&
-         alloc_pinned(reinterpret_cast<void**>(&sh->engram_ahead[slot]),
-                      cap * kEngramIn * sizeof(float), counting);
-  ok = ok && alloc_pinned(reinterpret_cast<void**>(&a.embd_pinned),
+    ok =
+        alloc_pinned(sh->host, reinterpret_cast<void**>(&a.engram_pinned[slot]),
+                     cap * kEngramIn * sizeof(float), counting) &&
+        alloc_pinned(sh->host,
+                     reinterpret_cast<void**>(&sh->engram_ahead[slot]),
+                     cap * kEngramIn * sizeof(float), counting);
+  ok = ok && alloc_pinned(sh->host, reinterpret_cast<void**>(&a.embd_pinned),
                           cap * (kDim + kHc) * sizeof(float), counting);
   sh->narrow = a;
   if (!ok)
@@ -4596,7 +4809,7 @@ static bool alloc_routes(ds41_decoder* d, gufo::hip::BufferSink* counting) {
   d->pred_w = alloc<float>(d->allocations, rows * DS41_N_EXPERT_USED, counting);
   return d->pred_ids && d->pred_w &&
          alloc_pinned(
-             reinterpret_cast<void**>(&d->pred_pinned),
+             d->host, reinterpret_cast<void**>(&d->pred_pinned),
              (size_t)DS41_N_LAYER * rows * DS41_N_EXPERT_USED * sizeof(int32_t),
              counting);
 }
@@ -4657,7 +4870,7 @@ ds41_decoder* ds41_decoder_create(ds41_engine* engine, uint32_t context) {
     // Without them, routes_ready shows the routes.
     constexpr size_t kCountBytes = 64;
     void* landed = nullptr;
-    if (hipHostMalloc(
+    if (d->host.Allocate(
             &landed,
             kCountBytes + (size_t)kRankedRows * kRankedWidth * sizeof(int32_t),
             hipHostMallocCoherent) == hipSuccess) {
@@ -4680,8 +4893,8 @@ ds41_decoder* ds41_decoder_create(ds41_engine* engine, uint32_t context) {
       d->trace_w = alloc<float>(d->allocations, span);
       d->tracing =
           d->trace_ids && d->trace_w && d->next_x &&
-          hipHostMalloc(&d->trace_pinned, (size_t)DS41_N_LAYER * span *
-                                              sizeof(int32_t)) == hipSuccess;
+          d->host.Allocate(&d->trace_pinned, (size_t)DS41_N_LAYER * span *
+                                                 sizeof(int32_t)) == hipSuccess;
     }
   }
   d->route_ticket.done = alloc<uint32_t>(d->allocations, 1);
@@ -4720,12 +4933,6 @@ void ds41_decoder_destroy(ds41_decoder* d) {
   }
   if (d->router_start)
     (void)hipEventDestroy(d->router_start);
-  if (d->pred_pinned)
-    (void)hipHostFree(d->pred_pinned);
-  if (d->trace_pinned)
-    (void)hipHostFree(d->trace_pinned);
-  if (d->landing.count)
-    (void)hipHostFree(d->landing.count);
   d->lora.reset();  // waits for the plans' last launches
   d->lora_retired.reset();
   for (void* p : d->allocations)
@@ -6199,6 +6406,33 @@ void ds41_engine_prepare_route_guesses(ds41_engine* engine) {
   engine->route_sketches = sketches;
   engine->route_guesses =
       reinterpret_cast<int32_t*>(sketches + DS41_N_LAYER * each);
+}
+
+uint64_t ds41_engine_router_sketch_bytes(const ds41_engine* engine) {
+  const ds41_weights* w = engine->weights;
+  return w->routers_narrowed ? DS41_N_LAYER * ds41_v41_router_sketch_bytes(
+                                                  w->n_expert, DS41_N_EMBD)
+                             : 0;
+}
+
+void ds41_engine_prepare_router_sketches(ds41_engine* engine) {
+  const ds41_weights* w = engine->weights;
+  const uint64_t bytes = ds41_engine_router_sketch_bytes(engine);
+  if (bytes == 0 || !w->router_bf16)
+    return;
+  uint8_t* sketches = nullptr;
+  bool ok = hipMalloc(&sketches, bytes) == hipSuccess;
+  const uint64_t each = bytes / DS41_N_LAYER;
+  for (uint32_t il = 0; ok && il < DS41_N_LAYER; il++)
+    ok = ds41_v41_router_sketch(
+             w->router_bf16 + (uint64_t)il * w->n_expert * DS41_N_EMBD,
+             w->n_expert, DS41_N_EMBD, sketches + il * each) == 0;
+  if (!ok) {
+    (void)hipGetLastError();
+    (void)hipFree(sketches);
+    return;
+  }
+  engine->router_sketches = sketches;
 }
 
 bool ds41_engine_output_weight(const ds41_engine* engine, uint32_t* type,

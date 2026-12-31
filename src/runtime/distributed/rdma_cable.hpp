@@ -38,6 +38,9 @@ struct RdmaDeviceChoice {
   /// Chosen by cable, because a rank named no device or the named devices
   /// were not on one cable; false when the names were used as given.
   bool by_cable{false};
+  /// The pairs of active devices that share a lane of a cable, which are the
+  /// lanes a message can travel over; 0 when the devices do not say.
+  std::uint32_t lanes{0};
 };
 
 /// Chooses each rank's device from both ranks' devices and the names each

@@ -7,13 +7,17 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <gufo/ext/experimental/host_allocations.hpp>
 #include <type_traits>
 #include <utility>
 
 #include "ds41_gemv_tasks.hpp"
 #include "ds41_launch.hpp"
+#include "ds41_router_screen.hpp"
+#include "ds41_wave.hpp"
 
 namespace {
 
@@ -35,8 +39,7 @@ __device__ __forceinline__ float bf16_to_f32(uint16_t v) {
  */
 __device__ float block_sum(float v) {
   __shared__ float partial[32];
-  for (int o = warpSize / 2; o > 0; o >>= 1)
-    v += __shfl_xor(v, o);
+  v = ds41_wave_sum(v);
   const int lane = threadIdx.x % warpSize;
   const int warp = threadIdx.x / warpSize;
   __syncthreads();
@@ -52,8 +55,7 @@ __device__ float block_sum(float v) {
 
 __device__ float block_max(float v) {
   __shared__ float partial[32];
-  for (int o = warpSize / 2; o > 0; o >>= 1)
-    v = fmaxf(v, __shfl_xor(v, o));
+  v = ds41_wave_max(v);
   const int lane = threadIdx.x % warpSize;
   const int warp = threadIdx.x / warpSize;
   __syncthreads();
@@ -221,8 +223,7 @@ __global__ void matmul_kernel(const W* w, const float* x, float* out,
 #pragma unroll
   for (uint32_t j = 0; j < kTokenTile; j++) {
     float v = acc[j];
-    for (int o = warpSize / 2; o > 0; o >>= 1)
-      v += __shfl_xor(v, o);
+    v = ds41_wave_sum(v);
     if (j < tn && threadIdx.x % warpSize == 0)
       out[(uint64_t)(t0 + j) * rows + row] = v;
   }
@@ -246,8 +247,7 @@ __global__ void matmul_f32_row_token_kernel(const float* w, const float* x,
 #pragma unroll 4
   for (uint32_t i = threadIdx.x % warpSize; i < k; i += warpSize)
     acc += r[i] * xt[i];
-  for (int o = warpSize / 2; o > 0; o >>= 1)
-    acc += __shfl_xor(acc, o);
+  acc = ds41_wave_sum(acc);
   if (threadIdx.x % warpSize == 0)
     out[(uint64_t)t * rows + row] = acc;
   if (done) {
@@ -300,8 +300,7 @@ __device__ __forceinline__ void bf16_vec8_row(const uint16_t* w, const float* x,
     const float4 a = xt[2 * i], b = xt[2 * i + 1];
     acc = bf16_dot8_fma(acc, wv, a, b);
   }
-  for (int o = warpSize / 2; o > 0; o >>= 1)
-    acc += __shfl_xor(acc, o);
+  acc = ds41_wave_sum(acc);
   if (lane == 0)
     out[(uint64_t)t * rows + row] = acc;
 }
@@ -1002,8 +1001,7 @@ __global__ __launch_bounds__(256) void hc_mixes_rows_kernel(
 #pragma unroll
   for (uint32_t v = 0; v < V; v++) {
     float a = acc[v];
-    for (int o = 16; o > 0; o >>= 1)
-      a += __shfl_xor(a, o, 32);
+    a = ds41_wave_sum(a);
     if (lane == 0)
       partial[v][warp] = a;
   }
@@ -1150,8 +1148,7 @@ __global__ __launch_bounds__(640) void hc_state_pass_moe_kernel(
   /* Finish xn before the fn loop so col[G] is dead during mix dots. */
   {
     float a = acc_col;
-    for (int o = 16; o > 0; o >>= 1)
-      a += __shfl_xor(a, o, 32);
+    a = ds41_wave_sum(a);
     if (lane == 0)
       partial[0][warp] = a;
   }
@@ -1185,15 +1182,13 @@ __global__ __launch_bounds__(640) void hc_state_pass_moe_kernel(
         const float4 xv = st[g][c];
         dot += w.x * xv.x + w.y * xv.y + w.z * xv.z + w.w * xv.w;
       }
-    for (int o = 16; o > 0; o >>= 1)
-      dot += __shfl_xor(dot, o, 32);
+    dot = ds41_wave_sum(dot);
     if (lane == 0)
       partial[j][warp] = dot;
   }
   {
     float a = acc_st;
-    for (int o = 16; o > 0; o >>= 1)
-      a += __shfl_xor(a, o, 32);
+    a = ds41_wave_sum(a);
     if (lane == 0)
       partial[MIX][warp] = a;
   }
@@ -1297,8 +1292,7 @@ __global__ __launch_bounds__(1024) void hc_state_pass_kernel(
 #pragma unroll
     for (uint32_t t = 0; t < T; t++) {
       float a = dot[t];
-      for (int o = 16; o > 0; o >>= 1)
-        a += __shfl_xor(a, o, 32);
+      a = ds41_wave_sum(a);
       if (lane == 0)
         partial[j * T + t][warp] = a;
     }
@@ -1306,8 +1300,7 @@ __global__ __launch_bounds__(1024) void hc_state_pass_kernel(
 #pragma unroll
   for (uint32_t v = MIX * T; v < V; v++) {
     float a = acc[v - MIX * T];
-    for (int o = 16; o > 0; o >>= 1)
-      a += __shfl_xor(a, o, 32);
+    a = ds41_wave_sum(a);
     if (lane == 0)
       partial[v][warp] = a;
   }
@@ -1503,17 +1496,12 @@ __device__ uint32_t g_mix_done[kMixSets][kMixSlots];
 __device__ float g_mix_dot[kMixSets][kMixSlots][kMixMax * kMixSlices];
 __device__ float g_mix_ss[kMixSets][kMixSlots][kMixMax * kMixSlices];
 
-template<uint32_t hc>
-__global__ void __launch_bounds__(kMixSmallThreads)
-    hc_mix_small_kernel(const float* fn, const float* h, const float* scale,
-                        const float* base, float* all_mixes, float* all_pre,
-                        float* all_post, float* all_comb, uint32_t n, float eps,
-                        uint32_t iters, float hc_eps, uint32_t set,
-                        const uint32_t* after, uint32_t count) {
-  if (after)
-    ds41_ticket_wait(after, count);
-  constexpr uint32_t kMix = 2 * hc + hc * hc;
-  static_assert(kMix <= kMixMax, "mix rows");
+/* This block's slice of token t's mixes; the block that finishes the token
+ * returns true and holds its first `rows` mixes in `mixes`. */
+__device__ __forceinline__ bool mix_small_rows(const float* fn, const float* h,
+                                               uint32_t rows, uint32_t n,
+                                               float eps, uint32_t set,
+                                               float* mixes) {
   const uint32_t t = blockIdx.y;
   const uint32_t row = blockIdx.x / kMixSlices;
   const uint32_t slice = blockIdx.x % kMixSlices;
@@ -1538,14 +1526,13 @@ __global__ void __launch_bounds__(kMixSmallThreads)
     g_mix_dot[set][t][blockIdx.x] = dot;
     g_mix_ss[set][t][blockIdx.x] = ss;
     __threadfence();
-    last = atomicAdd(&g_mix_done[set][t], 1u) == kMix * kMixSlices - 1;
+    last = atomicAdd(&g_mix_done[set][t], 1u) == rows * kMixSlices - 1;
   }
   __syncthreads();
   if (!last)
-    return;
+    return false;
   __threadfence();
-  __shared__ float mixes[kMix];
-  if (threadIdx.x < kMix) {
+  if (threadIdx.x < rows) {
     float d = 0.0f, q = 0.0f;
 #pragma unroll
     for (uint32_t k = 0; k < kMixSlices; k++) {
@@ -1555,15 +1542,63 @@ __global__ void __launch_bounds__(kMixSmallThreads)
                              __HIP_MEMORY_SCOPE_AGENT);
     }
     mixes[threadIdx.x] = d * rsqrtf(q / (float)n + eps);
-    all_mixes[(uint64_t)t * kMix + threadIdx.x] = mixes[threadIdx.x];
   }
   __syncthreads();
+  if (threadIdx.x == 0)
+    g_mix_done[set][t] = 0;
+  return true;
+}
+
+template<uint32_t hc>
+__global__ void __launch_bounds__(kMixSmallThreads)
+    hc_mix_small_kernel(const float* fn, const float* h, const float* scale,
+                        const float* base, float* all_mixes, float* all_pre,
+                        float* all_post, float* all_comb, uint32_t n, float eps,
+                        uint32_t iters, float hc_eps, uint32_t set,
+                        const uint32_t* after, uint32_t count) {
+  if (after)
+    ds41_ticket_wait(after, count);
+  constexpr uint32_t kMix = 2 * hc + hc * hc;
+  static_assert(kMix <= kMixMax, "mix rows");
+  __shared__ float mixes[kMix];
+  if (!mix_small_rows(fn, h, kMix, n, eps, set, mixes))
+    return;
+  const uint32_t t = blockIdx.y;
+  if (threadIdx.x < kMix)
+    all_mixes[(uint64_t)t * kMix + threadIdx.x] = mixes[threadIdx.x];
   if (threadIdx.x != 0)
     return;
-  g_mix_done[set][t] = 0;
   sinkhorn_token<hc>(mixes, scale, base, all_pre + (uint64_t)t * hc,
                      all_post + (uint64_t)t * hc,
                      all_comb + (uint64_t)t * hc * hc, iters, hc_eps);
+}
+
+/* `rows` of the mixes alone, packed per token. */
+__global__ void __launch_bounds__(kMixSmallThreads)
+    hc_mix_rows_kernel(const float* fn, const float* h, float* out,
+                       uint32_t rows, uint32_t n, float eps,
+                       const uint32_t* after, uint32_t count) {
+  if (after)
+    ds41_ticket_wait(after, count);
+  __shared__ float mixes[kMixMax];
+  if (mix_small_rows(fn, h, rows, n, eps, 0, mixes) && threadIdx.x < rows)
+    out[blockIdx.y * rows + threadIdx.x] = mixes[threadIdx.x];
+}
+
+/* What hc_mix_small_kernel does once a token's mixes are there. */
+template<uint32_t hc>
+__global__ void __launch_bounds__(32)
+    hc_mix_finish_kernel(const float* all_mixes, const float* scale,
+                         const float* base, float* all_pre, float* all_post,
+                         float* all_comb, uint32_t n, uint32_t iters,
+                         float hc_eps, const uint32_t* after, uint32_t count) {
+  if (after)
+    ds41_ticket_wait(after, count);
+  const uint32_t t = threadIdx.x;
+  if (t < n)
+    sinkhorn_token<hc>(all_mixes + t * (2 * hc + hc * hc), scale, base,
+                       all_pre + t * hc, all_post + t * hc,
+                       all_comb + t * hc * hc, iters, hc_eps);
 }
 
 /* Block per token; each thread keeps its kPer collapsed values in registers
@@ -2288,8 +2323,9 @@ __launch_bounds__(32 * kScoreTileWaves) void indexer_score_tiles_kernel(
        * of that value's power of two divides all of them, at most 12 times. */
       float most =
           fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w)));
+#pragma unroll
       for (int o = 4; o > 0; o >>= 1)
-        most = fmaxf(most, __shfl_xor(most, o));
+        most = fmaxf(most, ds41_xor_lane(most, o));
       const uint32_t e = most > 0.0f ? (__float_as_uint(most) >> 23) - 3u : 0u;
       const float inverse =
           e ? __uint_as_float((254u - min(e, 253u)) << 23) : 0.0f;
@@ -2307,9 +2343,10 @@ __launch_bounds__(32 * kScoreTileWaves) void indexer_score_tiles_kernel(
       };
       const bool rounded = whole(v.x) && whole(v.y) && whole(v.z) && whole(v.w);
       uint32_t least = e ? e : 255u, last = rounded ? e : 255u;
+#pragma unroll
       for (int o = 16; o >= 8; o >>= 1) {
-        least = min(least, (uint32_t)__shfl_xor((int)least, o));
-        last = max(last, (uint32_t)__shfl_xor((int)last, o));
+        least = min(least, (uint32_t)ds41_xor_lane((int)least, o));
+        last = max(last, (uint32_t)ds41_xor_lane((int)last, o));
       }
       if (lane == 0)
         spread[t][h] = last == 0u ? 0u
@@ -2325,8 +2362,9 @@ __launch_bounds__(32 * kScoreTileWaves) void indexer_score_tiles_kernel(
 #pragma unroll
     for (uint32_t t = 0; t < N; t++) {
       uint32_t most = spread[t][lane];
+#pragma unroll
       for (int o = 16; o > 0; o >>= 1)
-        most = max(most, (uint32_t)__shfl_xor((int)most, o));
+        most = max(most, (uint32_t)ds41_xor_lane((int)most, o));
       widest[t] = most;
     }
     for (uint32_t batch = 0; batch < kScoreTileBatches; batch++) {
@@ -2413,8 +2451,8 @@ __launch_bounds__(32 * kScoreTileWaves) void indexer_score_tiles_kernel(
           }
           part[tile] = score_group(dot, &sw[t][head0]);
         }
-        const float up0 = __shfl_xor(part[0], 16);
-        const float up1 = __shfl_xor(part[1], 16);
+        const float up0 = ds41_xor_lane(part[0], 16);
+        const float up1 = ds41_xor_lane(part[1], 16);
         if (half == 0 && key < comp_len(pos0 + token0 + t, ratio))
           score[(token0 + t) * score_stride + key] =
               score_total(part[0], up0, part[1], up1);
@@ -2468,8 +2506,9 @@ __global__ __launch_bounds__(32 * kScoreWmmaWaves)
       const uint32_t t = tile_t + lane;
       uint32_t m = t < n ? mask[(uint64_t)t * mask_stride + blockIdx.x] : 0u;
       tok_mask[lane] = m;
+#pragma unroll
       for (int o = 16; o > 0; o >>= 1)
-        m |= __shfl_xor(m, o);
+        m |= ds41_xor_lane(m, o);
       if (lane == 0)
         any_mask_sh = m;
     }
@@ -3314,8 +3353,7 @@ __global__ void attention_kernel(const float* q, const float* ring,
     float dot = 0.0f;
     for (uint32_t d = lane; d < head_dim; d += warpSize)
       dot += qh[d] * key_at(j, d);
-    for (int o = warpSize / 2; o > 0; o >>= 1)
-      dot += __shfl_xor(dot, o);
+    dot = ds41_wave_sum(dot);
     if (lane == 0)
       scores[j] = dot * scale;
   }
@@ -3897,8 +3935,7 @@ __global__ __launch_bounds__(512) void attention_split_kernel(
   auto update_row = [&](const float4& k0, const float4& k1, const float4& k2,
                         const float4& k3) {
     float dot = dot4(q0, k0) + dot4(q1, k1) + dot4(q2, k2) + dot4(q3, k3);
-    for (int off = 16; off > 0; off >>= 1)
-      dot += __shfl_xor(dot, off, 32);
+    dot = ds41_wave_sum(dot);
     const float score = dot * scale;
     if (score > m) {
       const float old_scale = expf(m - score);
@@ -4090,7 +4127,7 @@ __global__ void attention_combine_kernel(const float* partial,
     amax = fmaxf(amax, fabsf(v[i]));
 #pragma unroll
   for (int off = 1; off < 8; off <<= 1)
-    amax = fmaxf(amax, __shfl_xor(amax, off, 32));
+    amax = fmaxf(amax, ds41_xor_lane(amax, off));
   const float scale = pow2_ceil(fmaxf(amax, 1.0e-4f) / 448.0f);
 #pragma unroll
   for (uint32_t i = 0; i < 4; i++)
@@ -4125,8 +4162,7 @@ __global__ void dspark_attention_kernel(const float* q, const float* ring,
     float dot = 0.0f;
     for (uint32_t d = lane; d < head_dim; d += warpSize)
       dot += qh[d] * k[d];
-    for (int o = warpSize / 2; o > 0; o >>= 1)
-      dot += __shfl_xor(dot, o);
+    dot = ds41_wave_sum(dot);
     if (lane == 0)
       scores[j] = dot * scale;
   }
@@ -4200,8 +4236,7 @@ __global__ void __launch_bounds__(512)
       if (t >= n_block)
         break;
       float v = dot[t];
-      for (int o = warpSize / 2; o > 0; o >>= 1)
-        v += __shfl_xor(v, o);
+      v = ds41_wave_sum(v);
       if (lane == 0)
         scores[t * n + j] = v * scale;
     }
@@ -4212,16 +4247,14 @@ __global__ void __launch_bounds__(512)
     float m = sinks[head];
     for (uint32_t j = lane; j < n; j += warpSize)
       m = fmaxf(m, row[j]);
-    for (int o = warpSize / 2; o > 0; o >>= 1)
-      m = fmaxf(m, __shfl_xor(m, o));
+    m = ds41_wave_max(m);
     float sum = 0.0f;
     for (uint32_t j = lane; j < n; j += warpSize) {
       const float e = expf(row[j] - m);
       row[j] = e;
       sum += e;
     }
-    for (int o = warpSize / 2; o > 0; o >>= 1)
-      sum += __shfl_xor(sum, o);
+    sum = ds41_wave_sum(sum);
     if (lane == 0)
       inv[t] = 1.0f / (sum + expf(sinks[head] - m));
   }
@@ -4350,8 +4383,7 @@ __global__ void __launch_bounds__(512)
       if (t >= n_block)
         break;
       float v = dot[t];
-      for (int o = warpSize / 2; o > 0; o >>= 1)
-        v += __shfl_xor(v, o);
+      v = ds41_wave_sum(v);
       if (lane == 0)
         scores[t * n + j] = v * scale;
     }
@@ -4362,16 +4394,14 @@ __global__ void __launch_bounds__(512)
     float m = sinks[head];
     for (uint32_t j = lane; j < n; j += warpSize)
       m = fmaxf(m, row[j]);
-    for (int o = warpSize / 2; o > 0; o >>= 1)
-      m = fmaxf(m, __shfl_xor(m, o));
+    m = ds41_wave_max(m);
     float sum = 0.0f;
     for (uint32_t j = lane; j < n; j += warpSize) {
       const float e = expf(row[j] - m);
       row[j] = e;
       sum += e;
     }
-    for (int o = warpSize / 2; o > 0; o >>= 1)
-      sum += __shfl_xor(sum, o);
+    sum = ds41_wave_sum(sum);
     if (lane == 0)
       inv[t] = 1.0f / (sum + expf(sinks[head] - m));
   }
@@ -4441,7 +4471,7 @@ __global__ void __launch_bounds__(512)
                              fmaxf(fabsf(v[2]), fabsf(v[3])));
 #pragma unroll
           for (int off = 1; off < 8; off <<= 1)
-            amax = fmaxf(amax, __shfl_xor(amax, off, 32));
+            amax = fmaxf(amax, ds41_xor_lane(amax, off));
           const float scale_fp8 = pow2_ceil(fmaxf(amax, 1.0e-4f) / 448.0f);
 #pragma unroll
           for (uint32_t i = 0; i < 4; i++)
@@ -4582,9 +4612,10 @@ __global__ void __launch_bounds__(256)
       bi = oi;
     }
   }
+#pragma unroll
   for (uint32_t off = 16; off > 0; off >>= 1) {
-    const float ov = __shfl_xor(bv, off, 32);
-    const int32_t oi = __shfl_xor(bi, off, 32);
+    const float ov = ds41_xor_lane(bv, off);
+    const int32_t oi = ds41_xor_lane(bi, off);
     if (argmax_better(ov, oi, bv, bi)) {
       bv = ov;
       bi = oi;
@@ -4643,9 +4674,7 @@ __global__ void __launch_bounds__(256)
 #pragma unroll
       for (uint32_t e = 0; e < 8; ++e)
         dot += (float)h[e] * xv[e];
-#pragma unroll
-      for (int o = 16; o > 0; o >>= 1)
-        dot += __shfl_xor(dot, o);
+      dot = ds41_wave_sum(dot);
       if (r >= end)
         continue;
       const float v = logits[r] + dot;
@@ -4859,9 +4888,10 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
   for (uint32_t s = 0; s < picks; s++) {
     float v = choice;
     uint32_t at = idx;
+#pragma unroll
     for (int o = warpSize / 2; o > 0; o >>= 1) {
-      const float ov = __shfl_xor(v, o);
-      const uint32_t oa = __shfl_xor(at, o);
+      const float ov = ds41_xor_lane(v, o);
+      const uint32_t oa = ds41_xor_lane(at, o);
       if (route_better(ov, oa, v, at)) {
         v = ov;
         at = oa;
@@ -4908,10 +4938,11 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
         at = ci[j];
         sc = cs[j];
       }
+#pragma unroll
     for (int o = warpSize / 2; o > 0; o >>= 1) {
-      const float ov = __shfl_xor(v, o);
-      const uint32_t oa = __shfl_xor(at, o);
-      const float os = __shfl_xor(sc, o);
+      const float ov = ds41_xor_lane(v, o);
+      const uint32_t oa = ds41_xor_lane(at, o);
+      const float os = ds41_xor_lane(sc, o);
       if (route_better(ov, oa, v, at)) {
         v = ov;
         at = oa;
@@ -5092,6 +5123,15 @@ constexpr int64_t kOnSmall = 8ll << 20;
  * 2.5 ms without work and takes the next layer to recover. */
 constexpr uint32_t kOnPatience = 23'000'000;
 
+/* The launches that gave up, each in the slot of its number, and the last one
+ * that then found its two predecessors had. The null stream's queue can end up
+ * on the same hardware pipe as this kernel's, now and then for a whole request:
+ * it then starts nothing while this kernel stays, 8 ms a layer. */
+struct ReadOnStops {
+  uint32_t* launch;  // [4], on the device
+  uint32_t* stuck;   // for the host
+};
+
 /* The wave's cycle count, 20 bits. (A wall clock is a message of which the
  * whole GPU handles one at a time: waves that keep asking stop the others.) */
 __device__ __forceinline__ uint32_t shader_cycles() {
@@ -5112,9 +5152,23 @@ __device__ __forceinline__ int64_t read_on_bytes(const ds41_v41_weights& next) {
 
 __global__ void __launch_bounds__(kOnThreads)
     read_on_kernel(ds41_v41_read_on_list list, const uint64_t* started,
-                   uint64_t launched) {
+                   uint64_t launched, ReadOnStops stops, uint32_t number) {
   const uint32_t part = __builtin_amdgcn_readfirstlane(threadIdx.x / 32);
   const uint32_t lane = threadIdx.x % 32;
+  const auto stopped = [&](uint32_t launch) {
+    return __hip_atomic_load(&stops.launch[launch % 4], __ATOMIC_RELAXED,
+                             __HIP_MEMORY_SCOPE_AGENT) == launch;
+  };
+  const auto stop = [&] {
+    __hip_atomic_store(&stops.launch[number % 4], number, __ATOMIC_RELAXED,
+                       __HIP_MEMORY_SCOPE_AGENT);
+  };
+  if (stopped(number - 1) && stopped(number - 2)) {
+    stop();
+    __hip_atomic_store(stops.stuck, number, __ATOMIC_RELAXED,
+                       __HIP_MEMORY_SCOPE_SYSTEM);
+    return;
+  }
   int64_t seen = INT64_MIN / 2;  // started bytes, from `launched`
   int64_t reached = seen;        // the same without the entries not read
   bool still = false;            // the last two looks agree
@@ -5178,8 +5232,10 @@ __global__ void __launch_bounds__(kOnThreads)
             const uint32_t now = shader_cycles();
             waited = still ? waited + (now - last) % (1u << 20) : 0;
             last = now;
-            if (waited > kOnPatience)
+            if (waited > kOnPatience) {
+              stop();
               return;
+            }
           }
           if (passed())
             continue;
@@ -5215,40 +5271,101 @@ __global__ void __launch_bounds__(kOnThreads)
   }
 }
 
-/* A low-priority stream: HIP gives each priority hardware queues of its own,
- * so the launch never sits in the null stream's queue, ahead of the matvecs it
- * paces itself by. */
-hipStream_t read_on_stream() {
-  static const hipStream_t stream = [] {
-    hipStream_t s = nullptr;
-    int least = 0, greatest = 0;
-    if (hipDeviceGetStreamPriorityRange(&least, &greatest) != hipSuccess ||
-        least == 0 ||
-        hipStreamCreateWithPriority(&s, hipStreamNonBlocking, least) !=
-            hipSuccess) {
-      (void)hipGetLastError();
-      s = nullptr;
+/* The stream of ds41_v41_read_on. A low-priority one: HIP gives each priority
+ * hardware queues of its own, so the launch never sits in the null stream's
+ * queue, ahead of the matvecs it paces itself by. */
+class ReadOnStream {
+public:
+  ReadOnStream();
+
+  /* The stream for the next launch, whose number is `number`, or null. A stream
+   * whose launches keep the null stream from starting is replaced: a new
+   * queue gets a pipe anew. */
+  hipStream_t next(uint32_t* number) {
+    if (rest_ != 0) {
+      rest_--;
+      return nullptr;
     }
-    return s;
-  }();
-  return stream;
+    if (stream_ && std::atomic_ref(*stops_.stuck).load() != 0) {
+      Finish();
+      (void)hipStreamDestroy(stream_);
+      const bool again = number_ - replaced_ < kSoon;
+      fprintf(stderr, "ds41: read-ahead moved to another queue%s\n",
+              again ? ", after a rest" : "");
+      *stops_.stuck = 0;
+      Create();
+      number_ += 4;  // follows none that gave up
+      replaced_ = number_;
+      if (again) {
+        rest_ = kRest;
+        return nullptr;
+      }
+    }
+    *number = ++number_;
+    return stream_;
+  }
+  void Finish() const {
+    if (stream_)
+      (void)hipStreamSynchronize(stream_);
+  }
+  const ReadOnStops& stops() const { return stops_; }
+
+private:
+  /* Launches, some fifty of which a pass makes. */
+  static constexpr uint32_t kSoon = 1000, kRest = 5000;
+
+  void Create() {
+    if (hipStreamCreateWithPriority(&stream_, hipStreamNonBlocking,
+                                    priority_) != hipSuccess) {
+      (void)hipGetLastError();
+      stream_ = nullptr;
+    }
+  }
+
+  gufo::hip::HostAllocations host_;
+  ReadOnStops stops_{};
+  hipStream_t stream_ = nullptr;
+  int priority_ = 0;
+  uint32_t number_ = kSoon, replaced_ = 0, rest_ = 0;
+};
+
+ReadOnStream::ReadOnStream() {
+  int least = 0, greatest = 0;
+  if (host_.Allocate(&stops_.stuck, sizeof(uint32_t)) != hipSuccess ||
+      hipMalloc(&stops_.launch, 4 * sizeof(uint32_t)) != hipSuccess ||
+      hipMemset(stops_.launch, 0, 4 * sizeof(uint32_t)) != hipSuccess ||
+      hipDeviceSynchronize() != hipSuccess ||
+      hipDeviceGetStreamPriorityRange(&least, &greatest) != hipSuccess ||
+      least == 0) {
+    (void)hipGetLastError();
+    return;
+  }
+  priority_ = least;
+  Create();
+}
+
+ReadOnStream& read_on_stream() {
+  static auto* const stream = new ReadOnStream;  // outlives the HIP runtime
+  return *stream;
 }
 
 extern "C" int ds41_v41_read_on(const ds41_v41_read_on_list* list) {
   if (list->count > DS41_V41_READ_ON_MAX)
     return 1;
-  hipStream_t const stream = read_on_stream();
   uint64_t* const started = ds41_meter_started();
-  if (!stream || !started || list->count == 0)
+  if (!started || list->count == 0)
     return 0;
-  read_on_kernel<<<kOnTeams, kOnThreads, 0, stream>>>(*list, started,
-                                                      ds41_meter_launched());
+  uint32_t number = 0;
+  hipStream_t const stream = read_on_stream().next(&number);
+  if (!stream)
+    return 0;
+  read_on_kernel<<<kOnTeams, kOnThreads, 0, stream>>>(
+      *list, started, ds41_meter_launched(), read_on_stream().stops(), number);
   return launch_ok("read on");
 }
 
 extern "C" void ds41_v41_read_on_finish(void) {
-  if (hipStream_t const stream = read_on_stream())
-    (void)hipStreamSynchronize(stream);
+  read_on_stream().Finish();
 }
 
 /* A route sketch: n_experts rows of kGuessDim / 2 bytes, two weights a byte, a
@@ -5361,8 +5478,7 @@ __global__ void __launch_bounds__(kGuessThreads)
              (float)(q << 4 >> 28) * f.z + (float)(q >> 28) * f.w;
     }
   }
-  for (int o = 16; o > 0; o >>= 1)
-    sum += __shfl_xor(sum, o);
+  sum = ds41_wave_sum(sum);
   if (lane == 0)
     logits[row] = sum * view.scales[row];
   __threadfence();
@@ -5773,6 +5889,36 @@ extern "C" int ds41_v41_hc_mix(const float* fn, const float* h,
   return ds41_v41_hc_mixes(fn, h, mixes, hc, dim, eps, n) ||
          ds41_v41_hc_sinkhorn(mixes, scale, base, pre, post, comb, hc, iters,
                               hc_eps, n);
+}
+
+extern "C" int ds41_v41_hc_mix_rows(const float* fn, const float* h, float* out,
+                                    uint32_t rows, uint32_t width, float eps,
+                                    uint32_t n, const ds41_v41_ticket* after) {
+  if (n == 0 || n > kMixSmallTokens || rows == 0 || rows > kMixMax ||
+      width % 4 != 0)
+    return 1;
+  ds41_launch_unordered(hc_mix_rows_kernel, dim3(rows * kMixSlices, n),
+                        dim3(kMixSmallThreads), fn, h, out, rows, width, eps,
+                        after ? after->done : nullptr,
+                        after ? after->count : 0);
+  return launch_ok("hc mix rows");
+}
+
+extern "C" int ds41_v41_hc_mix_finish(const float* mixes, const float* scale,
+                                      const float* base, float* pre,
+                                      float* post, float* comb, uint32_t hc,
+                                      uint32_t iters, float hc_eps, uint32_t n,
+                                      const ds41_v41_ticket* after) {
+  if (hc != 4 || n > 32)
+    return 1;
+  if (after)
+    ds41_launch_unordered(hc_mix_finish_kernel<4>, dim3(1), dim3(32), mixes,
+                          scale, base, pre, post, comb, n, iters, hc_eps,
+                          after->done, after->count);
+  else
+    hc_mix_finish_kernel<4><<<1, 32>>>(mixes, scale, base, pre, post, comb, n,
+                                       iters, hc_eps, nullptr, 0);
+  return launch_ok("hc mix finish");
 }
 
 extern "C" int ds41_v41_hc_sinkhorn(const float* mixes, const float* scale,
@@ -6619,7 +6765,7 @@ __global__ void __launch_bounds__(128) router_bf16_route_single_kernel(
     int32_t* ids, float* weights, uint32_t n_experts, uint32_t dim, uint32_t k,
     float route_scale, int32_t* ranked, uint32_t ranks, uint32_t* done,
     const uint32_t* after, uint32_t count, uint32_t* landed,
-    ds41_read_meter meter) {
+    ds41_read_meter meter, ds41_router_screen::View screen) {
   if (after)
     ds41_ticket_wait(after, count);
   ds41_meter_add(meter);
@@ -6629,7 +6775,11 @@ __global__ void __launch_bounds__(128) router_bf16_route_single_kernel(
   const uint32_t wave = threadIdx.x / warpSize;
   const uint32_t lane = threadIdx.x % warpSize;
   const uint32_t row = blockIdx.x * kWaves + wave;
-  if (row < n_experts) {
+  if (row < n_experts && screen.rows &&
+      !ds41_router_screen::contends(screen, 0, row, n_experts)) {
+    if (lane == 0)
+      logits[row] = -INFINITY;  // the least choice: below every contender's
+  } else if (row < n_experts) {
     typedef uint32_t u32x4 __attribute__((ext_vector_type(4)));
     const u32x4* r = reinterpret_cast<const u32x4*>(w + (uint64_t)row * dim);
     const float4* xt = reinterpret_cast<const float4*>(x);
@@ -6647,8 +6797,7 @@ __global__ void __launch_bounds__(128) router_bf16_route_single_kernel(
       const float4 a = xt[2 * i], b = xt[2 * i + 1];
       acc = bf16_dot8_fma(acc, wv, a, b);
     }
-    for (int o = warpSize / 2; o > 0; o >>= 1)
-      acc += __shfl_xor(acc, o);
+    acc = ds41_wave_sum(acc);
     if (lane == 0)
       logits[row] = acc;
   }
@@ -6698,10 +6847,11 @@ __global__ void __launch_bounds__(128) router_bf16_route_single_kernel(
         at = idx[j];
         sc = score[j];
       }
+#pragma unroll
     for (int o = warpSize / 2; o > 0; o >>= 1) {
-      const float ov = __shfl_xor(v, o);
-      const uint32_t oa = __shfl_xor(at, o);
-      const float os = __shfl_xor(sc, o);
+      const float ov = ds41_xor_lane(v, o);
+      const uint32_t oa = ds41_xor_lane(at, o);
+      const float os = ds41_xor_lane(sc, o);
       if (route_better(ov, oa, v, at)) {
         v = ov;
         at = oa;
@@ -6750,10 +6900,11 @@ __global__ void __launch_bounds__(128) router_bf16_route_single_kernel(
         at = ci[j];
         sc = cs[j];
       }
+#pragma unroll
     for (int o = warpSize / 2; o > 0; o >>= 1) {
-      const float ov = __shfl_xor(v, o);
-      const uint32_t oa = __shfl_xor(at, o);
-      const float os = __shfl_xor(sc, o);
+      const float ov = ds41_xor_lane(v, o);
+      const uint32_t oa = ds41_xor_lane(at, o);
+      const float os = ds41_xor_lane(sc, o);
       if (route_better(ov, oa, v, at)) {
         v = ov;
         at = oa;
@@ -6799,7 +6950,8 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
     router_bf16_logits_kernel(const uint16_t* w, const float* x,
                               float* all_logits, uint32_t n_experts,
                               uint32_t dim, uint32_t n_tokens,
-                              ds41_launch_steps steps, ds41_read_meter meter) {
+                              ds41_launch_steps steps, ds41_read_meter meter,
+                              ds41_router_screen::View screen) {
   ds41_steps_wait(steps);
   ds41_meter_add(meter);
   const uint32_t t0 = blockIdx.y * kBatch;
@@ -6808,7 +6960,17 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
   const uint32_t wave = threadIdx.x / warpSize;
   const uint32_t lane = threadIdx.x % warpSize;
   const uint32_t row = blockIdx.x * waves + wave;
-  if (row < n_experts) {
+  bool needed = row < n_experts;
+  if (needed && screen.rows) {
+    needed = false;
+    for (uint32_t bt = 0; bt < nt; bt++)
+      needed = needed ||
+               ds41_router_screen::contends(screen, t0 + bt, row, n_experts);
+    if (!needed && lane == 0)
+      for (uint32_t bt = 0; bt < nt; bt++)
+        all_logits[(uint64_t)(t0 + bt) * n_experts + row] = -INFINITY;
+  }
+  if (needed) {
     typedef uint32_t u32x4 __attribute__((ext_vector_type(4)));
     const u32x4* r = reinterpret_cast<const u32x4*>(w + (uint64_t)row * dim);
     const float4* xt[kBatch];
@@ -6857,8 +7019,7 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
     for (uint32_t bt = 0; bt < kBatch; bt++) {
       if (bt < nt) {
         float v = acc[bt];
-        for (int o = warpSize / 2; o > 0; o >>= 1)
-          v += __shfl_xor(v, o);
+        v = ds41_wave_sum(v);
         if (lane == 0)
           all_logits[(uint64_t)(t0 + bt) * n_experts + row] = v;
       }
@@ -6924,28 +7085,46 @@ extern "C" int ds41_v41_router_bf16_route(
     int32_t* ids, float* weights, uint32_t n_experts, uint32_t dim, uint32_t k,
     float route_scale, uint32_t n, hipStream_t stream, int32_t* ranked,
     uint32_t ranks, ds41_v41_ticket* ticket, const ds41_v41_ticket* after,
-    uint32_t* landed) {
+    uint32_t* landed, void* sketch) {
   if (n == 0)
     return 0;
   if (n > DS41_V41_ROUTER_FUSED_MAX_TOKENS || n_experts == 0 ||
       n_experts > kRouteMaxExperts || k == 0 || k > kRouteMaxK ||
       (dim % 8) != 0 || (ranked && (ranks <= k || ranks > kRouteMaxK)) ||
-      (ticket && stream) || (after && !ticket) || (landed && !ranked))
+      (ticket && stream) || (after && !ticket) || (landed && !ranked) ||
+      (sketch && (n > DS41_V41_ROUTER_SKETCH_TOKENS ||
+                  ds41_v41_router_sketch_bytes(n_experts, dim) == 0)))
     return 1;
+  ds41_router_screen::View screen{};
+  ds41_v41_ticket bounded{};
+  if (sketch) {
+    screen = ds41_router_screen::View(sketch, n_experts);
+    if (ds41_router_screen_bounds(screen, x, bias, n_experts,
+                                  ranked ? ranks : k, n, stream, ticket, after))
+      return 1;
+    /* The router's rows wait for the bounds instead. */
+    if (ticket) {
+      bounded = *ticket;
+      after = &bounded;
+    }
+  }
+  /* The rows read behind a sketch are not on the meter. */
+  const auto metered = [&](uint64_t groups, uint64_t group_bytes) {
+    return sketch ? ds41_read_meter{} : ds41_meter_launch(groups, group_bytes);
+  };
   if (n == 1) {
     const uint32_t gx = (n_experts + 3u) / 4u;
-    const ds41_read_meter meter =
-        ds41_meter_launch(gx, 4 * dim * sizeof(uint16_t));
+    const ds41_read_meter meter = metered(gx, 4 * dim * sizeof(uint16_t));
     if (ticket)
       (void)ds41_launch_ticket(
           ticket, 1, router_bf16_route_single_kernel, dim3(gx), dim3(128), w, x,
           logits, bias, ids, weights, n_experts, dim, k, route_scale, ranked,
           ranks, ticket->done, after ? after->done : nullptr,
-          after ? after->count : 0, landed, meter);
+          after ? after->count : 0, landed, meter, screen);
     else
       router_bf16_route_single_kernel<<<gx, 128, 0, stream>>>(
           w, x, logits, bias, ids, weights, n_experts, dim, k, route_scale,
-          ranked, ranks, nullptr, nullptr, 0, landed, meter);
+          ranked, ranks, nullptr, nullptr, 0, landed, meter, screen);
     return launch_ok("router bf16 route");
   }
   const uint32_t threads = (n_experts + 31u) / 32u * 32u;
@@ -6953,7 +7132,7 @@ extern "C" int ds41_v41_router_bf16_route(
   const uint32_t gx = (n_experts + waves - 1u) / waves;
   const uint32_t gy = n <= 4 ? 1 : (n + 7u) / 8u;
   const ds41_read_meter meter =
-      ds41_meter_launch((uint64_t)gx * gy, waves * dim * sizeof(uint16_t));
+      metered((uint64_t)gx * gy, waves * dim * sizeof(uint16_t));
   if (ticket) {
     const auto kernel =
         n <= 4 ? router_bf16_logits_kernel<4> : router_bf16_logits_kernel<8>;
@@ -6962,7 +7141,7 @@ extern "C" int ds41_v41_router_bf16_route(
             n_experts, dim, n,
             ds41_launch_steps{after ? after->done : nullptr,
                               after ? after->count : 0, ticket->done},
-            meter))
+            meter, screen))
       return launch_ok("router bf16 logits");
     (void)ds41_launch_ticket(ticket, n, route_kernel, dim3(n), dim3(threads),
                              logits, bias, ids, weights, n_experts, k,
@@ -6972,10 +7151,10 @@ extern "C" int ds41_v41_router_bf16_route(
   }
   if (n <= 4)
     router_bf16_logits_kernel<4><<<dim3(gx, gy), threads, 0, stream>>>(
-        w, x, logits, n_experts, dim, n, ds41_launch_steps{}, meter);
+        w, x, logits, n_experts, dim, n, ds41_launch_steps{}, meter, screen);
   else
     router_bf16_logits_kernel<8><<<dim3(gx, gy), threads, 0, stream>>>(
-        w, x, logits, n_experts, dim, n, ds41_launch_steps{}, meter);
+        w, x, logits, n_experts, dim, n, ds41_launch_steps{}, meter, screen);
   route_kernel<<<n, threads, 0, stream>>>(logits, bias, ids, weights, n_experts,
                                           k, route_scale, ranked, ranks,
                                           nullptr, 0, landed);

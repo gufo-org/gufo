@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <gufo/ext/experimental/buffer_sink.hpp>
+#include <gufo/ext/experimental/host_allocations.hpp>
 #include <gufo/ext/platform/fs.hpp>
 #include <utility>
 #include <vector>
@@ -15,6 +16,7 @@
 #include "ds41_v41.h"
 #include "mmq/ds41_mmq.h"
 #include "native_internal.h"
+#include "resident_api.h"
 #include "tensor_types.h"
 #include "tp.h"
 
@@ -117,6 +119,7 @@ struct ds41_dspark_scratch {
       noise_host;  // cached dequantized DS41_DSPARK_NOISE_TOKEN row
   /* Pinned staging for a draft's uploads and downloads. */
   unsigned char* staging = nullptr;
+  gufo::hip::HostAllocations host;  // holds it
   /* hc_mix side stream: overlaps the 6 stage mixes with attention and MoE. */
   /* The mix hc_mix left for start_mix; n = 0 for none. */
   struct Mix {
@@ -129,8 +132,6 @@ struct ds41_dspark_scratch {
   ~ds41_dspark_scratch() {
     for (void* p : owned)
       (void)hipFree(p);
-    if (staging)
-      (void)hipHostFree(staging);
   }
   /* Set in a scratch that only adds up its memory and has none. */
   gufo::hip::BufferSink* counting = nullptr;
@@ -221,7 +222,7 @@ bool alloc_scratch(ds41_dspark_scratch& s) {
   if (s.counting != nullptr) {
     (void)s.counting->Pinned((void**)&s.staging, kStagingBytes,
                              "draft staging");
-  } else if (hipHostMalloc((void**)&s.staging, kStagingBytes) != hipSuccess) {
+  } else if (s.host.Allocate(&s.staging, kStagingBytes) != hipSuccess) {
     s.staging = nullptr;
     return false;
   }
@@ -686,8 +687,9 @@ bool ds41_dspark_upload(ds41_dspark_model* m) {
     return false;
   }
   m->device_bytes = total;
+  gufo::hip::HostAllocations host;
   void* staging = nullptr;
-  if (hipHostMalloc(&staging, kChunk) != hipSuccess)
+  if (host.Allocate(&staging, kChunk) != hipSuccess)
     return false;
   const gufo::platform::PlatformFile fd = m->file.shard_fd[0];
   bool ok = true;
@@ -737,7 +739,7 @@ bool ds41_dspark_upload(ds41_dspark_model* m) {
                            t->bytes);
     dst->p = out;
   }
-  (void)hipHostFree(staging);
+  host.Reset();
   if (ok) {
     m->scratch = new ds41_dspark_scratch();
     ok = alloc_scratch(*m->scratch);
@@ -769,19 +771,20 @@ bool ds41_dspark_prepare_head(ds41_engine* engine) {
   const void* exact_p = nullptr;
   if (!ds41_engine_output_weight(engine, &type, &exact_p, &rows, &k))
     return false;
-  /* A TP2 rank copies the whole output weight from the mapped model: the
-   * drafter ranks the whole vocabulary. */
+  /* A TP2 rank loads the whole output weight: the drafter ranks the whole
+   * vocabulary. */
   if (const ds41_tensor* w = sliced_output(engine)) {
     const uint64_t row_bytes = w->bytes / w->dim[1];
     const uint64_t full = row_bytes * ds41_tensor_full_rows(w);
-    const uint8_t* src = ds41_model_bytes(
-        engine->model, w->abs_offset - (uint64_t)w->first_row * row_bytes);
     void* copy = nullptr;
-    if (!src || hipMalloc(&copy, full) != hipSuccess) {
+    if (hipMalloc(&copy, full) != hipSuccess) {
       (void)hipGetLastError();
       return false;
     }
-    if (hipMemcpy(copy, src, full, hipMemcpyHostToDevice) != hipSuccess) {
+    const uint64_t sent = ds41_gpu_upload_rows(
+        engine->model, w->abs_offset - (uint64_t)w->first_row * row_bytes, 1,
+        full, full, copy);
+    if (!sent || !ds41_gpu_release_model_staging()) {
       (void)hipGetLastError();
       (void)hipFree(copy);
       return false;

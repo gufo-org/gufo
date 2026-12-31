@@ -15,6 +15,7 @@
 #include "ds41_gemv_formats.hpp"
 #include "ds41_launch.hpp"
 #include "ds41_v41.h"
+#include "ds41_wave.hpp"
 
 namespace {
 
@@ -79,8 +80,7 @@ __global__ void __launch_bounds__(kThreads)
     __syncthreads();
     const float v = vals[t];
     float sum = fabsf(v);
-    for (int off = 16; off > 0; off >>= 1)
-      sum += __shfl_xor(sum, off, 32);
+    sum = ds41_wave_sum(sum);
     if (t % 32 == 0)
       sums[t / 32] = sum;
     if (v >= 0.0f)
@@ -116,8 +116,9 @@ __global__ void __launch_bounds__(kThreads)
   float top = 0.0f;
   for (int j = 0; j < 32; ++j)
     top = fmaxf(top, fabsf(v[j]));
+#pragma unroll
   for (int off = 4; off > 0; off >>= 1)
-    top = fmaxf(top, __shfl_xor(top, off, 32));
+    top = fmaxf(top, ds41_xor_lane(top, off));
   const float d = top > 0.0f ? top / 7.0f : 1.0f;
   int sum = 0;
   uint32_t words[4] = {};
@@ -126,8 +127,9 @@ __global__ void __launch_bounds__(kThreads)
     sum += q;
     words[j % 4] |= ((uint32_t)q & 0xFu) << (4 * (j / 4));
   }
+#pragma unroll
   for (int off = 4; off > 0; off >>= 1)
-    sum += __shfl_xor(sum, off, 32);
+    sum += ds41_xor_lane(sum, off);
   Unit& u = in->units[token][blk * 2 + part / 4];
   for (int p = 0; p < 4; ++p)
     u.q[4 * (part % 4) + p] = words[p];

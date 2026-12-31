@@ -16,6 +16,7 @@
 
 #include "src/runtime/distributed/tp_all_reduce.hpp"
 #include "src/runtime/distributed/tp_communicator.hpp"
+#include "src/runtime/distributed/tp_exchange_protocol.hpp"
 
 namespace {
 
@@ -35,6 +36,7 @@ using gufo::distributed::TpCommunicator;
 
 constexpr std::size_t kWindowBytes = 1 << 20;
 constexpr int kWindows = 2;  // QueuePartial's two exchanges in flight
+constexpr std::uint64_t kLiveTicks = 200'000'000;  // 2 s of the 100 MHz clock
 
 // The device memory both loopback ranks share: window[rank][slot] is what a
 // rank sends in exchange slot `slot`, and its peer reads it there.
@@ -44,12 +46,21 @@ struct Loopback {
   std::uint32_t* arrivals[2][kWindows]{};
   std::uint32_t* timed_out{nullptr};
   std::uint64_t* arrived{nullptr};  // host-mapped, already raised
+  // Exchanges before a live case's: a communicator's numbers, and so the marks
+  // that its windows still hold, do not start again.
+  std::uint64_t exchanges{0};
 };
 
 class LoopbackRank final : public TpCommunicator {
 public:
-  LoopbackRank(Loopback* shared, std::uint32_t rank)
-      : shared_(shared), rank_(rank) {}
+  // With `live`, a flag that stays at zero, the peer's data arrives while the
+  // gather runs and nothing else tells of it.
+  LoopbackRank(Loopback* shared, std::uint32_t rank,
+               const std::uint64_t* live = nullptr)
+      : shared_(shared),
+        rank_(rank),
+        live_(live),
+        next_(live != nullptr ? shared->exchanges : 0) {}
 
   std::uint32_t rank() const noexcept override { return rank_; }
   int device_index() const noexcept override { return 0; }
@@ -80,11 +91,14 @@ public:
         .send = static_cast<float*>(shared_->window[rank_][slot]),
         .peer = static_cast<const float*>(shared_->window[1 - rank_][slot]),
         .ready = shared_->ready[rank_],
-        .arrived = shared_->arrived,
+        .arrived = live_ != nullptr ? live_ : shared_->arrived,
         .value = next_ + 1,
         .arrivals = shared_->arrivals[rank_][slot],
         .timed_out = shared_->timed_out,
-        .wait_ticks = ~0ULL,
+        .wait_ticks = live_ != nullptr ? kLiveTicks : ~0ULL,
+        .lands_early = live_ != nullptr,
+        .length = gufo::distributed::PaddedLength(bytes),
+        .lanes = static_cast<std::uint32_t>(next_ % 5),
     };
     ++next_;
     return true;
@@ -99,7 +113,8 @@ public:
 private:
   Loopback* shared_;
   std::uint32_t rank_;
-  std::uint64_t next_{0};
+  const std::uint64_t* live_;
+  std::uint64_t next_;
 };
 
 // Byte b of element (row, column) of block `id`: distinct per position, so a
@@ -227,6 +242,78 @@ int QueueGatherCase(Loopback* shared, const std::vector<Case>& cases) {
         CHECK_HIP(hipFree(p));
       }
     }
+  }
+  return 0;
+}
+
+// Gathers one after the other on both ranks at once, a stream each, where the
+// marks in the messages alone tell that a peer's data is there: the windows
+// still hold the message two exchanges ago, or nothing.
+int LiveGatherCase(Loopback* shared, const std::vector<Case>& cases,
+                   const std::uint64_t* never) {
+  constexpr int kExchanges = 6;
+  const Region region = MakeRegion(cases);
+  LoopbackRank ranks[2] = {LoopbackRank(shared, 0, never),
+                           LoopbackRank(shared, 1, never)};
+  shared->exchanges += kExchanges;
+  hipStream_t stream[2] = {};
+  void* own[2] = {};
+  std::vector<void*> out[2][kExchanges];
+  for (std::uint32_t rank = 0; rank < 2; ++rank) {
+    CHECK_HIP(hipStreamCreate(&stream[rank]));
+    CHECK_HIP(hipMalloc(&own[rank], region.bytes));
+    CHECK_HIP(hipMemcpy(own[rank], region.own[rank].data(), region.bytes,
+                        hipMemcpyHostToDevice));
+    for (auto& exchange : out[rank]) {
+      for (const auto& expected : region.expected) {
+        void* p = nullptr;
+        CHECK_HIP(hipMalloc(&p, expected.size()));
+        CHECK_HIP(hipMemset(p, 0xA5, expected.size()));
+        exchange.push_back(p);
+      }
+    }
+  }
+  CHECK_HIP(hipDeviceSynchronize());
+  for (int e = 0; e < kExchanges; ++e) {
+    for (std::uint32_t step = 0; step < 2; ++step) {
+      const std::uint32_t rank = (step + static_cast<std::uint32_t>(e)) % 2;
+      std::vector<GatherBlock> blocks;
+      for (std::size_t i = 0; i < cases.size(); ++i) {
+        blocks.push_back({.out = out[rank][e][i],
+                          .rows = cases[i].rows,
+                          .cols0 = cases[i].cols0,
+                          .cols1 = cases[i].cols1,
+                          .element_bytes = cases[i].element});
+      }
+      std::string error;
+      if (!gufo::distributed::QueueGather(ranks[rank], own[rank], blocks,
+                                          stream[rank], &error)) {
+        std::fprintf(stderr, "QueueGather: %s\n", error.c_str());
+        return 1;
+      }
+    }
+    // A window is free again once both ranks are past the exchange after.
+    CHECK_HIP(hipStreamSynchronize(stream[0]));
+    CHECK_HIP(hipStreamSynchronize(stream[1]));
+  }
+  std::uint32_t timed_out = 0;
+  CHECK_HIP(hipMemcpy(&timed_out, shared->timed_out, sizeof(timed_out),
+                      hipMemcpyDeviceToHost));
+  if (timed_out != 0) {
+    std::fprintf(stderr, "LiveGather: a rank did not see its peer's data\n");
+    return 1;
+  }
+  for (std::uint32_t rank = 0; rank < 2; ++rank) {
+    for (const auto& exchange : out[rank]) {
+      for (std::size_t i = 0; i < cases.size(); ++i) {
+        if (Check("LiveGather", rank, exchange[i], region.expected[i]) != 0) {
+          return 1;
+        }
+        CHECK_HIP(hipFree(exchange[i]));
+      }
+    }
+    CHECK_HIP(hipFree(own[rank]));
+    CHECK_HIP(hipStreamDestroy(stream[rank]));
   }
   return 0;
 }
@@ -435,6 +522,22 @@ int Run() {
       QueueGatherCase(&shared, {{2, 70000, 70000, 4}}) != 0) {
     return 1;
   }
+  // Decode's exchanges, for one row and several, and a rank without columns.
+  std::uint64_t* never = nullptr;
+  CHECK_HIP(hipHostMalloc(reinterpret_cast<void**>(&never), sizeof(*never),
+                          hipHostMallocMapped | hipHostMallocCoherent));
+  *never = 0;
+  if (LiveGatherCase(&shared, {{1, 512, 516, 4}}, never) != 0 ||
+      LiveGatherCase(&shared,
+                     {{1, 2560, 2560, 4}, {1, 1280, 1024, 4}, {1, 8, 20, 4}},
+                     never) != 0 ||
+      LiveGatherCase(&shared, {{6, 2560, 2560, 4}, {6, 768, 1536, 4}}, never) !=
+          0 ||
+      LiveGatherCase(&shared, {{3, 0, 332, 4}, {5, 8, 4, 4}}, never) != 0 ||
+      LiveGatherCase(&shared, {{12, 4096, 4096, 4}}, never) != 0) {
+    return 1;
+  }
+  CHECK_HIP(hipHostFree(never));
   // A prefill pass's halves in flight together: attention output rows of
   // FP16 o_a, then F32 output rows.
   const Case pair[2] = {{64, 4096, 4096, 2}, {48, 2560, 2560, 4}};

@@ -28,7 +28,7 @@ namespace rdma = platform::rdma;
 using Clock = std::chrono::steady_clock;
 
 constexpr std::uint32_t kMagic = 0x47555443U;  // "GUTC"
-constexpr std::uint32_t kVersion = 3;
+constexpr std::uint32_t kVersion = 4;
 constexpr std::uint32_t kReady = 0x47555244U;  // "GURD"
 // Exchanges use the windows in turn. Three, because the add reading an
 // overlapped exchange's partial may still be queued when the exchange after
@@ -382,6 +382,7 @@ public:
     return "rdma_device=" + config_.rdma_device +
            " peer_rdma_device=" + peer_rdma_device_ +
            " rdma_pairing=" + (paired_by_cable_ ? "cable" : "names") +
+           " rdma_lanes=" + std::to_string(lanes_) +
            " port=" + std::to_string(config_.rdma_port) + " link=" +
            (link_layer_ == rdma::LinkLayer::kEthernet ? "roce_v2"
                                                       : "infiniband") +
@@ -417,7 +418,8 @@ public:
 
   [[nodiscard]] bool EndOperation(std::uint64_t scope_id,
                                   std::string* error) override {
-    std::lock_guard lock(mutex_);
+    std::unique_lock lock(mutex_);
+    DrainQueued(&lock);
     if (!Usable(error)) {
       return false;
     }
@@ -443,7 +445,8 @@ public:
                                              std::size_t bytes,
                                              hipStream_t stream,
                                              std::string* error) override {
-    std::lock_guard lock(mutex_);
+    std::unique_lock lock(mutex_);
+    DrainQueued(&lock);
     if (!CheckExchange(data, bytes, error)) {
       return nullptr;
     }
@@ -472,7 +475,8 @@ public:
   [[nodiscard]] bool StartPartial(const float* data, std::size_t bytes,
                                   hipStream_t stream,
                                   std::string* error) override {
-    std::lock_guard lock(mutex_);
+    std::unique_lock lock(mutex_);
+    DrainQueued(&lock);
     if (!CheckExchange(data, bytes, error)) {
       return false;
     }
@@ -570,6 +574,11 @@ public:
       return false;
     }
     const std::uint64_t operation = next_operation_;
+    if (operation != queued_end_) {
+      queued_begin_ = operation;
+    }
+    queued_end_ = operation + 1;
+    const std::size_t length = ScopeLength(bytes);
     auto* flags = static_cast<std::uint8_t*>(flags_device_);
     *partial = {
         .send = reinterpret_cast<float*>(SendDeviceWindow(operation) +
@@ -584,12 +593,21 @@ public:
         .arrivals = static_cast<std::uint32_t*>(arrivals_),
         .timed_out = reinterpret_cast<std::uint32_t*>(flags + kTimedOutOffset),
         .wait_ticks = wait_ticks_,
+        // The send window's last message has left once the exchange after it
+        // is done. Only queued ones raise the flag; the others end before the
+        // next one starts.
+        .after = operation >= queued_begin_ + kWindows - 1
+                     ? operation + 2 - kWindows
+                     : 0,
+        .lands_early = true,
+        .length = length,
+        .lanes = placement_ == Placement::kWindowSend ? lanes_ : 1,
     };
     {
       std::lock_guard jobs(jobs_mutex_);
       pass_bytes_ = std::max(pass_bytes_, bytes);
       jobs_.push_back({.bytes = bytes,
-                       .length = ScopeLength(bytes),
+                       .length = length,
                        .scope_id = *bound_scope_,
                        .operation_id = operation,
                        .pass_bytes = pass_bytes_,
@@ -616,7 +634,8 @@ public:
   }
 
   [[nodiscard]] bool CheckQueued(std::string* error) override {
-    std::lock_guard lock(mutex_);
+    std::unique_lock lock(mutex_);
+    DrainQueued(&lock);
     {
       std::lock_guard jobs(jobs_mutex_);
       pass_bytes_ = 0;
@@ -634,7 +653,8 @@ public:
                                   std::size_t recv_bytes, bool recv_is_device,
                                   hipStream_t stream,
                                   std::string* error) override {
-    std::lock_guard lock(mutex_);
+    std::unique_lock lock(mutex_);
+    DrainQueued(&lock);
     if (!Usable(error)) {
       return false;
     }
@@ -952,6 +972,7 @@ private:
     config_.rdma_device = choice->device[config_.rank];
     peer_rdma_device_ = choice->device[1U - config_.rank];
     paired_by_cable_ = choice->by_cable;
+    lanes_ = choice->lanes;
     return true;
   }
 
@@ -1290,6 +1311,12 @@ private:
   [[nodiscard]] hipMemcpyKind StagingKind() const noexcept {
     return placement_ == Placement::kWindowSend ? hipMemcpyDeviceToDevice
                                                 : hipMemcpyDeviceToHost;
+  }
+
+  /// Waits for the exchange thread to finish every queued exchange, which a
+  /// drained stream may be a moment ahead of (QueuedPartial::lands_early).
+  void DrainQueued(std::unique_lock<std::mutex>* lock) {
+    drained_.wait(*lock, [this] { return queued_ == 0; });
   }
 
   /// Posts the device receive window of `operation`. Posting it hands the
@@ -1660,6 +1687,7 @@ private:
           std::lock_guard lock(mutex_);
           --queued_;
         }
+        drained_.notify_all();
         // A failure releases every wait: the stream runs to its end and the
         // caller learns of the failure from CheckQueued.
         PublishArrived(failed ? kArrivedFailed : job.operation_id + 1);
@@ -1753,6 +1781,8 @@ private:
   // The peer's device, and whether the pair was chosen by cable.
   std::string peer_rdma_device_;
   bool paired_by_cable_{false};
+  // The link's lanes (RdmaDeviceChoice).
+  std::uint32_t lanes_{0};
   rdma::LinkLayer link_layer_{rdma::LinkLayer::kUnspecified};
   std::unique_ptr<rdma::Device> device_;
   std::unique_ptr<rdma::CompletionQueue> cq_;
@@ -1794,6 +1824,9 @@ private:
   std::uint64_t next_operation_{0};
   std::size_t started_{0};
   std::size_t queued_{0};
+  std::condition_variable drained_;
+  /// The last run of queued exchanges without another kind between them.
+  std::uint64_t queued_begin_{0}, queued_end_{0};
   // The first failure, readable from any thread.
   std::atomic<bool> poisoned_{false};
   mutable std::mutex error_mutex_;
