@@ -363,6 +363,10 @@
   "_ZN4gufo3hip19WmmaCausalAttentionILj32ELj16ELb0EEEvPKfS3_PK6__halfS6_PfjmS7_jj": {
    "max_scratch": 16
   },
+  "_ZN4gufo3hip21WmmaCausalAttention16ILj32ELj16ELb0EEEvPKfS3_PK6__halfS6_PfjmS7_jj": {
+   "max_scratch": 16,
+   "reason": "16-head (4:1 GQA) sibling of WmmaCausalAttention<32,16,false> with identical 256 VGPR / 16 B unpacked-tail spill profile; packed kHeadMajor=true sibling uses 0 B scratch."
+  },
   "_ZN4gufo3hip33BatchedExactBf16GEMMFp32VecKernelILj16ELm24ELm2ELb1ELj64ELm1ELb0EEEvPK12hip_bfloat16PKfPfmm": {
    "max_scratch": 28
   },

@@ -433,6 +433,231 @@ void RunCase(std::uint32_t start_pos, std::size_t batch_size, bool want_lse,
   HIP_CHECK(hipFree(d_cache_f16));
 }
 
+void RunCase16Head(std::uint32_t start_pos, std::size_t batch_size,
+                   bool want_lse, std::uint32_t key_begin = 0) {
+  constexpr std::uint32_t kHeads16 = 16;
+  constexpr std::uint32_t kGqa16 = kHeads16 / kNumKvHeads;
+  std::cout << "wmma 16-head prefill attention: start_pos=" << start_pos
+            << " batch=" << batch_size << " lse=" << (want_lse ? "yes" : "no")
+            << " key_begin=" << key_begin << "\n";
+
+  const auto kMaxContext = std::max<std::uint32_t>(
+      1024, start_pos + static_cast<std::uint32_t>(batch_size) + 64);
+  const std::size_t attention_size =
+      static_cast<std::size_t>(kHeads16) * kHeadDim;
+  const std::size_t kv_size = static_cast<std::size_t>(kNumKvHeads) * kHeadDim;
+  const std::size_t total_kv =
+      static_cast<std::size_t>(kNumKvHeads) * kMaxContext * kHeadDim;
+  const std::size_t q_elements = batch_size * attention_size;
+  const std::size_t lse_elements = batch_size * kHeads16;
+
+  Rng rng(0xB0B16U ^ (start_pos * 131U) ^
+          static_cast<std::uint32_t>(batch_size));
+  std::vector<float> h_q(q_elements);
+  std::vector<float> h_gate(q_elements);
+  std::vector<float> h_k(batch_size * kv_size);
+  std::vector<float> h_v(batch_size * kv_size);
+  std::vector<float> h_cache(total_kv * 2);
+  for (auto& x : h_q)
+    x = rng.Uniform(-1.0F, 1.0F);
+  for (auto& x : h_gate)
+    x = rng.Uniform(-2.0F, 2.0F);
+  for (auto& x : h_k)
+    x = rng.Uniform(-1.0F, 1.0F);
+  for (auto& x : h_v)
+    x = rng.Uniform(-1.0F, 1.0F);
+  for (auto& x : h_cache)
+    x = rng.Uniform(-1.0F, 1.0F);
+
+  float* d_q = nullptr;
+  float* d_gate = nullptr;
+  float* d_k = nullptr;
+  float* d_v = nullptr;
+  float* d_cache = nullptr;
+  void* d_cache_f16 = nullptr;
+  float* d_out_ref = nullptr;
+  float* d_out_new = nullptr;
+  float* d_lse_new = nullptr;
+  HIP_CHECK(hipMalloc(&d_q, q_elements * sizeof(float)));
+  HIP_CHECK(hipMalloc(&d_gate, q_elements * sizeof(float)));
+  HIP_CHECK(hipMalloc(&d_k, batch_size * kv_size * sizeof(float)));
+  HIP_CHECK(hipMalloc(&d_v, batch_size * kv_size * sizeof(float)));
+  HIP_CHECK(hipMalloc(&d_cache, total_kv * 2 * sizeof(float)));
+  HIP_CHECK(hipMalloc(&d_cache_f16, total_kv * 2 * sizeof(std::uint16_t)));
+  HIP_CHECK(hipMalloc(&d_out_ref, q_elements * sizeof(float)));
+  HIP_CHECK(hipMalloc(&d_out_new, q_elements * sizeof(float)));
+  HIP_CHECK(hipMalloc(&d_lse_new, lse_elements * sizeof(float)));
+
+  const auto upload = [](float* dst, const std::vector<float>& src) {
+    HIP_CHECK(hipMemcpy(dst, src.data(), src.size() * sizeof(float),
+                        hipMemcpyHostToDevice));
+  };
+  upload(d_q, h_q);
+  upload(d_gate, h_gate);
+  upload(d_k, h_k);
+  upload(d_v, h_v);
+  upload(d_cache, h_cache);
+  HIP_CHECK(hipMemset(d_cache_f16, 0, total_kv * 2 * sizeof(std::uint16_t)));
+
+  auto* v_cache = d_cache + total_kv;
+  auto* cache_f16_v = static_cast<std::uint16_t*>(d_cache_f16) + total_kv;
+  float* lse_new = want_lse ? d_lse_new : nullptr;
+
+  // Tiled fallback kernel must still reject 16 heads (it hardcodes GQA=6).
+  if (gufo::hip::LaunchBatchedAttentionTile(
+          d_q, d_k, d_v, d_gate, d_cache, v_cache, d_cache_f16, cache_f16_v,
+          d_out_ref, 0, start_pos, batch_size, kMaxContext, kHeads16,
+          kNumKvHeads, kHeadDim, nullptr, nullptr, key_begin, false)) {
+    std::cerr << "tiled attention unexpectedly accepted 16-head shape\n";
+    std::abort();
+  }
+
+  // Run WMMA (which also syncs/packs the FP16 KV cache when
+  // skip_kv_write=false).
+  HIP_CHECK(hipMemset(d_out_new, 0, q_elements * sizeof(float)));
+  if (!gufo::hip::LaunchQwenWmmaAttention(
+          d_q, d_k, d_v, d_gate, d_cache, v_cache, d_cache_f16, cache_f16_v,
+          d_out_new, /*layer_idx=*/0, start_pos, batch_size, kMaxContext,
+          kHeads16, kNumKvHeads, kHeadDim, nullptr, lse_new, key_begin,
+          /*skip_kv_write=*/false)) {
+    std::cerr << "WMMA attention rejected 16-head shape\n";
+    std::abort();
+  }
+  HIP_CHECK(hipDeviceSynchronize());
+
+  std::vector<float> got(q_elements);
+  HIP_CHECK(hipMemcpy(got.data(), d_out_new, q_elements * sizeof(float),
+                      hipMemcpyDeviceToHost));
+
+  // Compare every element against baseline scalar attention when key_begin==0
+  // and !want_lse.
+  if (!want_lse && key_begin == 0) {
+    HIP_CHECK(hipMemset(d_out_ref, 0, q_elements * sizeof(float)));
+    gufo::hip::LaunchBatchedAttention(
+        d_q, d_k, d_v, d_gate, d_cache, v_cache, d_cache_f16, cache_f16_v,
+        d_out_ref, 0, start_pos, batch_size, kMaxContext, kHeads16, kNumKvHeads,
+        kHeadDim, nullptr, /*skip_kv_write=*/true);
+    HIP_CHECK(hipDeviceSynchronize());
+    std::vector<float> ref(q_elements);
+    HIP_CHECK(hipMemcpy(ref.data(), d_out_ref, q_elements * sizeof(float),
+                        hipMemcpyDeviceToHost));
+    Compare("16h context vs baseline", got, ref, 2e-3);
+  }
+
+  // Independent FP64 oracle across ALL 16 query heads on first and last row.
+  std::vector<float> oracle, selected, oracle_lse, selected_lse;
+  std::vector<float> lgot(lse_elements);
+  if (want_lse) {
+    HIP_CHECK(hipMemcpy(lgot.data(), d_lse_new, lse_elements * sizeof(float),
+                        hipMemcpyDeviceToHost));
+  }
+  for (const auto row : {std::size_t{0}, batch_size - 1}) {
+    const auto end = start_pos + row + 1;
+    for (std::uint32_t head = 0; head < kHeads16; ++head) {
+      const std::uint32_t kv_head = head / kGqa16;
+      std::vector<double> scores(end, -INFINITY);
+      double maximum = -INFINITY;
+      for (std::size_t key = key_begin; key < end; ++key) {
+        double dot = 0;
+        for (std::size_t dim = 0; dim < kHeadDim; ++dim) {
+          const float kval =
+              key < start_pos
+                  ? h_cache[((static_cast<std::size_t>(kv_head) * kMaxContext) +
+                             key) *
+                                kHeadDim +
+                            dim]
+                  : h_k[(key - start_pos) * kv_size + kv_head * kHeadDim + dim];
+          dot +=
+              double(h_q[row * attention_size + head * kHeadDim + dim]) * kval;
+        }
+        scores[key] = dot / std::sqrt(double(kHeadDim));
+        maximum = std::max(maximum, scores[key]);
+      }
+      double sum = 0;
+      for (std::size_t key = key_begin; key < end; ++key) {
+        scores[key] = std::exp(scores[key] - maximum);
+        sum += scores[key];
+      }
+      if (want_lse) {
+        oracle_lse.push_back(
+            static_cast<float>(sum > 0 ? maximum + std::log(sum) : -INFINITY));
+        selected_lse.push_back(lgot[head * batch_size + row]);
+      }
+      for (std::size_t dim = 0; dim < kHeadDim; ++dim) {
+        double value = 0;
+        for (std::size_t key = key_begin; key < end; ++key) {
+          const float vval =
+              key < start_pos
+                  ? h_cache[total_kv +
+                            ((static_cast<std::size_t>(kv_head) * kMaxContext) +
+                             key) *
+                                kHeadDim +
+                            dim]
+                  : h_v[(key - start_pos) * kv_size + kv_head * kHeadDim + dim];
+          value += scores[key] * vval;
+        }
+        value = sum > 0 ? value / sum : 0;
+        if (!want_lse) {
+          value /=
+              1.0 + std::exp(-double(
+                        h_gate[row * attention_size + head * kHeadDim + dim]));
+        }
+        oracle.push_back(static_cast<float>(value));
+        selected.push_back(got[row * attention_size + head * kHeadDim + dim]);
+      }
+    }
+  }
+  Compare("16h FP64 oracle (all 16 heads)", selected, oracle, 2e-3);
+  if (want_lse) {
+    Compare("16h FP64 LSE oracle", selected_lse, oracle_lse, 2e-3);
+  }
+
+  // Packed head-major workspace + first_query parity for large chunks.
+  if (batch_size >= 1024) {
+    const std::size_t length = start_pos + batch_size;
+    const std::array<std::size_t, 2> words{
+        length * kv_size / 2,
+        ((length + 15u) & ~std::size_t{15}) * kv_size / 2};
+    std::array<float*, 2> storage{};
+    for (std::size_t i = 0; i < 2; ++i) {
+      HIP_CHECK(hipMalloc(&storage[i], words[i] * sizeof(float)));
+    }
+    std::vector<float> again(q_elements);
+    for (const std::uint32_t group_heads : {4u, 2u, 1u}) {
+      const std::span<float> k_work(storage[0],
+                                    words[0] / kNumKvHeads * group_heads);
+      const std::span<float> v_work(storage[1],
+                                    words[1] / kNumKvHeads * group_heads);
+      HIP_CHECK(hipMemset(d_out_new, 0, q_elements * sizeof(float)));
+      if (!gufo::hip::LaunchQwenWmmaAttention(
+              d_q, d_k, d_v, d_gate, d_cache, v_cache, d_cache_f16, cache_f16_v,
+              d_out_new, 0, start_pos, batch_size, kMaxContext, kHeads16,
+              kNumKvHeads, kHeadDim, nullptr, lse_new, key_begin, true, k_work,
+              v_work)) {
+        std::abort();
+      }
+      HIP_CHECK(hipDeviceSynchronize());
+      HIP_CHECK(hipMemcpy(again.data(), d_out_new, q_elements * sizeof(float),
+                          hipMemcpyDeviceToHost));
+      if (std::memcmp(again.data(), got.data(), q_elements * sizeof(float)) !=
+          0) {
+        std::cerr << "16h packed head-major WMMA disagreed with canonical KV\n";
+        std::abort();
+      }
+    }
+    for (float* p : storage)
+      HIP_CHECK(hipFree(p));
+    std::cout
+        << "  16h packed head-major (4/2/1 head groups): byte-identical\n";
+  }
+
+  for (float* p :
+       {d_q, d_gate, d_k, d_v, d_cache, d_out_ref, d_out_new, d_lse_new}) {
+    HIP_CHECK(hipFree(p));
+  }
+  HIP_CHECK(hipFree(d_cache_f16));
+}
+
 }  // namespace
 
 #endif  // defined(ENGINE_ENABLE_HIP)
@@ -470,6 +695,13 @@ int main() {
   RunCase(8192, 1024, true, 16);
   RunCase(8192, 1024, true, 17);
   RunCase(8192, 1024, false, 9216);
+
+  // 16-head / 4-KV-head (4:1 GQA, head_dim=256) cases for Qwen3.5-4B / Mica-4B.
+  RunCase16Head(0, 100, false);
+  RunCase16Head(0, 1025, false);
+  RunCase16Head(1500, 128, false);
+  RunCase16Head(8192, 1024, false);
+  RunCase16Head(8192, 1024, true, 16);
 
   std::cout << "Qwen WMMA prefill attention ops test passed on gfx1151.\n";
   return 0;
