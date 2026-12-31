@@ -51,6 +51,7 @@ include/gufo/ext/families/qwen/models/flash_next/stages.hpp
 include/gufo/ext/families/qwen/models/flash_next/traits.hpp
 include/gufo/ext/families/qwen/models/flash_next/weight_source.hpp
 include/gufo/ext/families/qwen/models/flash_next/weights.hpp
+include/gufo/ext/families/qwen/models/qwen/executor.hpp
 include/gufo/ext/families/qwen/models/qwen4_35b_a3b/traits.hpp
 include/gufo/ext/families/qwen/npu/cpu_avx512.hpp
 include/gufo/ext/families/qwen/npu/cpu_product.hpp
@@ -79,6 +80,8 @@ src/families/qwen/hip_common/quant_ops.hpp
 src/families/qwen/hip_common/rope.hpp
 src/families/qwen/kernels/ops/attention.hpp
 src/families/qwen/kernels/ops/gemm.hpp
+src/families/qwen/kernels/ops/norm_residual.hpp
+src/families/qwen/kernels/ops/ssm.hpp
 src/families/qwen/kernels/ops/token.hpp
 src/families/qwen/kernels/prefill_quant_gemm.hpp
 src/families/qwen/kernels/small_batch_gemm.hpp
@@ -116,6 +119,13 @@ src/families/qwen/vision/encoder.hpp
 src/families/qwen/vision/image_cache.hpp
 src/families/qwen/vision/prompt.hpp
 src/formats/audio_decode/cpp/resample.hpp
+src/models/qwen/forward.hpp
+src/models/qwen/generator.hpp
+src/models/qwen/hip/executor.hpp
+src/models/qwen/hip/lora.hpp
+src/models/qwen/hip/prompt_hidden_buffer.hpp
+src/models/qwen/ssm.hpp
+src/models/qwen/state.hpp
 src/models/qwen38_flash_next/kernels/rocm/model_ops.hpp
 src/models/qwen38_flash_next/runner.hpp
 src/models/qwen38_flash_next/traits.hpp
