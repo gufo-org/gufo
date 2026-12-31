@@ -117,6 +117,11 @@ jobs:
         if: inputs.release-tag
         run: '"GUFO_PACKAGING_ROOT=$env:GITHUB_WORKSPACE/build/gufo-packaging" >> $env:GITHUB_ENV'
 
+      # The configure stops on a locked extension that Windows does not support.
+      - name: Leave out extensions without Windows support
+        if: inputs.release-tag
+        run: python "$env:GUFO_PACKAGING_ROOT/tools/windows/release_lock.py" --root "$PWD"
+
       - name: Identify release source
         if: inputs.release-tag
         env:

@@ -227,7 +227,8 @@ schema statements; comments and whitespace don't trigger it.
 | Build | Selection |
 | --- | --- |
 | `nix build` (`.#default`), CMake presets, Devlab | Discovery: every supported in-tree extension |
-| `.#release`, the release-tag Windows ZIP | `GUFO_EXTENSIONS_FROM_LOCK=ON`: exactly [extensions.lock](../../extensions.lock) |
+| `.#release` | `GUFO_EXTENSIONS_FROM_LOCK=ON`: exactly [extensions.lock](../../extensions.lock) |
+| The release-tag Windows ZIP | The lock without the extensions that don't support Windows (`tools/windows/release_lock.py`) |
 | Toolboxes images | The default package with the release version; `gufo.override { extensionsFromLock = true; }` would select the lock |
 
 The lock is an exact name list, family dependencies included, validated in
