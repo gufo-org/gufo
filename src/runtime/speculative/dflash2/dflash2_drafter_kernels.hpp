@@ -128,13 +128,16 @@ void TopK(hipStream_t s, const float* logits, int ld, int n, int rows,
 inline std::size_t TopKWorkspace(int rows, int n) {
   return static_cast<std::size_t>(rows) * ((n + 31) / 32);
 }
-/// out[r][c] = Q8_0 head row ids[r][c] . h[r] (F16 [rows][E]), c <
-/// kShortlist.
+/// out[r][c] = Q8_0 head row ids[r][c] . h[r] (F16 [rows][E]), c < per_row.
+/// Out-of-range ids (< 0 or >= vocab) produce -INFINITY.
 template<class S>
-void Rescore(hipStream_t s, const void* head, const _Float16* h, const int* ids,
-             int rows, float* out);
-/// The 16 best (value, id) of each row's kShortlist pairs.
-void Top16OfList(hipStream_t s, const float* v, const int* id, int rows,
+void Rescore(hipStream_t s, const void* head, int vocab, const _Float16* h,
+             const int* ids, int rows, int per_row, float* out);
+/// The 16 best (value, id) of each row's `n` pairs (largest first; ties: lower
+/// id). Entries with `id < 0` or `NaN` value are ignored; `-0.0f` is
+/// canonicalized to `+0.0f`; missing slots when fewer than 16 valid entries
+/// exist are padded with `(-INFINITY, 0)`.
+void Top16OfList(hipStream_t s, const float* v, const int* id, int rows, int n,
                  float* vals, int* ids);
 
 /// The candidate path walk of one block per session: for proposal j (0..n-1),

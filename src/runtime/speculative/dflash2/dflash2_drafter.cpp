@@ -16,6 +16,7 @@
 #include "src/runtime/hip/weight_upload.hpp"
 #include "src/runtime/speculative/dflash2/dflash2_drafter_kernels.hpp"
 #include "src/runtime/speculative/dflash2/dflash2_drafter_q8.hpp"
+#include "src/runtime/speculative/dflash2/dflash2_sign_head.hpp"
 
 namespace gufo::speculative {
 namespace {
@@ -110,16 +111,16 @@ private:
   ::gufo::hip::CountingSink* counter = nullptr;
   std::unique_ptr<::gufo::hip::WeightUpload> upload;
   std::size_t total = 0;
-  // The target head's rows the drafter scores: the text vocabulary rounded up
-  // to 16. A draft-only Q2_K copy of them (head2, made at load) shortlists
-  // d2::kShortlist rows per draft row; their exact logits come from the
-  // target's Q8_0 rows.
-  int head_rows = 0;
-  void* head2 = nullptr;
-  static constexpr int kShortlistRows = 32;  // head rows of the Q2_K path
+  // A draft-only wave-interleaved 1-bit sign table built from the target's
+  // Q8_0 head shortlists stage1_count rows per draft row via 3-bit bit-sliced
+  // activations (wave-local top-2 per 256-row wave: 1,564 for V=200,058, 512
+  // for V=65,536); all wave candidates are rescored directly with Q8_0 so
+  // low-norm / outlier-channel tokens cannot be evicted across waves.
+  d2::SignHead sign_head{};
+  int stage1_count = 0;
   _Float16* hc16 = nullptr;  // the head's rows, compacted: [S * B][E]
-  float *cand_v = nullptr, *cand_x = nullptr;
-  int* cand_i = nullptr;
+  float* cand_x = nullptr;
+  int* stage1_i = nullptr;
 
   struct Layer {
     const float *attn_norm, *ffn_norm, *q_norm, *k_norm, *aconv_base,
@@ -131,12 +132,11 @@ private:
   const float *enc_norm = nullptr, *out_norm = nullptr;
 
   // block scratch: kSessions blocks of B rows
-  float *x, *h, *q, *k, *v, *y, *g, *u, *coef, *hid, *logits, *wsa, *tk_ws,
-      *tk_vals, *mask, *d_conf;
+  float *x, *h, *q, *k, *v, *y, *g, *u, *coef, *hid, *wsa, *tk_vals, *mask,
+      *d_conf;
   int *tk_ids, *d_anchor, *d_pos, *d_tok;
   _Float16 *h16, *a16, *o16;
-  float* xs;    // per-32 activation sums of the Q4_K GEMV
-  float* xs16;  // per-16 activation sums of the Q2_K GEMV
+  float* xs;  // per-32 activation sums of the Q4_K GEMV
   // the selector's codebook rows of every block row's candidates and of the
   // anchors, F32
   float *succ_f, *pred_f, *panc_f;
@@ -242,7 +242,7 @@ private:
           d2::q8::Gemv8NQ(s, cnt, p, mm, k, yy, rows, qa8, qs8);
         } else {
           d2::GemvK(s, static_cast<int>(type), cnt, p, mm, k, x16, yy, rows, qa,
-                    qs, xs, xs16, kquant);
+                    qs, xs, nullptr, kquant);
           kquant = true;
         }
       }
@@ -289,11 +289,12 @@ void ShapeImpl<S>::Load(std::unique_ptr<GgufReader> r_,
   counter = sink;
   const GgufReader& r = *reader;
   target = t;
-  head_rows = (t.vocab + 15) / 16 * 16;
+  if (t.vocab <= 0)
+    throw std::runtime_error("dflash2: invalid target vocab");
   {
     const auto* emb = r.FindTensor("selector_predecessor.weight");
     if (emb == nullptr || emb->ElementCount() % d2::kRank != 0 ||
-        emb->ElementCount() / d2::kRank < static_cast<std::uint64_t>(head_rows))
+        emb->ElementCount() / d2::kRank < static_cast<std::uint64_t>(t.vocab))
       throw std::runtime_error("unexpected DFlash2 selector codebooks");
   }
   const std::uint64_t V =
@@ -352,16 +353,17 @@ void ShapeImpl<S>::Load(std::unique_ptr<GgufReader> r_,
   u = Alloc<float>(R * S::FF);
   coef = Alloc<float>(R * S::ConvCoef);
   hid = Alloc<float>(R * d2::kRank);
-  logits = Alloc<float>(R * static_cast<std::size_t>(head_rows));
-  head2 = Alloc<char>(static_cast<std::size_t>(head_rows) * (kE / 256) * 84);
+  std::uint32_t* sign_table =
+      Alloc<std::uint32_t>(d2::SignHeadWords(t.vocab, kE));
+  const int n_waves = d2::SignHeadWaves(t.vocab);
+  sign_head = {sign_table, t.vocab, kE, n_waves, n_waves * 256, kE / 32};
+  stage1_count = d2::SignStage1Count(t.vocab);
   if (counter == nullptr)
-    d2::Q8ToQ2K(nullptr, t.output, head_rows, kE, head2);
-  cand_v = Alloc<float>(R * d2::kShortlist);
-  cand_x = Alloc<float>(R * d2::kShortlist);
-  cand_i = Alloc<int>(R * d2::kShortlist);
+    d2::BuildSignHead<S>(nullptr, t.output, t.vocab, sign_table);
+  stage1_i = Alloc<int>(R * static_cast<std::size_t>(stage1_count));
+  cand_x = Alloc<float>(R * static_cast<std::size_t>(stage1_count));
   wsa = Alloc<float>(static_cast<std::size_t>(S::H) * d2::kAttnSplits * B *
                      (d2::kHead + 2));
-  tk_ws = Alloc<float>(d2::TopKWorkspace(static_cast<int>(R), head_rows));
   tk_vals = Alloc<float>(R * d2::kTopK);
   tk_ids = Alloc<int>(R * d2::kTopK);
   mask = Alloc<float>(kE);
@@ -375,7 +377,6 @@ void ShapeImpl<S>::Load(std::unique_ptr<GgufReader> r_,
   qs8 = Alloc<float>(64 * (kMaxK / 32));
   qs = Alloc<float>(64 * (kMaxK / 32));
   xs = Alloc<float>(64 * (kMaxK / 32));
-  xs16 = Alloc<float>(64 * (kMaxK / 16));
   f16 = Alloc<_Float16>(static_cast<std::size_t>(kInjectRows) * S::Feat);
   c16 = Alloc<_Float16>(static_cast<std::size_t>(kInjectRows) * kE);
   c = Alloc<float>(static_cast<std::size_t>(kInjectRows) * kE);
@@ -683,10 +684,10 @@ void ShapeImpl<S>::ProposeBatch(hipStream_t s, std::span<Request> req) {
   // The head and the selector read only the rows proposals come from:
   // proposal j of session g comes from block row j + 1, so session g needs
   // rows 1..n_g of its block (compacted, session after session; one session's
-  // rows are already contiguous). Up to kShortlistRows rows: a shortlist from
-  // the Q2_K copy, its exact Q8_0 logits, the best 16. More rows make the
-  // 2-bit GEMV compute bound (64 rows: 4.2 ms against 2.7 for the Q8_0 head),
-  // so they take the Q8_0 head's top 16 directly.
+  // rows are already contiguous). The 3-bit activation x 1-bit weight sign
+  // table shortlists stage1_count wave-local candidates per row for all batch
+  // sizes without cross-wave pruning, then Rescore computes their exact Q8_0
+  // logits and Top16OfList picks 16.
   int off[kSessions] = {};
   int hrows = 0;
   for (int gi = 0; gi < ns; ++gi) {
@@ -704,23 +705,12 @@ void ShapeImpl<S>::ProposeBatch(hipStream_t s, std::span<Request> req) {
               "head rows");
     hh = hc16;
   }
-  if (hrows <= kShortlistRows) {
-    const void* wh = head2;
-    float* yl = logits;
-    d2::GemvK(s, static_cast<int>(GgmlType::kQ2_K), 1, &wh, &head_rows, kE, hh,
-              &yl, hrows, qa, qs, xs, xs16);
-    d2::TopK(s, logits, head_rows, target.vocab, hrows, tk_ws, cand_v, cand_i,
-             d2::kShortlist);
-    d2::Rescore<S>(s, target.output, hh, cand_i, hrows, cand_x);
-    d2::Top16OfList(s, cand_x, cand_i, hrows, tk_vals, tk_ids);
-  } else {
-    d2::q8::Gemv8(s, target.output, head_rows, kE, hh, logits, hrows, qa, qs);
-    d2::TopK(s, logits, head_rows, target.vocab, hrows, tk_ws, tk_vals, tk_ids);
-  }
-  // the selector's K-quant GEMV reads the Q2_K head's int8 copy of the rows
-  // (the Q8_0 head path quantizes them in its own format)
-  Gemv(s, sel_hidden, d2::kRank, kE, hh, hid, hrows,
-       hrows <= kShortlistRows && AllK({&sel_hidden}));
+  d2::SignShortlist<S>(s, sign_head, hh, hrows, stage1_i);
+  d2::Rescore<S>(s, target.output, target.vocab, hh, stage1_i, hrows,
+                 stage1_count, cand_x);
+  d2::Top16OfList(s, cand_x, stage1_i, hrows, stage1_count, tk_vals, tk_ids);
+  // Stage 1 reads F16 hh directly without populating the K-quant int8 copy.
+  Gemv(s, sel_hidden, d2::kRank, kE, hh, hid, hrows, false);
   // the codebook rows the walk reads, dequantized: every candidate's
   // successor and predecessor rows and the anchors' predecessor rows
   d2::q8::EmbedRows(s, scb.type, scb.w, d2::kRank, tk_ids, hrows * d2::kTopK,

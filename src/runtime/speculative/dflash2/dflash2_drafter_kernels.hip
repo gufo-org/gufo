@@ -846,9 +846,9 @@ typedef int v4i __attribute__((ext_vector_type(4)));
 typedef int v8i __attribute__((ext_vector_type(8)));
 
 // Per-32-element int8 quantization of F16 activations [nrows][K] into the
-// WMMA tiles of the Q8_0 GEMV (q8_ops.hip) ([ntiles][K/32][2][16] v4i). The per-row
-// values the K-quant GEMVs scale each product by sit where a lane reads its
-// rows (2i + half) with one or two 16-byte loads: row r of tile-block tb at
+// WMMA tiles of the Q8_0 GEMV (q8_ops.hip) ([ntiles][K/32][2][16] v4i). The
+// per-row values the K-quant GEMVs scale each product by sit where a lane reads
+// its rows (2i + half) with one or two 16-byte loads: row r of tile-block tb at
 // tb * 16 + (r & 1) * 8 + (r >> 1). qs: the int8 scale; xs: the block's F32
 // sum (Q4_K's minimum term); xs16 (may be null): the two 16-value sums
 // (Q2_K's), [tb][2][16] in the same order.
@@ -1410,42 +1410,84 @@ __global__ void __launch_bounds__(256)
 }
 
 // Exact rescoring of shortlisted head rows: wave per (row, candidate), the
-// Q8_0 head row against the F16 hidden row.
+// Q8_0 head row against the F16 hidden row (4 Q8_0 blocks/step, 8 lanes/block,
+// 2-byte-safe loads since each Q8_0 block is 34 bytes).
 template<class S>
 __global__ void __launch_bounds__(256)
-    k_rescore(const uint8_t* __restrict__ head, const _Float16* __restrict__ h,
-              const int* __restrict__ ids, int per_row, int total,
-              float* __restrict__ out) {
+    k_rescore(const uint8_t* __restrict__ head, int vocab,
+              const _Float16* __restrict__ h, const int* __restrict__ ids,
+              int per_row, float* __restrict__ out) {
   constexpr int kEmbd = S::E;
-  const int wid = blockIdx.x * 8 + threadIdx.x / 32, l = threadIdx.x % 32;
-  if (wid >= total)
+  constexpr int kBlocks = kEmbd / 32;
+  static_assert(kBlocks % 4 == 0, "k_rescore assumes 4-block steps");
+  const int r = blockIdx.y;
+  const int c = blockIdx.x * 8 + threadIdx.x / 32;
+  const int l = threadIdx.x % 32;
+  if (c >= per_row)
     return;
-  const int r = wid / per_row;
-  const uint8_t* w = head + (size_t)ids[wid] * (kEmbd / 32) * 34;
-  const _Float16* x = h + (size_t)r * kEmbd;
+  const std::size_t wid = static_cast<std::size_t>(r) * per_row + c;
+  const int id = ids[wid];
+  if (id < 0 || id >= vocab) {
+    if (l == 0)
+      out[wid] = -INFINITY;
+    return;
+  }
+  const uint8_t* w = head + static_cast<std::size_t>(id) * kBlocks * 34;
+  const _Float16* x = h + static_cast<std::size_t>(r) * kEmbd;
+  const int blk_lane = l >> 3;  // 0..3 (4 blocks in parallel per step)
+  const int q_off = (l & 7) * 4;
   float acc = 0.f;
-  for (int b = 0; b < kEmbd / 32; ++b) {
-    const uint8_t* blk = w + b * 34;
-    acc += __half2float(*(const __half*)blk) * (float)(int8_t)blk[2 + l] *
-           (float)x[b * 32 + l];
+#pragma unroll 1
+  for (int b = 0; b < kBlocks; b += 4) {
+    const int bi = b + blk_lane;
+    const uint8_t* blk = w + static_cast<std::size_t>(bi) * 34;
+    const float d = __half2float(*reinterpret_cast<const __half*>(blk));
+    const uint16_t* qp = reinterpret_cast<const uint16_t*>(blk + 2 + q_off);
+    const uint16_t q01 = qp[0], q23 = qp[1];
+    const int8_t q0 = static_cast<int8_t>(q01 & 0xFFu);
+    const int8_t q1 = static_cast<int8_t>(q01 >> 8);
+    const int8_t q2 = static_cast<int8_t>(q23 & 0xFFu);
+    const int8_t q3 = static_cast<int8_t>(q23 >> 8);
+    const __half2* xp = reinterpret_cast<const __half2*>(x + bi * 32 + q_off);
+    const float2 x01 = __half22float2(xp[0]);
+    const float2 x23 = __half22float2(xp[1]);
+    const float s =
+        static_cast<float>(q0) * x01.x + static_cast<float>(q1) * x01.y +
+        static_cast<float>(q2) * x23.x + static_cast<float>(q3) * x23.y;
+    acc = fmaf(d, s, acc);
   }
   acc = wsum(acc);
   if (l == 0)
-    out[wid] = acc;
+    out[wid] = isnan(acc) ? -INFINITY : acc;
 }
 
-// The 16 best of each row's `kShortlist` (value, id) pairs: wave per row.
+// The 16 best of each row's `n` (value, id) pairs: wave per row.
+// Invalid ids (< 0) and NaN values become (-INFINITY, 0x7fffffff); sentinel
+// ids are clamped to 0 on writeback so downstream EmbedRows stays in bounds.
+template<int P>
 __global__ void __launch_bounds__(32)
     k_top16_of_list(const float* __restrict__ v, const int* __restrict__ id,
-                    float* vals, int* ids) {
-  constexpr int P = kShortlist / 32;
+                    int n, float* vals, int* ids) {
   const int row = blockIdx.x, l = threadIdx.x;
   float cv[P];
   int ci[P];
 #pragma unroll
   for (int p = 0; p < P; ++p) {
-    cv[p] = v[row * kShortlist + l + 32 * p];
-    ci[p] = id[row * kShortlist + l + 32 * p];
+    const int idx = l + 32 * p;
+    if (idx < n) {
+      const float val = v[static_cast<std::size_t>(row) * n + idx];
+      const int cid = id[static_cast<std::size_t>(row) * n + idx];
+      if (cid < 0 || isnan(val)) {
+        cv[p] = -INFINITY;
+        ci[p] = 0x7fffffff;
+      } else {
+        cv[p] = (__float_as_uint(val) == 0x80000000u) ? 0.f : val;
+        ci[p] = cid;
+      }
+    } else {
+      cv[p] = -INFINITY;
+      ci[p] = 0x7fffffff;
+    }
   }
   float lv = INFINITY;
   int li = -1;
@@ -1468,8 +1510,112 @@ __global__ void __launch_bounds__(32)
       }
     }
     if (l == 0) {
-      vals[row * kTopK + k] = bv;
-      ids[row * kTopK + k] = bi;
+      vals[static_cast<std::size_t>(row) * kTopK + k] = bv;
+      ids[static_cast<std::size_t>(row) * kTopK + k] =
+          (bi == 0x7fffffff) ? 0 : bi;
+    }
+    lv = bv;
+    li = bi;
+  }
+}
+
+// Block-wide top-16 for larger candidate lists (n > 512): 256 threads (8
+// waves) per row. Caches up to 2048 pairs in registers (P = 8/thread); falls
+// back to streaming from L2 for n > 2048.
+__global__ void __launch_bounds__(256)
+    k_top16_of_list_wide(const float* __restrict__ v,
+                         const int* __restrict__ id, int n, float* vals,
+                         int* ids) {
+  constexpr int kCap = 2048;
+  constexpr int kP = kCap / 256;  // 8
+  __shared__ float s_v[8];
+  __shared__ int s_i[8];
+  const int row = blockIdx.x;
+  const int tid = threadIdx.x;
+  const int wave = tid / 32;
+  const int lane = tid % 32;
+  const float* vr = v + static_cast<std::size_t>(row) * n;
+  const int* ir = id + static_cast<std::size_t>(row) * n;
+
+  const bool cached = (n <= kCap);
+  float cv[kP];
+  int ci[kP];
+  if (cached) {
+#pragma unroll
+    for (int p = 0; p < kP; ++p) {
+      const int idx = tid + 256 * p;
+      if (idx < n) {
+        const float val = vr[idx];
+        const int cid = ir[idx];
+        if (cid < 0 || isnan(val)) {
+          cv[p] = -INFINITY;
+          ci[p] = 0x7fffffff;
+        } else {
+          cv[p] = (__float_as_uint(val) == 0x80000000u) ? 0.f : val;
+          ci[p] = cid;
+        }
+      } else {
+        cv[p] = -INFINITY;
+        ci[p] = 0x7fffffff;
+      }
+    }
+  }
+
+  float lv = INFINITY;
+  int li = -1;
+  for (int k = 0; k < kTopK; ++k) {
+    float bv = -INFINITY;
+    int bi = 0x7fffffff;
+    if (cached) {
+#pragma unroll
+      for (int p = 0; p < kP; ++p) {
+        if (before(lv, li, cv[p], ci[p]) && before(cv[p], ci[p], bv, bi)) {
+          bv = cv[p];
+          bi = ci[p];
+        }
+      }
+    } else {
+      for (int idx = tid; idx < n; idx += 256) {
+        const float raw = vr[idx];
+        const int cid = ir[idx];
+        if (cid >= 0 && !isnan(raw)) {
+          const float val = (__float_as_uint(raw) == 0x80000000u) ? 0.f : raw;
+          if (before(lv, li, val, cid) && before(val, cid, bv, bi)) {
+            bv = val;
+            bi = cid;
+          }
+        }
+      }
+    }
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) {
+      const float ov = __shfl_xor(bv, o, 32);
+      const int oi = __shfl_xor(bi, o, 32);
+      if (before(ov, oi, bv, bi)) {
+        bv = ov;
+        bi = oi;
+      }
+    }
+    if (lane == 0) {
+      s_v[wave] = bv;
+      s_i[wave] = bi;
+    }
+    __syncthreads();
+    bv = s_v[0];
+    bi = s_i[0];
+#pragma unroll
+    for (int w = 1; w < 8; ++w) {
+      if (before(s_v[w], s_i[w], bv, bi)) {
+        bv = s_v[w];
+        bi = s_i[w];
+      }
+    }
+    if (k + 1 < kTopK)
+      __syncthreads();
+    if (tid == 0) {
+      vals[static_cast<std::size_t>(row) * kTopK + k] = bv;
+      ids[static_cast<std::size_t>(row) * kTopK + k] =
+          (bi == 0x7fffffff) ? 0 : bi;
     }
     lv = bv;
     li = bi;
@@ -1519,8 +1665,8 @@ template<class S>
 void ConvAddNorm(hipStream_t s, const float* y, const float* coef,
                  const float* base, float* x, const float* w, float* h,
                  _Float16* h16, int n, float eps, const KqOut& q) {
-  k_conv_add_norm<S><<<n, S::CanThreads, 0, s>>>(y, coef, base, x, w, h, h16,
-                                                 eps, q);
+  k_conv_add_norm<S>
+      <<<n, S::CanThreads, 0, s>>>(y, coef, base, x, w, h, h16, eps, q);
   Chk("conv add norm");
 }
 template<class S>
@@ -1673,16 +1819,30 @@ void Q8ToQ2K(hipStream_t s, const void* src, int rows, int k, void* dst) {
   Chk("q2k requant");
 }
 template<class S>
-void Rescore(hipStream_t s, const void* head, const _Float16* h, const int* ids,
-             int rows, float* out) {
-  const int total = rows * kShortlist;
-  k_rescore<S><<<(total + 7) / 8, 256, 0, s>>>(
-      static_cast<const uint8_t*>(head), h, ids, kShortlist, total, out);
+void Rescore(hipStream_t s, const void* head, int vocab, const _Float16* h,
+             const int* ids, int rows, int per_row, float* out) {
+  if (rows <= 0 || per_row <= 0)
+    return;
+  if (vocab <= 0)
+    throw std::runtime_error("dflash2: rescore vocab");
+  k_rescore<S><<<dim3((per_row + 7) / 8, rows), 256, 0, s>>>(
+      static_cast<const uint8_t*>(head), vocab, h, ids, per_row, out);
   Chk("rescore");
 }
-void Top16OfList(hipStream_t s, const float* v, const int* id, int rows,
+void Top16OfList(hipStream_t s, const float* v, const int* id, int rows, int n,
                  float* vals, int* ids) {
-  k_top16_of_list<<<rows, 32, 0, s>>>(v, id, vals, ids);
+  if (rows <= 0)
+    return;
+  if (n <= 0)
+    throw std::runtime_error("dflash2: top16 list size");
+  if (n <= 64)
+    k_top16_of_list<2><<<rows, 32, 0, s>>>(v, id, n, vals, ids);
+  else if (n <= 256)
+    k_top16_of_list<8><<<rows, 32, 0, s>>>(v, id, n, vals, ids);
+  else if (n <= 512)
+    k_top16_of_list<16><<<rows, 32, 0, s>>>(v, id, n, vals, ids);
+  else
+    k_top16_of_list_wide<<<rows, 256, 0, s>>>(v, id, n, vals, ids);
   Chk("top16 of list");
 }
 
@@ -1704,8 +1864,8 @@ void Top16OfList(hipStream_t s, const float* v, const int* id, int rows,
   template void QkNormRope<S>(hipStream_t, float*, float*, const float*,      \
                               const float*, const int*, float, float);        \
   template void Attn<S>(hipStream_t, const AttnArgs&);                        \
-  template void Rescore<S>(hipStream_t, const void*, const _Float16*,         \
-                           const int*, int, float*);
+  template void Rescore<S>(hipStream_t, const void*, int, const _Float16*,    \
+                           const int*, int, int, float*);
 GUFO_DFLASH2_SHAPE(Shape2304x8)
 GUFO_DFLASH2_SHAPE(Shape2048x16)
 #undef GUFO_DFLASH2_SHAPE
