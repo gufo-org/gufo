@@ -31,7 +31,9 @@
       "NemoChonkVerifyShared": [1, "counted by NemoChonkVerifyShared::Count with the same size"]
     },
     "vision/nemochonk_vision_encoder.hip": {
-      "Check": [1, "Buffer: the weights, counted by HeapBytes with the same size, the upload's staging, freed by Upload, and the scratch of an image"]
+      "Check": [1, "Buffer: the weights, counted by HeapBytes with the same size, the upload's staging, freed by Upload, and the scratch of an image"],
+      "Block": [1, "Impl::Upload: the rotary factors' staging, freed before the function returns"],
+      "Encode": [1, "the pixels of a request's images, freed before the function returns"]
     }
   }
 }
