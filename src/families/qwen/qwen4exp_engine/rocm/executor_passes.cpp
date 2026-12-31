@@ -2307,28 +2307,16 @@ bool Executor::SampledMtpCandidates(
   if (rows > 7 && rows < wide_rows_ && drafts.size() == rows &&
       selected_logits_ != nullptr &&
       CanCompactWideVerification(sampler, rows)) {
-    // A wide copy verification: rows of at most seven at a time, each with
-    // the penalty history of the drafts before it, kept beyond the next
-    // piece's download.
     const float* logits = selected_logits_;
-    auto tentative = sampler.WithoutConstraint();
-    wide_candidates_.resize(std::max(wide_candidates_.size(), rows));
-    bool ok = true;
-    for (std::size_t first = 0; ok && first < rows; first += 7) {
-      const auto count = std::min<std::size_t>(7, rows - first);
-      std::array<std::span<const sampling::LogitCandidate>, 7> piece{};
-      selected_logits_ = logits + first * config().vocab_size;
-      ok = SampledMtpCandidates(std::span(piece).first(count), tentative,
-                                drafts.subspan(first, count), error_msg);
-      for (std::size_t i = 0; ok && i < count; ++i) {
-        auto& kept = wide_candidates_[first + i];
-        kept.assign(piece[i].begin(), piece[i].end());
-        output[first + i] = kept;
-        tentative.Accept(static_cast<sampling::TokenId>(drafts[first + i]));
-      }
-    }
-    selected_logits_ = logits;
-    return ok;
+    return WideMtpCandidates(
+        output, sampler, drafts, wide_candidates_,
+        [&](std::size_t first, auto piece, const auto& tentative, auto tokens) {
+          selected_logits_ = logits + first * config().vocab_size;
+          const bool ok =
+              SampledMtpCandidates(piece, tentative, tokens, error_msg);
+          selected_logits_ = logits;
+          return ok;
+        });
   }
   if (rows == 0 || rows > 7 || rows >= options_.max_speculative ||
       rows != drafts.size() || verification_ids_ == nullptr ||
