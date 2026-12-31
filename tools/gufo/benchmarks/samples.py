@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .core import KEY_RE
+from .core import KEY_RE, matching_suites
 
 SAMPLES_SCHEMA = "gufo-benchmark-samples/1"
 # The file each kind needs. A decision example has at most one, of either field.
@@ -82,8 +82,7 @@ def example_problems(example: Any) -> list[str]:
 def _answers_text(document: dict[str, Any] | None) -> bool:
     """Whether the document has a measured text request: then the model answers the text examples too."""
     return any(result.get("status") == "measured" and (result.get("params") or {}).get("workload") == "text"
-               for suite in (document or {}).get("suites") or [] if suite.get("id") == "requests"
-               for result in suite.get("results") or [])
+               for suite in matching_suites(document or {}, "requests") for result in suite.get("results") or [])
 
 
 def _decision_problems(sample: dict[str, Any], runs: Any, answers_text: bool) -> list[str]:

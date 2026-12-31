@@ -1916,8 +1916,10 @@ class CompanionRunnerTest(unittest.TestCase):
             # A model that answers a text request cannot decline the text examples.
             requests = next(s for s in document["suites"] if s["id"] == "requests")
             requests["results"][0]["status"] = "measured"
-            self.assertIn("that answers no text request", "\n".join(
-                bench.samples_problems(directory, document, REGISTRY)))
+            for suite in ({"id": "requests"}, {"id": "requests-q4", "variant": "q4"}):
+                requests.update(suite)
+                self.assertIn("that answers no text request", "\n".join(
+                    bench.samples_problems(directory, document, REGISTRY)))
 
     def test_a_declined_text_example_must_be_refused(self):
         with tempfile.TemporaryDirectory() as scratch, self.assertRaisesRegex(SystemExit, "the model answers example"):
