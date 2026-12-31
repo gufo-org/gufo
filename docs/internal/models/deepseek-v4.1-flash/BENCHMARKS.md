@@ -5,44 +5,34 @@ AMD Strix Halo `gfx1151`, 128 GB unified memory, ROCm 10.1. Unsloth
 and Lucebox's Q2_K/Q4_K DSpark drafter (`ba58445f`). The 154 GiB backbone
 does not fit memory: dense weights stay resident and routed experts stream
 from a Samsung 990 PRO, with the `.expert-tails` sidecar on a second NVMe
-drive. HTTP, greedy, thinking off. Measured December 4, 2026. Single-user
-rows are the mean ± standard deviation of three runs; other tables, one warmed
-run. llama.cpp cannot run this build here, so its cells are N/A
-([reason](QUALITY.md#benchmark-method)).
+drive. HTTP, greedy, thinking off. llama.cpp cannot run this build here, so its
+cells are N/A ([reason](QUALITY.md#benchmark-method)).
 [Quality and measurement details](QUALITY.md#benchmark-method)
 
-The single-user, multi-user, loading and memory rows were re-measured
-December 19, 2026 on `f87cc9d2` (`tools/bench/bench-model.py`, Nix build,
-GCC 16.2, Linux 7.3.7), one run each, from 4,096 tokens up to 1,000,000; the
-262,144, 524,288 and 1,000,000-token rows and the multi-user DSpark table's
-AR rows are new. Depth 0 is no longer measured and keeps its December 4 row.
-The December 4 rows came from another Strix Halo host (GCC 15.3, Linux
-7.3.6), and this host's GPU reached 102–103 °C with a median clock of
-2,574 MHz, so the changes below include the host as well as Gufo's code:
+The single-user, multi-user, loading and memory rows were measured December 30,
+2026 on Gufo `e419a8c5` (`tools/bench/bench-model.py`, Nix build, without
+#2660), one run each after one warm-up, with the default expert cache. Depth 0
+is no longer measured and keeps its December 4 row (mean ± standard deviation
+of three runs, on another Strix Halo host). The GPU reached 103 °C with a
+median clock of 2,479-2,535 MHz in the single-user tables. Against the previous
+rows (`f87cc9d2`, December 19; mixed-text DSpark to 131,072 tokens and for
+eight users `c8e9575c`, December 24):
 
-- single-user AR from 12,288 to 131,072 tokens: prefill within -1.4% to
-  +2.4%, decode 1.2–3.2% slower. The first rows after the server starts are
-  slower: at 4,096 and 8,192 tokens prefill is 13.3% and 8.3% lower and
-  decode 10.8% and 3.5% lower;
-- single-user DSpark: decode within -18.7% to +14.3%;
-- multi-user AR: 11.6% lower with one user, unchanged with two, 4.7–10.1%
-  higher with four to eight;
-- multi-user DSpark: 6.6–38.7% lower, most with one user, where it barely
-  exceeds AR (15.27 against 14.93 tok/s on mixed text). The single-user
-  table gains more at the same depth, so drafting likely paused here while
-  routed experts streamed from disk;
-- loading takes 29.45 s (25.6% longer); peak memory is unchanged.
+- one user, AR: prefill 4-7% higher to 524,288 tokens and 2% lower at
+  1,000,000; decode 2-21% higher, most at 1,000,000;
+- one user, DSpark: prefill within -7% to +10%; decode within -25% to +57%. The
+  lower rows follow the replies: at 16,384 and 32,768 tokens the model wrote
+  another text, and the drafter guessed fewer of its tokens;
+- two to eight users: AR within -4% to +6%, DSpark up to 15% higher;
+- loading takes 30.0 s (2% longer); peak memory is 4% lower.
 
-The mixed-text DSpark rows for one user from 4,096 to 131,072 tokens and for
-eight users, and the one-user AR row beside them, were measured again December
-24, 2026 on `c8e9575c` (Nix release build), one run each. Against December 19:
-
-- one user: prefill 2.6-7.0% higher; decode 5.5% lower at 8,192 tokens, 1.6%
-  lower at 4,096 and 3.4-13.5% higher at the other depths;
-- eight users: 80.28 tok/s, 3.6% higher, with 10,451 experts in memory
-  instead of 10,633.
-
-The other rows keep their December 19 values.
+The DSpark rows to 32,768 tokens and at 262,144 were run again the same night
+against the v0.45.0 release, at the same context and with identical replies (two
+to four starts per build, one at 262,144). Decode is within -3% to +14% of
+v0.45.0 and prefill within -1% to +4%, except that prefill of the repetitive text
+at 4,096 tokens is 5% lower since #2452 (1,088 against 1,148 tok/s), about 0.1 s
+per turn; over four repetitions in one server it is no longer lower. The tables
+keep the first run.
 
 A Gorgon Halo host's results are in
 [their own section](#gorgon-halo-gfx1151-radeon-8065s).
@@ -55,16 +45,16 @@ pp2048 / tg128; depth is the cached prefix in tokens.
 | DS4.1 Flash UD-IQ2_XXS AR<br>Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain | Gufo tg (tok/s) | llama.cpp tg (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0 | 1071.83 ± 37.86 | N/A | N/A | 18.48 ± 0.79 | N/A | N/A |
-| 4,096 | 942.19 | N/A | N/A | 17.16 | N/A | N/A |
-| 8,192 | 1008.99 | N/A | N/A | 18.60 | N/A | N/A |
-| 12,288 | 1026.30 | N/A | N/A | 18.90 | N/A | N/A |
-| 16,384 | 1019.46 | N/A | N/A | 19.12 | N/A | N/A |
-| 32,768 | 999.13 | N/A | N/A | 18.77 | N/A | N/A |
-| 65,536 | 942.91 | N/A | N/A | 17.74 | N/A | N/A |
-| 131,072 | 904.56 | N/A | N/A | 18.41 | N/A | N/A |
-| 262,144 | 820.27 | N/A | N/A | 17.95 | N/A | N/A |
-| 524,288 | 697.79 | N/A | N/A | 16.61 | N/A | N/A |
-| 1,000,000 | 555.94 | N/A | N/A | 14.67 | N/A | N/A |
+| 4,096 | 1004.40 | N/A | N/A | 17.97 | N/A | N/A |
+| 8,192 | 1053.42 | N/A | N/A | 19.93 | N/A | N/A |
+| 12,288 | 1086.72 | N/A | N/A | 20.39 | N/A | N/A |
+| 16,384 | 1066.51 | N/A | N/A | 20.65 | N/A | N/A |
+| 32,768 | 1060.71 | N/A | N/A | 20.68 | N/A | N/A |
+| 65,536 | 996.53 | N/A | N/A | 18.15 | N/A | N/A |
+| 131,072 | 956.16 | N/A | N/A | 19.68 | N/A | N/A |
+| 262,144 | 873.57 | N/A | N/A | 19.73 | N/A | N/A |
+| 524,288 | 731.21 | N/A | N/A | 17.94 | N/A | N/A |
+| 1,000,000 | 545.16 | N/A | N/A | 17.68 | N/A | N/A |
 <!-- /bench -->
 
 ![Single user, autoregressive](artifacts/charts/single-ar.svg)
@@ -74,22 +64,24 @@ pp2048 / tg128; depth is the cached prefix in tokens.
 pp2048 / tg128 as above. Mixed text asks for a summary and a story; at
 65,536 tokens it asks for a story only, which the drafter predicts less well.
 Repetitive text asks the model to repeat the passage; prompt lookup proposes
-most of its tokens. Greedy DSpark output equals AR at every depth.
+most of its tokens. These runs do not compare the DSpark and AR texts: the tool
+calibrates its prompts on each server, so the cached prefixes differ in length
+or in where they resume.
 
 <!-- bench:single-drafter -->
 | DS4.1 Flash UD-IQ2_XXS DSpark<br>Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain pp | Gufo tg mixed (tok/s) | llama.cpp tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | llama.cpp tg repetitive (tok/s) | Gain repetitive |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0 | 1079.36 ± 30.66 | N/A | N/A | 26.04 ± 1.21 | N/A | N/A | 64.57 ± 7.07 | N/A | N/A |
-| 4,096 | 1098.88 | N/A | N/A | 23.08 | N/A | N/A | 61.82 | N/A | N/A |
-| 8,192 | 1085.05 | N/A | N/A | 28.99 | N/A | N/A | 65.82 | N/A | N/A |
-| 12,288 | 1107.28 | N/A | N/A | 31.89 | N/A | N/A | 67.72 | N/A | N/A |
-| 16,384 | 1093.79 | N/A | N/A | 32.51 | N/A | N/A | 66.58 | N/A | N/A |
-| 32,768 | 1066.07 | N/A | N/A | 31.63 | N/A | N/A | 66.23 | N/A | N/A |
-| 65,536 | 1002.49 | N/A | N/A | 19.50 | N/A | N/A | 56.79 | N/A | N/A |
-| 131,072 | 967.65 | N/A | N/A | 27.90 | N/A | N/A | 55.48 | N/A | N/A |
-| 262,144 | 912.78 | N/A | N/A | 19.87 | N/A | N/A | 55.04 | N/A | N/A |
-| 524,288 | 740.13 | N/A | N/A | 21.11 | N/A | N/A | 47.61 | N/A | N/A |
-| 1,000,000 | 594.19 | N/A | N/A | 16.15 | N/A | N/A | 36.56 | N/A | N/A |
+| 4,096 | 1081.91 | N/A | N/A | 25.31 | N/A | N/A | 58.71 | N/A | N/A |
+| 8,192 | 1175.61 | N/A | N/A | 31.39 | N/A | N/A | 67.86 | N/A | N/A |
+| 12,288 | 1171.49 | N/A | N/A | 32.78 | N/A | N/A | 73.38 | N/A | N/A |
+| 16,384 | 1143.36 | N/A | N/A | 24.54 | N/A | N/A | 69.94 | N/A | N/A |
+| 32,768 | 1103.25 | N/A | N/A | 28.72 | N/A | N/A | 70.88 | N/A | N/A |
+| 65,536 | 1069.80 | N/A | N/A | 20.11 | N/A | N/A | 62.65 | N/A | N/A |
+| 131,072 | 999.16 | N/A | N/A | 26.79 | N/A | N/A | 64.67 | N/A | N/A |
+| 262,144 | 849.91 | N/A | N/A | 25.72 | N/A | N/A | 47.06 | N/A | N/A |
+| 524,288 | 737.98 | N/A | N/A | 23.07 | N/A | N/A | 48.17 | N/A | N/A |
+| 1,000,000 | 621.08 | N/A | N/A | 20.79 | N/A | N/A | 57.28 | N/A | N/A |
 <!-- /bench -->
 
 ![Single user, DSpark](artifacts/charts/single-drafter.svg)
@@ -101,11 +93,11 @@ Same pp2048 prose prompt as single-user d0, tg128, context 4096 per user.
 <!-- bench:multi-ar -->
 | DS4.1 Flash UD-IQ2_XXS AR<br>Users | Gufo AR (tok/s) | llama.cpp AR (tok/s) | Gain |
 | ---: | ---: | ---: | ---: |
-| 1 | 14.87 | N/A | N/A |
-| 2 | 31.35 | N/A | N/A |
-| 4 | 58.36 | N/A | N/A |
-| 6 | 73.50 | N/A | N/A |
-| 8 | 85.58 | N/A | N/A |
+| 1 | 15.69 | N/A | N/A |
+| 2 | 30.05 | N/A | N/A |
+| 4 | 61.86 | N/A | N/A |
+| 6 | 77.86 | N/A | N/A |
+| 8 | 89.69 | N/A | N/A |
 <!-- /bench -->
 
 ![Multiple users, autoregressive](artifacts/charts/multi-ar.svg)
@@ -119,11 +111,11 @@ completion equals its isolated single-user AR run.
 <!-- bench:multi-drafter -->
 | DS4.1 Flash UD-IQ2_XXS DSpark<br>Users | Gufo mixed (tok/s) | llama.cpp mixed (tok/s) | Gain | Gufo repetitive (tok/s) | llama.cpp repetitive (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 15.27 | N/A | N/A | 45.37 | N/A | N/A |
-| 2 | 30.18 | N/A | N/A | 64.79 | N/A | N/A |
-| 4 | 51.06 | N/A | N/A | 83.32 | N/A | N/A |
-| 6 | 62.11 | N/A | N/A | 97.99 | N/A | N/A |
-| 8 | 80.28 | N/A | N/A | 96.55 | N/A | N/A |
+| 1 | 20.27 | N/A | N/A | 52.86 | N/A | N/A |
+| 2 | 34.59 | N/A | N/A | 72.94 | N/A | N/A |
+| 4 | 56.64 | N/A | N/A | 89.59 | N/A | N/A |
+| 6 | 66.93 | N/A | N/A | 104.96 | N/A | N/A |
+| 8 | 80.14 | N/A | N/A | 100.72 | N/A | N/A |
 <!-- /bench -->
 
 ![Multiple users, DSpark](artifacts/charts/multi-drafter.svg)
@@ -183,21 +175,34 @@ platform profile) draws 109 W ([EXPERIMENTS.md](EXPERIMENTS.md#tp2-pair));
 with the raised limits it draws 97-115 W under the same load. Every reply is
 compared by hash with one host's ([exactness](QUALITY.md#tp2-exactness)).
 
-The tables below are from December 19, 2026, measured with the model-bench
-harness of this page's main tables: Gufo `f87cc9d2` (release build), the same
-pair and `UD-Q2_K_XL` weights, the DSpark drafter, thinking off, pp2048/tg128
-after a cached prefix at each depth, one discarded warm-up and one timed
-request per cell. Rank 0 serves HTTP and rank 1 runs the same command on the
-second host. Both ranks cap their RAM cache with `--cache-ram-bytes
-6442450944`: rank 1 must back as much cache as rank 0 commits, and with the
-default rank 0 committed more than rank 1 had free. Both ranks load the USB4
-RDMA `libibverbs` provider from `LD_LIBRARY_PATH`, because the package carries
-only the stock `rdma-core`. Rank 0 peaked at 101-104 °C during the single-user
-tables (median 2,667-2,700 MHz). The one-host columns read TODO: one host
-streaming the `UD-Q2_K_XL` experts was not measured with this harness, and the
-December 16 one-host rows above used a different workload. Single-user depths
-reach 1,000,000 tokens; at that depth the pair prefills 669 tok/s and decodes
-18.2 tok/s (AR), against 556 / 14.7 tok/s for one host with `UD-IQ2_XXS` in
+The tables below are from December 30, 2026, measured with the model-bench
+harness of this page's main tables: Gufo `e419a8c5` (release build, without
+#2660), two Strix Halo hosts with the same `UD-Q2_K_XL` weights, the DSpark
+drafter, thinking off, pp2048/tg128 after a cached prefix at each depth, one
+discarded warm-up and one timed request per cell. Rank 0 serves HTTP and rank 1
+runs the same command on the second host. Both ranks cap their RAM cache with
+`--cache-ram-bytes 3221225472`; on December 19 it was 6442450944. Rank 1 must
+back as much cache as rank 0 commits, and at the 1M context it now had room for
+4.9 GB: other services on that host used 1.5 GiB more memory, and a pair keeps
+0.5 GiB more free. Every timed request still found its whole prefix in the
+cache. Both ranks load the USB4 RDMA `libibverbs` provider from
+`LD_LIBRARY_PATH`, because the package carries only the stock `rdma-core`.
+Rank 0 peaked at 104 °C during the single-user tables (median 2,621-2,627 MHz).
+
+Against the December 19 tables (`f87cc9d2`), no row is slower:
+
+- one user, AR: prefill 22-44% and decode 22-69% higher, most at 1,000,000
+  tokens;
+- one user, DSpark: prefill 10-45% higher; decode 0-66% higher on mixed text
+  (unchanged at 12,288 tokens) and 6-116% higher on repetitive text;
+- two to eight users: 16-26% higher with AR, and with DSpark 26-30% higher on
+  mixed and 17-22% higher on repetitive text.
+
+The one-host columns read TODO: one host streaming the `UD-Q2_K_XL` experts was
+not measured with this harness, and the December 16 one-host rows above used a
+different workload. Single-user depths reach 1,000,000 tokens; at that depth the
+pair prefills 963 tok/s and decodes 30.8 tok/s (AR), against 545 / 17.7 tok/s
+for one host with `UD-IQ2_XXS` in
 [Single user, autoregressive](#single-user-autoregressive).
 
 ### Single user, autoregressive, to 1M
@@ -205,16 +210,16 @@ reach 1,000,000 tokens; at that depth the pair prefills 669 tok/s and decodes
 <!-- bench:single-ar-tp2 -->
 | DS4.1 Flash UD-Q2_K_XL AR<br>Depth (tokens) | Gufo pp (tok/s) | Gufo RDMA pp (tok/s) | Gain | Gufo tg (tok/s) | Gufo RDMA tg (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 4,096 | TODO | 1446.78 | TODO | TODO | 25.87 | TODO |
-| 8,192 | TODO | 1488.26 | TODO | TODO | 25.83 | TODO |
-| 12,288 | TODO | 1422.82 | TODO | TODO | 25.48 | TODO |
-| 16,384 | TODO | 1485.46 | TODO | TODO | 25.26 | TODO |
-| 32,768 | TODO | 1470.57 | TODO | TODO | 25.05 | TODO |
-| 65,536 | TODO | 1390.61 | TODO | TODO | 24.80 | TODO |
-| 131,072 | TODO | 1305.02 | TODO | TODO | 22.40 | TODO |
-| 262,144 | TODO | 1147.73 | TODO | TODO | 23.24 | TODO |
-| 524,288 | TODO | 913.55 | TODO | TODO | 21.10 | TODO |
-| 1,000,000 | TODO | 669.39 | TODO | TODO | 18.21 | TODO |
+| 4,096 | TODO | 1846.42 | TODO | TODO | 31.63 | TODO |
+| 8,192 | TODO | 1825.38 | TODO | TODO | 32.90 | TODO |
+| 12,288 | TODO | 1775.66 | TODO | TODO | 32.40 | TODO |
+| 16,384 | TODO | 1842.64 | TODO | TODO | 33.04 | TODO |
+| 32,768 | TODO | 1788.30 | TODO | TODO | 32.23 | TODO |
+| 65,536 | TODO | 1697.09 | TODO | TODO | 32.93 | TODO |
+| 131,072 | TODO | 1631.82 | TODO | TODO | 31.55 | TODO |
+| 262,144 | TODO | 1442.16 | TODO | TODO | 31.42 | TODO |
+| 524,288 | TODO | 1207.58 | TODO | TODO | 30.87 | TODO |
+| 1,000,000 | TODO | 962.57 | TODO | TODO | 30.77 | TODO |
 <!-- /bench -->
 
 ![Single user, autoregressive, one host and RDMA](artifacts/charts/single-ar-tp2.svg)
@@ -224,16 +229,16 @@ reach 1,000,000 tokens; at that depth the pair prefills 669 tok/s and decodes
 <!-- bench:single-drafter-tp2 -->
 | DS4.1 Flash UD-Q2_K_XL DSpark<br>Depth (tokens) | Gufo pp (tok/s) | Gufo RDMA pp (tok/s) | Gain pp | Gufo tg mixed (tok/s) | Gufo RDMA tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | Gufo RDMA tg repetitive (tok/s) | Gain repetitive |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 4,096 | TODO | 1670.00 | TODO | TODO | 34.12 | TODO | TODO | 94.12 | TODO |
-| 8,192 | TODO | 1518.37 | TODO | TODO | 34.28 | TODO | TODO | 101.90 | TODO |
-| 12,288 | TODO | 1633.52 | TODO | TODO | 38.93 | TODO | TODO | 98.31 | TODO |
-| 16,384 | TODO | 1633.91 | TODO | TODO | 35.78 | TODO | TODO | 95.43 | TODO |
-| 32,768 | TODO | 1464.12 | TODO | TODO | 32.58 | TODO | TODO | 95.03 | TODO |
-| 65,536 | TODO | 1457.38 | TODO | TODO | 28.96 | TODO | TODO | 87.99 | TODO |
-| 131,072 | TODO | 1357.52 | TODO | TODO | 29.58 | TODO | TODO | 85.19 | TODO |
-| 262,144 | TODO | 1203.08 | TODO | TODO | 28.88 | TODO | TODO | 73.77 | TODO |
-| 524,288 | TODO | 953.19 | TODO | TODO | 24.19 | TODO | TODO | 57.69 | TODO |
-| 1,000,000 | TODO | 691.46 | TODO | TODO | 22.80 | TODO | TODO | 42.80 | TODO |
+| 4,096 | TODO | 1895.14 | TODO | TODO | 42.57 | TODO | TODO | 104.83 | TODO |
+| 8,192 | TODO | 1973.43 | TODO | TODO | 35.61 | TODO | TODO | 108.54 | TODO |
+| 12,288 | TODO | 1899.71 | TODO | TODO | 38.93 | TODO | TODO | 113.05 | TODO |
+| 16,384 | TODO | 1886.14 | TODO | TODO | 46.04 | TODO | TODO | 114.08 | TODO |
+| 32,768 | TODO | 1876.02 | TODO | TODO | 45.30 | TODO | TODO | 112.76 | TODO |
+| 65,536 | TODO | 1768.25 | TODO | TODO | 37.72 | TODO | TODO | 107.15 | TODO |
+| 131,072 | TODO | 1671.38 | TODO | TODO | 40.01 | TODO | TODO | 110.84 | TODO |
+| 262,144 | TODO | 1523.55 | TODO | TODO | 37.66 | TODO | TODO | 102.20 | TODO |
+| 524,288 | TODO | 1261.79 | TODO | TODO | 37.06 | TODO | TODO | 98.64 | TODO |
+| 1,000,000 | TODO | 1005.44 | TODO | TODO | 37.73 | TODO | TODO | 92.33 | TODO |
 <!-- /bench -->
 
 ![Single user, DSpark, one host and RDMA](artifacts/charts/single-drafter-tp2.svg)
@@ -243,11 +248,11 @@ reach 1,000,000 tokens; at that depth the pair prefills 669 tok/s and decodes
 <!-- bench:multi-ar-tp2 -->
 | DS4.1 Flash UD-Q2_K_XL AR<br>Users | Gufo AR (tok/s) | Gufo RDMA AR (tok/s) | Gain |
 | ---: | ---: | ---: | ---: |
-| 1 | TODO | 25.91 | TODO |
-| 2 | TODO | 53.36 | TODO |
-| 4 | TODO | 106.24 | TODO |
-| 6 | TODO | 157.25 | TODO |
-| 8 | TODO | 211.50 | TODO |
+| 1 | TODO | 32.75 | TODO |
+| 2 | TODO | 65.85 | TODO |
+| 4 | TODO | 131.93 | TODO |
+| 6 | TODO | 197.90 | TODO |
+| 8 | TODO | 246.24 | TODO |
 <!-- /bench -->
 
 ![Multiple users, autoregressive, one host and RDMA](artifacts/charts/multi-ar-tp2.svg)
@@ -257,11 +262,11 @@ reach 1,000,000 tokens; at that depth the pair prefills 669 tok/s and decodes
 <!-- bench:multi-drafter-tp2 -->
 | DS4.1 Flash UD-Q2_K_XL DSpark<br>Users | Gufo mixed (tok/s) | Gufo RDMA mixed (tok/s) | Gain | Gufo repetitive (tok/s) | Gufo RDMA repetitive (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | TODO | 33.94 | TODO | TODO | 92.33 | TODO |
-| 2 | TODO | 68.08 | TODO | TODO | 193.14 | TODO |
-| 4 | TODO | 137.10 | TODO | TODO | 397.37 | TODO |
-| 6 | TODO | 200.68 | TODO | TODO | 596.83 | TODO |
-| 8 | TODO | 272.96 | TODO | TODO | 796.68 | TODO |
+| 1 | TODO | 42.89 | TODO | TODO | 115.97 | TODO |
+| 2 | TODO | 85.55 | TODO | TODO | 235.07 | TODO |
+| 4 | TODO | 173.12 | TODO | TODO | 470.70 | TODO |
+| 6 | TODO | 260.78 | TODO | TODO | 700.62 | TODO |
+| 8 | TODO | 345.42 | TODO | TODO | 927.76 | TODO |
 <!-- /bench -->
 
 ![Multiple users, DSpark, one host and RDMA](artifacts/charts/multi-drafter-tp2.svg)
@@ -326,7 +331,7 @@ dropped) to HTTP readiness.
 <!-- bench:loading -->
 | DS4.1 Flash UD-IQ2_XXS<br>Target | Gufo ready (s) | llama.cpp ready (s) | Gain |
 | --- | ---: | ---: | ---: |
-| UD-IQ2_XXS | 29.45 | N/A | N/A |
+| UD-IQ2_XXS | 30.02 | N/A | N/A |
 <!-- /bench -->
 
 ![Loading time](artifacts/charts/loading.svg)
@@ -341,8 +346,8 @@ caps it.
 <!-- bench:memory -->
 | DS4.1 Flash UD-IQ2_XXS AR<br>Workload | Gufo GiB | llama.cpp GiB | Gain |
 | --- | ---: | ---: | ---: |
-| pp2048 + tg128 | 122.68 | N/A | N/A |
-| 16K prefix, pp4096 + tg128 | 122.68 | N/A | N/A |
+| pp2048 + tg128 | 117.99 | N/A | N/A |
+| 16K prefix, pp4096 + tg128 | 117.99 | N/A | N/A |
 <!-- /bench -->
 
 ![Memory occupation](artifacts/charts/memory.svg)

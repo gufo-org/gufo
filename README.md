@@ -54,7 +54,7 @@ beside it; the table below gives each model's peak memory.
 <!-- BEGIN GENERATED README MODELS -->
 | Model | Class | Memory | What it does | Weights license |
 | --- | --- | ---: | --- | --- |
-| [DeepSeek V4.1 Flash](docs/models/deepseek-v4.1-flash.md) | Frontier | 123 GiB | Text and images, experts streamed from SSD | MIT |
+| [DeepSeek V4.1 Flash](docs/models/deepseek-v4.1-flash.md) | Frontier | 118 GiB | Text and images, experts streamed from SSD | MIT |
 | [Qwen3.8 Flash-Next](docs/models/qwen3.8-flash-next.md) | Large MoE | 88-94 GiB | Text and images | [Qwen Community License 1.0](https://huggingface.co/Qwen/Qwen3.8-Flash-Next/blob/main/LICENSE) |
 | [NemoChonk Nano 95B-A7B](docs/models/nemochonk-nano.md) | Large MoE | 58-68 GiB | Text and images | [Mistral 5 Ecosystem Open Weight License](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/main/LICENSE.md); model-as-a-service providers and companies over $1B in revenue need a separate license |
 | [Qwen3.8 27B](docs/models/qwen3.8-27b.md) | Medium dense | 32-35 GiB | Text and images | Apache 2.0 |

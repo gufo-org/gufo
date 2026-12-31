@@ -74,7 +74,7 @@ each model page recommends. A machine needs this much free memory per model.
 
 | Model | Class | Peak memory | Measured with |
 | --- | --- | ---: | --- |
-| DeepSeek V4.1 Flash | Frontier | 123 GiB | `UD-IQ2_XXS`, experts streamed, 256K context |
+| DeepSeek V4.1 Flash | Frontier | 118 GiB | `UD-IQ2_XXS`, experts streamed, 256K context |
 | Qwen3.8 Flash-Next | Large MoE | 88-94 GiB | Q4, 128K context |
 | NemoChonk Nano 95B-A7B | Large MoE | 58-68 GiB | Q4, 128K context |
 | Qwen3.8 27B | Medium dense | 32-35 GiB | Q4, 256K context; Q8 53-63 GiB |
