@@ -61,7 +61,7 @@
     }
   },
   "runs": {
-    "gufo-2026-12-24-1f90fcbc-single-ar": {
+    "gufo-2026-12-24-1f90fcbc-single-ar-carried": {
       "engine": "gufo",
       "version": "1f90fcbcc0e91ea01d3835b079e1d84df541b3a7",
       "dirty": false,
@@ -90,12 +90,13 @@
         "off"
       ],
       "notes": [
+        "values carried over from run gufo-2026-12-24-1f90fcbc-single-ar for v0.46.0, not measured again; version, date, build and method are those of that run",
         "pp2048/tg128; depth is a cached conversation prefix of synthetic text, one text cut at every depth (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
         "synthetic text: 1.170 tokens/word, template overhead 15 tokens",
         "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)"
       ]
     },
-    "gufo-2026-12-24-1f90fcbc-multi-ar-ar": {
+    "gufo-2026-12-24-1f90fcbc-multi-ar-ar-carried": {
       "engine": "gufo",
       "version": "1f90fcbcc0e91ea01d3835b079e1d84df541b3a7",
       "dirty": false,
@@ -103,12 +104,13 @@
       "date": "2026-12-24",
       "host": "899dd03173a1b64c54f19427996a44df11d0cd33eb0acdc77413c164b3846242",
       "notes": [
+        "values carried over from run gufo-2026-12-24-1f90fcbc-multi-ar-ar for v0.46.0, not measured again; version, date, build and method are those of that run",
         "gufo serve --port 45771 --sessions 8 llm --model nemochonk-nano-95b-a7b-preview-loom --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative off",
         "one server for every concurrency level",
         "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
       ]
     },
-    "gufo-2026-12-24-1f90fcbc-multi-ar-ar-2": {
+    "gufo-2026-12-24-1f90fcbc-multi-ar-ar-2-carried": {
       "engine": "gufo",
       "version": "1f90fcbcc0e91ea01d3835b079e1d84df541b3a7",
       "dirty": false,
@@ -116,12 +118,13 @@
       "date": "2026-12-24",
       "host": "899dd03173a1b64c54f19427996a44df11d0cd33eb0acdc77413c164b3846242",
       "notes": [
+        "values carried over from run gufo-2026-12-24-1f90fcbc-multi-ar-ar-2 for v0.46.0, not measured again; version, date, build and method are those of that run",
         "gufo serve --port 45771 --sessions 8 llm --model nemochonk-nano-95b-a7b-preview-loom --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative off",
         "one server for every concurrency level",
         "warm-up: 1 discarded round(s) of C2 on this server before timing, each prepared like the timed cohort"
       ]
     },
-    "gufo-2026-12-24-1f90fcbc-multi-ar-ar-3": {
+    "gufo-2026-12-24-1f90fcbc-multi-ar-ar-3-carried": {
       "engine": "gufo",
       "version": "1f90fcbcc0e91ea01d3835b079e1d84df541b3a7",
       "dirty": false,
@@ -129,12 +132,13 @@
       "date": "2026-12-24",
       "host": "899dd03173a1b64c54f19427996a44df11d0cd33eb0acdc77413c164b3846242",
       "notes": [
+        "values carried over from run gufo-2026-12-24-1f90fcbc-multi-ar-ar-3 for v0.46.0, not measured again; version, date, build and method are those of that run",
         "gufo serve --port 45771 --sessions 8 llm --model nemochonk-nano-95b-a7b-preview-loom --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative off",
         "one server for every concurrency level",
         "warm-up: 1 discarded round(s) of C4 on this server before timing, each prepared like the timed cohort"
       ]
     },
-    "gufo-2026-12-24-1f90fcbc-multi-ar-ar-4": {
+    "gufo-2026-12-24-1f90fcbc-multi-ar-ar-4-carried": {
       "engine": "gufo",
       "version": "1f90fcbcc0e91ea01d3835b079e1d84df541b3a7",
       "dirty": false,
@@ -142,12 +146,13 @@
       "date": "2026-12-24",
       "host": "899dd03173a1b64c54f19427996a44df11d0cd33eb0acdc77413c164b3846242",
       "notes": [
+        "values carried over from run gufo-2026-12-24-1f90fcbc-multi-ar-ar-4 for v0.46.0, not measured again; version, date, build and method are those of that run",
         "gufo serve --port 45771 --sessions 8 llm --model nemochonk-nano-95b-a7b-preview-loom --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative off",
         "one server for every concurrency level",
         "warm-up: 1 discarded round(s) of C6 on this server before timing, each prepared like the timed cohort"
       ]
     },
-    "gufo-2026-12-24-1f90fcbc-multi-ar-ar-5": {
+    "gufo-2026-12-24-1f90fcbc-multi-ar-ar-5-carried": {
       "engine": "gufo",
       "version": "1f90fcbcc0e91ea01d3835b079e1d84df541b3a7",
       "dirty": false,
@@ -155,12 +160,13 @@
       "date": "2026-12-24",
       "host": "899dd03173a1b64c54f19427996a44df11d0cd33eb0acdc77413c164b3846242",
       "notes": [
+        "values carried over from run gufo-2026-12-24-1f90fcbc-multi-ar-ar-5 for v0.46.0, not measured again; version, date, build and method are those of that run",
         "gufo serve --port 45771 --sessions 8 llm --model nemochonk-nano-95b-a7b-preview-loom --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative off",
         "one server for every concurrency level",
         "warm-up: 1 discarded round(s) of C8 on this server before timing, each prepared like the timed cohort"
       ]
     },
-    "gufo-2026-12-24-1f90fcbc-memory": {
+    "gufo-2026-12-24-1f90fcbc-memory-carried": {
       "engine": "gufo",
       "version": "1f90fcbcc0e91ea01d3835b079e1d84df541b3a7",
       "dirty": false,
@@ -189,11 +195,12 @@
         "off"
       ],
       "notes": [
+        "values carried over from run gufo-2026-12-24-1f90fcbc-memory for v0.46.0, not measured again; version, date, build and method are those of that run",
         "peak device-global hipMemGetInfo used bytes (total - free), sampled every 250 ms during the request; idle_gib is the same counter before the server started",
         "server mode: ar"
       ]
     },
-    "gufo-2026-12-24-1f90fcbc-multi-mixed-ar": {
+    "gufo-2026-12-24-1f90fcbc-multi-mixed-ar-carried": {
       "engine": "gufo",
       "version": "1f90fcbcc0e91ea01d3835b079e1d84df541b3a7",
       "dirty": false,
@@ -201,12 +208,13 @@
       "date": "2026-12-24",
       "host": "899dd03173a1b64c54f19427996a44df11d0cd33eb0acdc77413c164b3846242",
       "notes": [
+        "values carried over from run gufo-2026-12-24-1f90fcbc-multi-mixed-ar for v0.46.0, not measured again; version, date, build and method are those of that run",
         "gufo serve --port 54235 --sessions 1 llm --model nemochonk-nano-95b-a7b-preview-loom --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative off",
         "one server for every concurrency level",
         "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
       ]
     },
-    "gufo-2026-12-24-1f90fcbc-multi-repetition-ar": {
+    "gufo-2026-12-24-1f90fcbc-multi-repetition-ar-carried": {
       "engine": "gufo",
       "version": "1f90fcbcc0e91ea01d3835b079e1d84df541b3a7",
       "dirty": false,
@@ -214,12 +222,13 @@
       "date": "2026-12-24",
       "host": "899dd03173a1b64c54f19427996a44df11d0cd33eb0acdc77413c164b3846242",
       "notes": [
+        "values carried over from run gufo-2026-12-24-1f90fcbc-multi-repetition-ar for v0.46.0, not measured again; version, date, build and method are those of that run",
         "gufo serve --port 53935 --sessions 1 llm --model nemochonk-nano-95b-a7b-preview-loom --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative off",
         "one server for every concurrency level",
         "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
       ]
     },
-    "gufo-2026-12-24-1f90fcbc-multi-mixed-mtp": {
+    "gufo-2026-12-24-1f90fcbc-multi-mixed-mtp-carried": {
       "engine": "gufo",
       "version": "1f90fcbcc0e91ea01d3835b079e1d84df541b3a7",
       "dirty": false,
@@ -227,12 +236,13 @@
       "date": "2026-12-24",
       "host": "899dd03173a1b64c54f19427996a44df11d0cd33eb0acdc77413c164b3846242",
       "notes": [
+        "values carried over from run gufo-2026-12-24-1f90fcbc-multi-mixed-mtp for v0.46.0, not measured again; version, date, build and method are those of that run",
         "gufo serve --port 52921 --sessions 1 llm --model nemochonk-nano-95b-a7b-preview-loom --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
         "fresh server per concurrency level",
         "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
       ]
     },
-    "gufo-2026-12-24-1f90fcbc-multi-mixed-mtp-2": {
+    "gufo-2026-12-24-1f90fcbc-multi-mixed-mtp-2-carried": {
       "engine": "gufo",
       "version": "1f90fcbcc0e91ea01d3835b079e1d84df541b3a7",
       "dirty": false,
@@ -240,12 +250,13 @@
       "date": "2026-12-24",
       "host": "899dd03173a1b64c54f19427996a44df11d0cd33eb0acdc77413c164b3846242",
       "notes": [
+        "values carried over from run gufo-2026-12-24-1f90fcbc-multi-mixed-mtp-2 for v0.46.0, not measured again; version, date, build and method are those of that run",
         "gufo serve --port 36001 --sessions 2 llm --model nemochonk-nano-95b-a7b-preview-loom --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
         "fresh server per concurrency level",
         "warm-up: 1 discarded round(s) of C2 on this server before timing, each prepared like the timed cohort"
       ]
     },
-    "gufo-2026-12-24-1f90fcbc-multi-mixed-mtp-3": {
+    "gufo-2026-12-24-1f90fcbc-multi-mixed-mtp-3-carried": {
       "engine": "gufo",
       "version": "1f90fcbcc0e91ea01d3835b079e1d84df541b3a7",
       "dirty": false,
@@ -253,12 +264,13 @@
       "date": "2026-12-24",
       "host": "899dd03173a1b64c54f19427996a44df11d0cd33eb0acdc77413c164b3846242",
       "notes": [
+        "values carried over from run gufo-2026-12-24-1f90fcbc-multi-mixed-mtp-3 for v0.46.0, not measured again; version, date, build and method are those of that run",
         "gufo serve --port 34983 --sessions 4 llm --model nemochonk-nano-95b-a7b-preview-loom --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
         "fresh server per concurrency level",
         "warm-up: 1 discarded round(s) of C4 on this server before timing, each prepared like the timed cohort"
       ]
     },
-    "gufo-2026-12-24-1f90fcbc-multi-mixed-mtp-4": {
+    "gufo-2026-12-24-1f90fcbc-multi-mixed-mtp-4-carried": {
       "engine": "gufo",
       "version": "1f90fcbcc0e91ea01d3835b079e1d84df541b3a7",
       "dirty": false,
@@ -266,12 +278,13 @@
       "date": "2026-12-24",
       "host": "899dd03173a1b64c54f19427996a44df11d0cd33eb0acdc77413c164b3846242",
       "notes": [
+        "values carried over from run gufo-2026-12-24-1f90fcbc-multi-mixed-mtp-4 for v0.46.0, not measured again; version, date, build and method are those of that run",
         "gufo serve --port 47083 --sessions 6 llm --model nemochonk-nano-95b-a7b-preview-loom --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
         "fresh server per concurrency level",
         "warm-up: 1 discarded round(s) of C6 on this server before timing, each prepared like the timed cohort"
       ]
     },
-    "gufo-2026-12-24-1f90fcbc-multi-mixed-mtp-5": {
+    "gufo-2026-12-24-1f90fcbc-multi-mixed-mtp-5-carried": {
       "engine": "gufo",
       "version": "1f90fcbcc0e91ea01d3835b079e1d84df541b3a7",
       "dirty": false,
@@ -279,12 +292,13 @@
       "date": "2026-12-24",
       "host": "899dd03173a1b64c54f19427996a44df11d0cd33eb0acdc77413c164b3846242",
       "notes": [
+        "values carried over from run gufo-2026-12-24-1f90fcbc-multi-mixed-mtp-5 for v0.46.0, not measured again; version, date, build and method are those of that run",
         "gufo serve --port 53169 --sessions 8 llm --model nemochonk-nano-95b-a7b-preview-loom --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
         "fresh server per concurrency level",
         "warm-up: 1 discarded round(s) of C8 on this server before timing, each prepared like the timed cohort"
       ]
     },
-    "gufo-2026-12-24-1f90fcbc-multi-repetition-mtp": {
+    "gufo-2026-12-24-1f90fcbc-multi-repetition-mtp-carried": {
       "engine": "gufo",
       "version": "1f90fcbcc0e91ea01d3835b079e1d84df541b3a7",
       "dirty": false,
@@ -292,12 +306,13 @@
       "date": "2026-12-24",
       "host": "899dd03173a1b64c54f19427996a44df11d0cd33eb0acdc77413c164b3846242",
       "notes": [
+        "values carried over from run gufo-2026-12-24-1f90fcbc-multi-repetition-mtp for v0.46.0, not measured again; version, date, build and method are those of that run",
         "gufo serve --port 50671 --sessions 1 llm --model nemochonk-nano-95b-a7b-preview-loom --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
         "fresh server per concurrency level",
         "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
       ]
     },
-    "gufo-2026-12-24-1f90fcbc-multi-repetition-mtp-2": {
+    "gufo-2026-12-24-1f90fcbc-multi-repetition-mtp-2-carried": {
       "engine": "gufo",
       "version": "1f90fcbcc0e91ea01d3835b079e1d84df541b3a7",
       "dirty": false,
@@ -305,12 +320,13 @@
       "date": "2026-12-24",
       "host": "899dd03173a1b64c54f19427996a44df11d0cd33eb0acdc77413c164b3846242",
       "notes": [
+        "values carried over from run gufo-2026-12-24-1f90fcbc-multi-repetition-mtp-2 for v0.46.0, not measured again; version, date, build and method are those of that run",
         "gufo serve --port 52845 --sessions 2 llm --model nemochonk-nano-95b-a7b-preview-loom --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
         "fresh server per concurrency level",
         "warm-up: 1 discarded round(s) of C2 on this server before timing, each prepared like the timed cohort"
       ]
     },
-    "gufo-2026-12-24-1f90fcbc-single-drafter": {
+    "gufo-2026-12-24-1f90fcbc-single-drafter-carried": {
       "engine": "gufo",
       "version": "1f90fcbcc0e91ea01d3835b079e1d84df541b3a7",
       "dirty": false,
@@ -337,12 +353,13 @@
         "8"
       ],
       "notes": [
+        "values carried over from run gufo-2026-12-24-1f90fcbc-single-drafter for v0.46.0, not measured again; version, date, build and method are those of that run",
         "pp2048/tg128; depth is a cached conversation prefix of synthetic text, one text cut at every depth (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
         "synthetic text: 1.170 tokens/word, template overhead 15 tokens",
         "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)"
       ]
     },
-    "gufo-2026-12-24-1f90fcbc-single-drafter-repetition": {
+    "gufo-2026-12-24-1f90fcbc-single-drafter-repetition-carried": {
       "engine": "gufo",
       "version": "1f90fcbcc0e91ea01d3835b079e1d84df541b3a7",
       "dirty": false,
@@ -369,12 +386,13 @@
         "8"
       ],
       "notes": [
+        "values carried over from run gufo-2026-12-24-1f90fcbc-single-drafter-repetition for v0.46.0, not measured again; version, date, build and method are those of that run",
         "pp2048/tg128; depth is a cached conversation prefix of synthetic text, one text cut at every depth (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
         "synthetic text: 1.170 tokens/word, template overhead 15 tokens",
         "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)"
       ]
     },
-    "gufo-2026-12-24-1f90fcbc-loading": {
+    "gufo-2026-12-24-1f90fcbc-loading-carried": {
       "engine": "gufo",
       "version": "1f90fcbcc0e91ea01d3835b079e1d84df541b3a7",
       "dirty": false,
@@ -401,6 +419,7 @@
         "8"
       ],
       "notes": [
+        "values carried over from run gufo-2026-12-24-1f90fcbc-loading for v0.46.0, not measured again; version, date, build and method are those of that run",
         "file cache reset before each launch with the supplied --drop-caches command",
         "readiness = HTTP 200 on /ready"
       ]
@@ -431,7 +450,7 @@
             "depth": 0
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-ar",
+          "run": "gufo-2026-12-24-1f90fcbc-single-ar-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 2929.64,
@@ -451,7 +470,7 @@
             "depth": 4096
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-ar",
+          "run": "gufo-2026-12-24-1f90fcbc-single-ar-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 2839.27,
@@ -471,7 +490,7 @@
             "depth": 8192
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-ar",
+          "run": "gufo-2026-12-24-1f90fcbc-single-ar-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 2815.92,
@@ -491,7 +510,7 @@
             "depth": 12288
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-ar",
+          "run": "gufo-2026-12-24-1f90fcbc-single-ar-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 2804.68,
@@ -511,7 +530,7 @@
             "depth": 16384
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-ar",
+          "run": "gufo-2026-12-24-1f90fcbc-single-ar-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 2775.45,
@@ -531,7 +550,7 @@
             "depth": 32768
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-ar",
+          "run": "gufo-2026-12-24-1f90fcbc-single-ar-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 2660.09,
@@ -551,7 +570,7 @@
             "depth": 65536
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-ar",
+          "run": "gufo-2026-12-24-1f90fcbc-single-ar-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 2502.36,
@@ -571,7 +590,7 @@
             "depth": 131072
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-ar",
+          "run": "gufo-2026-12-24-1f90fcbc-single-ar-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 2250.04,
@@ -591,7 +610,7 @@
             "depth": 262144
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-ar",
+          "run": "gufo-2026-12-24-1f90fcbc-single-ar-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 1908.01,
@@ -611,7 +630,7 @@
             "depth": 524288
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-ar",
+          "run": "gufo-2026-12-24-1f90fcbc-single-ar-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 1474.8,
@@ -631,7 +650,7 @@
             "depth": 1000000
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-ar",
+          "run": "gufo-2026-12-24-1f90fcbc-single-ar-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 916.47,
@@ -738,7 +757,7 @@
             "workload": "mixed"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-drafter",
+          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 2966.4,
@@ -759,7 +778,7 @@
             "workload": "repetitive"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-repetition",
+          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-repetition-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 2972.27,
@@ -780,7 +799,7 @@
             "workload": "mixed"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-drafter",
+          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 2873.95,
@@ -801,7 +820,7 @@
             "workload": "repetitive"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-repetition",
+          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-repetition-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 2888.4,
@@ -822,7 +841,7 @@
             "workload": "mixed"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-drafter",
+          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 2850.9,
@@ -843,7 +862,7 @@
             "workload": "repetitive"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-repetition",
+          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-repetition-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 2861.3,
@@ -864,7 +883,7 @@
             "workload": "mixed"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-drafter",
+          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 2838.65,
@@ -885,7 +904,7 @@
             "workload": "repetitive"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-repetition",
+          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-repetition-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 2833.85,
@@ -906,7 +925,7 @@
             "workload": "mixed"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-drafter",
+          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 2780.43,
@@ -927,7 +946,7 @@
             "workload": "repetitive"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-repetition",
+          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-repetition-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 2788.99,
@@ -948,7 +967,7 @@
             "workload": "mixed"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-drafter",
+          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 2679.0,
@@ -969,7 +988,7 @@
             "workload": "repetitive"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-repetition",
+          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-repetition-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 2676.06,
@@ -990,7 +1009,7 @@
             "workload": "mixed"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-drafter",
+          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 2509.78,
@@ -1011,7 +1030,7 @@
             "workload": "repetitive"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-repetition",
+          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-repetition-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 2524.19,
@@ -1032,7 +1051,7 @@
             "workload": "mixed"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-drafter",
+          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 2314.49,
@@ -1053,7 +1072,7 @@
             "workload": "repetitive"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-repetition",
+          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-repetition-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 2330.23,
@@ -1074,7 +1093,7 @@
             "workload": "mixed"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-drafter",
+          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 2067.96,
@@ -1095,7 +1114,7 @@
             "workload": "repetitive"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-repetition",
+          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-repetition-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 2099.28,
@@ -1116,7 +1135,7 @@
             "workload": "mixed"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-drafter",
+          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 1682.58,
@@ -1137,7 +1156,7 @@
             "workload": "repetitive"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-repetition",
+          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-repetition-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 1688.83,
@@ -1158,7 +1177,7 @@
             "workload": "mixed"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-drafter",
+          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 1222.88,
@@ -1179,7 +1198,7 @@
             "workload": "repetitive"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-repetition",
+          "run": "gufo-2026-12-24-1f90fcbc-single-drafter-repetition-carried",
           "metrics": {
             "prefill_tok_s": {
               "value": 1232.17,
@@ -1218,7 +1237,7 @@
             "concurrency": 1
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-multi-ar-ar",
+          "run": "gufo-2026-12-24-1f90fcbc-multi-ar-ar-carried",
           "metrics": {
             "aggregate_decode_tok_s": {
               "value": 43.732937566648225,
@@ -1232,7 +1251,7 @@
             "concurrency": 2
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-multi-ar-ar-2",
+          "run": "gufo-2026-12-24-1f90fcbc-multi-ar-ar-2-carried",
           "metrics": {
             "aggregate_decode_tok_s": {
               "value": 82.55375368066785,
@@ -1246,7 +1265,7 @@
             "concurrency": 4
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-multi-ar-ar-3",
+          "run": "gufo-2026-12-24-1f90fcbc-multi-ar-ar-3-carried",
           "metrics": {
             "aggregate_decode_tok_s": {
               "value": 148.90852299673938,
@@ -1260,7 +1279,7 @@
             "concurrency": 6
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-multi-ar-ar-4",
+          "run": "gufo-2026-12-24-1f90fcbc-multi-ar-ar-4-carried",
           "metrics": {
             "aggregate_decode_tok_s": {
               "value": 189.0116239511753,
@@ -1274,7 +1293,7 @@
             "concurrency": 8
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-multi-ar-ar-5",
+          "run": "gufo-2026-12-24-1f90fcbc-multi-ar-ar-5-carried",
           "metrics": {
             "aggregate_decode_tok_s": {
               "value": 227.44780395450525,
@@ -1351,7 +1370,7 @@
             "mode": "ar"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-multi-mixed-ar",
+          "run": "gufo-2026-12-24-1f90fcbc-multi-mixed-ar-carried",
           "metrics": {
             "aggregate_decode_tok_s": {
               "value": 43.796188754444316,
@@ -1367,7 +1386,7 @@
             "mode": "drafter"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-multi-mixed-mtp",
+          "run": "gufo-2026-12-24-1f90fcbc-multi-mixed-mtp-carried",
           "metrics": {
             "aggregate_decode_tok_s": {
               "value": 76.92143624061596,
@@ -1383,7 +1402,7 @@
             "mode": "ar"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-multi-repetition-ar",
+          "run": "gufo-2026-12-24-1f90fcbc-multi-repetition-ar-carried",
           "metrics": {
             "aggregate_decode_tok_s": {
               "value": 43.70970015374146,
@@ -1399,7 +1418,7 @@
             "mode": "drafter"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-multi-repetition-mtp",
+          "run": "gufo-2026-12-24-1f90fcbc-multi-repetition-mtp-carried",
           "metrics": {
             "aggregate_decode_tok_s": {
               "value": 70.01743067526324,
@@ -1415,7 +1434,7 @@
             "mode": "drafter"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-multi-mixed-mtp-2",
+          "run": "gufo-2026-12-24-1f90fcbc-multi-mixed-mtp-2-carried",
           "metrics": {
             "aggregate_decode_tok_s": {
               "value": 129.46132111489004,
@@ -1431,7 +1450,7 @@
             "mode": "drafter"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-multi-repetition-mtp-2",
+          "run": "gufo-2026-12-24-1f90fcbc-multi-repetition-mtp-2-carried",
           "metrics": {
             "aggregate_decode_tok_s": {
               "value": 116.85493453548347,
@@ -1447,7 +1466,7 @@
             "mode": "drafter"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-multi-mixed-mtp-3",
+          "run": "gufo-2026-12-24-1f90fcbc-multi-mixed-mtp-3-carried",
           "metrics": {
             "aggregate_decode_tok_s": {
               "value": 201.93539904849493,
@@ -1473,7 +1492,7 @@
             "mode": "drafter"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-multi-mixed-mtp-4",
+          "run": "gufo-2026-12-24-1f90fcbc-multi-mixed-mtp-4-carried",
           "metrics": {
             "aggregate_decode_tok_s": {
               "value": 253.63950663023076,
@@ -1499,7 +1518,7 @@
             "mode": "drafter"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-multi-mixed-mtp-5",
+          "run": "gufo-2026-12-24-1f90fcbc-multi-mixed-mtp-5-carried",
           "metrics": {
             "aggregate_decode_tok_s": {
               "value": 282.0625303812992,
@@ -1540,7 +1559,7 @@
             "model_variant": "default"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-loading",
+          "run": "gufo-2026-12-24-1f90fcbc-loading-carried",
           "metrics": {
             "load_ready_s": {
               "value": 19.865,
@@ -1581,7 +1600,7 @@
             "workload": "16K prefix, pp4096 + tg128"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-memory",
+          "run": "gufo-2026-12-24-1f90fcbc-memory-carried",
           "metrics": {
             "peak_device_memory_bytes": {
               "value": 62996432814.08
@@ -1594,7 +1613,7 @@
             "workload": "pp2048 + tg128"
           },
           "status": "measured",
-          "run": "gufo-2026-12-24-1f90fcbc-memory",
+          "run": "gufo-2026-12-24-1f90fcbc-memory-carried",
           "metrics": {
             "peak_device_memory_bytes": {
               "value": 62996432814.08
