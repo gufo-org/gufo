@@ -170,7 +170,7 @@ pub fn resolve_arguments(
 fn adapters(config: &Config, args: &[&[u8]], report: &mut dyn FnMut(Found<'_>)) -> Result<()> {
     let mut installed = None;
     let mut i = 2;
-    while i < args.len() {
+    while i < args.len() && args[i] != b"--" {
         let spelled = |option: &'static [u8]| match args[i].strip_prefix(option)? {
             b"" => args.get(i + 1).map(|value| (i + 1, 0, *value)),
             rest => rest.strip_prefix(b"=").map(|value| (i, option.len() + 1, value)),

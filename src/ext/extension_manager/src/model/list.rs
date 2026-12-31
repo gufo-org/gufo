@@ -2,7 +2,7 @@
 
 use super::catalog::{self, Model};
 use super::store::{self, Installed};
-use super::{MODEL, bytes, current, link, name, size, source};
+use super::{MODEL, bytes, current, is_adapter, link, name, size, source};
 use crate::config::Config;
 use crate::error::{Result, dump};
 use crate::fields::{number, object, string};
@@ -46,7 +46,7 @@ impl<'a> Row<'a> {
         match (self.model, self.installed) {
             (Some(model), _) => &model.description,
             // An adapter's link tells where it came from.
-            (None, Some(m)) if link::is_link(m.source.as_bytes()) => &m.source,
+            (None, Some(m)) if is_adapter(m) => &m.source,
             _ => "",
         }
     }
@@ -147,7 +147,7 @@ pub fn list(host: &mut impl Host, config: &Config, json: bool, registry: bool) -
     let installed = store::read(&directory)?;
     let mut rows = Vec::new();
     for model in &models.models {
-        let found = installed.iter().find(|m| m.id == model.id);
+        let found = installed.iter().find(|m| m.id == model.id && !is_adapter(m));
         let status = match (found, model.extension_status) {
             (Some(found), _) if model.components.is_empty() || current(found, model)? => {
                 "installed"
@@ -158,7 +158,8 @@ pub fn list(host: &mut impl Host, config: &Config, json: bool, registry: bool) -
         };
         rows.push(Row::new(&model.id, status, Some(model), found));
     }
-    let undeclared = installed.iter().filter(|m| models.find(m.id.as_bytes()).is_none());
+    let undeclared =
+        installed.iter().filter(|m| is_adapter(m) || models.find(m.id.as_bytes()).is_none());
     for model in undeclared {
         let (id, status) = match model.source.is_empty() {
             false => (name(model), "installed"),
