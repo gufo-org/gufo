@@ -97,6 +97,11 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
   if (batch_size == 0) {
     return 0;
   }
+  if (upper_stale_cut_ > 0 && (compute_logits || capture_prompt_hidden_)) {
+    throw std::invalid_argument(
+        "upper_stale_cut requires compute_logits=false and no prompt hidden "
+        "capture");
+  }
   if (batch_size > arena_.GetMaxBatch()) {
     throw std::length_error("prompt chunk exceeds the GPU batch length");
   }
@@ -231,6 +236,7 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
   for (std::uint32_t l = 0; l < config.num_layers; ++l) {
     PrefillLayerCheckpoint(l);
     const auto& layer = weights_.layers[l];
+    const bool stale_layer = upper_stale_cut_ > 0 && l >= upper_stale_cut_;
     // Cache updates retain every row. The final layer's query/FFN outputs
     // only feed the last token unless this layer is explicitly captured.
     // Keep its original 256-token GEMM tile, including the original tail mask
@@ -291,9 +297,10 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
     const bool norm_feeds_q8_only =
         IsFusedRMSNormQuantizeQ8_1Supported(hidden_size) &&
         (layer.is_full_attention
-             ? (is_q8(layer.attn_q) && is_q8(layer.attn_k) &&
+             ? ((stale_layer || is_q8(layer.attn_q)) && is_q8(layer.attn_k) &&
                 is_q8(layer.attn_v))
-             : (is_q8(layer.attn_qkv) && is_q8(layer.attn_gate) &&
+             : (is_q8(layer.attn_qkv) &&
+                (stale_layer || is_q8(layer.attn_gate)) &&
                 is_q8(layer.ssm_alpha) && is_q8(layer.ssm_beta)));
     const bool ffn_feeds_q8_only =
         IsFusedRMSNormQuantizeQ8_1Supported(hidden_size) &&
@@ -325,6 +332,41 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
                            static_cast<const float*>(layer.attn_norm.data),
                            arena_.d_normed, arena_.d_scratch_bf16, batch_size,
                            hidden_size, eps, arena_.stream);
+    }
+
+    if (layer.is_full_attention && stale_layer) {
+      if (!half_prefill && !norm_feeds_q8_only &&
+          (reads_q8_act(layer.attn_k) || reads_q8_act(layer.attn_v))) {
+        LaunchQuantizeActivationQ8_1(arena_.d_scratch_bf16,
+                                     arena_.d_scratch_q8_act, batch_size,
+                                     hidden_size, arena_.stream);
+      }
+      gemm_weight(layer.attn_k, arena_.d_scratch_bf16, arena_.d_normed,
+                  arena_.d_k, kv_size, hidden_size, arena_.d_scratch_q8_act);
+      gemm_weight(layer.attn_v, arena_.d_scratch_bf16, arena_.d_normed,
+                  arena_.d_v, kv_size, hidden_size, arena_.d_scratch_q8_act);
+      add_input(kLoraAttnK, arena_.d_k, batch_size);
+      add_input(kLoraAttnV, arena_.d_v, batch_size);
+
+      if (!detail::IsFusedQkNormSupported(config.head_dim)) {
+        throw std::runtime_error(
+            "upper_stale_cut requires fused QK norm/RoPE KV write");
+      }
+      const std::size_t total_k = arena_.GetAttentionKvPlaneElements();
+      const std::uint32_t attn_layer_idx = l / config.full_attention_interval;
+      LaunchBatchedFusedQKNormRoPEKvWrite(
+          /*q=*/nullptr, arena_.d_k, arena_.d_v, /*q_weight=*/nullptr,
+          static_cast<const float*>(layer.attn_k_norm.data), /*q_out=*/nullptr,
+          arena_.d_k, arena_.d_kv_cache,
+          OffsetIfPresent(arena_.d_kv_cache, total_k),
+          arena_.d_attention_kv_f16,
+          OffsetIfPresent(
+              static_cast<std::uint16_t*>(arena_.d_attention_kv_f16), total_k),
+          attn_layer_idx, start_pos, batch_size, arena_.GetMaxContext(),
+          /*num_heads=*/0, config.num_key_value_heads, config.head_dim,
+          config.rotary_dim, config.rope_theta, eps, arena_.stream,
+          vision_input_.rope());
+      continue;
     }
 
     if (layer.is_full_attention) {
@@ -519,9 +561,11 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
       gemm_weight(layer.attn_qkv, arena_.d_scratch_bf16, arena_.d_normed,
                   arena_.d_ssm_qkv, ssm_qkv_size, hidden_size,
                   arena_.d_scratch_q8_act);
-      gemm_weight(layer.attn_gate, arena_.d_scratch_bf16, arena_.d_normed,
-                  arena_.d_ssm_gate, ssm_inner_size, hidden_size,
-                  arena_.d_scratch_q8_act);
+      if (!stale_layer) {
+        gemm_weight(layer.attn_gate, arena_.d_scratch_bf16, arena_.d_normed,
+                    arena_.d_ssm_gate, ssm_inner_size, hidden_size,
+                    arena_.d_scratch_q8_act);
+      }
       gemm_weight(layer.ssm_alpha, arena_.d_scratch_bf16, arena_.d_normed,
                   arena_.d_alpha_buf, time_step_rank, hidden_size,
                   arena_.d_scratch_q8_act);
@@ -530,14 +574,52 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
                   arena_.d_scratch_q8_act);
       // Before the replay capture, so a replayed state is the adapted one.
       add_input(kLoraSsmQkv, arena_.d_ssm_qkv, batch_size);
-      add_input(kLoraSsmGate, arena_.d_ssm_gate, batch_size);
+      if (!stale_layer) {
+        add_input(kLoraSsmGate, arena_.d_ssm_gate, batch_size);
+      }
       add_input(kLoraSsmAlpha, arena_.d_alpha_buf, batch_size);
       add_input(kLoraSsmBeta, arena_.d_beta_buf, batch_size);
-      if (arena_.IsSsmReplayCaptureActive()) {
+      if (!stale_layer && arena_.IsSsmReplayCaptureActive()) {
         LaunchCaptureBatchedSsmReplay(
             arena_.d_ssm_qkv, arena_.d_alpha_buf, arena_.d_beta_buf,
             arena_.GetSsmReplayCapture(), config.SsmLayerIndex(l), start_pos,
             batch_size, ssm_qkv_size, time_step_rank, arena_.stream);
+      }
+
+      const bool ssm_row_split = detail::ShouldUseSsmRowSplitRecurrence(
+          IsDeltaNetRowSplitSupported(config.ssm_state_size,
+                                      config.SsmValueSize()),
+          arena_.d_ssm_kq_scales != nullptr &&
+              arena_.d_ssm_alpha_beta != nullptr);
+      if (stale_layer) {
+        if (ssm_row_split) {
+          LaunchBatchedSSMConvRecurrenceRowSplit(
+              arena_.d_ssm_qkv,
+              static_cast<const float*>(layer.ssm_conv1d.data), recurrent_state,
+              arena_.d_conv_out, arena_.d_alpha_buf, arena_.d_beta_buf,
+              static_cast<const float*>(layer.ssm_a.data),
+              static_cast<const float*>(layer.ssm_dt.data),
+              /*ssm_norm=*/nullptr, /*gate=*/nullptr, arena_.d_ssm_out,
+              /*q8_out=*/nullptr, arena_.d_ssm_kq_scales,
+              arena_.d_ssm_alpha_beta, config.SsmLayerIndex(l), batch_size,
+              ssm_qkv_size, config.ssm_group_count, config.ssm_time_step_rank,
+              config.ssm_state_size, config.SsmValueSize(), arena_.stream,
+              arena_.GetRecurrentStateStorage(), /*fp16_out=*/nullptr);
+        } else {
+          LaunchSSMConvRecurrenceRows(
+              arena_.d_ssm_qkv,
+              static_cast<const float*>(layer.ssm_conv1d.data), recurrent_state,
+              arena_.d_conv_out, arena_.d_alpha_buf, arena_.d_beta_buf,
+              static_cast<const float*>(layer.ssm_a.data),
+              static_cast<const float*>(layer.ssm_dt.data),
+              /*ssm_norm=*/nullptr, /*gate=*/nullptr, /*out_buf=*/nullptr,
+              config.SsmLayerIndex(l), ssm_qkv_size, config.ssm_group_count,
+              config.ssm_time_step_rank, config.ssm_state_size,
+              config.SsmValueSize(), static_cast<std::uint32_t>(batch_size),
+              config.ssm_time_step_rank, ssm_inner_size, arena_.stream,
+              /*replay_capture=*/{}, arena_.GetRecurrentStateStorage());
+        }
+        continue;
       }
 
       // The row-split recurrence parallelizes independent state rows. Its
@@ -549,11 +631,6 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
           (!Adapted || lora_->sites[LoraSite(l, kLoraMixerOut)].empty()) &&
           IsFusedSSMEpilogueQuantizeQ8_1Supported(config.SsmValueSize(),
                                                   ssm_inner_size);
-      const bool ssm_row_split = detail::ShouldUseSsmRowSplitRecurrence(
-          IsDeltaNetRowSplitSupported(config.ssm_state_size,
-                                      config.SsmValueSize()),
-          arena_.d_ssm_kq_scales != nullptr &&
-              arena_.d_ssm_alpha_beta != nullptr);
       if (ssm_row_split) {
         LaunchBatchedSSMConvRecurrenceRowSplit(
             arena_.d_ssm_qkv, static_cast<const float*>(layer.ssm_conv1d.data),

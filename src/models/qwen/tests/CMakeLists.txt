@@ -168,6 +168,9 @@ if (ENGINE_ENABLE_HIP)
   add_qwen_hip_test(qwen_l2_gpu_integration_test
     src/models/qwen/tests/hip/integration_test.cpp
     "hip;gpu;kernels;qwen;module;l2;qwen27b-gpu")
+  add_qwen_hip_test(qwen_upper_stale_parity_test
+    src/models/qwen/tests/qwen_upper_stale_parity_test.cpp
+    "hip;gpu;kernels;qwen;prefill")
 endif()
 
 gufo_add_test(exact_token_test

@@ -638,6 +638,11 @@ public:
       std::span<const void* const> subset_weights, core::GgmlType weight_type,
       std::span<const std::span<float>> out_logits);
 
+  /// Enables upper-stale context prefill: when `cut > 0`, layers
+  /// `[cut, num_layers)` read the hidden state entering layer `cut` and only
+  /// update their KV/recurrent state. Requires `compute_logits=false`.
+  void SetUpperStaleCut(std::uint32_t cut) noexcept { upper_stale_cut_ = cut; }
+
   /// Samples the most recent device-resident logit row and transfers one token.
   [[nodiscard]] tokenization::TokenId SampleLastLogits(
       sampling::SamplerState& sampler);
@@ -819,6 +824,7 @@ private:
   float* d_target_layer_features_{nullptr};
   GpuSamplingWorkspace sampling_workspace_;
   std::optional<tokenization::TokenId> next_token_;
+  std::uint32_t upper_stale_cut_{0};
   bool capture_prompt_hidden_{false};
   bool replaying_ssm_state_{false};
 };

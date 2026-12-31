@@ -138,6 +138,7 @@ QwenGpuMemoryUsage QwenGpuExecutor::GetMemoryUsage() const {
 }
 
 void QwenGpuExecutor::Reset() noexcept {
+  upper_stale_cut_ = 0;
   try {
     if (continuation_hooks_)
       continuation_hooks_->BeforeReset();

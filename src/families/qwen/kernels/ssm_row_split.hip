@@ -464,7 +464,11 @@ void LaunchBatchedSSMConvRecurrenceRowSplit(
   }
 
   // Emit the activation consumed by ssm_out directly. Other callers retain the
-  // FP32 in-place epilogue.
+  // FP32 in-place epilogue. Stale upper-layer prefill skips post-norm/gate.
+  if (ssm_norm == nullptr && gate == nullptr && fp16_out == nullptr &&
+      q8_out == nullptr) {
+    return;
+  }
   if (fp16_out != nullptr) {
     BatchedSSMPostNormGateFp16Kernel<<<(ab_count + 7) / 8, 256, 0, stream>>>(
         out_buf, ssm_norm, gate, static_cast<__half*>(fp16_out), ab_count);
