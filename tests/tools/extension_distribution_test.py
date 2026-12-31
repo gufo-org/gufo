@@ -20,6 +20,7 @@ def load(name, path):
 
 install = load("check_install", "tools/extensions/check_install.py")
 packages = load("extension_packages", "tools/windows/check_extension_packages.py")
+release_lock = load("release_lock", "tools/windows/release_lock.py")
 
 
 class DistributionTests(unittest.TestCase):
@@ -43,6 +44,26 @@ class DistributionTests(unittest.TestCase):
             return install.audit(self.binary, mode, extensions,
                                  [self.license] if licenses is None else licenses, data, runtime,
                                  require_clean_revision)
+
+    def test_windows_release_lock(self):
+        def write(name, platforms, depends=()):
+            directory = self.root / "src/models" / name
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "extension.json").write_text(
+                json.dumps({"name": name, "platforms": platforms, "depends": list(depends)}))
+        write("both", ["linux", "windows"])
+        write("linux_only", ["linux"], ["both"])
+        (self.root / "extensions.lock").write_text(
+            json.dumps({"schema": 1, "extensions": ["both", "linux_only", "unknown"]}))
+        lock, dropped = release_lock.windows_lock(self.root)
+        self.assertEqual(lock, {"schema": 1, "extensions": ["both", "unknown"]})
+        self.assertEqual(dropped, ["linux_only"])
+        write("both", ["linux", "windows"], ["linux_only"])
+        with self.assertRaisesRegex(ValueError, "both supports Windows but depends on linux_only"):
+            release_lock.windows_lock(self.root)
+
+    def test_repository_lock_fits_windows(self):
+        release_lock.windows_lock(Path(release_lock.__file__).resolve().parents[2])
 
     def test_install_inventory_and_hashes(self):
         report = self.audit()
