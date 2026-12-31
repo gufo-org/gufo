@@ -913,7 +913,7 @@ public:
   [[nodiscard]] static bool CanCompactMtpVerification(
       const sampling::SamplerState& sampler);
   /// Candidate spans remain valid until this executor next verifies a
-  /// request. For an empty span the caller reads the full logit row.
+  /// request. One transfer serves all rows; no full CPU rows are reconstructed.
   [[nodiscard]] bool SampledMtpCandidates(
       std::span<std::span<const sampling::LogitCandidate>> rows,
       const sampling::SamplerState& sampler,
