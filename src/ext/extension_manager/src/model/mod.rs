@@ -19,6 +19,7 @@ mod arguments;
 mod catalog;
 mod clean;
 mod install;
+mod link;
 mod list;
 mod pattern;
 mod registry;
@@ -47,7 +48,8 @@ const ABOUT: &str = concat!(
 
 const AFTER: &str = concat!(
     "A model installed by repository goes by that repository everywhere.\n",
-    "Pass an installed model's ID or repository to --model to use it.\n",
+    "Pass an installed model's ID or repository to --model to use it, and an\n",
+    "installed LoRA adapter's ID to --lora.\n",
     "Models live in\n",
     "$GUFO_MODELS_DIR, else $XDG_DATA_HOME/gufo/models. HF_TOKEN, or the\n",
     "token `hf auth login` saved, is sent to Hugging Face for gated models\n",
@@ -58,6 +60,9 @@ const AFTER: &str = concat!(
 /// The options that take a draft model. A model marks at most one such
 /// component to install without being asked: the one that runs by default.
 pub const DRAFT_OPTIONS: [&str; 3] = ["--mtp-model", "--dflash-model", "--dspark-model"];
+
+/// The option of a model's weights.
+const MODEL: &str = "--model";
 
 fn is_draft(component: &Component) -> bool {
     DRAFT_OPTIONS.contains(&component.option.as_str())
@@ -77,16 +82,40 @@ fn size<'a>(components: impl IntoIterator<Item = &'a Component>) -> u64 {
     files.fold(0, |total: u64, file| total.wrapping_add(file.size))
 }
 
-/// What users type for an installed model: its repository, else its ID.
+/// What users type for an installed model: its repository, else its ID. An
+/// adapter installed by its link goes by its ID.
 fn name(model: &Installed) -> &str {
-    if model.source.is_empty() { &model.id } else { &model.source }
+    let by_id = model.source.is_empty() || is_adapter(model);
+    if by_id { &model.id } else { &model.source }
 }
 
-/// The installed model `name` (an ID, or its repository, whose case
-/// Hugging Face ignores) names.
+/// The store's own top-level entries; a model ID equal to one never names
+/// a model directory clean may delete.
+const RESERVED: [&[u8]; 3] = [b"installed.json", b"blobs", b"downloads"];
+
+fn is_reserved(id: &[u8]) -> bool {
+    RESERVED.contains(&id)
+}
+
+/// True for a model installed from `reference`, a link or a repository, whose
+/// case Hugging Face ignores.
+fn is_from(model: &Installed, reference: &[u8]) -> bool {
+    let source = model.source.as_bytes();
+    match (link::Link::parse(source), link::Link::parse(reference)) {
+        (Some(source), Some(reference)) => source.same(&reference),
+        (None, None) => !source.is_empty() && source.eq_ignore_ascii_case(reference),
+        _ => false,
+    }
+}
+
+/// True for a LoRA adapter installed by its link, which no extension offers.
+fn is_adapter(model: &Installed) -> bool {
+    link::is_link(model.source.as_bytes())
+}
+
+/// The installed model `name` (an ID, its link or its repository) names.
 fn find_installed<'a>(installed: &'a [Installed], name: &[u8]) -> Option<&'a Installed> {
-    let source = |model: &Installed| model.source.as_bytes().eq_ignore_ascii_case(name);
-    installed.iter().find(|m| m.id.as_bytes() == name || (!m.source.is_empty() && source(m)))
+    installed.iter().find(|m| m.id.as_bytes() == name || is_from(m, name))
 }
 
 /// The store IDs of `names`; fails for one that is not installed.
@@ -112,7 +141,7 @@ fn current(installed: &Installed, model: &Model) -> Result<bool> {
     if !installed.components.iter().all(pinned) {
         return Ok(false);
     }
-    let primary = model.components.iter().find(|c| c.option == "--model");
+    let primary = model.components.iter().find(|c| [MODEL, link::OPTION].contains(&&c.option[..]));
     let primary = primary.ok_or(Error::Internal)?;
     Ok(installed.components.iter().any(|c| c.role == primary.role))
 }
@@ -188,7 +217,9 @@ pub fn command() -> Command {
             Command::new("install")
                 .about(
                     "Download a model by its ID, or by its Hugging Face repository \
-                     <OWNER>/<NAME>, e.g. loom-fun/<NAME> for any Loom package",
+                     <OWNER>/<NAME>, e.g. loom-fun/<NAME> for any Loom package. The link \
+                     of a LoRA adapter's file or folder on huggingface.co installs that \
+                     adapter",
                 )
                 .arg(ids("id", "ID").required(true))
                 .arg(
@@ -206,7 +237,10 @@ pub fn command() -> Command {
         )
         .subcommand(
             Command::new("update")
-                .about("Move installed models to the files their extension pins now")
+                .about(
+                    "Move installed models to the files their extension pins now, and adapters to \
+                     what their link names",
+                )
                 .arg(ids("ids", "ID").num_args(0..).action(ArgAction::Append))
                 .arg(connections()),
         )

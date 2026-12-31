@@ -1021,6 +1021,205 @@ fn update_of_resolved_models() {
     );
 }
 
+const ADAPTER: &str = "https://huggingface.co/O/N/blob/main/lora/Style.gguf";
+
+/// The Hub's answer for `O/N` at branch `main`, whose folder `lora` holds
+/// `files` (name, sha digit).
+fn adapter_hub(host: &mut Script, commit: &str, files: &[(&str, u8)]) {
+    let files: Vec<String> = (files.iter())
+        .map(|(name, n)| {
+            let sha = sha(*n);
+            format!(r#"{{"rfilename":"lora/{name}","size":4,"lfs":{{"sha256":"{sha}"}}}}"#)
+        })
+        .chain([r#"{"rfilename":"lora/card.json","size":4,"blobId":"x"}"#.to_owned()])
+        .collect();
+    let siblings = files.join(",");
+    let about =
+        format!(r#"{{"sha":"{commit}","cardData":{{"license":"mit"}},"siblings":[{siblings}]}}"#);
+    host.hub.insert(b"models/O/N/revision/main?blobs=true".to_vec(), about.into_bytes());
+}
+
+#[test]
+fn an_adapter_installs_and_updates_by_its_link() {
+    let fixture = Fixture::new("model-adapter");
+    let (store, config) = (fixture.store(), config("[]"));
+    let host = &mut Script::default();
+    adapter_hub(host, REV, &[("Style.gguf", 1)]);
+    let other_spelling = "https://hf.co/O/N/resolve/main/lora/Style.gguf?download=true";
+    assert_eq!(run_with(host, &config, &["install", other_spelling]), 0, "{}", host.err_text());
+    assert_eq!(
+        host.out_text(),
+        format!(
+            "Resolving {ADAPTER}\nInstalling {ADAPTER} (license mit): lora O/N@01234567 (0 MB)\nInstalled style in {}\nUse it with --lora style\n",
+            store.join("style").display()
+        )
+    );
+    assert_eq!(std::fs::read(store.join("style/lora/Style.gguf")).unwrap(), blob(&sha(1)));
+    assert_eq!(store::read(&store).unwrap()[0].source, ADAPTER);
+    // Installing it again keeps its ID; the same file in another repository gets a longer one.
+    assert_eq!(run_with(host, &config, &["install", ADAPTER]), 0, "{}", host.err_text());
+    let body = host.hub[&b"models/O/N/revision/main?blobs=true"[..]].clone();
+    host.hub.insert(b"models/P/N/revision/main?blobs=true".to_vec(), body);
+    assert_eq!(run_with(host, &config, &["install", &ADAPTER.replace("/O/", "/P/")]), 0);
+    let ids = || store::read(&store).unwrap().into_iter().map(|m| m.id).collect::<Vec<_>>();
+    assert_eq!(ids(), ["p-n-style", "style"]);
+
+    // The branch moves without changing the file, then with another one.
+    host.out.clear();
+    let commit = REV.replace('0', "a");
+    adapter_hub(host, &commit, &[("Style.gguf", 1)]);
+    assert_eq!(run_with(host, &config, &["update", "style"]), 0);
+    adapter_hub(host, &commit, &[("Style.gguf", 2)]);
+    assert_eq!(run_with(host, &config, &["update", ADAPTER]), 0, "{}", host.err_text());
+    assert_eq!(host.out_text(), "style is up to date\nUpdating style\nUpdated style\n");
+    assert_eq!(std::fs::read(store.join("style/lora/Style.gguf")).unwrap(), blob(&sha(2)));
+    // A file that is gone keeps the installed one.
+    host.err.clear();
+    adapter_hub(host, &commit, &[]);
+    assert_eq!(run_with(host, &config, &["update", "style"]), 1);
+    assert_eq!(
+        host.err_text(),
+        format!("style: {ADAPTER} does not exist; keeping the installed files\n")
+    );
+
+    host.out.clear();
+    assert_eq!(run_with(host, &config, &["list", "--json"]), 0);
+    assert!(host.out_text().contains(&format!(r#""source":"{ADAPTER}","path":""#)));
+    assert_eq!(run_with(host, &config, &["clean", "--keep", ADAPTER, "--delete"]), 0);
+    assert_eq!(ids(), ["style"]);
+    assert_eq!(run_with(host, &config, &["remove", ADAPTER]), 0, "{}", host.err_text());
+    assert!(ids().is_empty() && !store.join("style").exists());
+}
+
+#[test]
+fn a_link_must_name_one_adapter() {
+    let fixture = Fixture::new("model-adapter-link");
+    let (store, config) = (fixture.store(), config("[]"));
+    let host = &mut Script::default();
+    let folder = "https://huggingface.co/O/N/tree/main/lora";
+    let mut refused = |files: &[(&str, u8)], link: &str| {
+        adapter_hub(host, REV, files);
+        host.err.clear();
+        assert_eq!(run_with(host, &config, &["install", link]), 1, "{link}");
+        host.err_text().to_string()
+    };
+    for (files, link, expected) in [
+        (&[][..], folder, "holds no .gguf or .safetensors file"),
+        (&[("a.gguf", 1), ("b.gguf", 2)], folder, "holds 2 adapters; link to one file"),
+        (&[("m-00001-of-00002.gguf", 1)], folder, "is a part of a model, not a LoRA adapter"),
+        (&[], &ADAPTER.replace("Style.gguf", "card.json"), "card.json is no LoRA adapter"),
+        (&[], "https://huggingface.co/O/N", "links to no LoRA adapter; give https://"),
+    ] {
+        let error = refused(files, link);
+        assert!(error.contains(expected), "{error}");
+    }
+    assert!(store::read(&store).unwrap().is_empty());
+    // A folder follows its only adapter, whose ID stays.
+    adapter_hub(host, REV, &[("Style.gguf", 1)]);
+    assert_eq!(run_with(host, &config, &["install", folder]), 0, "{}", host.err_text());
+    adapter_hub(host, REV, &[("Style-v2.gguf", 2)]);
+    assert_eq!(run_with(host, &config, &["update"]), 0, "{}", host.err_text());
+    let model = store::read(&store).unwrap().remove(0);
+    assert_eq!((&model.id[..], &model.components[0].entry[..]), ("style", "lora/Style-v2.gguf"));
+}
+
+#[test]
+fn adapters_stay_apart_from_each_other_and_from_models() {
+    let fixture = Fixture::new("model-adapter-apart");
+    let store = fixture.store();
+    let host = &mut Script::default();
+    adapter_hub(host, REV, &[("Style.gguf", 1), ("style.gguf", 2), ("Bad.gguf", 3)]);
+    let lower = ADAPTER.replace("Style", "style");
+    for link in [ADAPTER, &lower] {
+        assert_eq!(run_with(host, &config("[]"), &["install", link]), 0, "{}", host.err_text());
+    }
+    let ids = || store::read(&store).unwrap().into_iter().map(|m| m.id).collect::<Vec<_>>();
+    assert_eq!(ids(), ["o-n-style", "style"]);
+
+    // An extension offers a model `style` later: neither stands for the other.
+    let offered = config(&format!("[{}]", builtin("e", "style", &[("a.bin", 1, 3)])));
+    host.out.clear();
+    assert_eq!(run_with(host, &offered, &["list"]), 0);
+    let listed = host.out_text();
+    assert!(listed.contains("available") && !listed.contains("update available"), "{listed}");
+    assert!(listed.contains(ADAPTER), "{listed}");
+    host.err.clear();
+    assert_eq!(run_with(host, &offered, &["install", "style"]), 1);
+    assert_eq!(
+        host.err_text(),
+        "Error: style is the ID of an installed LoRA adapter; remove that first\n"
+    );
+    assert_eq!(run_with(host, &offered, &["remove", "style"]), 0);
+    assert_eq!(run_with(host, &offered, &["install", "style"]), 0, "{}", host.err_text());
+
+    // A link to a commit needs no network to be up to date.
+    let body = host.hub[&b"models/O/N/revision/main?blobs=true"[..]].clone();
+    let pinned = format!("models/O/N/revision/{REV}?blobs=true").into_bytes();
+    host.hub.insert(pinned, body.clone());
+    let commit = lower.replace("/main/", &format!("/{REV}/"));
+    assert_eq!(run_with(host, &offered, &["remove", "o-n-style"]), 0);
+    assert_eq!(run_with(host, &offered, &["install", &commit]), 0, "{}", host.err_text());
+    host.hub.clear();
+    host.out.clear();
+    assert_eq!(run_with(host, &offered, &["update", &commit]), 0, "{}", host.err_text());
+    assert_eq!(host.out_text(), "o-n-style is up to date\n");
+
+    // The Hub's SHA-256 names a file in the store.
+    let hostile = String::from_utf8(body).unwrap().replace(&sha(3), &"../".repeat(22)[..64]);
+    host.hub.insert(b"models/O/N/revision/main?blobs=true".to_vec(), hostile.into_bytes());
+    host.err.clear();
+    let bad = ADAPTER.replace("Style", "Bad");
+    assert_eq!(run_with(host, &offered, &["install", &bad]), 1);
+    assert_eq!(host.err_text(), "Error: O/N: no SHA-256 for lora/Bad.gguf\n");
+}
+
+#[test]
+fn lora_options_take_an_installed_adapter() {
+    let fixture = Fixture::new("model-adapter-option");
+    let config = config("[]");
+    let host = &mut Script::default();
+    adapter_hub(host, REV, &[("Style.gguf", 1)]);
+    assert_eq!(run_with(host, &config, &["install", ADAPTER]), 0, "{}", host.err_text());
+    let path = fixture.store().join("style").join(crate::fs::path(b"lora/Style.gguf"));
+    let path = crate::fs::preferred(path).display().to_string();
+    let mut resolve = |words: &[&str]| {
+        let mut args: Vec<Vec<u8>> = [&["gufo", "serve", "llm"], words]
+            .concat()
+            .iter()
+            .map(|word| word.as_bytes().to_vec())
+            .collect();
+        let given = args.clone();
+        let given: Vec<&[u8]> = given.iter().map(Vec::as_slice).collect();
+        resolve_arguments(host, &config, &given, false, &mut |event| match event {
+            Found::Replace(index, value) => args[index] = value.to_vec(),
+            other => panic!("{other:?}"),
+        })?;
+        let args = args[3..].iter().map(|arg| String::from_utf8(arg.clone()).unwrap());
+        Ok::<_, Error>(args.collect::<Vec<_>>())
+    };
+    let link = format!("{ADAPTER}:-0.5");
+    for (words, expected) in [
+        (&["--lora", "style"][..], vec!["--lora".to_owned(), path.clone()]),
+        (&["--lora=style"], vec![format!("--lora={path}")]),
+        (&["--lora", ADAPTER], vec!["--lora".to_owned(), path.clone()]),
+        (&["--lora", "mine=style"], vec!["--lora".to_owned(), format!("mine={path}")]),
+        (&["--lora-scaled=style:0.5"], vec![format!("--lora-scaled={path}:0.5")]),
+        (&["--lora-scaled", &link], vec!["--lora-scaled".to_owned(), format!("{path}:-0.5")]),
+        (&["--lora", "other.gguf,style"], vec!["--lora".to_owned(), format!("other.gguf,{path}")]),
+        (&["--lora", "\"style\""], vec!["--lora".to_owned(), "\"style\"".to_owned()]),
+        (&["--", "--lora", "style"], ["--", "--lora", "style"].map(str::to_owned).to_vec()),
+        (&["--lora", "unknown"], vec!["--lora".to_owned(), "unknown".to_owned()]),
+        (&["--lora"], vec!["--lora".to_owned()]),
+    ] {
+        assert_eq!(resolve(words).unwrap(), expected, "{words:?}");
+    }
+    let missing = ADAPTER.replace("Style", "Other");
+    let expected = format!("adapter {missing} is not installed; run gufo model install {missing}");
+    assert_eq!(message(resolve(&["--lora", &missing])), expected);
+    let expected = "style is a LoRA adapter, not a model; pass it with --lora";
+    assert_eq!(message(resolve(&["--model", "style"])), expected);
+}
+
 #[test]
 fn list_widths_and_json() {
     let fixture = Fixture::new("model-list");

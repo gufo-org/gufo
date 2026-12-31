@@ -1,8 +1,8 @@
 //! `gufo model update` (model.cpp `Update`).
 
-use super::catalog::{self, Component};
+use super::catalog::{self, Component, Model};
 use super::install::apply;
-use super::{current, find_installed, installed_ids, lock, source, store};
+use super::{current, find_installed, installed_ids, link, lock, name, source, store};
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::fs;
@@ -28,9 +28,21 @@ pub fn update(
         if !source.is_empty() {
             // Like a declared model no extension offers any more, a
             // repository that cannot be resolved keeps its files.
-            let resolved = match source::resolve(host, source.as_bytes(), &store.directory) {
+            let shown = name(&old);
+            let link = link::Link::parse(source.as_bytes());
+            if link.as_ref().is_some_and(link::Link::is_pinned) {
+                say!(host, Out, "{shown} is up to date\n")?;
+                continue;
+            }
+            let resolved = match link {
+                // An adapter keeps its ID, whatever its file is called now.
+                Some(link) => link::resolve(host, &link, &store.directory, &|_| false)
+                    .map(|model| Model { id: id.to_owned(), ..model }),
+                None => source::resolve(host, source.as_bytes(), &store.directory),
+            };
+            let resolved = match resolved {
                 Err(Error::Message(error)) => {
-                    let line = [source.as_bytes(), b": ", &error, KEEP.as_bytes()].concat();
+                    let line = [shown.as_bytes(), b": ", &error, KEEP.as_bytes()].concat();
                     host.write(Stream::Err, &line)?;
                     status = 1;
                     continue;
@@ -38,7 +50,7 @@ pub fn update(
                 resolved => resolved?,
             };
             if current(&old, &resolved)? {
-                say!(host, Out, "{source} is up to date\n")?;
+                say!(host, Out, "{shown} is up to date\n")?;
                 continue;
             }
             // The repository's card may now name another ID; it must not take
@@ -54,7 +66,7 @@ pub fn update(
                 continue;
             }
             let selected: Vec<&Component> = resolved.components.iter().collect();
-            say!(host, Out, "Updating {source}\n")?;
+            say!(host, Out, "Updating {shown}\n")?;
             apply(host, &mut store, &resolved, &selected, connections, source)?;
             if new != id {
                 // Apply recorded the new ID; the old record would shadow it.
@@ -64,7 +76,7 @@ pub fn update(
                 fs::remove_all(&directory.join(id))?;
                 store::collect_garbage(directory, installed);
             }
-            say!(host, Out, "Updated {source}\n")?;
+            say!(host, Out, "Updated {shown}\n")?;
             continue;
         }
         let Some(model) = models.find(id.as_bytes()) else {

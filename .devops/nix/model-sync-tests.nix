@@ -32,6 +32,11 @@ assert builtins.elem "qwen27-q4" known;
 assert lib.all (id: builtins.elem id known) [ "qwen3-tts" "minimax-h3" ];
 assert (mk { models = [ "qwen3-tts" "minimax-h3" ]; }).name == "gufo-model-sync";
 assert (mk { models = [ "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom" ]; }).name == "gufo-model-sync";
+assert
+  (mk { models = [ "https://huggingface.co/owner/name/blob/main/lora/a.gguf" ]; }).name
+  == "gufo-model-sync";
+assert fails { models = [ "https://huggingface.co/owner/name" ]; };
+assert fails { models = [ "https://example.com/owner/name/blob/main/a.gguf" ]; };
 assert fails { models = [ "typo-model" ]; };
 assert fails {
   models = [ "qwen27-q4" ];

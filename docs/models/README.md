@@ -149,6 +149,7 @@ gufo model list                   # every model and the extension that offers it
 gufo model install qwen3-asr      # download it
 gufo transcribe --model qwen3-asr --audio speech.wav
 gufo model update                 # move to the files extensions pin now
+gufo model install https://huggingface.co/OWNER/NAME/blob/main/style.gguf  # a LoRA adapter
 gufo model remove qwen3-asr
 gufo model clean                  # list what no installed model needs
 ```
@@ -167,6 +168,7 @@ of the weights instead of the ID; Qwen models still load the projector they find
 beside the weights.
 `gufo model install ID --component ROLE` adds an optional component. A path to
 `--model` still works for weights you download yourself, and adds no option.
+LoRA adapters [install by their link](../lora.md#install-an-adapter-from-hugging-face).
 
 Downloads run over 16 parallel connections (`--connections`), resume after an
 interruption and reuse files already in the Hugging Face cache. Models live in

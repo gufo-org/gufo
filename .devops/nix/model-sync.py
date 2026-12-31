@@ -6,15 +6,21 @@ import json
 import subprocess
 import sys
 
+# LoRA adapters, installed by their link without an extension.
+LINKS = ("https://huggingface.co/", "https://hf.co/")
+
 
 def sync(binary, models, clean=False):
     listing = json.loads(subprocess.check_output(
         [binary, "model", "list", "--json"], text=True))
-    rows = {row["id"]: row for row in listing["models"]}
+    # An adapter's ID may be the one of a model an extension offers.
+    rows = {row["id"]: row for row in listing["models"]
+            if not (row.get("source") or "").startswith(LINKS)}
+    sources = {row.get("source") for row in listing["models"]}
     errors = []
     for model in models:
         row = rows.get(model)
-        if not model.startswith("loom-fun/"):
+        if not model.startswith(("loom-fun/", *LINKS)):
             if row is None:
                 errors.append(f"{model}: not in gufo model list")
             elif row.get("extensionStatus") not in ("built-in", "installed"):
@@ -26,7 +32,10 @@ def sync(binary, models, clean=False):
         raise RuntimeError("\n".join(errors))
     failed = False
     for model in models:
-        if not model.startswith("loom-fun/"):
+        if model.startswith(LINKS):
+            # Another spelling of an installed link only installs it again.
+            command = "update" if model in sources else "install"
+        elif not model.startswith("loom-fun/"):
             row = rows[model]
             command = "update" if "path" in row else "install"
         else:

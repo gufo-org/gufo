@@ -3,7 +3,9 @@
 
 use super::catalog::{self, Component, Model};
 use super::store::{self, Installed};
-use super::{Locked, bytes, find_installed, lock, require, size, source};
+use super::{
+    Locked, bytes, find_installed, is_adapter, is_from, link, lock, require, size, source,
+};
 use crate::config::Config;
 use crate::error::{Error, Result, fail};
 use crate::fs;
@@ -64,6 +66,10 @@ fn finish(host: &mut impl Host, store: &Locked, shown: &[u8], id: &str) -> Resul
         false => Vec::new(),
     };
     let name = super::name(model);
+    if model.components.iter().any(|c| c.option == link::OPTION) {
+        say!(host, Out, "Use it with {} {name}\n", link::OPTION)?;
+        return Ok(0);
+    }
     match others.is_empty() {
         true => say!(host, Out, "Use it with --model {name}\n")?,
         // `--model <id>` passes them where the command takes their option.
@@ -77,15 +83,19 @@ fn finish(host: &mut impl Host, store: &Locked, shown: &[u8], id: &str) -> Resul
     Ok(0)
 }
 
-/// The `Installing` line's tail: the license and the selection.
+/// The `Installing` line's tail: the extension, the license and the selection.
 fn summary(model: &Model, close: &str, selected: &[&Component], names: &[String]) -> String {
-    let license = match model.license.is_empty() {
-        true => String::new(),
-        false => format!(", license {}", model.license),
-    };
+    let mut about = Vec::new();
+    if !model.extension.is_empty() {
+        about.push(format!("{} {}", model.extension, model.extension_version));
+    }
+    match (model.license.is_empty(), model.extension.is_empty()) {
+        (false, _) => about.push(format!("license {}", model.license)),
+        (true, true) => about.push("no license named".to_owned()),
+        (true, false) => {}
+    }
     let size = bytes(size(selected.iter().copied()));
-    let (extension, version) = (&model.extension, &model.extension_version);
-    format!("{extension} {version}{license}{close}: {} ({size})\n", names.join(", "))
+    format!("{}{close}: {} ({size})\n", about.join(", "), names.join(", "))
 }
 
 /// Installs the model a source resolves `reference` to; returns its ID.
@@ -97,8 +107,44 @@ fn install_resolved(
 ) -> Result<String> {
     print(host, Stream::Out, &[b"Resolving ", reference, b"\n"])?;
     let model = source::resolve(host, reference, &store.directory)?;
+    install_pinned(host, store, reference, model, connections)
+}
+
+/// Installs the LoRA adapter at `link`; returns its ID.
+fn install_link(
+    host: &mut impl Host,
+    store: &mut Locked,
+    models: &catalog::Catalog,
+    link: &link::Link,
+    connections: u32,
+) -> Result<String> {
+    let reference = link.canonical();
+    say!(host, Out, "Resolving {reference}\n")?;
+    let existing = find_installed(&store.installed, reference.as_bytes());
+    let existing = existing.map(|m| m.id.clone());
+    let taken = |id: &str| {
+        let other = existing.as_deref() != Some(id);
+        other
+            && (models.find(id.as_bytes()).is_some() || store.installed.iter().any(|m| m.id == id))
+    };
+    let mut model = link::resolve(host, link, &store.directory, &taken)?;
+    // An installed adapter keeps the ID its users know.
+    if let Some(id) = existing {
+        model.id = id;
+    }
+    install_pinned(host, store, reference.as_bytes(), model, connections)
+}
+
+/// Downloads every component of `model`, resolved from `reference`.
+fn install_pinned(
+    host: &mut impl Host,
+    store: &mut Locked,
+    reference: &[u8],
+    model: Model,
+    connections: u32,
+) -> Result<String> {
     let existing = find_installed(&store.installed, model.id.as_bytes());
-    if existing.is_some_and(|m| !m.source.as_bytes().eq_ignore_ascii_case(reference)) {
+    if existing.is_some_and(|m| !is_from(m, reference)) {
         let id = &model.id;
         return Err(message!(
             "model {id} is already installed from another source; remove it first"
@@ -136,6 +182,18 @@ pub fn install(
     connections: u32,
 ) -> Result<i32> {
     let models = catalog::load(host, config, false)?;
+    if link::is_link(id) {
+        let Some(link) = link::Link::parse(id) else {
+            let form = "https://huggingface.co/<OWNER>/<NAME>/blob/<REVISION>/<FILE>";
+            return Err(fail(&[id, b" links to no LoRA adapter; give ", form.as_bytes()]));
+        };
+        if !roles.is_empty() {
+            return Err(message!("--component applies to declared models, not to a link"));
+        }
+        let mut store = lock(host, config)?;
+        let id = install_link(host, &mut store, &models, &link, connections)?;
+        return finish(host, &store, id.as_bytes(), &id);
+    }
     if models.find(id).is_none() && source::has_source(host, id)? {
         if !roles.is_empty() {
             let text =
@@ -148,7 +206,12 @@ pub fn install(
     }
     let model = require(&models, id)?;
     let mut store = lock(host, config)?;
-    let existing = find_installed(&store.installed, id).map(|m| m.components.as_slice());
+    let existing = find_installed(&store.installed, id);
+    if existing.is_some_and(is_adapter) {
+        let text = b" is the ID of an installed LoRA adapter; remove that first";
+        return Err(fail(&[id, text]));
+    }
+    let existing = existing.map(|m| m.components.as_slice());
     let selected: Vec<&Component> = model
         .components
         .iter()

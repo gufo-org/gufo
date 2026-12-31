@@ -55,6 +55,38 @@ else:
                 with self.assertRaisesRegex(RuntimeError, "not in gufo model list"):
                     module.sync(str(binary), ["unknown"])
 
+    def test_adapter_links_install_then_update(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            binary = root / "gufo"
+            binary.write_text(f"#!{sys.executable}\n" + '''import json, os, sys
+from pathlib import Path
+root = Path(os.environ["SYNC_FIXTURE"])
+if sys.argv[1:] == ["model", "list", "--json"]:
+    print((root / "listing.json").read_text())
+else:
+    with (root / "calls").open("a") as out:
+        out.write(json.dumps(sys.argv[1:]) + "\\n")
+''')
+            binary.chmod(0o755)
+            new = "https://huggingface.co/o/n/tree/main/lora"
+            installed = "https://huggingface.co/o/n/blob/main/a.gguf"
+            row = {"id": "a", "extension": "", "extensionStatus": "not installed",
+                   "downloadable": False, "source": installed, "path": "/fixture/a.gguf"}
+            # An extension offers a model with the adapter's ID, listed first.
+            offered = {"id": "a", "extension": "fixture", "extensionStatus": "built-in",
+                       "downloadable": True}
+            listing = root / "listing.json"
+            listing.write_text(json.dumps({"models": [offered, row]}))
+            with patch.dict(os.environ, {"SYNC_FIXTURE": str(root)}):
+                self.assertEqual(module.sync(str(binary), ["a"]), 0)
+                self.assertEqual((root / "calls").read_text(), '["model", "install", "a"]\n')
+                (root / "calls").unlink()
+                self.assertEqual(module.sync(str(binary), [new, installed], clean=True), 0)
+            self.assertEqual([json.loads(line) for line in (root / "calls").read_text().splitlines()], [
+                ["model", "install", new], ["model", "update", installed],
+                ["model", "clean", "--delete", "--keep", new, "--keep", installed]])
+
     def test_clean_keeps_declared_models_only_after_success(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

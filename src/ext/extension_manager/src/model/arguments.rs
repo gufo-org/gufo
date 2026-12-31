@@ -5,7 +5,7 @@
 //! ...) for the command to apply where it accepts them.
 
 use super::catalog::{self, Component};
-use super::{find_installed, is_draft, pattern, source, store};
+use super::{MODEL, find_installed, is_draft, link, pattern, source, store};
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::fields::{array, member_str};
@@ -78,6 +78,7 @@ pub fn resolve_arguments(
         }
         i += 1;
     }
+    adapters(config, args, report)?;
     let runs = given.last().map(|&(index, _)| index);
     let mut installed = None;
     for (index, prefix) in given {
@@ -102,6 +103,10 @@ pub fn resolve_arguments(
             }
         };
         if let Some(found) = find_installed(models, id) {
+            if !found.components.iter().any(|c| c.option == MODEL) {
+                let how = b" is a LoRA adapter, not a model; pass it with --lora";
+                return Err(Error::Message([id, how].concat()));
+            }
             for component in found.components.iter().filter(|c| c.option == "--model") {
                 let path = store::entry_path(directory, &found.id, component);
                 report(Found::Replace(index, &[prefix, fs::bytes(&path)].concat()));
@@ -156,6 +161,90 @@ pub fn resolve_arguments(
         }
     }
     Ok(())
+}
+
+/// Replaces the IDs and links of installed LoRA adapters in `--lora` and
+/// `--lora-scaled` with their paths. A value is a CSV row of paths, or
+/// `NAME=PATH` for images, and `--lora-scaled` adds `:SCALE` to a path.
+/// Anything that names no installed adapter stays, as a path.
+fn adapters(config: &Config, args: &[&[u8]], report: &mut dyn FnMut(Found<'_>)) -> Result<()> {
+    let mut installed = None;
+    let mut i = 2;
+    while i < args.len() && args[i] != b"--" {
+        let spelled = |option: &'static [u8]| match args[i].strip_prefix(option)? {
+            b"" => args.get(i + 1).map(|value| (i + 1, 0, *value)),
+            rest => rest.strip_prefix(b"=").map(|value| (i, option.len() + 1, value)),
+        };
+        let scaled = spelled(b"--lora-scaled");
+        let given = scaled.or_else(|| spelled(b"--lora"));
+        i += 1;
+        let Some((index, prefix, value)) = given else { continue };
+        i = index + 1;
+        // A quoted field holds a path no ID looks like.
+        if value.contains(&b'"') {
+            continue;
+        }
+        if installed.is_none() {
+            let state = store::directory(config).and_then(|d| Ok((store::read(&d)?, d)));
+            installed = Some(match state {
+                Err(Error::Message(_)) => Default::default(),
+                state => state?,
+            });
+        }
+        let Some((models, directory)) = &installed else { continue };
+        let mut replaced = false;
+        let mut fields = Vec::new();
+        for field in value.split(|&c| c == b',') {
+            let path = adapter(models, directory, field, scaled.is_some())?;
+            replaced |= path.is_some();
+            fields.push(path.unwrap_or_else(|| field.to_vec()));
+        }
+        if replaced {
+            let value = [&args[index][..prefix], &fields.join(&b","[..])].concat();
+            report(Found::Replace(index, &value));
+        }
+    }
+    Ok(())
+}
+
+/// The field with the installed adapter it names replaced by its path.
+fn adapter(
+    models: &[store::Installed],
+    directory: &std::path::Path,
+    field: &[u8],
+    scaled: bool,
+) -> Result<Option<Vec<u8>>> {
+    let (body, scale) = match field.iter().rposition(|&c| c == b':').filter(|_| scaled) {
+        Some(colon) => field.split_at(colon),
+        None => (field, &b""[..]),
+    };
+    let start = match body.iter().position(|&c| c == b'=') {
+        Some(equals) if !link::is_link(body) => equals + 1,
+        _ => 0,
+    };
+    let (name, id) = body.split_at(start);
+    if std::fs::metadata(fs::path(id)).is_ok() || !(pattern::id(id) || link::is_link(id)) {
+        return Ok(None);
+    }
+    let found = find_installed(models, id);
+    let found =
+        found.and_then(|m| Some((m, m.components.iter().find(|c| c.option == link::OPTION)?)));
+    let Some((model, component)) = found else {
+        if link::is_link(id) {
+            let text = [&b"adapter "[..], id, b" is not installed; run gufo model install ", id];
+            return Err(Error::Message(text.concat()));
+        }
+        return Ok(None);
+    };
+    let path = store::entry_path(directory, &model.id, component);
+    let mut text = [name, fs::bytes(&path), scale].concat();
+    if name.is_empty() && text.iter().any(|c| b",\"".contains(c)) {
+        // One CSV field, as the options read it.
+        let quoted: Vec<u8> =
+            text.iter().flat_map(|&c| vec![c; 1 + usize::from(c == b'"')]).collect();
+        text = [&b"\""[..], &quoted, b"\""].concat();
+    }
+    Ok(Some(text))
 }
 
 /// The components whose option a command may take beside `--model`.

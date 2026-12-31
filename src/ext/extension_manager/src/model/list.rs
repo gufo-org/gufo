@@ -2,7 +2,7 @@
 
 use super::catalog::{self, Model};
 use super::store::{self, Installed};
-use super::{bytes, current, size, source};
+use super::{MODEL, bytes, current, is_adapter, link, name, size, source};
 use crate::config::Config;
 use crate::error::{Result, dump};
 use crate::fields::{number, object, string};
@@ -43,7 +43,12 @@ impl<'a> Row<'a> {
     }
 
     fn description(&self) -> &str {
-        self.model.map_or("", |m| &m.description)
+        match (self.model, self.installed) {
+            (Some(model), _) => &model.description,
+            // An adapter's link tells where it came from.
+            (None, Some(m)) if is_adapter(m) => &m.source,
+            _ => "",
+        }
     }
 
     /// The size of the default components.
@@ -91,9 +96,14 @@ fn entry(directory: &Path, row: &Row) -> Result<Value> {
             ("components", Value::Array(components)),
         ]);
     }
-    // The last `--model` component's path, where C++ assigned it.
+    // Where updates look, for what a repository or a link installed.
+    if let Some(m) = row.installed.filter(|m| !m.source.is_empty()) {
+        members.push(("source", string(&m.source)));
+    }
+    // The path the last `--model` component, or an adapter, gives its option.
     if let Some(m) = row.installed
-        && let Some(c) = m.components.iter().rev().find(|c| c.option == "--model")
+        && let Some(c) =
+            m.components.iter().rev().find(|c| [MODEL, link::OPTION].contains(&&c.option[..]))
     {
         let path = store::entry_path(directory, &m.id, c);
         members.push(("path", text(fs::bytes(&path))));
@@ -137,7 +147,7 @@ pub fn list(host: &mut impl Host, config: &Config, json: bool, registry: bool) -
     let installed = store::read(&directory)?;
     let mut rows = Vec::new();
     for model in &models.models {
-        let found = installed.iter().find(|m| m.id == model.id);
+        let found = installed.iter().find(|m| m.id == model.id && !is_adapter(m));
         let status = match (found, model.extension_status) {
             (Some(found), _) if model.components.is_empty() || current(found, model)? => {
                 "installed"
@@ -148,11 +158,12 @@ pub fn list(host: &mut impl Host, config: &Config, json: bool, registry: bool) -
         };
         rows.push(Row::new(&model.id, status, Some(model), found));
     }
-    let undeclared = installed.iter().filter(|m| models.find(m.id.as_bytes()).is_none());
+    let undeclared =
+        installed.iter().filter(|m| is_adapter(m) || models.find(m.id.as_bytes()).is_none());
     for model in undeclared {
         let (id, status) = match model.source.is_empty() {
-            false => (&model.source, "installed"),
-            true => (&model.id, "installed, no loaded extension offers it"),
+            false => (name(model), "installed"),
+            true => (&model.id[..], "installed, no loaded extension offers it"),
         };
         rows.push(Row::new(id, status, None, Some(model)));
     }

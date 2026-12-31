@@ -14,7 +14,7 @@ use gufo_json::Value;
 use std::path::Path;
 
 /// `download::Get`'s default limit.
-const API_LIMIT: u64 = 64 << 20;
+pub const API_LIMIT: u64 = 64 << 20;
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -103,6 +103,47 @@ fn write_blob(store: &Path, sha256: &str, content: &[u8]) -> Result<()> {
     fs::rename(&temporary, &blob)
 }
 
+/// A file of a repository as the Hub lists it.
+pub struct Listed<'a> {
+    pub path: &'a str,
+    pub size: Option<&'a Value>,
+    /// Its SHA-256 when it is in LFS.
+    pub lfs: Option<&'a str>,
+    /// Its Git object ID.
+    pub oid: &'a str,
+}
+
+/// The listed file with its size and SHA-256. A small file that is not in LFS
+/// goes into the store's blobs here.
+pub fn pin(
+    host: &mut impl Host,
+    repo: &str,
+    revision: &str,
+    listed: &Listed,
+    store: &Path,
+) -> Result<File> {
+    let path = listed.path;
+    if !safe_relative_path(path.as_bytes()) {
+        return Err(message!("{repo} has an invalid path {path}"));
+    }
+    let size = listed.size.and_then(Value::as_number).map_or(0, |n| n.value() as u64);
+    let file = |sha256: &str| File { path: path.to_owned(), size, sha256: sha256.to_owned() };
+    if let Some(sha256) = listed.lfs {
+        // It names the blob and the partial download in the store.
+        if !pattern::hex(sha256.as_bytes(), 64) {
+            return Err(message!("{repo}: no SHA-256 for {path}"));
+        }
+        return Ok(file(sha256));
+    }
+    let content = host.hub_file(repo, revision, path, size)?;
+    if content.len() as u64 != size || git_blob_id(&content) != listed.oid {
+        return Err(message!("{repo}: {path} does not match its Git object ID"));
+    }
+    let sha256 = sha256(host, &content)?;
+    write_blob(store, &sha256, &content)?;
+    Ok(file(&sha256))
+}
+
 /// The component's files at its revision, with their sizes and SHA-256.
 /// Small files that are not in LFS go into the store's blobs here.
 fn files(host: &mut impl Host, c: &Component, filter: &Value, store: &Path) -> Result<Vec<File>> {
@@ -118,30 +159,16 @@ fn files(host: &mut impl Host, c: &Component, filter: &Value, store: &Path) -> R
             true => !exclude.iter().any(|pattern| matches(pattern, path)),
             false => include.iter().any(|name| name == path),
         };
-        if !wanted {
-            continue;
+        if wanted {
+            let lfs = entry.get("lfs").filter(|lfs| lfs.as_object().is_some());
+            let listed = Listed {
+                path,
+                size: entry.get("size"),
+                lfs: lfs.map(|lfs| member_str(lfs, "oid")),
+                oid: member_str(entry, "oid"),
+            };
+            files.push(pin(host, repo, revision, &listed, store)?);
         }
-        if !safe_relative_path(path.as_bytes()) {
-            return Err(message!("{repo} has an invalid path {path}"));
-        }
-        let size = entry.get("size").and_then(Value::as_number);
-        let size = size.map_or(0, |n| n.value() as u64);
-        let file = |sha256: &str| File { path: path.to_owned(), size, sha256: sha256.to_owned() };
-        if let Some(lfs) = entry.get("lfs").filter(|lfs| lfs.as_object().is_some()) {
-            let sha256 = member_str(lfs, "oid");
-            if sha256.len() != 64 {
-                return Err(message!("{repo}: no SHA-256 for {path}"));
-            }
-            files.push(file(sha256));
-            continue;
-        }
-        let content = host.hub_file(repo, revision, path, size)?;
-        if content.len() as u64 != size || git_blob_id(&content) != member_str(entry, "oid") {
-            return Err(message!("{repo}: {path} does not match its Git object ID"));
-        }
-        let sha256 = sha256(host, &content)?;
-        write_blob(store, &sha256, &content)?;
-        files.push(file(&sha256));
     }
     if !include.is_empty() && files.len() != include.len() {
         let revision = &revision[..8];
