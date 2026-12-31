@@ -28,6 +28,22 @@ Each registered file stays in device memory, even at scale 0. Factors may have
 rank 1 to 512. Gufo stores them as F16 when they fit and keeps FP32 otherwise,
 so adapted output can differ slightly from FP32 arithmetic.
 
+### Install an adapter from Hugging Face
+
+`gufo model install` takes the link of an adapter's file, or of the folder
+that holds it, and gives it an ID made from the file name:
+
+```sh
+gufo model install https://huggingface.co/OWNER/NAME/blob/main/lora/style.gguf
+gufo serve llm --model "$MODEL" --lora style
+```
+
+The ID works in `--lora` and `--lora-scaled`, with every `gufo model` command,
+and for the `.safetensors` LoRAs of [image and video models](#image-adapters).
+`gufo model update` moves the adapter to the file its link names by then; a
+link to a commit instead of `main` never changes. Gufo checks the download's
+SHA-256, but no extension reviewed the file: use adapters from people you trust.
+
 ### Select adapters per request
 
 Chat Completions, Responses and completions accept a `lora` list of IDs and

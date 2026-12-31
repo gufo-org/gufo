@@ -48,6 +48,11 @@ The default account is `gufo` and the model directory is `/var/lib/gufo/models`.
 Set `user`, `group` and `directory` to share readable files with your inference
 process; give that process the same `GUFO_MODELS_DIR`.
 
+`models` also takes links to LoRA adapters, such as
+`"https://huggingface.co/OWNER/NAME/blob/main/style.gguf"`, which
+[install and update](../lora.md#install-an-adapter-from-hugging-face) without an
+extension.
+
 Evaluation rejects IDs that no extension built into `package` offers. To sync
 an external extension's model, [compile it in](../extensions.md#compiling-an-extension-in)
 and pass that package as `package`. Each run still checks `gufo model list --json`
