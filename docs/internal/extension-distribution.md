@@ -150,6 +150,9 @@ cmake --install build/release --prefix /absolute/path/to/install
 /absolute/path/to/install/bin/gufo diagnose --section extensions --json
 ```
 
+`--target gufo` doesn't compile the NPU designs, so this install has none. In
+`nix develop`, add `npu_designs` to the targets if you use `--npu`.
+
 `-DGUFO_EXTENSIONS=<names>` selects an exact set; include every `depends`.
 Official builds use `-DGUFO_EXTENSIONS_FROM_LOCK=ON`, which excludes anything
 not in the lock. A redistributor wanting its own curated set maintains its own

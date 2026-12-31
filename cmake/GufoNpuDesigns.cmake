@@ -116,8 +116,9 @@ endif()
 # OUTPUTS names, plus EXTRA_OUTPUTS. VARIANTS
 # get separate build rules passing the variant as the second script argument.
 # All declared files install to
-# share/gufo/npu/<name> (Windows: bin/npu/<name>, beside gufo.exe). Sets
-# <name>_NPU_DIR in the caller's scope.
+# share/gufo/npu/<name> (Windows: bin/npu/<name>, beside gufo.exe). A build of
+# selected targets may leave them out: installing it then skips them, unless
+# GUFO_NPU_DESIGNS_REQUIRED is on. Sets <name>_NPU_DIR in the caller's scope.
 function(gufo_npu_design name)
   if(GUFO_NPU_DESIGN AND NOT name STREQUAL GUFO_NPU_DESIGN)
     return()
@@ -226,5 +227,9 @@ function(gufo_npu_design name)
   endif()
   add_custom_target(npu_design_${name} ALL DEPENDS ${outputs})
   add_dependencies(npu_designs npu_design_${name})
-  install(FILES ${outputs} DESTINATION "${destination}")
+  set(optional OPTIONAL)
+  if(GUFO_NPU_DESIGNS_REQUIRED)
+    set(optional)
+  endif()
+  install(FILES ${outputs} DESTINATION "${destination}" ${optional})
 endfunction()
