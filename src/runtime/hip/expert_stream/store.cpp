@@ -674,6 +674,14 @@ struct Store::Impl {
     return bytes;
   }
 
+  void count_map(uint64_t bytes, std::chrono::steady_clock::time_point start) {
+    stats.map_bytes += bytes;
+    stats.map_ns += static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - start)
+            .count());
+  }
+
   bool grow(uint32_t size_class) {
     const uint64_t free_bytes = available_memory();
     const uint64_t floor = live_floor();
@@ -712,13 +720,8 @@ struct Store::Impl {
         return false;
       const auto map_start = std::chrono::steady_clock::now();
       const MapResult mapped = MapClassPages(device, range, bytes, chunk);
-      if (mapped == MapResult::kMapped) {
-        stats.map_bytes += bytes;
-        stats.map_ns += static_cast<uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now() - map_start)
-                .count());
-      }
+      if (mapped == MapResult::kMapped)
+        count_map(bytes, map_start);
       if (mapped == MapResult::kUnsettled) {
         // Not the heap: a later growth tries again, after a back-off.
         settle_backoff =
@@ -756,9 +759,12 @@ struct Store::Impl {
           (void)hipGetLastError();
           return false;
         }
-      } else if (gufo::hip::AllocateUncountedManaged(&allocation, bytes) !=
-                 hipSuccess) {
-        return false;
+      } else {
+        const auto map_start = std::chrono::steady_clock::now();
+        if (gufo::hip::AllocateUncountedManaged(&allocation, bytes) !=
+            hipSuccess)
+          return false;
+        count_map(bytes, map_start);
       }
       chunk.base = static_cast<uint8_t*>(allocation);
       chunk.bytes = bytes;
