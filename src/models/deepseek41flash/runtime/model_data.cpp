@@ -1057,7 +1057,8 @@ static bool pack_q8_matrices(const ds41_model* m, ds41_weights* w) {
       if (!t || t->type != DS41_TENSOR_Q8_0) continue;
       const uint64_t k = t->dim[0], rows = t->elements / k;
       if (rows == 0) continue;  // a TP2 rank may take none of the shared expert
-      /* The shapes that only ds41_v41_gemv and ds41_v41_dense_f16 compute. */
+      /* The shapes that ds41_v41_gemv and ds41_v41_dense_f16 compute at every
+       * row count: no other kernel takes the packed blocks. */
       if (k % 256 != 0 || rows % (ds41_tensor_is_slice(t) ? 128 : 256) != 0) continue;
       auto* p = const_cast<void*>(ds41_gpu_model_ptr(m, t->abs_offset, t->bytes));
       uint64_t bytes = 0;

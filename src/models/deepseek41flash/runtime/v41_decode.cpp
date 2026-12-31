@@ -1172,12 +1172,21 @@ bool gemv_type(uint32_t type) {
          type == DS41_TENSOR_Q8_0 || type == DS41_TENSOR_Q8_LEVELS;
 }
 
+/* Whether n rows of a matrix take the GEMV. Prompt passes of 7-8 rows run on
+ * the typed Q8_1 kernels, which have no packed Q8_0: those matrices stay on the
+ * GEMV up to the rows where dense_f16 starts, at the same speed. */
+bool gemv_rows(uint32_t type, uint32_t n, uint32_t decode_rows) {
+  return gemv_type(type) &&
+         (n <= decode_rows ||
+          (type == DS41_TENSOR_Q8_LEVELS && n <= kDecodeRows));
+}
+
 /* Batches of Q5_K, Q6_K and Q8_0 rows run on the FP16 matrix cores
  * (ds41_v41_dense_f16). */
 bool dense_f16(uint32_t type, uint32_t rows, uint32_t k, uint32_t n,
                bool half_block = false) {
-  return n > 8 && gemv_type(type) && rows % (half_block ? 128 : 256) == 0 &&
-         k % 256 == 0;
+  return n > kDecodeRows && gemv_type(type) &&
+         rows % (half_block ? 128 : 256) == 0 && k % 256 == 0;
 }
 
 /* Whether out1 = W1 x and out2 = W2 x fit one ds41_v41_dense_f16_pair launch.
@@ -1235,7 +1244,7 @@ bool linear_raw(uint32_t type, const void* p, uint32_t rows, uint32_t k,
     default:
       /* Decode batches: FP32 activations, no Q8_1 pass, each weight read once.
        */
-      if (n <= decode_rows && gemv_type(type))
+      if (gemv_rows(type, n, decode_rows))
         return ds41_v41_gemv(
                    (int)type, p, x, out, rows, k, 0,
                    gemv_slices(type, slice_rows ? slice_rows : rows, k), n, k,
@@ -1619,10 +1628,12 @@ bool mix_in_exchange(const ds41_decoder* d, uint32_t n) {
 }
 
 /* Whether a pass of n rows reads weights ahead (ds41_v41_read_on): one whose
- * matvecs are all on the meter. Without a pair's exchanges three rows' matvecs
- * leave the memory no time for it, and lost 4-6% to it. */
+ * matvecs are all on the meter, so not a prompt pass past its decode rows,
+ * whose experts are not: it would wait for them in every layer (7 rows of a
+ * pair: 440 ms, not 110). Without a pair's exchanges three rows' matvecs leave
+ * the memory no time for it, and lost 4-6% to it. */
 bool reads_on(const ds41_decoder* d, uint32_t n) {
-  return n <= (d->engine->tp ? kDecodeRows : 2);
+  return n <= std::min(d->decode_rows, d->engine->tp ? kDecodeRows : 2);
 }
 
 /* The experts of a layer that a pair reads before its router has run
@@ -2550,7 +2561,7 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
   if (!wo_a_dev)
     return false;
   /* Small batches take all groups in one matvec launch. */
-  if (n <= d->decode_rows && gemv_type(wo_a->type)) {
+  if (gemv_rows(wo_a->type, n, d->decode_rows)) {
     const int slices_a =
         gemv_slices(wo_a->type, DS41_N_OUT_GROUP * DS41_N_LORA_O, kGroupDim);
     /* One token's o_a and o_b of one type share a launch. */
@@ -6101,8 +6112,9 @@ const float* ds41_decoder_features(const ds41_decoder* d, uint32_t* pos0,
 }
 
 bool ds41_v41_linear(uint32_t type, const void* w, uint32_t rows, uint32_t k,
-                     const float* x, float* out, uint32_t n) {
-  return linear_raw(type, w, rows, k, x, out, n);
+                     const float* x, float* out, uint32_t n, bool prompt) {
+  return linear_raw(type, w, rows, k, x, out, n,
+                    prompt ? kPromptDecodeRows : kDecodeRows);
 }
 
 bool ds41_decoder_output_head(const ds41_decoder* d, const float* x,

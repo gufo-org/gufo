@@ -145,7 +145,9 @@ request's sampler, and the first rejected draw becomes the next token.
 stream reads the weights of the coming matvecs into the last level cache
 (`ds41_v41_read_on`), up to 24 MiB ahead, so the memory stays busy while small
 kernels run. A pair does so for up to eight rows, one host for up to two: with
-more, its matvecs leave the memory no time for it. Every matvec adds the bytes it starts to read to a counter, and
+more, its matvecs leave the memory no time for it. A prompt pass of more than
+six rows does not, since its experts run on kernels that the counter below does
+not see. Every matvec adds the bytes it starts to read to a counter, and
 the kernel paces itself by it. `ReadOn` in `v41_decode.cpp` lists those
 matvecs in launch order: a counted matvec that is missing from the list, or out
 of place, puts the kernel off its position for the rest of the layer. The list
@@ -157,7 +159,10 @@ drafter's first stage, the drafter for the verification's first layer.
 **Packed `Q8_0`.** The loader packs a `Q8_0` matrix whose values came from FP8
 weights into 28 bytes per 32 values (`DS41_V41_Q8_LEVELS`,
 `kernels/rocm/ds41_q8_levels.hpp`), after it has checked that every value stays
-the same. The kernels take it wherever they take `Q8_0`.
+the same. The matvecs (`ds41_v41_gemv`) and the matrix-core kernel
+(`ds41_v41_dense_f16`) take it wherever they take `Q8_0`. The Q8_1 kernels,
+which compute `Q8_0` in prompt passes of seven and eight rows, do not: packed
+matrices stay on the matvecs there.
 
 **Packed `MXFP4`.** A resident `MXFP4` expert is packed while it loads
 (`DS41_V41_MXFP4_ROWS`, `kernels/rocm/ds41_mxfp4_rows.hpp`): a row keeps its
