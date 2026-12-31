@@ -769,7 +769,9 @@ struct ComponentTextCache::Impl {
     }
     // Sessions that share their demand-mapped state (#715): learn each
     // session's account now, so admission can size and reclaim state before
-    // a slot is chosen. Leasing an unused slot only creates it.
+    // a slot is chosen. Leasing an unused slot only creates it. When
+    // PromiseCap() == 0 (such as -j 1), entry->account is populated lazily on
+    // first Acquire() to avoid an extra startup slot Invalidate().
     if (mem::StateLedger::Process().PromiseCap() != 0)
       for (auto& entry : entries) {
         auto lease = entry->slot->Acquire();
@@ -2618,14 +2620,15 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
     request.capture = capture;
     // Claim the request's tokens before a restore or prefill writes them.
     // An older frontier's need falls to them; its pages past them stay
-    // charged until reclaimed.
+    // charged until reclaimed. Always record entry->account so idle tail
+    // trimming still sees sessions on -j 1 / uncapped runs.
     if (auto account = request.state->state_account()) {
-      if (state_tokens == 0) {
-        // Not claimed against a cap; the idle trim still needs it.
+      {
         const std::lock_guard lock(impl_->mutex);
         if (entry->account != account)
           entry->account = account;
-      } else {
+      }
+      if (state_tokens != 0) {
         request.account = account;
         if (!account->Claim(state_tokens, reservation))
           throw StateMemoryShort();
@@ -4270,44 +4273,76 @@ std::size_t ComponentTextCache::RelieveHostPressure(
     impl.host_pressure_reported = false;
     return 0;
   }
-  if (!impl.ram_enabled || !impl.resources->release_host)
-    return 0;
   const auto want = static_cast<std::size_t>(
       std::min<std::uint64_t>(shortfall + kHostPressureReliefBytes,
                               std::numeric_limits<std::size_t>::max()));
   const auto start = Clock::now();
-  std::size_t released = 0, evicted = 0;
-  for (;;) {
-    released += impl.resources->release_host(want - released);
-    if (released >= want)
-      break;
-    // Free whole units by evicting the least valuable checkpoint, as when
-    // sessions borrow the cache's pages back.
-    impl.DiscardUnusedFrontierWrites();
-    bool reclaimed;
-    {
-      const std::lock_guard lock(impl.mutex);
-      reclaimed = impl.retention.Reclaim(cache::RetentionRequest{});
+  std::size_t trimmed = 0, released = 0, evicted = 0;
+  // 1. Trim unused high-water KV tails of idle sessions BEFORE evicting RAM
+  // checkpoints or surrendering backing (works for -j 1 with PromiseCap()==0
+  // and --cache-ram-bytes off too). Mirror ReturnIdleTails(): hold shared_ptr
+  // to each StateAccount without setting entry->busy so a concurrent Acquire
+  // never fails with SlotBusy.
+  SessionTails tails;
+  {
+    std::unique_lock lock(impl.mutex);
+    impl.frontier_ready.wait(lock, [&] {
+      return std::ranges::none_of(
+          impl.entries, [](const auto& e) { return e->frontier_active; });
+    });
+    tails.reserve(impl.entries.size());
+    const bool shared = shared_state();
+    for (auto& entry : impl.entries) {
+      if (entry->busy || entry->reserved || entry->frontier_active ||
+          !entry->account || !entry->slot->PreservationComplete())
+        continue;
+      const auto observed = Impl::ObservedWrites(*entry).tokens;
+      const auto keep = entry->live
+                            ? std::max({entry->live_tokens.size(),
+                                        shared ? entry->account->need_tokens()
+                                               : std::size_t{0},
+                                        observed})
+                            : observed;
+      tails.emplace_back(entry->account, keep);
     }
-    impl.DrainDemotion();
-    if (!reclaimed)
-      break;
-    ++evicted;
   }
-  // Once per pressure episode when nothing more can go; each release.
-  if (released || evicted || !impl.host_pressure_reported) {
+  for (const auto& [account, keep] : tails) {
+    if (account->mapped_bytes() > account->BytesFor(keep))
+      trimmed += account->TrimTo(keep);
+  }
+  if (!impl.resources->release_host) {
+    if (trimmed || !impl.host_pressure_reported) {
+      impl.host_pressure_reported = true;
+      LogHostPressureRelease(shortfall, want, trimmed, released, evicted, start,
+                             sample);
+    }
+    return 0;
+  }
+  // 2. Return free pool pages (including just-trimmed tails) and, when RAM
+  // cache is enabled, surrender free backing before evicting checkpoints.
+  if (!impl.ram_enabled) {
+    released = impl.resources->release_host(want);
+  } else {
+    for (;;) {
+      released += impl.resources->release_host(want - released);
+      if (released >= want)
+        break;
+      impl.DiscardUnusedFrontierWrites();
+      bool reclaimed;
+      {
+        const std::lock_guard lock(impl.mutex);
+        reclaimed = impl.retention.Reclaim(cache::RetentionRequest{});
+      }
+      impl.DrainDemotion();
+      if (!reclaimed)
+        break;
+      ++evicted;
+    }
+  }
+  if (trimmed || released || evicted || !impl.host_pressure_reported) {
     impl.host_pressure_reported = true;
-    Logger::Warn("cache",
-                 "schema=component-cache-v1 event=host_pressure_release "
-                 "shortfall_bytes=" +
-                     std::to_string(shortfall) +
-                     " wanted_bytes=" + std::to_string(want) +
-                     " released_bytes=" + std::to_string(released) +
-                     " evicted=" + std::to_string(evicted) + " ms=" +
-                     std::to_string(std::chrono::duration<double, std::milli>(
-                                        Clock::now() - start)
-                                        .count()) +
-                     " " + ext::DescribeHostMemory(sample));
+    LogHostPressureRelease(shortfall, want, trimmed, released, evicted, start,
+                           sample);
   }
   return released;
 }
@@ -4337,22 +4372,9 @@ bool ComponentTextCache::ReclaimState(std::size_t bytes,
     return std::chrono::duration<double, std::milli>(Clock::now() - t).count();
   };
   const auto log = [&](bool enough) {
-    // Dropping a frontier with its disk write loses that checkpoint.
-    (dropped_writes != 0 ? Logger::Warn : Logger::Info)(
-        "memory",
-        "event=state_reclaimed needed_bytes=" + std::to_string(bytes) +
-            " tail_bytes=" + std::to_string(tail_bytes) +
-            " frontier_bytes=" + std::to_string(frontier_bytes) +
-            " frontiers=" + std::to_string(frontiers) +
-            " deferred_writes=" + std::to_string(deferred) +
-            " dropped_writes=" + std::to_string(dropped_writes) +
-            " reassign_ms=" + std::to_string(reassign_ms) +
-            " unmap_ms=" + std::to_string(unmap_ms) +
-            " chargeable_bytes=" + std::to_string(ledger.ChargeableBytes()) +
-            " enough=" + (enough ? "true" : "false") + " ms=" +
-            std::to_string(
-                std::chrono::duration<double, std::milli>(Clock::now() - start)
-                    .count()));
+    LogStateReclaimed(bytes, tail_bytes, frontier_bytes, frontiers, deferred,
+                      dropped_writes, reassign_ms, unmap_ms,
+                      ledger.ChargeableBytes(), enough, start);
   };
   // 1. Pages mapped past each session's need: ahead mappings and an older,
   // longer conversation's rows. No state is lost. Busy sessions have no

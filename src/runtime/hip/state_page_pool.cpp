@@ -261,10 +261,12 @@ bool PagePool::CreatePage(hipMemGenericAllocationHandle_t* handle) {
   return false;
 }
 
-bool PagePool::Acquire(hipMemGenericAllocationHandle_t* handle,
-                       bool* recycled) {
+bool PagePool::Acquire(hipMemGenericAllocationHandle_t* handle, bool* recycled,
+                       bool clear_pressure_pause) {
   {
     std::lock_guard lock(mutex_);
+    if (clear_pressure_pause)
+      pressure_paused_until_ = {};
     auto& list = recycled_.empty() ? free_ : recycled_;
     *recycled = !recycled_.empty();
     if (!list.empty()) {
@@ -524,6 +526,7 @@ std::size_t PagePool::ReleaseFree(std::size_t bytes) {
     RemapBarrier::Release();
   }
   std::size_t released = 0;
+  std::size_t returned = 0;
   while (released < bytes) {
     hipMemGenericAllocationHandle_t handle{};
     {
@@ -536,11 +539,21 @@ std::size_t PagePool::ReleaseFree(std::size_t bytes) {
       StateLedger::Process().RemovePooled(kPageBytes);
     }
     // A page the cache lent goes back to it; the cache gives up its own.
-    if (ReturnHome(handle))
+    if (ReturnHome(handle)) {
+      returned += kPageBytes;
       continue;
+    }
     (void)hipMemRelease(handle);
     (void)hipGetLastError();
     released += kPageBytes;
+  }
+  if (bytes > 0) {
+    std::lock_guard lock(mutex_);
+    if (released > 0 || returned > 0 || (free_.empty() && recycled_.empty())) {
+      pressure_paused_until_ = Clock::now() + kPressureRefillPause;
+      warm_bytes_ = 0;
+      refilling_ = false;
+    }
   }
   return released;
 }
@@ -1129,10 +1142,16 @@ void PagePool::MapAhead(const std::shared_ptr<Region>& region,
                         std::size_t rows) {
   {
     std::lock_guard lock(mutex_);
+    pressure_paused_until_ = {};
     auto& job = jobs_[region.get()];
-    if (job.region.expired() || job.region.lock() != region) {
+    const auto gen = region->trim_gen();
+    const bool same_region = !job.region.expired() &&
+                             !job.region.owner_before(region) &&
+                             !region.owner_before(job.region);
+    if (!same_region || job.trim_gen != gen) {
       job.region = region;
       job.rows = rows;
+      job.trim_gen = gen;
     } else {
       job.rows = std::max(job.rows, rows);
     }
@@ -1140,9 +1159,32 @@ void PagePool::MapAhead(const std::shared_ptr<Region>& region,
   wake_.notify_one();
 }
 
+void PagePool::CancelMapAhead(const Region* region, std::size_t max_rows) {
+  if (region == nullptr)
+    return;
+  // Never call weak_ptr::lock() while holding mutex_: if the last external
+  // owner dropped concurrently, destroying Region here would re-enter
+  // PagePool::Release() and deadlock on mutex_. Reading region->backed_rows()
+  // is a lock-free atomic load on the caller-kept Region.
+  std::lock_guard lock(mutex_);
+  if (active_job_region_ == region)
+    active_job_max_rows_ = std::min(active_job_max_rows_, max_rows);
+  const auto it = jobs_.find(region);
+  if (it == jobs_.end())
+    return;
+  if (max_rows == 0) {
+    jobs_.erase(it);
+    return;
+  }
+  it->second.rows = std::min(it->second.rows, max_rows);
+  if (it->second.rows <= region->backed_rows())
+    jobs_.erase(it);
+}
+
 void PagePool::Warm(std::size_t bytes) {
   {
     std::lock_guard lock(mutex_);
+    pressure_paused_until_ = {};
     warm_bytes_ = std::min(kWarmCapBytes, warm_bytes_ + bytes);
   }
   wake_.notify_one();
@@ -1150,7 +1192,7 @@ void PagePool::Warm(std::size_t bytes) {
 
 void PagePool::Drain() {
   std::unique_lock lock(mutex_);
-  idle_.wait(lock, [&] { return jobs_.empty() && !busy_; });
+  idle_.wait(lock, [&] { return !busy_ && (jobs_.empty() || stop_); });
 }
 
 std::size_t PagePool::TargetFreePages() {
@@ -1209,21 +1251,33 @@ void PagePool::Run() {
       continue;
     }
     if (!jobs_.empty()) {
+      const Region* job_key = jobs_.begin()->first;
       auto job = std::move(jobs_.begin()->second);
       jobs_.erase(jobs_.begin());
       busy_ = true;
+      active_job_region_ = job_key;
+      active_job_max_rows_ = job.rows;
       lock.unlock();
       if (auto region = job.region.lock()) {
         // A few pages per segment at a time, so a writer that needs the
         // region now never waits for the whole window.
         const std::size_t step = std::max<std::size_t>(
             1, 4 * kPageBytes / region->shape().row_bytes);
-        for (std::size_t rows = region->backed_rows();
-             rows < region->AheadLimit(job.rows);) {
+        for (std::size_t rows = region->backed_rows();;) {
+          if (region->trim_gen() != job.trim_gen)
+            break;
+          std::size_t target_rows = 0;
+          {
+            std::lock_guard job_lock(mutex_);
+            target_rows = active_job_max_rows_;
+          }
+          if (rows >= region->AheadLimit(target_rows))
+            break;
           // Below the floor, take the cache's borrowed pages before Ensure
           // would create new ones from compaction.
           BorrowBelowFloor(4 * region->shape().segments);
-          if (!region->EnsureAhead(std::min(job.rows, rows + step)))
+          if (!region->EnsureAhead(std::min(target_rows, rows + step),
+                                   job.trim_gen))
             break;
           // No further: the next address needs the remap barrier, which
           // the writer runs (Region::Ensure).
@@ -1233,10 +1287,15 @@ void PagePool::Run() {
         }
       }
       lock.lock();
+      active_job_region_ = nullptr;
+      active_job_max_rows_ = 0;
       busy_ = false;
       continue;
     }
-    if (free_.size() + recycled_.size() < TargetFreePages()) {
+    const auto now = Clock::now();
+    const bool pressure_paused = now < pressure_paused_until_;
+    if (!pressure_paused &&
+        free_.size() + recycled_.size() < TargetFreePages()) {
       // Free 2 MiB blocks first: a page made from them costs no reclaim.
       // Warm-up pages past the high watermark also leave the free floor
       // free a second time: on a 128 GiB host whose model left 25 GB free,
@@ -1326,9 +1385,21 @@ void PagePool::Run() {
     // mapped bytes that change the target without a notification, and an
     // open refault window is checked at its own pace (CheckRefaults).
     const bool window = window_reclaimed_ > 0;
-    wake_.wait_for(lock, window ? kRefaultCheck : std::chrono::seconds(1), [&] {
+    auto wait_duration =
+        window ? kRefaultCheck : std::chrono::milliseconds(1000);
+    if (pressure_paused) {
+      const auto remaining =
+          std::chrono::duration_cast<std::chrono::milliseconds>(
+              pressure_paused_until_ - now) +
+          std::chrono::milliseconds(1);
+      wait_duration = std::min(wait_duration, remaining);
+    }
+    wake_.wait_for(lock, wait_duration, [&] {
       return stop_ || !jobs_.empty() || (!window && window_reclaimed_ > 0) ||
-             free_.size() + recycled_.size() < TargetFreePages();
+             (pressure_paused &&
+              pressure_paused_until_ == Clock::time_point{}) ||
+             (!pressure_paused &&
+              free_.size() + recycled_.size() < TargetFreePages());
     });
   }
   idle_.notify_all();

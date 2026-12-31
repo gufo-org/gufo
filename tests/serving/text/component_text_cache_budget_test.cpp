@@ -1037,6 +1037,156 @@ TEST_CASE("RamCacheOffCommitsNoBackingAndKeepsLiveFrontiers") {
   }
 }
 
+TEST_CASE("SingleSessionCompactionTailTrimmedUnderHostPressure") {
+  // Exact production -j 1 path: PromiseCap() == 0 and state_tokens == 0.
+  constexpr std::size_t kPage = mem::kPageBytes;
+  static constexpr mem::RegionShape kShape{.row_bytes = kPage / 1000,
+                                           .rows = 8000};
+  class SingleSessionRunner final : public Runner {
+  public:
+    mutable std::mutex mutex;
+    mutable std::shared_ptr<mem::StateAccount> account;
+    mutable std::size_t trim_calls{};
+    mutable std::size_t release_host_calls{};
+    mutable std::size_t last_trim_rows{};
+    std::function<void()> on_trim;
+    SingleSessionRunner() {
+      total_row_bytes = 1 << 20;
+      release_host = [this](std::size_t) -> std::size_t {
+        ++release_host_calls;
+        return 0;
+      };
+    }
+    TextRunnerDescriptor Descriptor() const override {
+      auto descriptor = Runner::Descriptor();
+      descriptor.max_context = 8000;
+      return descriptor;
+    }
+    std::unique_ptr<TextRunnerState> BindComponentState(
+        cache::Adapter& adapter, cache::Slot& slot) const override {
+      auto state = Runner::BindComponentState(adapter, slot);
+      const std::lock_guard lock(mutex);
+      if (!account) {
+        account = std::make_shared<mem::StateAccount>();
+        account->AddRegion(
+            kShape, 1, [this, raw = account.get()](std::size_t rows) {
+              ++trim_calls;
+              last_trim_rows = rows;
+              if (on_trim)
+                on_trim();
+              const auto keep = mem::RegionPageBytes(kShape, rows);
+              if (raw->mapped_bytes() > keep)
+                raw->OnUnmap(raw->mapped_bytes() - keep);
+            });
+      }
+      dynamic_cast<State&>(*state).account = account;
+      return state;
+    }
+  };
+  REQUIRE(mem::StateLedger::Process().PromiseCap() == 0);
+  auto runner = std::make_shared<SingleSessionRunner>();
+  ComponentTextCache cache(runner, 1, 1 << 22, {});
+  std::vector<TextRunnerToken> turn1(5000);
+  std::iota(turn1.begin(), turn1.end(), 100);
+  {
+    auto lease = cache.Acquire(turn1, {}, {}, true, 0, true);
+    REQUIRE(lease);
+    auto& state = dynamic_cast<State&>(lease->state());
+    runner->adapter->Append(state.slot, turn1, turn1);
+    REQUIRE(state.account->OnMap(5 * kPage));
+    const auto bytes = lease->CaptureBytes();
+    REQUIRE(lease->TryReserveSnapshot(bytes, turn1.size(), false,
+                                      SnapshotPurpose::kContinuation, turn1));
+    auto snap = lease->Capture();
+    (void)lease->Commit(turn1, std::move(snap), turn1);
+  }
+  std::vector<TextRunnerToken> turn2(500);
+  std::iota(turn2.begin(), turn2.end(), 50000);
+  {
+    auto lease = cache.Acquire(turn2, {}, {}, true, 0, true);
+    REQUIRE(lease);
+    auto& state = dynamic_cast<State&>(lease->state());
+    runner->adapter->Append(state.slot, turn2, turn2);
+    (void)lease->Commit({}, {}, turn2);
+  }
+  // Concurrent Acquire while RelieveHostPressure trims idle tails must not
+  // fail with SlotBusy (RelieveHostPressure must not set entry->busy = true).
+  bool concurrent_acquire_ok = false;
+  runner->on_trim = [&] {
+    auto concurrent = cache.Acquire(turn2, {}, {}, true, 0, false);
+    concurrent_acquire_ok = bool(concurrent);
+    if (concurrent)
+      (void)concurrent->Commit({}, {}, turn2);
+  };
+  const std::size_t keep_bytes = runner->account->BytesFor(turn2.size());
+  const std::size_t mapped_before = runner->account->mapped_bytes();
+  const ext::HostMemorySample low_mem{.available = std::uint64_t{1} << 30};
+  (void)cache.RelieveHostPressure(low_mem);
+  const std::size_t mapped_after = runner->account->mapped_bytes();
+  CHECK(mapped_before > keep_bytes);
+  CHECK(runner->trim_calls > 0);
+  CHECK(concurrent_acquire_ok);
+  CHECK(mapped_after == keep_bytes);
+  CHECK(mapped_after > 0);
+}
+
+TEST_CASE("RelieveHostPressureWorksWhenRamCacheOff") {
+  constexpr std::size_t kPage = mem::kPageBytes;
+  static constexpr mem::RegionShape kShape{.row_bytes = kPage / 1000,
+                                           .rows = 8000};
+  class RamOffRunner final : public Runner {
+  public:
+    mutable std::shared_ptr<mem::StateAccount> account;
+    mutable std::size_t trim_calls{};
+    mutable std::size_t release_host_calls{};
+    RamOffRunner() {
+      release_host = [this](std::size_t) -> std::size_t {
+        ++release_host_calls;
+        return 0;
+      };
+    }
+    TextRunnerDescriptor Descriptor() const override {
+      auto descriptor = Runner::Descriptor();
+      descriptor.max_context = 8000;
+      return descriptor;
+    }
+    std::unique_ptr<TextRunnerState> BindComponentState(
+        cache::Adapter& adapter, cache::Slot& slot) const override {
+      auto state = Runner::BindComponentState(adapter, slot);
+      if (!account) {
+        account = std::make_shared<mem::StateAccount>();
+        account->AddRegion(
+            kShape, 1, [this, raw = account.get()](std::size_t rows) {
+              ++trim_calls;
+              const auto keep = mem::RegionPageBytes(kShape, rows);
+              if (raw->mapped_bytes() > keep)
+                raw->OnUnmap(raw->mapped_bytes() - keep);
+            });
+      }
+      dynamic_cast<State&>(*state).account = account;
+      return state;
+    }
+  };
+  auto runner = std::make_shared<RamOffRunner>();
+  ComponentTextCache cache(runner, 1, 0, std::nullopt, false, 0, false);
+  std::vector<TextRunnerToken> turn1(500);
+  std::iota(turn1.begin(), turn1.end(), 100);
+  {
+    auto lease = cache.Acquire(turn1, {}, {}, true, 0, true);
+    REQUIRE(lease);
+    auto& state = dynamic_cast<State&>(lease->state());
+    runner->adapter->Append(state.slot, turn1, turn1);
+    REQUIRE(state.account->OnMap(5 * kPage));
+    (void)lease->Commit({}, {}, turn1);
+  }
+  const std::size_t keep_bytes = runner->account->BytesFor(turn1.size());
+  const ext::HostMemorySample low_mem{.available = std::uint64_t{1} << 30};
+  (void)cache.RelieveHostPressure(low_mem);
+  CHECK(runner->trim_calls > 0);
+  CHECK(runner->account->mapped_bytes() == keep_bytes);
+  CHECK(runner->release_host_calls > 0);
+}
+
 // A failed fill of the expert cache only costs speed, but a lost GPU stops the
 // startup, also when the fill itself reported no failure (#2609).
 TEST_CASE("ExpertFitNeedsTheGpu") {
