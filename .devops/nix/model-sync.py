@@ -13,7 +13,9 @@ LINKS = ("https://huggingface.co/", "https://hf.co/")
 def sync(binary, models, clean=False):
     listing = json.loads(subprocess.check_output(
         [binary, "model", "list", "--json"], text=True))
-    rows = {row["id"]: row for row in listing["models"]}
+    # An adapter's ID may be the one of a model an extension offers.
+    rows = {row["id"]: row for row in listing["models"]
+            if not (row.get("source") or "").startswith(LINKS)}
     sources = {row.get("source") for row in listing["models"]}
     errors = []
     for model in models:

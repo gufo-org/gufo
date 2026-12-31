@@ -65,7 +65,8 @@ impl Link {
             "tree" => true,
             _ => return None,
         };
-        let revision = parts.next()?.to_owned();
+        // Escapes have one spelling, so that the same revision compares equal.
+        let revision = parts.next()?.replace("%2f", "%2F");
         let path = decode(parts.next().unwrap_or_default())?;
         let valid = match path.is_empty() {
             true => folder,
@@ -140,14 +141,17 @@ fn id(text: &str) -> String {
 }
 
 /// The ID of the adapter `path` of `repo`: its file name; when that is
-/// `taken`, with the repository in front, then also with the folder.
+/// `taken`, with the repository in front, then also with the folder, then
+/// also with a number.
 fn free_id(repo: &str, path: &str, taken: &dyn Fn(&str) -> bool) -> Result<String> {
     let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
     let file = stem.rsplit('/').next().unwrap_or(stem);
-    let candidates = [id(file), id(&format!("{repo}-{file}")), id(&format!("{repo}-{stem}"))];
+    let full = id(&format!("{repo}-{stem}"));
+    let numbered = (2..100).map(|n| format!("{full}-{n}"));
+    let named = [id(file), id(&format!("{repo}-{file}")), full.clone()];
     let free =
         |id: &String| pattern::id(id.as_bytes()) && !is_reserved(id.as_bytes()) && !taken(id);
-    candidates.into_iter().find(free).ok_or_else(|| {
+    named.into_iter().chain(numbered).find(free).ok_or_else(|| {
         message!("the ID of {path} from {repo} is already in use; remove that model first")
     })
 }
@@ -243,6 +247,7 @@ mod tests {
         let link = |text: &str| Link::parse(format!("https://hf.co/{text}").as_bytes()).unwrap();
         let request = link("O/N/blob/refs%2Fpr%2F1/a.gguf");
         assert_eq!(request.canonical(), "https://huggingface.co/O/N/blob/refs%2Fpr%2F1/a.gguf");
+        assert_eq!(link("O/N/blob/refs%2fpr%2f1/a.gguf"), request);
         let (file, repo) = (link("O/N/blob/main/a.gguf"), link("o/n/blob/main/a.gguf"));
         assert!(file.same(&repo) && !file.same(&link("O/N/blob/main/A.gguf")));
         assert!(!file.is_pinned() && link(&format!("O/N/tree/{}", "a1".repeat(20))).is_pinned());
@@ -270,7 +275,8 @@ mod tests {
         assert_eq!(get("a.gguf", &["a"]).unwrap(), "own-repo-a");
         assert_eq!(get("blobs.gguf", &[]).unwrap(), "own-repo-blobs");
         assert_eq!(get("s/a.gguf", &["a", "own-repo-a"]).unwrap(), "own-repo-s-a");
-        assert!(get("a.gguf", &["a", "own-repo-a"]).is_err());
+        assert_eq!(get("a.gguf", &["a", "own-repo-a"]).unwrap(), "own-repo-a-2");
+        assert!(free_id("Own/Repo", "a.gguf", &|_| true).is_err());
         assert!(is_shard("x/m-00001-of-00007.gguf") && !is_shard("one-of-two.gguf"));
     }
 }
