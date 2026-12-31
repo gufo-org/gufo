@@ -1405,8 +1405,7 @@ __global__ void __launch_bounds__(256)
     o[n * 512 + rr * 32 + l] = byte;
   }
   if (t == 0) {
-    *(__half*)(o + 1280 + rr * 4) = hd;
-    *(__half*)(o + 1280 + rr * 4 + 2) = hm;
+    *(__half2*)(o + 1280 + rr * 4) = __halves2half2(hd, hm);
   }
 }
 
