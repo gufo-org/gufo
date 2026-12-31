@@ -8,10 +8,10 @@
 TEST_CASE("RetokenizedAnswerContinuesTheLiveFrontier") {
   // 50 stands for <|im_end|>; the template trims whitespace before it.
   static const std::map<TextRunnerToken, std::string> pieces{
-      {20, "sk"},  {21, "\xC3\xBD"},  {22, "sk\xC3\xBD"}, {30, "L"},
-      {31, "iev"}, {32, "Lie"},       {33, "v"},          {34, "iex"},
-      {40, "."},   {41, ".\n\n"},     {42, "\n\n"},       {43, "\xE3\x80\x80"},
-      {44, " "},   {50, "<|im_end|>"}};
+      {20, "sk"},  {21, "\xC3\xBD"}, {22, "sk\xC3\xBD"}, {30, "L"},
+      {31, "iev"}, {32, "Lie"},      {33, "v"},          {34, "iex"},
+      {40, "."},   {41, ".\n\n"},    {42, "\n\n"},       {43, "\xE3\x80\x80"},
+      {44, " "},   {45, " \n"},      {50, "<|im_end|>"}, {51, "</think>"}};
   class TextRunner final : public Runner, public ext::TextLoraCapability {
   public:
     std::vector<TextRunnerToken> Tokenize(
@@ -582,6 +582,20 @@ TEST_CASE("RetokenizedAnswerContinuesTheLiveFrontier") {
   assert(!align({1, 40, 33}, {1, 40, 50, 6}));
   // A fragment that does not tokenize back to itself ("ie" of "Lie").
   assert(!align({1, 30}, {1, 32, 50}));
+  // The response parser trims the end of the reasoning, wherever the next text
+  // of the reply splits.
+  assert((align({1, 32, 40, 45, 51, 32, 50}, {1, 32, 40, 51, 32, 50, 6}) ==
+          Tokens{1, 32, 40, 45, 51, 32, 50, 6}));
+  assert((align({1, 32, 41, 51, 32, 33, 50}, {1, 32, 40, 51, 30, 31, 50, 6}) ==
+          Tokens{1, 32, 41, 51, 32, 33, 50, 6}));
+  // Not without a template, in a prompt the model did not answer, where other
+  // text follows, or for text.
+  assert(!align({1, 32, 40, 45, 51, 32, 50}, {1, 32, 40, 51, 32, 50, 6}, 1,
+                false));
+  assert(!align({1, 32, 40, 45, 51, 32, 50}, {1, 32, 40, 51, 32, 50, 6}, 5));
+  assert(!align({1, 32, 40, 45, 51, 32, 50}, {1, 32, 40, 32, 50, 6}));
+  assert(!align({1, 32, 40, 45, 51, 32, 50}, {1, 32, 40, 51, 34, 50, 6}));
+  assert(!align({1, 32, 33, 51, 32, 50}, {1, 32, 51, 32, 50, 6}));
   // Whitespace a client removed inside a reply, or from a prompt the model
   // did not answer, is an edit, as is any whitespace without a template.
   assert(!align({1, 40, 42, 32, 33, 50}, {1, 40, 32, 33, 50, 6}));
