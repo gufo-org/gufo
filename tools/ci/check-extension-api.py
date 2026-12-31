@@ -64,6 +64,7 @@ FAMILIES = "include/gufo/ext/families"
 # A model layer without an entry may not reach src/models/ at all.
 MODEL_SOURCES = {
     ("qwen", "flash_next"): "src/models/qwen38_flash_next",
+    ("qwen", "qwen"): "src/models/qwen",
     ("qwen", "qwen4_35b_a3b"): "src/models/qwen4_35b_a3b",
 }
 COMMENT_OR_STRING = re.compile(r'R"(?P<raw>[^ ()\\\t\r\n]{0,16})\([\s\S]*?\)(?P=raw)"|'
