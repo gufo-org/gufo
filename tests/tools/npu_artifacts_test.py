@@ -149,6 +149,7 @@ class NpuArtifactsTest(unittest.TestCase):
                                          str(root / f'installed-{required}')],
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode == 0, required == 'OFF', result.stdout + result.stderr)
+                self.assertEqual('INSTALL cannot find' in result.stderr, required == 'ON', result.stderr)
 
     def test_prebuilt_install_and_completeness(self):
         with tempfile.TemporaryDirectory() as tmp:

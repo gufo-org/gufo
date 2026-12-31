@@ -7,7 +7,8 @@
 # Peano from PEANO_INSTALL_DIR (default: the llvm-aie wheel in that Python).
 # Without one, designs and their device tests are skipped; runtimes then load
 # designs from directories given at run time.
-# GUFO_NPU_DESIGNS_REQUIRED=ON (release builds) makes a missing IRON an error.
+# GUFO_NPU_DESIGNS_REQUIRED=ON (release builds) makes a missing IRON an error,
+# and installing without the compiled designs too.
 # GUFO_NPU_PREBUILT_DESIGNS=<dir> installs designs compiled elsewhere
 # (<dir>/<name>/, e.g. the Nix npu-designs derivation) instead.
 include_guard(GLOBAL)
@@ -33,7 +34,7 @@ if(NOT _gufo_iron_default AND WIN32 AND EXISTS "C:/iron/Scripts/python.exe")
 endif()
 set(GUFO_IRON_PYTHON "${_gufo_iron_default}" CACHE FILEPATH
   "Python with mlir-aie (IRON) for compiling NPU designs; empty skips them")
-option(GUFO_NPU_DESIGNS_REQUIRED "Fail configure when the NPU designs cannot be compiled" OFF)
+option(GUFO_NPU_DESIGNS_REQUIRED "Fail when the NPU designs cannot be compiled or, at install, were not" OFF)
 # IRON caches compiled designs and kernel objects here, keyed on their inputs;
 # CI keeps it across runs so unchanged designs are not recompiled. Default:
 # the build tree (sandboxed builds have no writable home).
