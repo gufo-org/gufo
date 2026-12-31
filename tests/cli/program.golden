@@ -528,8 +528,8 @@ Usage: gufo model <COMMAND>
 
 Commands:
   list     List every model, the extension that offers it and what is installed
-  install  Download a model by its ID, or by its Hugging Face repository <OWNER>/<NAME>, e.g. loom-fun/<NAME> for any Loom package
-  update   Move installed models to the files their extension pins now
+  install  Download a model by its ID, or by its Hugging Face repository <OWNER>/<NAME>, e.g. loom-fun/<NAME> for any Loom package. The link of a LoRA adapter's file or folder on huggingface.co installs that adapter
+  update   Move installed models to the files their extension pins now, and adapters to what their link names
   remove   Remove a model and the files no other model uses
   verify   Check installed files against their SHA-256
   clean    List what in the model directory no kept model needs; --delete deletes what gufo model wrote there
@@ -538,7 +538,8 @@ Options:
   -h, --help  Print help
 
 A model installed by repository goes by that repository everywhere.
-Pass an installed model's ID or repository to --model to use it.
+Pass an installed model's ID or repository to --model to use it, and an
+installed LoRA adapter's ID to --lora.
 Models live in
 $GUFO_MODELS_DIR, else $XDG_DATA_HOME/gufo/models. HF_TOKEN, or the
 token `hf auth login` saved, is sent to Hugging Face for gated models
