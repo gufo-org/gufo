@@ -1075,3 +1075,164 @@ TEST_CASE("OverRamCaptureStagesPrivateStateUnderPressure") {
   OverRamCaptureStagesPrivateStateUnderPressure(false);
   OverRamCaptureStagesPrivateStateUnderPressure(true);
 }
+
+TEST_CASE("LiveFrontierPreservedWithoutStableFallback") {
+  auto runner = std::make_shared<RefusingRunner>();
+  runner->refuse_allocations = true;
+  ComponentTextCache cache(runner, 1, 1 << 22, {});
+  std::vector<TextRunnerToken> prompt1(12);
+  std::iota(prompt1.begin(), prompt1.end(), 10);
+  std::vector<TextRunnerToken> live = prompt1;
+  live.insert(live.end(), {201, 202, 203, 204});
+  {
+    auto lease = cache.Acquire(prompt1, {}, {}, true, 0, true);
+    REQUIRE(lease);
+    auto& state = dynamic_cast<State&>(lease->state());
+    runner->adapter->Append(state.slot, live, live);
+    (void)lease->Commit(prompt1, {}, live);
+  }
+  std::vector<TextRunnerToken> prompt2 = live;
+  prompt2.push_back(301);
+  prompt2.push_back(302);
+  // Even with capture=true and zero checkpoints, live frontier is preserved.
+  auto lease = cache.Acquire(prompt2, {}, {}, /*reuse=*/true, /*stable=*/14,
+                             /*capture=*/true);
+  REQUIRE(lease);
+  CHECK(lease->cached_tokens() == 16);
+  // Allow capture now: resuming without attested fallback must NOT stamp
+  // established_stable_prefix=14 onto subsequent checkpoints.
+  runner->refuse_allocations = false;
+  auto& state = dynamic_cast<State&>(lease->state());
+  const std::vector<TextRunnerToken> tail(prompt2.begin() + 16, prompt2.end());
+  runner->adapter->Append(state.slot, tail, tail);
+  const auto bytes = lease->CaptureBytes();
+  REQUIRE(lease->TryReserveSnapshot(bytes, prompt2.size(), false,
+                                    SnapshotPurpose::kContinuation, prompt2));
+  auto snap = lease->Capture();
+  (void)lease->Commit(prompt2, std::move(snap), prompt2);
+  // Invalidate the live slot so only the committed 18-token checkpoint remains.
+  // Because that checkpoint must NOT have stamped stable=14, querying prompt3
+  // (extending prompt2) with stable=14 must reject it for BOTH capture=true
+  // and read-only capture=false queries (cached_tokens == 0).
+  {
+    const std::vector<TextRunnerToken> unrelated{900, 901};
+    auto evict_live = cache.Acquire(unrelated, {}, {}, false, 0, false);
+    REQUIRE(evict_live);
+    evict_live->Invalidate();
+  }
+  std::vector<TextRunnerToken> prompt3 = prompt2;
+  prompt3.push_back(401);
+  {
+    auto check_no_false_attest = cache.Acquire(prompt3, {}, {}, /*reuse=*/true,
+                                               /*stable=*/14, /*capture=*/true);
+    REQUIRE(check_no_false_attest);
+    CHECK(check_no_false_attest->cached_tokens() == 0);
+    check_no_false_attest->Invalidate();
+  }
+  {
+    auto check_read_only_stable_gate = cache.Acquire(
+        prompt3, {}, {}, /*reuse=*/true, /*stable=*/14, /*capture=*/false);
+    REQUIRE(check_read_only_stable_gate);
+    CHECK(check_read_only_stable_gate->cached_tokens() == 0);
+    check_read_only_stable_gate->Invalidate();
+  }
+  {
+    ComponentTextCache ram_off(runner, 1, 0, std::nullopt, false, 0, false);
+    auto l1 = ram_off.Acquire(prompt1, {}, {}, true, 0, true);
+    REQUIRE(l1);
+    auto& s1 = dynamic_cast<State&>(l1->state());
+    runner->adapter->Append(s1.slot, live, live);
+    (void)l1->Commit(prompt1, {}, live);
+    auto l2 = ram_off.Acquire(prompt2, {}, {}, /*reuse=*/true, /*stable=*/14,
+                              /*capture=*/true);
+    REQUIRE(l2);
+    CHECK(l2->cached_tokens() == 16);
+    l2->Invalidate();
+  }
+  {
+    ComponentTextCache read_only_test(runner, 1, 1 << 22, {});
+    auto l1 = read_only_test.Acquire(prompt1, {}, {}, true, 0, true);
+    REQUIRE(l1);
+    auto& s1 = dynamic_cast<State&>(l1->state());
+    runner->adapter->Append(s1.slot, live, live);
+    (void)l1->Commit(prompt1, {}, live);
+    auto l2 = read_only_test.Acquire(prompt2, {}, {}, /*reuse=*/true,
+                                     /*stable=*/14, /*capture=*/false);
+    REQUIRE(l2);
+    CHECK(l2->cached_tokens() == 16);
+    l2->Invalidate();
+  }
+}
+
+TEST_CASE("ReserveStateAndReclaimStateKeepLiveFrontierWithoutFallback") {
+  constexpr std::size_t kPage = mem::kPageBytes;
+  static constexpr mem::RegionShape kShape{.row_bytes = kPage / 1000,
+                                           .rows = 8000};
+  class SharedSingleRunner final : public Runner {
+  public:
+    mutable std::shared_ptr<mem::StateAccount> account;
+    TextRunnerDescriptor Descriptor() const override {
+      auto descriptor = Runner::Descriptor();
+      descriptor.max_context = 8000;
+      return descriptor;
+    }
+    std::unique_ptr<TextRunnerState> BindComponentState(
+        cache::Adapter& adapter, cache::Slot& slot) const override {
+      auto state = Runner::BindComponentState(adapter, slot);
+      if (!account) {
+        account = std::make_shared<mem::StateAccount>();
+        account->AddRegion(kShape, 1, [raw = account.get()](std::size_t rows) {
+          const auto keep = mem::RegionPageBytes(kShape, rows);
+          if (raw->mapped_bytes() > keep)
+            raw->OnUnmap(raw->mapped_bytes() - keep);
+        });
+      }
+      dynamic_cast<State&>(*state).account = account;
+      return state;
+    }
+  };
+  struct PromiseCapGuard {
+    mem::StateLedger& ledger;
+    explicit PromiseCapGuard(std::size_t cap)
+        : ledger(mem::StateLedger::Process()) {
+      assert(ledger.ChargedBytes() == 0 && ledger.PromiseCap() == 0);
+      ledger.SetPromiseCap(cap);
+    }
+    ~PromiseCapGuard() { ledger.SetPromiseCap(0); }
+  } guard(6 * kPage);
+
+  auto runner = std::make_shared<SharedSingleRunner>();
+  ComponentTextCache cache(runner, 1, 1 << 22, {});
+  std::vector<TextRunnerToken> prompt1(12);
+  std::iota(prompt1.begin(), prompt1.end(), 10);
+  std::vector<TextRunnerToken> live = prompt1;
+  live.insert(live.end(), {201, 202, 203, 204});
+  {
+    auto claim = cache.ReserveState(5 * kPage, prompt1, nullptr);
+    REQUIRE(claim);
+    auto lease =
+        cache.Acquire(prompt1, {}, {}, true, 0, true, false, prompt1.size(),
+                      &claim->reservation, {}, 0, &claim->pinned_slot, true);
+    REQUIRE(lease);
+    auto& state = dynamic_cast<State&>(lease->state());
+    runner->adapter->Append(state.slot, live, live);
+    claim.reset();
+    REQUIRE(state.account->OnMap(5 * kPage));
+    (void)lease->Commit({}, {}, live);
+  }
+  std::vector<TextRunnerToken> prompt2 = live;
+  prompt2.push_back(301);
+  // ReserveState with stable=14 < live(16) and no fallback must still credit
+  // and pin the live slot instead of letting ReclaimState erase it.
+  auto claim = cache.ReserveState(6 * kPage, prompt2, nullptr, {}, true, 14,
+                                  /*capture=*/true);
+  REQUIRE(claim);
+  CHECK(bool(claim->pinned_slot));
+  CHECK(claim->reservation.bytes() == kPage);
+  auto lease =
+      cache.Acquire(prompt2, {}, {}, true, 14, true, false, prompt2.size(),
+                    &claim->reservation, {}, 0, &claim->pinned_slot, true);
+  REQUIRE(lease);
+  CHECK(lease->cached_tokens() == 16);
+  lease->Invalidate();
+}

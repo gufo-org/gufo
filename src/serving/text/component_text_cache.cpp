@@ -1564,6 +1564,21 @@ struct ComponentTextCache::Impl {
     }
     return accepted ? bytes : skipped("queue_refused");
   }
+  cache::PrefixQuery MakeQueryLocked(const cache::Identity& compatibility,
+                                     std::span<const ContinuationToken> prompt,
+                                     const cache::InputIdentity& input,
+                                     std::size_t stable, bool reuse) const {
+    return MakePrefixQuery(
+        compatibility, prompt, input, stable, reuse,
+        ram_enabled || catalog != nullptr || queue != nullptr);
+  }
+  cache::PrefixLookup LookupLocked(const cache::Identity& compatibility,
+                                   std::span<const ContinuationToken> prompt,
+                                   const cache::InputIdentity& input,
+                                   std::size_t stable, bool reuse) const {
+    return index.Lookup(
+        MakeQueryLocked(compatibility, prompt, input, stable, reuse));
+  }
   // A RAM copy of a disk checkpoint, such as the one a disk restore
   // captures again, is already on disk. Demoting it would write it again
   // and pin its backing until that write ends, so the byte pressure that
@@ -2425,8 +2440,7 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
         return {};
       if (impl_->catalog)
         impl_->catalog->Reconcile();
-      found =
-          impl_->index.Lookup({compatibility, prompt, input, stable, reuse});
+      found = impl_->LookupLocked(compatibility, prompt, input, stable, reuse);
       // A miss reports how far a stored prompt agreed, so an empty cache can
       // be told apart from one holding only incompatible boundaries.
       if (reuse && !found.selected)
@@ -2552,8 +2566,9 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
       std::optional<Impl::WriteWait> wait;
       try {
         wait = impl_->AwaitedWrites(
-            *entry, {compatibility, prompt, input, stable, reuse}, found,
-            waited_checkpoint);
+            *entry,
+            impl_->MakeQueryLocked(compatibility, prompt, input, stable, reuse),
+            found, waited_checkpoint);
       } catch (...) {
         // Waiting is optional: without a lookup or estimate, proceed.
       }
@@ -2648,6 +2663,11 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
     bool restored = bool(live);
     if (live) {
       request.cached = found.selected->boundary;
+      // Resuming a live frontier past `stable` without an attested fallback
+      // must not stamp a fabricated established_stable_prefix onto later
+      // captures.
+      if (!found.fallback_attested && request.cached > request.stable)
+        request.stable = 0;
       request.reply_starts = std::move(reply_starts);
       request.reply_ends = std::move(reply_ends);
     }
@@ -3046,26 +3066,9 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
                                                  : "no_checkpoint",
                              request.cached ? 0 : common,
                              request.cached ? request.cached : nearest};
-    Logger::Info("cache",
-                 "schema=component-cache-v1 event=acquire reuse=" +
-                     std::string(live               ? "live"
-                                 : request.disk_hit ? "disk"
-                                 : request.cached   ? "ram"
-                                                    : "none") +
-                     " selected_tokens=" + std::to_string(request.cached) +
-                     " restored_bytes=" + std::to_string(request.restored) +
-                     " remapped_bytes=" + std::to_string(request.remapped));
-    if (const auto estimate = impl_->resources->adapter->Cost())
-      Logger::Info(
-          "cache",
-          "schema=component-cache-v1 event=cost_estimate from=" +
-              std::to_string(request.cached) +
-              " to=" + std::to_string(prompt.size()) + " prefill_ms=" +
-              std::to_string(1000 * estimate->PrefillSeconds(request.cached,
-                                                             prompt.size())) +
-              " restore_ms=" +
-              std::to_string(1000 * estimate->RestoreSeconds(
-                                        request.restored, request.disk_hit)));
+    LogAcquireResult(bool(live), request.disk_hit, request.cached,
+                     request.restored, request.remapped, prompt.size(),
+                     impl_->resources->adapter->Cost());
     return lease;
   } catch (...) {
     if (lease)
@@ -3142,8 +3145,8 @@ std::shared_ptr<const std::atomic<bool>> ComponentTextCache::WarmDisk(
     const auto* compatibility = impl_->TreeOf(SelectionOf(context));
     if (!compatibility)
       return nullptr;
-    const auto found =
-        impl_->index.Lookup({*compatibility, prompt, input, stable, true});
+    const auto found = impl_->LookupLocked(*compatibility, prompt, input,
+                                           stable, /*reuse=*/true);
     const auto& selected = found.selected;
     if (!selected || selected->live || selected->checkpoint ||
         !selected->durable)
@@ -4187,8 +4190,8 @@ std::optional<ComponentTextCache::StateClaim> ComponentTextCache::ReserveState(
         reuse ? impl_->TreeOf(SelectionOf(context)) : nullptr;
     if (compatibility) {
       const auto input = Inputs(prompt.size(), context);
-      const auto found = impl_->index.Lookup(
-          {*compatibility, prompt, input, lookup_stable, /*reuse=*/true});
+      const auto found = impl_->LookupLocked(*compatibility, prompt, input,
+                                             lookup_stable, /*reuse=*/true);
       if (found.selected && found.selected->live) {
         const std::size_t slot = found.selected->live->slot.value - 1;
         auto& selected = *impl_->entries.at(slot);
@@ -4399,9 +4402,9 @@ bool ComponentTextCache::ReclaimState(std::size_t bytes,
     if (reuse) {
       const auto input = Inputs(prompt.size(), context);
       if (const auto* compatibility = impl_->TreeOf(SelectionOf(context))) {
-        const auto found = impl_->index.Lookup({*compatibility, prompt, input,
-                                                std::min(stable, prompt.size()),
-                                                /*reuse=*/true});
+        const auto found = impl_->LookupLocked(*compatibility, prompt, input,
+                                               std::min(stable, prompt.size()),
+                                               /*reuse=*/true);
         if (found.selected && found.selected->live)
           keep = found.selected->live->slot.value - 1;
       }
