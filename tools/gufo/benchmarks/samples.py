@@ -79,16 +79,28 @@ def example_problems(example: Any) -> list[str]:
     return problems
 
 
-def _decision_problems(sample: dict[str, Any], runs: Any) -> list[str]:
+def _answers_text(document: dict[str, Any] | None) -> bool:
+    """Whether the document has a measured text request: then the model answers the text examples too."""
+    return any(result.get("status") == "measured" and (result.get("params") or {}).get("workload") == "text"
+               for suite in (document or {}).get("suites") or [] if suite.get("id") == "requests"
+               for result in suite.get("results") or [])
+
+
+def _decision_problems(sample: dict[str, Any], runs: Any, answers_text: bool) -> list[str]:
     """Problems in a stored decision example beyond its files."""
     problems = example_problems(sample)
     if sample.get("set") not in EXAMPLE_SETS:
         problems.append(f"set: one of {', '.join(EXAMPLE_SETS)}")
-    if runs is not None and sample.get("run") not in runs:
+    # Nothing measured, no run: a model that declines every request has none to name.
+    declined = "unsupported" in sample and "run" not in sample
+    if runs is not None and not declined and sample.get("run") not in runs:
         problems.append(f"run: {sample.get('run')!r} is no run of benchmarks.json; run the `requests` table again")
     if "unsupported" in sample:
-        if not _text(sample["unsupported"], MAX_MEDIA_TEXT) or "answers" in sample or "media" not in sample:
-            problems.append("unsupported: a reason, without answers, for an example with a picture or recording")
+        if not _text(sample["unsupported"], MAX_MEDIA_TEXT) or "answers" in sample:
+            problems.append("unsupported: a reason, without answers")
+        elif "media" not in sample and (sample.get("set") != "standard" or answers_text):
+            problems.append("unsupported: for an example with a picture or recording, or a standard one of a model "
+                            "that answers no text request")
         return problems
     answers, questions = sample.get("answers"), sample.get("questions")
     if not isinstance(answers, dict) or not isinstance(questions, dict) or set(answers) != set(questions):
@@ -135,7 +147,7 @@ def samples_problems(model_dir: Path, document: dict[str, Any] | None = None,
             problems.append(f"{at}.id: a unique string")
         ids.add(sample.get("id"))
         if kind == "decision":
-            problems += [f"{at}.{problem}" for problem in _decision_problems(sample, runs)]
+            problems += [f"{at}.{problem}" for problem in _decision_problems(sample, runs, _answers_text(document))]
         fields = [SAMPLE_KINDS[kind]] if SAMPLE_KINDS[kind] else [k for k in SAMPLE_SUFFIXES if k in sample]
         for field in fields:
             name = sample.get(field)
