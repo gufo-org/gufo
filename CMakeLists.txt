@@ -409,6 +409,7 @@ add_subdirectory(src/runtime/mem)
 
 if (ENGINE_ENABLE_HIP)
   add_library(gufo_mem_hip STATIC src/runtime/hip/address_space.cpp
+    src/runtime/hip/device_memory.cpp
     src/runtime/hip/state_page_pool.cpp
     src/runtime/hip/state_lendable_range.cpp src/runtime/hip/state_region.cpp
     src/runtime/hip/state_shared_page.cpp src/runtime/hip/scratch_arena.cpp

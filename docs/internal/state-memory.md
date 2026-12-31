@@ -5,7 +5,8 @@ device address for its full size but takes physical memory only for the rows
 it writes. This page explains how that works and the rules for code that uses
 it. The package is `src/runtime/mem` (HIP-free) with its HIP backend in
 `src/runtime/hip/state_*`; extensions reach both through
-`gufo/ext/experimental/state_memory.hpp`.
+`gufo/ext/experimental/state_memory.hpp`. The free-memory reading alone,
+`mem::MemGetInfo`, is in the promised `gufo/ext/device_memory.hpp`.
 
 ## Regions
 

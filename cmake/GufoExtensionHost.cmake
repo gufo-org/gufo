@@ -82,7 +82,7 @@ function(gufo_extension_host target)
   set(libraries gufo_ext_runtime gufo_logging gufo_json gufo_safetensors gufo_platform
     gufo_npu gufo_core gufo_cache)
   if(ENGINE_ENABLE_HIP)
-    list(APPEND libraries gufo_cache_hip gufo_hip_host)
+    list(APPEND libraries gufo_cache_hip gufo_hip_host gufo_mem_hip)
   endif()
   # Modules link the Qwen family and built-in extensions' exports compile-only
   # (gufo_extension_target), so their objects stay here too. Not on Windows

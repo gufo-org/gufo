@@ -158,7 +158,6 @@ src/runtime/hip/snapshot_transfer.hpp
 src/runtime/hip/state_memory.hpp
 src/runtime/hip/state_region.hpp
 src/runtime/hip/state_shared_page.hpp
-src/runtime/hip/weight_upload.hpp
 src/runtime/lora/adapter.hpp
 src/runtime/lora/device_lora.hpp
 src/runtime/lora/lora_leases.hpp
@@ -170,7 +169,6 @@ src/runtime/mem/ledger.hpp
 src/runtime/mem/releasable.hpp
 src/runtime/mem/remap_barrier.hpp
 src/runtime/mem/shared_rows.hpp
-src/runtime/quant/ggml_dequant.hpp
 src/runtime/quant/ggml_gemm.hpp
 src/runtime/speculative/dflash2/dflash2_drafter.hpp
 src/runtime/speculative/prompt_views.hpp

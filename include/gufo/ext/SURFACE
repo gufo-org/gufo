@@ -9,6 +9,7 @@ include/gufo/ext/continuation.hpp
 include/gufo/ext/core_options.def
 include/gufo/ext/crypto.hpp
 include/gufo/ext/decision.hpp
+include/gufo/ext/device_memory.hpp
 include/gufo/ext/device_probe.hpp
 include/gufo/ext/draft_backend.hpp
 include/gufo/ext/embeddings.hpp
@@ -76,6 +77,7 @@ include/gufo/ext/families/qwen/vision/device_input.hpp
 include/gufo/ext/families/qwen/vision/encoder.hpp
 include/gufo/ext/families/qwen/vision/image_cache.hpp
 include/gufo/ext/families/qwen/vision/prompt.hpp
+include/gufo/ext/ggml_dequant.hpp
 include/gufo/ext/gguf_identity.hpp
 include/gufo/ext/gguf_reader.hpp
 include/gufo/ext/host.hpp
@@ -116,6 +118,7 @@ include/gufo/ext/types.hpp
 include/gufo/ext/utf8.hpp
 include/gufo/ext/version.hpp
 include/gufo/ext/video.hpp
+include/gufo/ext/weight_upload.hpp
 src/ext/asr.hpp
 src/ext/audio_generation.hpp
 src/ext/continuation.hpp
@@ -243,6 +246,7 @@ src/runtime/hip/detail/gemv_dispatcher.hpp
 src/runtime/hip/detail/hip_graph_decode_executor.hpp
 src/runtime/hip/detail/hipblaslt_plan_database.hpp
 src/runtime/hip/device_error.hpp
+src/runtime/hip/device_memory.hpp
 src/runtime/hip/expert_stream/residency.hpp
 src/runtime/hip/expert_stream/store.hpp
 src/runtime/hip/expert_stream/store_setup.hpp
