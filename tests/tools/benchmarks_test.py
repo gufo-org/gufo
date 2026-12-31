@@ -1761,7 +1761,8 @@ class CompanionRunnerTest(unittest.TestCase):
         target.write_bytes(source.read_bytes()[:16])
 
     def _decision_run(self, directory: Path, *, ignores_pictures: bool = False, examples: list | None = None,
-                      audio_status: int = 400, max_words: int = 4096, edit=lambda tables: None) -> dict:
+                      audio_status: int = 400, max_words: int = 4096, own_format: bool = False,
+                      answers_examples: bool = False, edit=lambda tables: None) -> dict:
         """`model-bench run` of an extension's decision model without audio, against a stub server."""
         from gufo.model_bench import companion
 
@@ -1769,6 +1770,8 @@ class CompanionRunnerTest(unittest.TestCase):
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 status = audio_status if "files" in body else 400 if len(body["state"].split()) > max_words else 200
+                if own_format and not (answers_examples and "Ticket" not in body["state"]):
+                    status = 400
                 if status != 200:
                     self.send_response(status)
                     self.send_header("Content-Length", "0")
@@ -1892,6 +1895,36 @@ class CompanionRunnerTest(unittest.TestCase):
                 lambda s, _: (s["refund"].pop("answers"), s["refund"].update(unsupported="Fails."))))
             self.assertIn("a file name in samples/", problems(lambda s, _: s["card"].update(image="../card.webp")))
         self.assertEqual(bench.samples_problems(directory, None, REGISTRY), [])  # a model without examples yet
+
+    @staticmethod
+    def _decline_all(tables) -> None:
+        for table in ("requests", "memory"):
+            for point in tables[table]["points"]:
+                point["unsupported"] = "Takes token lists, not questions."
+
+    def test_a_model_with_its_own_request_format_declines_the_text_examples(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            directory = Path(scratch)
+            document = self._decision_run(directory, examples=[], own_format=True, edit=self._decline_all)
+            self.assertEqual(bench.samples_problems(directory, document, REGISTRY), [])
+            manifest = json.loads((directory / "samples/samples.json").read_text(encoding="utf-8"))
+            self.assertEqual({s["id"] for s in manifest["samples"]},
+                             set(REGISTRY["profiles"]["decision"]["examples"]))
+            for sample in manifest["samples"]:
+                self.assertEqual(sample["unsupported"], "Takes token lists, not questions.")
+                self.assertNotIn("answers", sample)
+            # A model that answers a text request cannot decline the text examples.
+            requests = next(s for s in document["suites"] if s["id"] == "requests")
+            requests["results"][0]["status"] = "measured"
+            for suite in ({"id": "requests"}, {"id": "requests-q4", "variant": "q4"}):
+                requests.update(suite)
+                self.assertIn("that answers no text request", "\n".join(
+                    bench.samples_problems(directory, document, REGISTRY)))
+
+    def test_a_declined_text_example_must_be_refused(self):
+        with tempfile.TemporaryDirectory() as scratch, self.assertRaisesRegex(SystemExit, "the model answers example"):
+            self._decision_run(Path(scratch), examples=[], own_format=True, answers_examples=True,
+                               edit=self._decline_all)
 
     def test_custom_examples_have_limits(self):
         cases = {"inside the benchmark directory": {"image": "../card.png"},

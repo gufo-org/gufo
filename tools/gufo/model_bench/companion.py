@@ -1153,11 +1153,23 @@ def answer_example(url: str, example: dict[str, Any], path: Path | None) -> dict
     return {**example, "answers": response.json()["answers"]}
 
 
+def check_declined(url: str, example: dict[str, Any]) -> None:
+    """Send a text example of a model that takes no text request once: the server must refuse it (HTTP 4xx)."""
+    try:
+        answer_example(url, example, None)
+    except RuntimeError as error:
+        if 400 <= getattr(error.__cause__, "code", 0) < 500:
+            return
+        raise
+    raise SystemExit(f"the model answers example {example['id']!r}; remove the `unsupported` reasons of the "
+                     "text points from bench.json")
+
+
 def save_examples(session: Session, answered: list[tuple[dict[str, Any], Path | None]], run_id: str | None) -> None:
     """Store the answered examples as samples of `run_id`, with a compressed copy of each file sent."""
     samples = []
     for example, path in answered:
-        sample = {**example, "run": run_id}
+        sample = {**example, "run": run_id} if run_id else dict(example)
         if path is not None and "answers" in sample:
             field, suffix, args = (("image", ".webp", ["-c:v", "libwebp", "-quality", "82", "-frames:v", "1"])
                                    if "image" in sample else ("audio", ".opus", ["-c:a", "libopus", "-b:a", "32k"]))
@@ -1187,6 +1199,8 @@ def run_decision(session: Session, table: TableSpec) -> None:
     if examples and ffmpeg() is None:
         raise SystemExit("the examples need ffmpeg on PATH (run in `nix develop`), or pass --no-samples")
     media = {params["workload"]: reason for params, reason in decision_points(table) if params["workload"] != "text"}
+    text = [reason for params, reason in decision_points(table) if params["workload"] == "text"]
+    no_text = text[0] if text and all(text) else None  # a model with a request format of its own
     for example, path in examples:
         kind = next((k for k in EXAMPLE_MEDIA if k in example), None)
         if kind and kind not in media:  # its point shows that the server reads the file
@@ -1195,6 +1209,10 @@ def run_decision(session: Session, table: TableSpec) -> None:
             if example["set"] == "custom":
                 raise SystemExit(f"example {example['id']!r} has an input the model does not take: {media[kind]}")
             example["unsupported"] = media[kind]
+        if not kind and no_text:
+            if example["set"] == "custom":
+                raise SystemExit(f"example {example['id']!r} has an input the model does not take: {no_text}")
+            example["unsupported"] = no_text
     server = session.server(table, variant, "requests")
     results, sizes, answered, case = [], [], [], 0
     with server:
@@ -1224,6 +1242,8 @@ def run_decision(session: Session, table: TableSpec) -> None:
             sizes.append(f"{label}: {tokens}")
             print(f"{table.id} {label}: {wall * 1000:.1f} ms, {tokens} input tokens")
         for example, path in examples:  # after every timed request
+            if "unsupported" in example and path is None:
+                check_declined(server.base_url, example)
             answered.append((example if "unsupported" in example else
                              answer_example(server.base_url, example, path), path))
     wait_process_exit(server)
@@ -1241,7 +1261,7 @@ def run_decision_memory(session: Session, table: TableSpec, inputs: dict[str, An
     skipped = {(p["input_words"], p["questions"]) for t in session.config.tables() if decision_base(t) == "requests"
                for p, reason in decision_points(t) if reason and p["workload"] == "text"}
     shapes["text"] = [s for s in shapes["text"] if s not in skipped]
-    if not shapes["text"]:
+    if not shapes["text"] and any(p["workload"] == "text" and not reason for p, reason in decision_points(table)):
         raise SystemExit(f"{table.id}: the requests table marks both text requests of this row unsupported")
     results, before, command = [], [], []
     for params, unsupported in decision_points(table):

@@ -426,7 +426,9 @@ or averaged over them and no highlight comes from them.
 - **Standard examples** are the six in
   `tools/gufo/model_bench/decision/examples.json`: four texts, a picture and a
   recording. Every decision model has them; one whose input the model does not
-  take is listed as `unsupported`.
+  take is listed as `unsupported`. A model with a request format of its own
+  marks every `text` point `unsupported`; the driver then checks that the
+  server refuses each text example and lists it with that reason.
 - **Custom examples**, at most six, are optional and chosen by the model's
   author to show what the model is specialized in. They go in `examples` in
   `bench.json`:
