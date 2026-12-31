@@ -2310,10 +2310,10 @@ bool Executor::SampledMtpCandidates(
     const float* logits = selected_logits_;
     return WideMtpCandidates(
         output, sampler, drafts, wide_candidates_,
-        [&](std::size_t first, auto chunk, const auto& tentative, auto tokens) {
+        [&](std::size_t first, auto piece, const auto& tentative, auto tokens) {
           selected_logits_ = logits + first * config().vocab_size;
           const bool ok =
-              SampledMtpCandidates(chunk, tentative, tokens, error_msg);
+              SampledMtpCandidates(piece, tentative, tokens, error_msg);
           selected_logits_ = logits;
           return ok;
         });
