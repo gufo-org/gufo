@@ -376,6 +376,39 @@ Rejected or not taken:
 - **Predicted experts.** Reading the experts that the layer is likely to route
   to before the router has run: with a perfect guess 4 us less per layer, with
   72% of them right nothing, with 41% slower.
+- **Fewer exchanges in a layer** (January 1, unequal pair, `UD-Q4_K_XL`).
+  Dividing `o_b` and the down projections by columns instead of rows would
+  remove two of a layer's five exchanges, double the size of the two behind
+  them, and sum in another order than one host does. Two builds with the same
+  wrong values on purpose, and so the same text, bound the gain: 27.43 → 27.12 ms
+  a token in plain decode with both exchanges left out, 1.1%. The read-ahead
+  already fills an exchange's time with reads. Not built.
+- **32 rows of a packed matrix side by side** (January 1, as above, same bits
+  and text): 256 values of each row in turn for `q_b`, `o_a` and `o_b`, so that
+  a wave of 32 rows reads one stretch. Standalone with weights from DRAM, two to
+  eight rows took 1-4% less (`o_a` up to 13% less on the 192 GiB host) and one
+  row of `o_b` 5% more. On the pair, by one start per build against one or two:
+  DSpark +0.7% greedy and +0.8% at default sampling, plain -0.6% and -0.5%; with
+  one row in the kernel for several, DSpark -0.2% and 0.0%, plain -0.9% and
+  -0.7%; only `q_b` stored so, DSpark -0.2% and -0.1%, plain -0.9% and -0.5%.
+- **Packed `Q8_0` in 27 bytes a block instead of 28** (December 31, as above,
+  two alternated starts, same text): 44 codes a value are enough, so two values
+  take 13 bits with their signs. Plain decode +1.0% (38.1 → 38.5 tok/s), DSpark
+  -1.0% greedy and -0.6% at default sampling. The shorter block takes 177 vector
+  instructions and three loads instead of 165 and two. For scale, 28 bytes
+  against the file's 34 are +8.8% in plain decode (35.0 → 38.1).
+- **Dual-issued FMAs in the matvecs of several rows** (December 31,
+  microbenchmark): two sums that share a weight read five registers, and in the
+  best layout of register banks take 0.91 (four rows) and 0.85 (six) of the
+  clocks of single FMAs, 1.2 times as many in a bad one. The compiler pairs a
+  quarter of them by itself. Not tried in a kernel.
+- **How far plain decode is from the memory's limit** (January 1, as above): a
+  token reads at least 5.2 GB of weights on the 192 GiB host and 5.0 GB on the
+  other, counted from the matrices' sizes. At 26.2 ms a token that is about
+  200 GB/s over the whole pass with its exchanges, against 241 GB/s for plain
+  reads and about 215 GB/s for the `Q8_0` matvecs alone. With their weights in
+  the last level cache those matvecs take about half as long (`q_b`: 85 → 40 us
+  at one row, 90 → 57 at six).
 - **The routed down projection unordered behind the shared one**: 665 → 670
   and 644 → 649 us per layer on the two hosts.
 - **Keeping the link's interrupt CPUs out of deep idle.** They wake about 5,900
