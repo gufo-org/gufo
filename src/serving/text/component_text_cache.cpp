@@ -4280,9 +4280,10 @@ std::size_t ComponentTextCache::RelieveHostPressure(
   std::size_t trimmed = 0, released = 0, evicted = 0;
   // 1. Trim unused high-water KV tails of idle sessions BEFORE evicting RAM
   // checkpoints or surrendering backing (works for -j 1 with PromiseCap()==0
-  // and --cache-ram-bytes off too). Mirror ReturnIdleTails(): hold shared_ptr
-  // to each StateAccount without setting entry->busy so a concurrent Acquire
-  // never fails with SlotBusy.
+  // and --cache-ram-bytes off too). As in ReturnIdleTails(), no slot is marked
+  // busy: admission runs on this thread, so none is taken meanwhile. Skipped
+  // are slots whose rows a checkpoint still borrows and those whose cancelled
+  // work has not ended: the unmap would wait for it. A later tick trims them.
   SessionTails tails;
   {
     std::unique_lock lock(impl.mutex);
@@ -4294,7 +4295,8 @@ std::size_t ComponentTextCache::RelieveHostPressure(
     const bool shared = shared_state();
     for (auto& entry : impl.entries) {
       if (entry->busy || entry->reserved || entry->frontier_active ||
-          !entry->account || !entry->slot->PreservationComplete())
+          !entry->account || !entry->slot->PreservationComplete() ||
+          !entry->slot->ExecutionComplete())
         continue;
       const auto observed = Impl::ObservedWrites(*entry).tokens;
       const auto keep = entry->live

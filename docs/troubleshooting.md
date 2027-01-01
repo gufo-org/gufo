@@ -99,8 +99,9 @@ handover, boot with `kho=off` to give that memory back.
   retried; `insufficient_memory_permanent` (507) means the prompt never fits.
 - **Requests fail with `insufficient_memory` (503) while another program
   runs:** the host has less than about 2 GiB of available memory. Gufo
-  finishes running requests, then gives RAM-cache memory back (the log shows
-  `event=host_pressure_release`); retry, or close the other program.
+  finishes running requests, then gives back memory of idle sessions and the
+  RAM cache (the log shows `event=host_pressure_release`); retry, or close the
+  other program.
 - **The log says `cannot pin host memory`:** the kernel may move buffers the
   GPU uses and pause GPU work meanwhile. Raise the locked-memory limit
   (`LimitMEMLOCK=infinity` for a systemd service, `memlock unlimited` in

@@ -63,8 +63,9 @@ which stay at the model's write choke point.
 
 ## Page pool
 
-One pool per device (`mem::PagePool`) creates the pages, never frees them while
-serving, and maps ahead for regions. When regions are reserved, the pool
+One pool per device (`mem::PagePool`) creates the pages, frees them while
+serving only under [host pressure](#pressure-from-other-processes), and maps
+ahead for regions. When regions are reserved, the pool
 creates up to 8 GiB of pages ahead (the expected working set, at load, before
 memory fragments), then keeps 256-512 free pages. It never holds more free
 pages than regions may still map.
@@ -106,6 +107,9 @@ reads. No conversation is lost.
 - While the pool is starved, all of them go.
 - While any cache page is lent, those past the 8,192 rows sessions map ahead
   go. A normal turn stays within them, so it has nothing to unmap or map again.
+- While the host is below its reserve, all of them go, also those of a session
+  without a live frontier whose rows no checkpoint borrows (see
+  [below](#pressure-from-other-processes)).
 
 Lent pages return to the cache, the others to the pool.
 `event=session_tails_released` logs the bytes, sessions and time.
@@ -521,9 +525,12 @@ shows what a release achieved.
 
 - **Give back at idle.** When the text scheduler is idle, on going idle and
   then about once a second, it compares MemAvailable with the host reserve,
-  max(CmaFree, 4 GiB) (`ext::HostReserveShortfallBytes`). Below it, the RAM
-  cache evicts checkpoints, least valuable first, and gives whole state pages
-  and pinned segments back until MemAvailable is 2 GiB above the reserve.
+  max(CmaFree, 4 GiB) (`ext::HostReserveShortfallBytes`). Below it, idle
+  sessions first return the pages past their live frontiers and the page pool
+  its free pages. Then the RAM cache evicts checkpoints, least valuable first,
+  and gives whole state pages and pinned segments back until MemAvailable is
+  2 GiB above the reserve. With `--cache-ram-bytes off` only the first step
+  runs: the backing that stages disk captures stays.
   Disk copies stay. `event=host_pressure_release` logs the shortfall, the
   bytes released, the evictions and the time. The released backing comes
   back as captures need it, under the cache's usual growth rules (free 2 MiB
@@ -535,6 +542,9 @@ shows what a release achieved.
   6 GiB shortfall released 8 GiB in 219 ms (35 evictions), and MemAvailable
   rose by 8.2 GB. Greedy outputs were unchanged afterwards, and the cache
   regrew once the pressure ended.
+- **Refill pause.** For 5 s after it gave pages back, the page pool makes and
+  borrows none ahead of use, or its next idle second would undo the release. A
+  session that maps pages ends the pause.
 - **Refuse new work.** While MemAvailable is more than 2 GiB below the
   reserve, new requests get 503 `insufficient_memory` (retryable). Running
   requests finish, and the scheduler goes idle and gives memory back.

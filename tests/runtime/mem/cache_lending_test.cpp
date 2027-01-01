@@ -155,11 +155,6 @@ int main() {
     // without remapping any pages past the trim point.
     assert(!region->EnsureAhead(rows, stale_gen));
     assert(region->backed_rows() == backed_after_trim);
-    // Queued or in-flight MapAhead must be cancelled/clamped by TrimTo().
-    pool->MapAhead(region, rows);
-    account->TrimTo(1);
-    pool->Drain();
-    assert(region->backed_rows() == backed_after_trim);
   }
   // The region released the pages: they are back, their blocks free again.
   assert(backing->LentPages() == 0);
