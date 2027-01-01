@@ -12,6 +12,8 @@
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <span>
+#include <utility>
 #include <vector>
 
 #include "src/runtime/cache/ledger.hpp"
@@ -135,6 +137,29 @@ int main() {
   // A second call finds nothing more.
   assert(backing->Surrender(capacity) == 0);
 
+  // Surrendered backing is no room for an optional capture, even once the
+  // host has room again.
+  host_has_room = true;
+  state_pages_free = true;
+  const gufo::cache::PayloadRequest req{
+      {1}, ResourceCategory::kBackingAssigned, 0, 1, kPageBytes};
+  assert(!backing->CanFit(std::span(&req, 1)));
+
+  // Fragmented-page storm guard: with alternating 2 MiB surrendered state
+  // pages and live odd pages, requesting a contiguous 4 MiB block must skip
+  // isolated 2 MiB islands and recommit the contiguous pinned host segment.
+  {
+    auto big =
+        backing->TryAcquire(ResourceCategory::kPrivateState, 2 * kPageBytes);
+    assert(big);
+    assert(backing->SurrenderedBytes() == state_pages / 2 * kPageBytes);
+    big.reset();
+    // Re-surrender the host segment so the existing test steps below run from
+    // the exact state they expect.
+    assert(backing->Surrender(kSegment) == kSegment);
+    assert(backing->SurrenderedBytes() == released);
+  }
+
   // While the host refuses new pages, nothing comes back.
   host_has_room = false;
   assert(!backing->TryAcquire(ResourceCategory::kBackingAssigned, kPageBytes));
@@ -219,6 +244,33 @@ int main() {
     host.reset();
     assert(releasable.bytes() == 0);
     assert(hipGetLastError() == hipSuccess);
+  }
+  // A payload of several pages brings back one run of them, not one page in
+  // every run that would be long enough: the host may admit only a few.
+  for (const std::size_t admitted : {std::size_t{1000}, std::size_t{4}}) {
+    constexpr std::size_t kRun = 4;
+    constexpr std::size_t kLong = 32 * kPageBytes;
+    gufo::cache::ResourceLedger run_ledger({kLong + metadata + (1 << 20),
+                                            kLong + metadata, 1 << 20,
+                                            kLong + metadata});
+    auto run_range = gufo::mem::CreateLendableRange(kLong);
+    assert(run_range);
+    bool loaded = false;
+    std::size_t left = admitted;
+    gufo::hip::CommittedBackingPool runs(
+        run_ledger, gufo::hip::BackingPoolConfig{
+                        kLong + metadata, kBlock, metadata, kLong,
+                        [](std::size_t) { return false; }, nullptr, run_range,
+                        [&](std::size_t) {
+                          if (!std::exchange(loaded, true))
+                            return true;
+                          return left != 0 && left-- != 0;
+                        },
+                        [] { return false; }});
+    assert(runs.TryAcquire(ResourceCategory::kPrivateState, kPageBytes));
+    assert(runs.Surrender(kLong) == kLong);
+    assert(runs.TryAcquire(ResourceCategory::kPrivateState, kRun * kPageBytes));
+    assert(runs.SurrenderedBytes() == kLong - kRun * kPageBytes);
   }
   std::printf("mem_cache_surrender_test: ok (released %zu MiB)\n",
               released >> 20);

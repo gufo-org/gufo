@@ -295,9 +295,14 @@ inline void TrimTails(const SessionTails& tails) {
                                         .count()));
 }
 
-// Backing bytes that captures hold. Without the RAM cache only captures on
-// their way to disk hold any.
-inline std::size_t StagedBytes(const cache::ResourceLedger& ledger) {
+// Backing bytes that captures hold, without the blocks that are reserved
+// because their pages are surrendered, lent or retired. The ledger and the
+// counters are read one after the other, so a unit that moves between them
+// meanwhile can count too little or too much for that one read: a waiting
+// capture then gives up early or polls once more.
+inline std::size_t StagedBytes(
+    const cache::ResourceLedger& ledger,
+    const cache::ComponentCacheResources* resources = nullptr) {
   const auto snapshot = ledger.Snapshot();
   std::size_t held = 0;
   for (const auto category : {cache::ResourceCategory::kBackingAssigned,
@@ -305,7 +310,63 @@ inline std::size_t StagedBytes(const cache::ResourceLedger& ledger) {
                               cache::ResourceCategory::kPrivateState,
                               cache::ResourceCategory::kPrivateTail})
     held += snapshot.bytes[static_cast<std::size_t>(category)];
-  return held;
+  std::size_t non_staged = 0;
+  if (resources) {
+    if (resources->surrendered_backing_bytes)
+      non_staged =
+          SaturatingAdd(non_staged, resources->surrendered_backing_bytes());
+    if (resources->lent_backing_bytes)
+      non_staged = SaturatingAdd(non_staged, resources->lent_backing_bytes());
+  }
+  return held > non_staged ? held - non_staged : 0;
+}
+
+// Whether the backing may hold a capture a conversation needs. can_capture
+// leaves out backing given back to the host, so that an optional frontier never
+// takes it back. A needed capture may, so that backing counts here. True can be
+// optimistic: the pool still decides every allocation.
+inline bool NeededCaptureMayFit(
+    const cache::ComponentCacheResources& resources,
+    const cache::ResourceLedger& ledger,
+    std::span<const cache::PayloadRequest> payloads) {
+  if (!resources.can_capture || resources.can_capture(payloads))
+    return true;
+  const auto bytes = [](const std::function<std::size_t()>& field) {
+    return field ? field() : std::size_t{0};
+  };
+  const auto surrendered = bytes(resources.surrendered_backing_bytes);
+  if (!surrendered)
+    return false;
+  std::size_t needed = 0;
+  for (const auto& payload : payloads)
+    needed = SaturatingAdd(needed, payload.bytes);
+  const auto capacity = bytes(resources.backing_capacity_bytes);
+  const auto committed = bytes(resources.committed_backing_bytes);
+  const auto free = ledger.Snapshot().bytes[static_cast<std::size_t>(
+      cache::ResourceCategory::kBackingFree)];
+  return needed <=
+         SaturatingAdd(SaturatingAdd(surrendered, free),
+                       capacity > committed ? capacity - committed : 0);
+}
+
+inline void LogStagingExhausted(std::size_t tokens, std::size_t staged,
+                                std::size_t held, std::size_t backing,
+                                Clock::time_point wait_start,
+                                bool generated_frontier, bool ram_enabled,
+                                std::size_t ancestor_tokens) noexcept {
+  try {
+    Logger::Info(
+        "cache",
+        "schema=component-cache-v1 event=staging_exhausted tokens=" +
+            std::to_string(tokens) + " staged_bytes=" + std::to_string(staged) +
+            " held_bytes=" + std::to_string(held) +
+            " backing_bytes=" + std::to_string(backing) +
+            " waited_ms=" + std::to_string(MillisecondsSince(wait_start)) +
+            " frontier=" + (generated_frontier ? "1" : "0") +
+            " ram=" + (ram_enabled ? "1" : "0") +
+            " ancestor_tokens=" + std::to_string(ancestor_tokens));
+  } catch (...) {
+  }
 }
 
 // Keeps published chunks on disk for the captures that inherit them: pins on

@@ -131,6 +131,10 @@ struct BackingPoolConfig {
   // GTT. Runs with this pool's growth lock held; must not call the pool.
   std::function<void(std::size_t segment_bytes, std::size_t committed_bytes)>
       host_pages_used;
+  // Optional: asked before recommitting an already-committed surrendered pinned
+  // host segment. Null falls back to admit_segment. Placed at the end to keep
+  // existing aggregate initializers source-compatible.
+  std::function<bool(std::size_t)> admit_recommit_segment;
 };
 
 class CommittedBackingPool {
@@ -149,7 +153,8 @@ public:
   // uncommitted capacity. Does not allocate or change the search cursor.
   // Fragmentation, growth limits and races still need TryAcquire's checks.
   // `held_bytes` is budget that payloads outside the pool hold (rows that
-  // share session pages): the pool cannot grow into it.
+  // share session pages): the pool cannot grow into it. Surrendered backing
+  // does not count: it comes back only when an allocation needs it.
   [[nodiscard]] bool CanFit(std::span<const cache::PayloadRequest>,
                             std::size_t held_bytes = 0) const;
   // Prepares free backing on a background thread so a later TryAcquire finds
@@ -192,6 +197,10 @@ public:
   std::size_t Surrender(std::size_t bytes);
   // Bytes given back and not committed again yet.
   [[nodiscard]] std::size_t SurrenderedBytes() const noexcept;
+  // Bytes currently lent to sessions, and bytes permanently retired after a
+  // failed decommit unmap.
+  [[nodiscard]] std::size_t LentBytes() const noexcept;
+  [[nodiscard]] std::size_t RetiredBytes() const noexcept;
 
 private:
   std::shared_ptr<detail::BackingState> state_;
