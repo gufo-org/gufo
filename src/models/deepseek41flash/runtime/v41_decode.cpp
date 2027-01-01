@@ -19,6 +19,7 @@
 #include <future>
 #include <gufo/ext/experimental/buffer_sink.hpp>
 #include <gufo/ext/experimental/device_lora.hpp>
+#include <gufo/ext/host.hpp>
 #include <gufo/ext/platform/fs.hpp>
 #include <limits>
 #include <memory>
@@ -30,6 +31,7 @@
 
 #include "drive_keeper.h"
 #include "ds41_v41.h"
+#include "engram_read_watch.h"
 #include "engram_row_cache.h"
 #include "expert_store.h"
 #include "mmq/ds41_mmq.h"
@@ -419,6 +421,7 @@ public:
     j.columns = columns;
     j.out = out;
     j.count = count;
+    j.end = submitted_rows_ += count;
     j.chunk = Chunk(count);
     j.in_flight = 0;
     j.next.store(0, std::memory_order_relaxed);
@@ -436,11 +439,20 @@ public:
     return ticket;
   }
 
-  bool Wait(uint64_t ticket) {
+  /* `layer` is the Engram layer that needs the rows, or -1 when they are only
+   * awaited before their buffers go. */
+  bool Wait(uint64_t ticket, int layer = -1) {
     if (ticket == 0)
       return true;
     std::unique_lock<std::mutex> lock(mu_);
-    done_cv_.wait(lock, [&] { return completed_ >= ticket; });
+    const Job& job = ring_[(ticket - 1) % kRing];
+    watch_.Wait(
+        lock, done_cv_,
+        {.rank = job.engine->tp ? (int)job.engine->tp->rank : -1,
+         .layer = layer,
+         .file = job.engine->engram->path,
+         .end = job.end},
+        [&] { return completed_ >= ticket; }, [&] { return RowsReadLocked(); });
     return ok_ring_[(ticket - 1) % kRing];
   }
 
@@ -464,11 +476,21 @@ private:
     EngramColumns columns;
     HostRows out;
     uint64_t count = 0;
+    uint64_t end = 0;  // rows submitted up to this job's last
     uint64_t chunk = kEngramRowsPerThread;
     uint32_t in_flight = 0;
     std::atomic<uint64_t> next{0};
     std::atomic<bool> ok{true};
   };
+
+  /* Rows read since the pool began, with those the workers just claimed. */
+  uint64_t RowsReadLocked() const {
+    if (head_ == tail_)
+      return submitted_rows_;
+    const Job& job = ring_[head_ % kRing];
+    return job.end - job.count +
+           std::min(job.next.load(std::memory_order_relaxed), job.count);
+  }
 
   void EnsureWorkersLocked() {
     if (!workers_.empty())
@@ -599,6 +621,10 @@ private:
   uint64_t head_ = 0;
   uint64_t tail_ = 0;
   uint64_t completed_ = 0;
+  uint64_t submitted_rows_ = 0;
+  EngramReadWatch watch_{[](const std::string& line) {
+    gufo::server::Logger::Warn("ds41", line);
+  }};
   bool stop_ = false;
 };
 
@@ -4768,7 +4794,8 @@ double engram_wait_ns(ds41_decoder* d, const int* tokens, uint64_t begin,
   EngramPool& pool = d->shared->engram_pool;
   const auto start = std::chrono::steady_clock::now();
   if (!pool.Wait(
-          pool.Submit(d->engine, rows.data(), kSample, {.lo = values.data()})))
+          pool.Submit(d->engine, rows.data(), kSample, {.lo = values.data()}),
+          (int)DS41_ENGRAM_LAYERS[0]))
     return std::numeric_limits<double>::infinity();
   const std::chrono::duration<double, std::nano> took =
       std::chrono::steady_clock::now() - start;
@@ -5453,7 +5480,7 @@ int eval_rows(ds41_decoder* d, const int* tokens, uint32_t n,
     }
     const int slot = ds41_layer_engram_slot(il);
     if (slot >= 0)
-      ok = sh.engram_pool.Wait(engram_tickets[slot]) &&
+      ok = sh.engram_pool.Wait(engram_tickets[slot], (int)il) &&
            engram(d, il, engram_src[slot], n);
     if (d->features) {
       for (uint32_t f = 0; f < DS41_DSPARK_TARGET_LAYERS && ok; f++)
@@ -5803,7 +5830,7 @@ int ds41_decoder_eval_joint(ds41_decoder* const* ds, const int* const* tokens,
   for (uint32_t il = 0; il < DS41_N_LAYER && ok; il++) {
     const int slot = ds41_layer_engram_slot(il);
     if (slot >= 0)
-      ok = lead->shared->engram_pool.Wait(engram_tickets[slot]) &&
+      ok = lead->shared->engram_pool.Wait(engram_tickets[slot], (int)il) &&
            engram(lead, il, HostRows{lead->engram_pinned[slot]}, total);
     for (uint32_t i = 0; i < count && ok; i++) {
       ds41_decoder* d = ds[i];

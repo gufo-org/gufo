@@ -1931,6 +1931,8 @@ static void engram_open(ds41_engram_tables* e, const ds41_weights* w,
                         const ds41_model* backbone, const std::string& path,
                         uint32_t engram_index) {
   model_open(&e->file, {path});
+  e->path = static_cast<char*>(ds41_xcalloc(path.size() + 1, 1));
+  memcpy(e->path, path.data(), path.size());
   const ds41_model* m = &e->file;
   /* The Engram file has no architecture of its own; it belongs to the build
    * through the split bookkeeping and the bucket counts of the hash. */
@@ -2021,6 +2023,7 @@ static void engram_close(ds41_engram_tables* e) {
     return;
   delete e->rows;
   model_close(&e->file);
+  free(e->path);
   free(e);
 }
 

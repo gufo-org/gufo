@@ -116,6 +116,15 @@ handover, boot with `kho=off` to give that memory back.
   takes about 75 s from a disk. The log line `event=ngram_table` shows the
   choice; `reason=no_room` means it did not fit. Moving the model to an SSD
   avoids both the copy and the slow reads.
+- **The log says `event=engram_reads_slow`:** DeepSeek V4.1 waits for rows of
+  its [Engram table](models/deepseek-v4.1-flash.md#files), and the SSD with the
+  `file` in that line delivers fewer than 5,000 a second (`rows_per_s`). A
+  healthy SSD reads 10,000 or more. The GPU is idle meanwhile; on a pair,
+  `rank` names the machine, and the other one waits for it. Check what else
+  uses that drive, its temperature and health (`sudo nvme smart-log`), and that
+  the machine isn't short of memory, or move the file to a faster SSD. Gufo
+  logs such a wait while it runs (`state=waiting`) and when it ends
+  (`state=done`), at most one a minute; `unlogged_waits` counts the others.
 - **Prefill seems stuck:** start the server with `--log-progress` to log each
   prefill chunk and every 50 decoded tokens, with speeds.
 

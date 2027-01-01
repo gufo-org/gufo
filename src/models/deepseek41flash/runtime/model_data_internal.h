@@ -212,6 +212,7 @@ struct ds41_engram_tables {
   ds41_model file;
   const ds41_tensor* table;
   uint64_t row_bytes;
+  char* path;            // of the file, for messages
   EngramRowCache* rows;  // rows read before (engram_row_cache.h)
 };
 
