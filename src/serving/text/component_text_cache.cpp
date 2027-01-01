@@ -914,7 +914,6 @@ struct ComponentTextCache::Impl {
           resources->prepare_capture = nullptr;
           resources->await_capture = nullptr;
           resources->can_capture = nullptr;
-          resources->can_capture_headroom = nullptr;
           resources->allocate =
               [](const cache::PayloadRequest&) -> ComponentCaptureBuffer {
             throw cache::ResourceExhausted();
@@ -2240,8 +2239,7 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
   bool waited = false;
   while (!copies.empty()) {
     try {
-      if (cache->resources->can_capture &&
-          !cache->resources->can_capture(requests))
+      if (!NeededCaptureMayFit(*cache->resources, cache->ledger, requests))
         throw cache::ResourceExhausted();
       for (const auto i : allocation_order)
         copies[i].buffer = cache->resources->allocate(requests[i]);
@@ -3646,8 +3644,7 @@ std::unique_ptr<ContinuationSnapshot> ComponentTextCache::Lease::Capture() {
             while (true) {
               try {
                 if (request.generated_frontier &&
-                    (cache.resources->can_capture_headroom ||
-                     cache.resources->can_capture)) {
+                    cache.resources->can_capture) {
                   auto metadata = cache.ledger.Reserve(
                       cache::ResourceCategory::kMetadata,
                       2 * payloads.size() * sizeof(cache::PayloadRequest));
@@ -3655,18 +3652,14 @@ std::unique_ptr<ContinuationSnapshot> ComponentTextCache::Lease::Capture() {
                       payloads.begin(), payloads.end());
                   with_headroom.insert(with_headroom.end(), payloads.begin(),
                                        payloads.end());
-                  const auto& headroom_check =
-                      cache.resources->can_capture_headroom
-                          ? cache.resources->can_capture_headroom
-                          : cache.resources->can_capture;
-                  if (!headroom_check(with_headroom)) {
+                  if (!cache.resources->can_capture(with_headroom)) {
                     if (reclaim())
                       continue;
                     throw FrontierHeadroomRefused();
                   }
                 }
-                if (cache.resources->can_capture &&
-                    !cache.resources->can_capture(payloads))
+                if (!NeededCaptureMayFit(*cache.resources, cache.ledger,
+                                         payloads))
                   throw cache::ResourceExhausted();
                 buffers.resize(payloads.size());
                 borrowed.resize(payloads.size());

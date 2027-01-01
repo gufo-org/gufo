@@ -142,12 +142,5 @@ struct ComponentCacheResources {
   // a hardware queue with decode, a 15K-token DeepSeek restore beside decode
   // waited ~1 s behind it instead of finishing in ~0.1 s.
   bool restore_beside_decode{false};
-  // Optional stricter capacity bound for speculative frontier headroom checks:
-  // excludes surrendered backing so optional frontiers neither consume the last
-  // active free backing nor undo host-pressure surrender.
-  std::function<bool(std::span<const PayloadRequest>)> can_capture_headroom;
-  // Optional: committed backing bytes permanently retired after a failed
-  // decommit unmap.
-  std::function<std::size_t()> retired_backing_bytes;
 };
 }  // namespace gufo::cache

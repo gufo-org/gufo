@@ -85,8 +85,6 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
     // What stops the backing from growing now, or null: set once when the
     // backing commits, read when a capture is refused.
     std::function<const char*()> growth_limit;
-    // Whether growth is actively latched refused (within the 1 s cooldown).
-    std::function<bool()> growth_latched;
     // What stopped load-time growth, kept after serving clears growth_limit.
     std::function<const char*()> load_limit;
   };
@@ -166,12 +164,6 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
           owner->pool->SurrenderedBytes() > 0 && limited->state_kind)
         return limited->state_kind;
       return nullptr;
-    };
-    backing->growth_latched = [limited]() -> bool {
-      const std::lock_guard lock(limited->mutex);
-      return limited->active &&
-             std::chrono::steady_clock::now() - limited->refused <
-                 std::chrono::seconds(1);
     };
     backing->load_limit = [limited]() -> const char* {
       const std::lock_guard lock(limited->mutex);
@@ -529,14 +521,14 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
   result->committed_backing_bytes = [backing]() -> std::size_t {
     return backing->pool ? backing->pool->CommittedBytes() : 0;
   };
+  // With the pages a failed unmap retired: they hold no payload either.
   result->surrendered_backing_bytes = [backing]() -> std::size_t {
-    return backing->pool ? backing->pool->SurrenderedBytes() : 0;
+    return backing->pool ? backing->pool->SurrenderedBytes() +
+                               backing->pool->RetiredBytes()
+                         : 0;
   };
   result->lent_backing_bytes = [backing]() -> std::size_t {
     return backing->pool ? backing->pool->LentBytes() : 0;
-  };
-  result->retired_backing_bytes = [backing]() -> std::size_t {
-    return backing->pool ? backing->pool->RetiredBytes() : 0;
   };
   result->backing_capacity_bytes = [backing]() -> std::size_t {
     return backing->pool ? backing->payload_capacity : 0;
@@ -565,16 +557,8 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
   };
   result->await_capture = [backing] { backing->pool->WaitWhileGrowingAhead(); };
   result->can_capture = [backing](auto payloads) {
-    const bool include_surrendered =
-        !(backing->growth_latched && backing->growth_latched());
     return backing->pool->CanFit(
-        payloads, backing->shared_bytes.load(std::memory_order_relaxed),
-        include_surrendered);
-  };
-  result->can_capture_headroom = [backing](auto payloads) {
-    return backing->pool->CanFit(
-        payloads, backing->shared_bytes.load(std::memory_order_relaxed),
-        /*include_surrendered=*/false);
+        payloads, backing->shared_bytes.load(std::memory_order_relaxed));
   };
   result->owner = backing;
   result->stream = [backing]() -> std::unique_ptr<cache::Stream> {

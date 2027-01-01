@@ -137,17 +137,13 @@ int main() {
   // A second call finds nothing more.
   assert(backing->Surrender(capacity) == 0);
 
-  // CanFit includes surrendered bytes by default when CommittedBytes() ==
-  // capacity, and excludes them when checking speculative frontier headroom.
+  // Surrendered backing is no room for an optional capture, even once the
+  // host has room again.
   host_has_room = true;
   state_pages_free = true;
   const gufo::cache::PayloadRequest req{
       {1}, ResourceCategory::kBackingAssigned, 0, 1, kPageBytes};
-  const bool can_fit = backing->CanFit(std::span(&req, 1));
-  const bool can_fit_headroom =
-      backing->CanFit(std::span(&req, 1), 0, /*include_surrendered=*/false);
-  assert(can_fit);
-  assert(!can_fit_headroom);
+  assert(!backing->CanFit(std::span(&req, 1)));
 
   // Fragmented-page storm guard: with alternating 2 MiB surrendered state
   // pages and live odd pages, requesting a contiguous 4 MiB block must skip

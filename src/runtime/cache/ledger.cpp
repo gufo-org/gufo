@@ -295,27 +295,6 @@ std::size_t ResourceCharge::FindFreeBacking(
   }
   return blocks.size();
 }
-void ResourceCharge::InspectFreeBacking(std::span<const ResourceCharge> blocks,
-                                        std::span<std::uint8_t> free_out) {
-  if (blocks.size() != free_out.size())
-    throw std::invalid_argument("backing inspect output size mismatch");
-  if (blocks.empty())
-    return;
-  const auto& first = blocks.front().token_;
-  if (!first || first->pooled || !first->allocation->backing)
-    throw std::logic_error("inspect requires original pool backing handles");
-  const auto& ledger = first->allocation->ledger;
-  const std::lock_guard lock(ledger->mutex);
-  for (std::size_t i = 0; i < blocks.size(); ++i) {
-    const auto& block = blocks[i].token_;
-    if (!block || block->pooled || !block->allocation->backing)
-      throw std::logic_error("inspect requires original pool backing handles");
-    if (block->allocation->ledger != ledger)
-      throw std::invalid_argument("backing inspect spans ledgers");
-    free_out[i] =
-        static_cast<std::uint8_t>(block->allocation->category == Free ? 1 : 0);
-  }
-}
 void ResourceCharge::Resize(std::size_t bytes) {
   if (!token_)
     throw std::logic_error("empty ledger charge");

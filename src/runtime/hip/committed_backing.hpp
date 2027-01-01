@@ -153,10 +153,10 @@ public:
   // uncommitted capacity. Does not allocate or change the search cursor.
   // Fragmentation, growth limits and races still need TryAcquire's checks.
   // `held_bytes` is budget that payloads outside the pool hold (rows that
-  // share session pages): the pool cannot grow into it.
+  // share session pages): the pool cannot grow into it. Surrendered backing
+  // does not count: it comes back only when an allocation needs it.
   [[nodiscard]] bool CanFit(std::span<const cache::PayloadRequest>,
-                            std::size_t held_bytes = 0,
-                            bool include_surrendered = true) const;
+                            std::size_t held_bytes = 0) const;
   // Prepares free backing on a background thread so a later TryAcquire finds
   // it ready. Reserve bytes are independent of the physical segment size;
   // zero does nothing and oversized reserves are bounded by capacity.

@@ -317,11 +317,36 @@ inline std::size_t StagedBytes(
           SaturatingAdd(non_staged, resources->surrendered_backing_bytes());
     if (resources->lent_backing_bytes)
       non_staged = SaturatingAdd(non_staged, resources->lent_backing_bytes());
-    if (resources->retired_backing_bytes)
-      non_staged =
-          SaturatingAdd(non_staged, resources->retired_backing_bytes());
   }
   return held > non_staged ? held - non_staged : 0;
+}
+
+// Whether the backing may hold a capture a conversation needs. can_capture
+// leaves out backing given back to the host, so that an optional frontier never
+// takes it back. A needed capture may, so that backing counts here. True can be
+// optimistic: the pool still decides every allocation.
+inline bool NeededCaptureMayFit(
+    const cache::ComponentCacheResources& resources,
+    const cache::ResourceLedger& ledger,
+    std::span<const cache::PayloadRequest> payloads) {
+  if (!resources.can_capture || resources.can_capture(payloads))
+    return true;
+  const auto bytes = [](const std::function<std::size_t()>& field) {
+    return field ? field() : std::size_t{0};
+  };
+  const auto surrendered = bytes(resources.surrendered_backing_bytes);
+  if (!surrendered)
+    return false;
+  std::size_t needed = 0;
+  for (const auto& payload : payloads)
+    needed = SaturatingAdd(needed, payload.bytes);
+  const auto capacity = bytes(resources.backing_capacity_bytes);
+  const auto committed = bytes(resources.committed_backing_bytes);
+  const auto free = ledger.Snapshot().bytes[static_cast<std::size_t>(
+      cache::ResourceCategory::kBackingFree)];
+  return needed <=
+         SaturatingAdd(SaturatingAdd(surrendered, free),
+                       capacity > committed ? capacity - committed : 0);
 }
 
 inline void LogStagingExhausted(std::size_t tokens, std::size_t staged,
@@ -708,15 +733,11 @@ inline std::string BackingFields(
   const auto bytes = [](const std::function<std::size_t()>& field) {
     return std::to_string(field ? field() : 0);
   };
-  const std::size_t retired =
-      resources.retired_backing_bytes ? resources.retired_backing_bytes() : 0;
   return " backing_committed_bytes=" +
          std::to_string(resources.committed_backing_bytes()) +
          " backing_surrendered_bytes=" +
          bytes(resources.surrendered_backing_bytes) +
          " backing_lent_bytes=" + bytes(resources.lent_backing_bytes) +
-         (retired ? " backing_retired_bytes=" + std::to_string(retired)
-                  : std::string()) +
          " backing_capacity_bytes=" + bytes(resources.backing_capacity_bytes) +
          " backing_limited=" + (limit ? limit : "none");
 }

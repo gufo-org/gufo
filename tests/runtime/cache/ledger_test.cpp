@@ -814,37 +814,6 @@ void ResizeRejectsOtherHandles() {
   pool = {};
   Empty(ledger);
 }
-void InspectFreeBackingSnapshot() {
-  ResourceLedger ledger({512, 512, 64, 128});
-  std::vector<ResourceCharge> blocks;
-  for (int i = 0; i < 6; ++i)
-    blocks.push_back(ledger.Reserve(Free, 32).Convert());
-  auto held1 = blocks[1].ReserveBacking(Private).Convert();
-  auto held34 =
-      ResourceCharge::ReserveBacking(std::span(blocks).subspan(3, 2), Spill)
-          .Convert();
-  std::vector<std::uint8_t> mask(blocks.size(), 9);
-  ResourceCharge::InspectFreeBacking(blocks, mask);
-  const std::vector<std::uint8_t> expected{1, 0, 1, 0, 0, 1};
-  assert(mask == expected);
-  // Empty span is a no-op; mismatched output size throws invalid_argument.
-  ResourceCharge::InspectFreeBacking({}, {});
-  Throws<std::invalid_argument>([&] {
-    ResourceCharge::InspectFreeBacking(blocks, std::span(mask).first(2));
-  });
-  // Non-pool handle throws logic_error; cross-ledger span throws
-  // invalid_argument.
-  std::vector<ResourceCharge> bad{held1};
-  std::array<std::uint8_t, 1> one{};
-  Throws<std::logic_error>(
-      [&] { ResourceCharge::InspectFreeBacking(bad, one); });
-  ResourceLedger other_ledger({128, 128, 64, 128});
-  auto other_block = other_ledger.Reserve(Free, 32).Convert();
-  std::vector<ResourceCharge> mixed{blocks[0], other_block};
-  std::array<std::uint8_t, 2> two{};
-  Throws<std::invalid_argument>(
-      [&] { ResourceCharge::InspectFreeBacking(mixed, two); });
-}
 }  // namespace
 
 int main() {
@@ -852,7 +821,6 @@ int main() {
   GroupedBacking();
   LargeBackingGroup();
   FreeBackingSearch();
-  InspectFreeBackingSnapshot();
   LimitsAndFaults();
   ConstrainedStartupLimits();
   RandomSequences();

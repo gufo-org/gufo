@@ -987,15 +987,41 @@ TEST_CASE("StagedBytesCountsOnlyCaptures") {
       std::span(blocks).first(3), cache::ResourceCategory::kBackingAssigned);
   cache::ComponentCacheResources resources;
   CHECK(StagedBytes(ledger, &resources) == 3 * 64);
-  resources.surrendered_backing_bytes = [] { return std::size_t{64}; };
-  CHECK(StagedBytes(ledger, &resources) == 2 * 64);
-  resources.lent_backing_bytes = [] { return std::size_t{64}; };
+  resources.surrendered_backing_bytes = [] { return std::size_t{2 * 64}; };
   CHECK(StagedBytes(ledger, &resources) == 64);
-  resources.retired_backing_bytes = [] { return std::size_t{64}; };
+  resources.lent_backing_bytes = [] { return std::size_t{64}; };
   CHECK(StagedBytes(ledger, &resources) == 0);
   const auto capture =
       blocks[3].ReserveBacking(cache::ResourceCategory::kPrivateState);
   CHECK(StagedBytes(ledger, &resources) == 64);
+}
+
+// Backing given back to the host is room for a capture a conversation needs,
+// up to what the cache can hold, though can_capture leaves it out.
+TEST_CASE("NeededCapturesCountSurrenderedBacking") {
+  using component_cache_detail::NeededCaptureMayFit;
+  cache::ResourceLedger ledger({1024, 1024, 0, 1024});
+  const auto free =
+      ledger.Reserve(cache::ResourceCategory::kBackingFree, 64).Convert();
+  cache::ComponentCacheResources resources;
+  const auto fits = [&](std::size_t bytes) {
+    const cache::PayloadRequest request{cache::testing::kRecurrent,
+                                        cache::ResourceCategory::kPrivateState,
+                                        0, 0, bytes};
+    return NeededCaptureMayFit(resources, ledger, std::span(&request, 1));
+  };
+  CHECK(fits(4096));  // Without a bound, the allocation decides.
+  resources.can_capture = [](auto) { return false; };
+  CHECK(!fits(64));  // Nothing was given back.
+  resources.surrendered_backing_bytes = [] { return std::size_t{128}; };
+  CHECK(fits(128 + 64));
+  CHECK(!fits(128 + 64 + 1));
+  resources.backing_capacity_bytes = [] { return std::size_t{512}; };
+  resources.committed_backing_bytes = [] { return std::size_t{448}; };
+  CHECK(fits(128 + 64 + 64));
+  CHECK(!fits(128 + 64 + 64 + 1));
+  resources.can_capture = [](auto) { return true; };
+  CHECK(fits(4096));
 }
 
 // An off RAM cache commits no backing, grows none before prefill and takes no

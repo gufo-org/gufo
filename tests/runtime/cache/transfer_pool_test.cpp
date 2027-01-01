@@ -395,7 +395,8 @@ void SurrenderedPinnedSegmentRecommitsAtCapacity() {
   assert(released == capacity);
   assert(resources->surrendered_backing_bytes() == capacity);
   assert(resources->committed_backing_bytes() == capacity);
-  assert(resources->can_capture(std::span(&req, 1)));
+  // No room for an optional capture; a needed one takes the backing back.
+  assert(!resources->can_capture(std::span(&req, 1)));
   resources->prepare_capture(4096);
   resources->await_capture();
   assert(resources->surrendered_backing_bytes() < capacity);
@@ -410,8 +411,8 @@ void SurrenderedPinnedSegmentRecommitsAtCapacity() {
 
 void SurrenderedRecommitHeadroomAndGrowCap() {
   using namespace gufo;
-  // 1) can_capture_headroom must exclude surrendered backing even when
-  // can_capture includes it.
+  // 1) can_capture leaves surrendered backing out until an allocation has
+  // committed it again.
   {
     cache::ResourceLedger ledger(
         {kBudgetBytes, kBudgetBytes, kBudgetBytes, kBudgetBytes});
@@ -431,14 +432,11 @@ void SurrenderedRecommitHeadroomAndGrowCap() {
                                     0, 32};
     assert(resources->release_host(capacity) == capacity);
     assert(resources->surrendered_backing_bytes() == capacity);
-    assert(resources->can_capture(std::span(&req, 1)));
-    assert(resources->can_capture_headroom &&
-           !resources->can_capture_headroom(std::span(&req, 1)));
-    // Once recommitted, can_capture_headroom accepts it again.
+    assert(!resources->can_capture(std::span(&req, 1)));
     {
       auto block = resources->allocate(req);
       assert(!block.bytes.empty());
-      assert(resources->can_capture_headroom(std::span(&req, 1)));
+      assert(resources->can_capture(std::span(&req, 1)));
     }
     resources.reset();
     assert(registered.empty() && registered_bytes == 0);

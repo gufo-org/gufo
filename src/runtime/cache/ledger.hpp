@@ -144,10 +144,6 @@ public:
   [[nodiscard]] static std::size_t FindFreeBacking(
       std::span<const ResourceCharge>, std::size_t blocks,
       bool from_end = false);
-  // Snapshot which original pool handles in `blocks` are currently
-  // kBackingFree under one ledger lock. `free_out` must match `blocks.size()`.
-  static void InspectFreeBacking(std::span<const ResourceCharge> blocks,
-                                 std::span<std::uint8_t> free_out);
   // Only retained payload (assigned spill, chunks, private state/tails) counts
   // as persistence-pinned bytes. Staging and metadata use their own admission
   // categories; retain their charges directly for queued-job lifetimes.
