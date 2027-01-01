@@ -117,14 +117,18 @@ handover, boot with `kho=off` to give that memory back.
   choice; `reason=no_room` means it did not fit. Moving the model to an SSD
   avoids both the copy and the slow reads.
 - **The log says `event=engram_reads_slow`:** DeepSeek V4.1 waits for rows of
-  its [Engram table](models/deepseek-v4.1-flash.md#files), and the SSD with the
-  `file` in that line delivers fewer than 5,000 a second (`rows_per_s`). A
-  healthy SSD reads 10,000 or more. The GPU is idle meanwhile; on a pair,
-  `rank` names the machine, and the other one waits for it. Check what else
-  uses that drive, its temperature and health (`sudo nvme smart-log`), and that
-  the machine isn't short of memory, or move the file to a faster SSD. Gufo
-  logs such a wait while it runs (`state=waiting`) and when it ends
-  (`state=done`), at most one a minute; `unlogged_waits` counts the others.
+  its [Engram table](models/deepseek-v4.1-flash.md#files), and fewer than 5,000
+  a second arrive from `file`. Meanwhile the GPU is idle; on a pair, `rank`
+  names the machine, and the other one waits for it. A slow, hot or busy drive
+  can cause this, and so can too little free memory. Check what else uses the
+  drive and how much memory is available, and for an NVMe drive its temperature
+  (`sudo nvme smart-log /dev/nvme0`, with your drive's name). If the drive is
+  the limit, move the file to a faster one. A wait gets one line while it runs
+  (`state=waiting`) and one when it ends (`state=done`). For a minute after the
+  first line, other slow waits are only counted, in the next line's
+  `unlogged_waits`. `layer=none` means rows that are no longer needed. Without
+  such a line the drive can still be slow: waits under 5 seconds and rates above
+  5,000 aren't logged, and a good SSD reads well over 10,000.
 - **Prefill seems stuck:** start the server with `--log-progress` to log each
   prefill chunk and every 50 decoded tokens, with speeds.
 

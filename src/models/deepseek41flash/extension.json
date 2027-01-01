@@ -299,7 +299,7 @@
       ],
       "role": "test"
     },
-    "deepseek41flash_engram_read_watch_test": {
+    "deepseek41flash_engram_pool_test": {
       "requires": [
         "testing"
       ],
@@ -521,8 +521,8 @@
       "ctest": "deepseek41flash\\.tp_load"
     },
     {
-      "target": "deepseek41flash_engram_read_watch_test",
-      "ctest": "deepseek41flash\\.engram_read_watch"
+      "target": "deepseek41flash_engram_pool_test",
+      "ctest": "deepseek41flash\\.engram_pool"
     },
     {
       "target": "deepseek41flash_openai_chat_test",

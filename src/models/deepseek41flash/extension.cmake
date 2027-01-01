@@ -198,7 +198,7 @@ _deepseek41flash_test(tp_dspark "cpu;tp"
   LINK_LIBRARIES gufo_deepseek41flash)
 _deepseek41flash_test(tp_load "cpu;tp"
   LINK_LIBRARIES gufo_deepseek41flash)
-_deepseek41flash_test(engram_read_watch "cpu"
+_deepseek41flash_test(engram_pool "cpu"
   LINK_LIBRARIES gufo_deepseek41flash)
 
 # The GPU tests and probes need HIP, and the ones whose fixtures use POSIX file

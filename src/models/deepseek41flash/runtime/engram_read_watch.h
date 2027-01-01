@@ -10,19 +10,21 @@
 #include <string>
 #include <utility>
 
-/* Says in the log when the host waits for Engram rows that a drive delivers
- * far too slowly. Nothing else shows such a wait: the GPU runs dry, and the
- * other rank of a TP2 pair only sees a late peer.
+/* Says in the log when the host waits for Engram rows that arrive far too
+ * slowly. Nothing else shows such a wait: the GPU runs dry, and the other rank
+ * of a TP2 pair only sees a late peer.
  *
  * The time waited cannot tell a slow drive from a long job: a pass of 16,384
  * tokens reads 393,216 rows per Engram layer, 39 s on a healthy drive at its
- * slowest. So the rows read in each kWindow of a wait decide. Healthy drives
- * deliver 10,000 to 170,000 rows/s, the least while they throttle themselves;
- * the drive behind a pair's 38 s pauses delivered about 2,400. Waits shorter
- * than kWindow are never looked at.
+ * slowest. So the rows read in each Config::window of a wait decide. Healthy
+ * drives deliver 10,000 to 170,000 rows/s, the least while they throttle
+ * themselves. A pair that paused for up to 38 s got about 2,400, estimated from
+ * the lengths of its pauses. Waits shorter than Config::window are never looked
+ * at.
  *
- * A slow wait logs one line while it runs and one when it ends. Further slow
- * waits that begin within kQuiet of the first line are only counted. */
+ * A slow wait logs one line while it runs and one when it ends. For
+ * Config::quiet after the first line, other slow waits get none; one that is
+ * still slow after that does. The next line counts those that ended without. */
 class EngramReadWatch {
 public:
   using Clock = std::chrono::steady_clock;
@@ -61,16 +63,14 @@ public:
     while (!done_cv.wait_until(lock, window_start + config_.window, done)) {
       const Clock::time_point now = Clock::now();
       const uint64_t rows = rows_read();
-      if (!slow && Rate(rows - window_first, now - window_start) <
-                       config_.least_rows_per_s) {
+      if (!logged && Rate(rows - window_first, now - window_start) <
+                         config_.least_rows_per_s) {
         slow = true;
         logged = !quiet_until_ || now >= *quiet_until_;
         if (logged) {
           quiet_until_ = now + config_.quiet;
           Say(lock, "waiting", reads, rows - first, reads.end - first,
               now - start);
-        } else {
-          ++unlogged_;
         }
       }
       window_start = now;
@@ -79,6 +79,8 @@ public:
     if (logged)
       Say(lock, "done", reads, reads.end - first, reads.end - first,
           Clock::now() - start);
+    else if (slow)
+      ++unlogged_;
   }
 
 private:

@@ -28,7 +28,7 @@
       "ds41_engine_enable_image_routing": [1, "one float for each expert of each layer"]
     },
     "runtime/v41_decode.cpp": {
-      "engram_columns": [1, "AliasPool::Map, whose bytes the count takes from the pool's plan; more only while a long prompt runs"],
+      "engram_source": [1, "AliasPool::Map, whose bytes the count takes from the pool's plan; more only while a long prompt runs"],
       "alloc": [1, "the counted path itself: it adds up instead when asked to count"],
       "alloc_pinned": [1, "the counted path itself: it adds up instead when asked to count"],
       "ds41_decoder_create": [2, "the routes of a trace, made only when one is requested; a streaming decoder's routes as the host reads them, a few KiB"],
