@@ -382,7 +382,8 @@ ceiling on one device, gufo or otherwise.
 
 Each server reads the queues already in use from
 `/sys/class/kfd/kfd/proc/*/queues/*/type`, which is world-readable and so
-includes processes gufo does not own, then exports `GPU_MAX_HW_QUEUES` before
+includes processes gufo does not own. The limit is per GPU, so it leaves out
+queues on a second GPU that the build has no kernels for. It then exports `GPU_MAX_HW_QUEUES` before
 loading a model and logs a `queue_budget` event. That event is INFO-tier and
 follows `--log-level` like the rest of the startup diagnostics; the
 `queue_budget_exceeded` warning below is WARN-tier:
