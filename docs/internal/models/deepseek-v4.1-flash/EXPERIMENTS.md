@@ -407,13 +407,40 @@ Rejected or not taken:
   block in the matvecs of two and more rows, cost DSpark 0.3% greedy and nothing
   at default sampling (-0.3% and +0.1%, one start per build). Leaving out as many
   would not show either.
-- **How far plain decode is from the memory's limit** (January 1, as above): a
-  token reads at least 5.2 GB of weights on the 192 GiB host and 5.0 GB on the
-  other, counted from the matrices' sizes. At 26.2 ms a token that is about
-  200 GB/s over the whole pass with its exchanges, against 241 GB/s for plain
-  reads and about 215 GB/s for the `Q8_0` matvecs alone. With their weights in
-  the last level cache those matvecs take about half as long (`q_b`: 85 → 40 us
-  at one row, 90 → 57 at six).
+- **How far decode is from the memory's limit** (January 1, as above; DRAM
+  traffic from the driver's `gpu_metrics`, mean of 12 s inside one reply):
+  - The best plain reads reach 254 GB/s on the 192 GiB host and 245 on the
+    other. Plain decode reads 215 and 206 GB/s, DSpark 205 and 176.
+  - A token of plain decode reads 5.6 and 5.5 GB, with the read-ahead and
+    without it: nothing is read twice. At the full rate that takes 22 ms of
+    the 26.5.
+  - A matvec reads at the full rate once it runs, and loses 7-10 us per launch
+    to its start, its end and the gap to the next one (smaller host: `q_b`,
+    `o_b` and the shared down projection at 0.5 to 4 times their rows). Weights
+    already in the cache save 3.5-3.9 us per MB when they are three of every
+    five chunks, at the matrix's start or its end, and less in one piece. A
+    layer of the smaller host has eight such launches, about 60 us of its 625.
+  - The routed gate and up read 242 and 228 GB/s, standalone with 2-6 tokens.
+  - With DSpark the smaller host also waits for the draft and, from three rows
+    on, for the other host's gate and up.
+- **The read-ahead's settings again, switched while a server runs** (January 1,
+  as above, each setting between two replies with the retained one, same text;
+  such a comparison repeats within 0.3%). Without the read-ahead: plain -8.9%,
+  DSpark -7.9%. Four or all of five chunks: plain -1.0% and -1.5%, DSpark -1.4%
+  (four). Leads of 20 and 28 MiB: plain -0.3% and 0.0%, DSpark -0.6% and -0.3%.
+  8 and 20 workgroups: plain -0.5% and -0.4%. Two to four of the workgroups
+  reading on beside a matvec: -0.1 to +0.4%, all twelve: -3.5%. Matvecs up to 16
+  MB read whole: plain -1.1%, DSpark -1.4%. Reading on through the first 2 MB of
+  a matvec: plain +0.3% (seven pairs, 0.0 to +0.8), DSpark +0.1%. The shared
+  down projection read by the launch behind the routed gate and up: plain +0.4%
+  (three pairs), DSpark -0.5% (one pair). Launches of the read-ahead that may
+  overlap: -33%. None kept.
+- **Memory latency on the two hosts** (January 1, one wave that reads a word at
+  a time): 0.28 us on the 192 GiB host and 0.56 us on the other, while their
+  CPUs see 161 and 151 ns. The IOMMU is active on the second only
+  (`iommu=pt`, identity domains); the first one's firmware reports none.
+  Whether it is the cause is not tested: that takes a start with
+  `amd_iommu=off`, which also takes the NPU away.
 - **The routed down projection unordered behind the shared one**: 665 → 670
   and 644 → 649 us per layer on the two hosts.
 - **Keeping the link's interrupt CPUs out of deep idle.** They wake about 5,900
