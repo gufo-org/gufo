@@ -27,6 +27,7 @@
 #include "src/runtime/cache/checkpoint_events.hpp"
 #include "src/runtime/cache/component_resources.hpp"
 #include "src/runtime/cache/disk_catalog.hpp"
+#include "src/runtime/cache/prefix_index.hpp"
 #include "src/runtime/cache/retention.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/mem/account.hpp"
@@ -71,6 +72,27 @@ inline cache::Identity At(const cache::InputIdentity& input,
                           std::size_t boundary) {
   const auto bytes = input.At(boundary);
   return {bytes.begin(), bytes.end()};
+}
+
+// Shared prefix query policy across Acquire, AwaitedWrites, WarmDisk,
+// ReserveState, and ReclaimState so all sites agree on live-frontier reuse.
+// Only zero `stable` when neither RAM nor disk checkpoints can ever exist
+// (!can_persist_checkpoints); read-only queries keep `stable` gating for
+// non-live checkpoints while `allow_live_without_fallback` preserves exact
+// live frontiers for both capturing and read-only callers.
+inline cache::PrefixQuery MakePrefixQuery(
+    const cache::Identity& compatibility,
+    std::span<const ContinuationToken> prompt,
+    const cache::InputIdentity& input, std::size_t stable, bool reuse,
+    bool can_persist_checkpoints) {
+  if (!can_persist_checkpoints)
+    stable = 0;
+  return {compatibility,
+          prompt,
+          input,
+          stable,
+          reuse,
+          /*allow_live_without_fallback=*/reuse};
 }
 
 // How long a restore of `bytes` stops the thread that runs it: RAM restores
@@ -788,6 +810,30 @@ inline void LogRestoreFailure(std::size_t tokens,
                      std::to_string(tokens) + " reason=" + reason);
   } catch (...) {
   }
+}
+
+inline void LogAcquireResult(
+    bool live, bool disk_hit, std::size_t cached, std::size_t restored,
+    std::size_t remapped, std::size_t prompt_size,
+    const std::optional<cache::CostEstimate>& estimate) {
+  Logger::Info("cache", "schema=component-cache-v1 event=acquire reuse=" +
+                            std::string(live       ? "live"
+                                        : disk_hit ? "disk"
+                                        : cached   ? "ram"
+                                                   : "none") +
+                            " selected_tokens=" + std::to_string(cached) +
+                            " restored_bytes=" + std::to_string(restored) +
+                            " remapped_bytes=" + std::to_string(remapped));
+  if (estimate)
+    Logger::Info("cache",
+                 "schema=component-cache-v1 event=cost_estimate from=" +
+                     std::to_string(cached) +
+                     " to=" + std::to_string(prompt_size) + " prefill_ms=" +
+                     std::to_string(
+                         1000 * estimate->PrefillSeconds(cached, prompt_size)) +
+                     " restore_ms=" +
+                     std::to_string(
+                         1000 * estimate->RestoreSeconds(restored, disk_hit)));
 }
 
 }  // namespace gufo::server::component_cache_detail

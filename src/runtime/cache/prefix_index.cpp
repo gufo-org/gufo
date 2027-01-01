@@ -46,6 +46,7 @@ PrefixLookup& PrefixLookup::operator=(PrefixLookup&& other) noexcept {
     selected = std::move(other.selected);
     candidates = std::move(other.candidates);
     reason = other.reason;
+    fallback_attested = other.fallback_attested;
     metadata = std::move(other.metadata);
   }
   return *this;
@@ -758,10 +759,13 @@ PrefixLookup PrefixIndex::Lookup(const PrefixQuery& query) const {
     }
   });
   std::erase_if(result.candidates, [&](const auto& c) {
-    const bool rejected = !fallback && c.boundary > query.stable_prefix_tokens;
+    const bool rejected = !fallback &&
+                          c.boundary > query.stable_prefix_tokens &&
+                          !(c.live && query.allow_live_without_fallback);
     stable_rejected |= rejected;
     return rejected;
   });
+  result.fallback_attested = fallback;
   std::ranges::sort(result.candidates, [](const auto& a, const auto& b) {
     const auto key = [](const auto& c) {
       return std::tuple{std::numeric_limits<Rows>::max() - c.boundary,
