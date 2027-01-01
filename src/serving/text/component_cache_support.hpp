@@ -772,6 +772,47 @@ inline void LogDeferredBacking(const cache::ComponentCacheResources& resources,
           "--cache-ram-bytes off to disable it");
 }
 
+inline void LogHostPressureRelease(std::uint64_t shortfall, std::size_t want,
+                                   std::size_t trimmed, std::size_t released,
+                                   std::size_t evicted, Clock::time_point start,
+                                   const ext::HostMemorySample& sample) {
+  Logger::Warn(
+      "cache",
+      "schema=component-cache-v1 event=host_pressure_release "
+      "shortfall_bytes=" +
+          std::to_string(shortfall) + " wanted_bytes=" + std::to_string(want) +
+          " trimmed_bytes=" + std::to_string(trimmed) +
+          " released_bytes=" + std::to_string(released) +
+          " evicted=" + std::to_string(evicted) + " ms=" +
+          std::to_string(
+              std::chrono::duration<double, std::milli>(Clock::now() - start)
+                  .count()) +
+          " " + ext::DescribeHostMemory(sample));
+}
+
+inline void LogStateReclaimed(std::size_t bytes, std::size_t tail_bytes,
+                              std::size_t frontier_bytes, std::size_t frontiers,
+                              std::size_t deferred, std::size_t dropped_writes,
+                              double reassign_ms, double unmap_ms,
+                              std::size_t chargeable_bytes, bool enough,
+                              Clock::time_point start) {
+  // Dropping a frontier with its disk write loses that checkpoint.
+  (dropped_writes != 0 ? Logger::Warn : Logger::Info)(
+      "memory", "event=state_reclaimed needed_bytes=" + std::to_string(bytes) +
+                    " tail_bytes=" + std::to_string(tail_bytes) +
+                    " frontier_bytes=" + std::to_string(frontier_bytes) +
+                    " frontiers=" + std::to_string(frontiers) +
+                    " deferred_writes=" + std::to_string(deferred) +
+                    " dropped_writes=" + std::to_string(dropped_writes) +
+                    " reassign_ms=" + std::to_string(reassign_ms) +
+                    " unmap_ms=" + std::to_string(unmap_ms) +
+                    " chargeable_bytes=" + std::to_string(chargeable_bytes) +
+                    " enough=" + (enough ? "true" : "false") + " ms=" +
+                    std::to_string(std::chrono::duration<double, std::milli>(
+                                       Clock::now() - start)
+                                       .count()));
+}
+
 // Called once the expert cache was filled up to `grant` bytes. After a failed
 // fill the model still serves, reading its misses as they come, but not without
 // the GPU, which a fill can cost on Windows. Losing it before the first

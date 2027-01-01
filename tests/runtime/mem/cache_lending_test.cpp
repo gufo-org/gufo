@@ -6,17 +6,20 @@
 #include <hip/hip_runtime.h>
 
 #include <cassert>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "src/runtime/cache/ledger.hpp"
 #include "src/runtime/hip/committed_backing.hpp"
 #include "src/runtime/hip/state_page_pool.hpp"
 #include "src/runtime/hip/state_region.hpp"
+#include "src/runtime/mem/account.hpp"
 #include "src/runtime/mem/ledger.hpp"
 #include "src/runtime/mem/lendable.hpp"
 
@@ -128,10 +131,30 @@ int main() {
   const auto free_before = FreeBytes(ledger);
   {
     std::string error;
-    auto region = gufo::mem::Region::Create(
-        {.row_bytes = 4096, .rows = state_pages * kPageBytes / 4096}, &error);
-    assert(region && region->Ensure(region->shape().rows, &error));
+    auto account = std::make_shared<gufo::mem::StateAccount>();
+    const std::size_t rows = state_pages * kPageBytes / 4096;
+    auto region = gufo::mem::Region::Create({.row_bytes = 4096, .rows = rows},
+                                            &error, account, 1);
+    assert(region);
+    assert(account->Claim(rows));
+    assert(account->SetNeed(rows));
+    assert(region->Ensure(region->shape().rows, &error));
     assert(backing->LentPages() == state_pages);
+    // Simulate -j 1 compaction: SetNeed() alone does not trim high-water KV
+    // pages, so lent pages stay trapped in the region until TrimTo() runs.
+    assert(account->SetNeed(1));
+    assert(backing->LentPages() == state_pages);
+    assert(account->tail_bytes() > 0);
+    const std::uint64_t stale_gen = region->trim_gen();
+    const std::size_t trimmed = account->TrimTo(1);
+    assert(trimmed > 0);
+    assert(region->trim_gen() == stale_gen + 1);
+    assert(backing->LentPages() < state_pages);
+    const std::size_t backed_after_trim = region->backed_rows();
+    // Stale EnsureAhead with the pre-trim generation must abort immediately
+    // without remapping any pages past the trim point.
+    assert(!region->EnsureAhead(rows, stale_gen));
+    assert(region->backed_rows() == backed_after_trim);
   }
   // The region released the pages: they are back, their blocks free again.
   assert(backing->LentPages() == 0);
@@ -140,6 +163,53 @@ int main() {
   held.clear();
   backing.reset();
   range.reset();
+
+  // Verify PagePool::ReleaseFree() pauses background refills for
+  // kPressureRefillPause, background Acquire(clear_pressure_pause=false)
+  // preserves the pause, and Warm() clears it immediately.
+  {
+    using namespace std::chrono_literals;
+    auto& state_ledger = gufo::mem::StateLedger::Process();
+    state_ledger.AddReserved(16 * kPageBytes);
+    gufo::mem::PagePool pause_pool(
+        0, [](std::uint64_t) { return true; },
+        []() -> std::uint64_t { return std::uint64_t{64} << 30; }, 0);
+    const auto wait_for = [](auto pred, std::chrono::milliseconds limit) {
+      const auto deadline = std::chrono::steady_clock::now() + limit;
+      while (!pred() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(5ms);
+      return pred();
+    };
+    pause_pool.Warm(4 * kPageBytes);
+    assert(
+        wait_for([&] { return pause_pool.Stats().free_pages >= 4; }, 2000ms));
+    const std::size_t released =
+        pause_pool.ReleaseFree(pause_pool.Stats().free_pages * kPageBytes);
+    assert(released > 0);
+    const auto after_release = pause_pool.Stats();
+    assert(after_release.free_pages == 0);
+    // During the refill pause, the pool thread must not refill free_pages.
+    std::this_thread::sleep_for(150ms);
+    assert(pause_pool.Stats().free_pages == 0);
+    assert(pause_pool.Stats().created_ahead == after_release.created_ahead);
+    // Background Acquire(clear_pressure_pause=false) must not cancel the pause
+    // even though it notifies the pool thread.
+    hipMemGenericAllocationHandle_t handle{};
+    bool recycled = false;
+    assert(pause_pool.Acquire(&handle, &recycled,
+                              /*clear_pressure_pause=*/false));
+    std::this_thread::sleep_for(150ms);
+    assert(pause_pool.Stats().free_pages == 0);
+    assert(pause_pool.Stats().created_ahead == after_release.created_ahead);
+    pause_pool.Release(handle);
+    assert(pause_pool.ReleaseFree(kPageBytes) == kPageBytes);
+    // Warm() clears the pressure pause and resumes background refill.
+    pause_pool.Warm(2 * kPageBytes);
+    assert(
+        wait_for([&] { return pause_pool.Stats().free_pages >= 2; }, 2000ms));
+    pause_pool.Stop();
+    state_ledger.RemoveReserved(16 * kPageBytes);
+  }
   std::printf("mem_cache_lending_test: ok (lent %zu pages, %d sheds)\n", lent,
               sheds);
   return 0;

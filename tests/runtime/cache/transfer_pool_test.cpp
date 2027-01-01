@@ -283,6 +283,26 @@ void SharedTransferConstructionAndCounts() {
   }
 }
 
+// Without a shed (the RAM cache is off) the backing only stages disk captures:
+// host pressure must not take it. A cache that retains checkpoints gives it up.
+void StagingBackingStaysUnderPressure() {
+  using namespace gufo;
+  cache::ResourceLedger ledger(
+      {kBudgetBytes, kBudgetBytes, kBudgetBytes, kBudgetBytes});
+  hip::ComponentCacheHooks hooks;
+  hooks.transfer_streams = 1;
+  hooks.host_ceiling = [] { return kBudgetBytes; };
+  auto resources = hip::CreateHipComponentCacheResources(
+      std::make_unique<Adapter>(), ledger, std::move(hooks));
+  resources->commit_backing(kBudgetBytes);
+  const auto committed = resources->committed_backing_bytes();
+  assert(committed);
+  assert(resources->release_host(committed) == 0);
+  assert(resources->surrendered_backing_bytes() == 0);
+  resources->set_shed([] { return false; });
+  assert(resources->release_host(committed) == committed);
+}
+
 // Copies queue until the test finishes them, as a copy engine would.
 class FakeEngine final : public gufo::hip::CopyEngine {
 public:
@@ -1156,6 +1176,7 @@ int main() {
   SharedTransferFailures();
   SharedBoundFailure();
   SharedBoundCompletionOwnership();
+  StagingBackingStaysUnderPressure();
   EngineTransfers();
   ComponentRestoreEngine();
   assert(!live_streams && !live_events);
