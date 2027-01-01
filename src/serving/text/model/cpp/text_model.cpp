@@ -394,9 +394,10 @@ bool TextModel::load(const std::string& model_path, std::string* error,
       !prepare_runner_options(*provider, reader.get(), &options, error)) {
     return false;
   }
-  // A model directory has no GGUF to read it from.
+  // Left out for a model directory, which has no GGUF to read it from, and when
+  // the reader cannot name the main type, such as Inkling's NVFP4.
   std::string ftype = reader ? reader->GetQuantizationLabel() : std::string{};
-  if (ftype == "unknown")
+  if (ftype == "unknown" || ftype.starts_with("UNKNOWN"))
     ftype.clear();
   report(0.05, "Loading weights");
   std::shared_ptr<ext::TextModelRunner> runner;
