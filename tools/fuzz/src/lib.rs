@@ -111,6 +111,9 @@ pub fn messages(data: &[u8]) {
     match route % 3 {
         0 => {
             let session = realtime::Session::new("id".to_owned(), "model".to_owned());
+            if route & 32 != 0 {
+                session.configure_items(&Host);
+            }
             for event in bytes.split(|&byte| byte == b'\n') {
                 let _ = session.classify_client_event(event, route & 4 != 0, route & 8 != 0);
                 let _ = session.handle_client_event(event, route & 16 != 0, &mut Host);

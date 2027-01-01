@@ -108,6 +108,44 @@ after `response.cancel`. Still run them and return their results.
 `input_audio_buffer.clear` drops buffered input and cannot retract audio
 already processed.
 
+### Pictures, system messages and consumed items
+
+An `item_features` object in the session says what the model takes and reports
+beyond text and audio. Sessions of models with none of the three omit it.
+
+```json
+{"images": true, "system_messages": true, "consumed": true}
+```
+
+With `images`, a user message can mix `input_text` and `input_image` parts.
+`image_url` must be a base64 data URL with a PNG, JPEG or WebP file; Gufo
+doesn't fetch other URLs here. The 4 MiB message limit leaves about 3 MB for
+the files. `detail` is `low`, `high` or `auto`, the default; `original` means
+`high`. The model decides what each costs.
+
+```json
+{"type":"conversation.item.create","item":{"type":"message","role":"user","content":[{"type":"input_image","image_url":"data:image/jpeg;base64,...","detail":"low"}]}}
+```
+
+`conversation.item.created` repeats the item without `image_url`. If the model
+has no room for an item, you get an `error` event and can send it again.
+
+With `system_messages`, a `system` item is a message at that point of the
+conversation, such as "the job finished". Otherwise it joins the session's
+instructions.
+
+With `consumed`, Gufo sends one event for each message or continuous tool
+result once the model has read all of it, also when the model stays silent.
+Audio and turn-based tool results have no such event.
+
+```json
+{"type":"conversation.item.consumed","item_id":"item_1"}
+```
+
+It follows the item's `conversation.item.created` and precedes the
+`response.created` of a reply that the same step starts. Accepted items wait
+through `response.cancel` and `input_audio_buffer.clear`.
+
 ## Speech synthesis
 
 `POST /v1/audio/speech` takes `model`, `input`, `voice`, `response_format`,

@@ -102,7 +102,10 @@ impl realtime::Host for Host {
     fn truncate_reply(&mut self, _: usize) -> Result<(), String> {
         Ok(())
     }
-    fn add_user_text(&mut self, _: &str) -> Result<(), String> {
+    fn item_features(&self) -> realtime::ItemFeatures {
+        realtime::ItemFeatures { images: true, system_messages: true, consumed: true }
+    }
+    fn add_item(&mut self, _: &realtime::Item) -> Result<(), String> {
         Ok(())
     }
     fn add_tool_outputs(&mut self, _: &[String]) -> Result<(), String> {

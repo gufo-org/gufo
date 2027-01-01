@@ -12,12 +12,14 @@ use crate::voice_activity::{EventKind, MINIMUM_SPEECH_MS, VoiceActivity};
 use crate::{pcm, resample};
 use gufo_audio_model::{self as callback, Failure, GufoAudioModelOut};
 use gufo_audio_model::{
-    GufoAsrModel, GufoAudioConversationSettings, GufoAudioReply, GufoAudioReplyEvents, set,
+    GufoAsrModel, GufoAudioConversationSettings, GufoAudioItem, GufoAudioItemFeatures,
+    GufoAudioItemPart, GufoAudioReply, GufoAudioReplyEvents, SimpleFn, set,
 };
 use gufo_ffi::{guard, guard_or, input, try_lossy};
 use gufo_http_server::GufoWsSession;
 use gufo_realtime_voice::session::{
-    self, ClientDecision, FunctionCall, Host, ResponseOutcome, Session, Settings, VadSettings,
+    self, ClientDecision, FunctionCall, Host, ImageDetail, Item, ItemFeatures, Part,
+    ResponseOutcome, Role, Session, Settings, VadSettings,
 };
 use gufo_serve_host::GufoServeBytes;
 use std::collections::VecDeque;
@@ -460,16 +462,17 @@ impl<'a> Model<'a> {
         self.table().audio_open.is_some_and(|audio_open| unsafe { audio_open(self.handle()) })
     }
 
-    fn voices(self) -> Result<Vec<String>, Failure> {
-        let list = set(self.table().voices)?;
-        let mut voices = Vec::new();
-        let mut add = |voice: &[u8]| {
-            voices.push(String::from_utf8_lossy(voice).into_owned());
+    /// What a function that lists names sends.
+    fn strings(self, list: Option<SimpleFn>) -> Result<Vec<String>, Failure> {
+        let list = set(list)?;
+        let mut strings = Vec::new();
+        let mut add = |string: &[u8]| {
+            strings.push(String::from_utf8_lossy(string).into_owned());
             true
         };
         // SAFETY: as the type says.
         callback::run(&mut add, |out| unsafe { list(self.handle(), out) })?;
-        Ok(voices)
+        Ok(strings)
     }
 }
 
@@ -523,6 +526,10 @@ impl Worker<'_> {
                     session.handle_vad_commit(&item, respond, interrupted, &mut self)
                 }
             };
+            let handled = handled.and_then(|start| {
+                session.report_consumed(&mut self)?;
+                Ok(start)
+            });
             match handled {
                 Ok(true) if !self.respond() => return,
                 Ok(_) => {}
@@ -590,6 +597,9 @@ impl Worker<'_> {
         shared.responding.store(false, SeqCst);
         shared.cancel.store(false, SeqCst);
         if !replying.sent.load(SeqCst) || shared.socket.is_closed() {
+            return false;
+        }
+        if shared.session.report_consumed(self).is_err() {
             return false;
         }
         // The model saw a client that takes no more audio.
@@ -696,21 +706,65 @@ impl Host for Worker<'_> {
         Ok(())
     }
 
-    fn add_tool_output(&mut self, call_id: &str, output: &str) -> Result<(), String> {
-        let id = GufoServeBytes::new(call_id.as_bytes());
-        let output = GufoServeBytes::new(output.as_bytes());
+    fn item_features(&self) -> ItemFeatures {
+        let Some(read) = self.model.table().item_features else {
+            return ItemFeatures::default();
+        };
+        let mut features = GufoAudioItemFeatures::default();
+        // SAFETY: as `Model` says; `features` outlives the call.
+        unsafe { read(self.model.handle(), &raw mut features) };
+        ItemFeatures {
+            images: features.images,
+            system_messages: features.system_messages,
+            consumed: features.consumed,
+        }
+    }
+
+    fn add_item(&mut self, item: &Item) -> Result<(), String> {
+        let part = |part: &Part| match part {
+            Part::Text(text) => GufoAudioItemPart {
+                text: GufoServeBytes::new(text.as_bytes()),
+                image: GufoServeBytes::EMPTY,
+                detail: callback::GUFO_AUDIO_IMAGE_AUTO,
+            },
+            Part::Image { file, detail } => GufoAudioItemPart {
+                text: GufoServeBytes::EMPTY,
+                image: GufoServeBytes::new(file),
+                detail: match detail {
+                    ImageDetail::Auto => callback::GUFO_AUDIO_IMAGE_AUTO,
+                    ImageDetail::Low => callback::GUFO_AUDIO_IMAGE_LOW,
+                    ImageDetail::High => callback::GUFO_AUDIO_IMAGE_HIGH,
+                },
+            },
+        };
+        let parts: Vec<_> = item.parts.iter().map(part).collect();
+        let item = GufoAudioItem {
+            id: GufoServeBytes::new(item.id.as_bytes()),
+            role: match item.role {
+                Role::User => callback::GUFO_AUDIO_ITEM_USER,
+                Role::System => callback::GUFO_AUDIO_ITEM_SYSTEM,
+                Role::Tool => callback::GUFO_AUDIO_ITEM_TOOL,
+            },
+            call_id: GufoServeBytes::new(item.call_id.as_bytes()),
+            parts: parts.as_ptr(),
+            part_count: parts.len(),
+        };
         self.model
-            // SAFETY: as `Model` says. Both byte ranges live through the call.
-            .run(self.model.table().add_tool_output, |add, conversation, out| unsafe {
-                add(conversation, id, output, out)
+            // SAFETY: as `Model` says; the item and its parts outlive the call.
+            .run(self.model.table().add_item, |add, conversation, out| unsafe {
+                add(conversation, &raw const item, out)
             })
             .map_err(reason)
+    }
+
+    fn take_consumed_items(&mut self) -> Result<Vec<String>, String> {
+        self.model.strings(self.model.table().take_consumed_items).map_err(reason)
     }
 
     fn configure(&mut self, settings: &Settings) -> Result<(), String> {
         let model = self.model;
         if !settings.voice.is_empty() {
-            let voices = model.voices().map_err(reason)?;
+            let voices = model.strings(model.table().voices).map_err(reason)?;
             if !voices.contains(&settings.voice) {
                 let known = if voices.is_empty() {
                     "not available: this model speaks its own voice".into()
@@ -786,16 +840,6 @@ impl Host for Worker<'_> {
         // The client stopped playing.
         self.shared.playing_until.store(self.shared.now(), SeqCst);
         Ok(())
-    }
-
-    fn add_user_text(&mut self, text: &str) -> Result<(), String> {
-        let text = GufoServeBytes::new(text.as_bytes());
-        self.model
-            // SAFETY: as `Model` says.
-            .run(self.model.table().add_user_text, |add, conversation, out| unsafe {
-                add(conversation, text, out)
-            })
-            .map_err(reason)
     }
 
     fn add_tool_outputs(&mut self, outputs: &[String]) -> Result<(), String> {
@@ -1009,6 +1053,7 @@ pub fn serve_conversation(
             let _stop = Stop(shared);
             let worker = Worker { shared, model, service, turn: Vec::new(), committed: Vec::new() };
             shared.session.configure_duplex(&worker);
+            shared.session.configure_items(&worker);
             let work = move || {
                 let finished = guard(false, move || {
                     worker.run();

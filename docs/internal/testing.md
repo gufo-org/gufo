@@ -202,7 +202,9 @@ was sent. `late_cancellation_test` keeps the cancellation check of a call and
 polls it after the call is over. `voice_duplex_test` runs a continuous
 provider behind the socket worker, with cancels that arrive during inference,
 during a reply and after its last poll, a yield that calls tools and results
-in reverse order.
+in reverse order. `voice_items_test` does the same for pictures, system
+messages and consumed items, continuous and turn-based, and runs a provider
+with none of these features.
 
 `gguf_header_test` checks the Rust GGUF header parser through its C++ caller,
 `GgufReader::OpenMemory`, with expected results: every metadata value type as
