@@ -5333,9 +5333,9 @@ hipStream_t read_on_stream() {
 /* The launches of the kernel so far, which it compares with its queue. */
 uint32_t* read_on_launches() {
   static uint32_t* const launches = [] {
+    auto& host = *new gufo::hip::HostAllocations;  // outlives the HIP runtime
     uint32_t* p = nullptr;
-    if (hipHostMalloc(reinterpret_cast<void**>(&p), sizeof(*p),
-                      hipHostMallocCoherent) != hipSuccess) {
+    if (host.Allocate(&p, sizeof(*p), hipHostMallocCoherent) != hipSuccess) {
       (void)hipGetLastError();
       return static_cast<uint32_t*>(nullptr);
     }
