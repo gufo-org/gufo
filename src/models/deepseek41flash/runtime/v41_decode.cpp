@@ -28,9 +28,8 @@
 #include <utility>
 #include <vector>
 
-#include "drive_keeper.h"
 #include "ds41_v41.h"
-#include "engram_row_cache.h"
+#include "engram_pool.h"
 #include "expert_store.h"
 #include "mmq/ds41_mmq.h"
 #include "model.h"
@@ -61,7 +60,6 @@ constexpr uint32_t kCompCodeBytes = kHeadDim / 2,
                    kCompScaleBytes = kHeadDim / 16;
 constexpr uint32_t kIndexCodeBytes = DS41_N_INDEXER_HEAD_DIM / 2,
                    kIndexScaleBytes = DS41_N_INDEXER_HEAD_DIM / 32;
-constexpr uint64_t kEngramRowsPerThread = 4;
 constexpr float kSwigluLimit = DS41_SWIGLU_CLAMP_EXP;
 constexpr uint32_t kDecodeRows = 8;  // see ds41_decoder::decode_rows
 /* Prompt batches need no single-token arithmetic: from 7 rows the batched
@@ -362,25 +360,6 @@ struct EngramAhead {
   int set = 0;                // the buffer set holding the rows
 };
 
-/* Pinned host rows of a batch's Engram layer: rows below split in lo, the
- * rest in hi (a wide batch's extra rows, allocated while it runs). A TP2 rank
- * packs the columns it reads. */
-struct HostRows {
-  float* lo = nullptr;
-  float* hi = nullptr;
-  uint64_t split = UINT64_MAX;
-  float* row(uint64_t t, uint64_t width) const {
-    return t < split ? lo + t * width : hi + (t - split) * width;
-  }
-};
-
-/* The columns of each token's Engram rows this GPU's host reads in a pass of n
- * tokens: all of them, or a TP2 rank's share. */
-struct EngramColumns {
-  uint32_t first = 0;
-  uint32_t count = DS41_ENGRAM_COLS;
-  uint64_t width() const { return (uint64_t)count * DS41_ENGRAM_HEAD_DIM; }
-};
 uint32_t rank0_engram_columns(const ds41_tp* tp, uint32_t n) {
   return n <= kDecodeRows ? tp->engram_decode_columns : tp->engram_columns;
 }
@@ -392,215 +371,14 @@ EngramColumns engram_columns(const ds41_engine* engine, uint32_t n) {
   return tp->rank == 0 ? EngramColumns{0, rank0}
                        : EngramColumns{rank0, DS41_ENGRAM_COLS - rank0};
 }
-
-/* Persistent worker pool for parallel Engram row reads + dequant jobs. Jobs run
- * strictly in FIFO submission order (layer 1 before layer 14, current batch
- * before lookahead), eliminating per-step thread spawns and std::async. */
-class EngramPool {
-public:
-  static constexpr uint32_t kMaxWorkers = 32;
-  static constexpr uint32_t kRing = 16;
-
-  ~EngramPool() { Shutdown(); }
-
-  uint64_t Submit(const ds41_engine* engine, const int64_t* rows, uint32_t n,
-                  HostRows out) {
-    const EngramColumns columns = engram_columns(engine, n);
-    const uint64_t count = (uint64_t)n * columns.count;
-    if (!engine->expert_store)
-      keeper_.Touch(engine->engram->file.shard_fd[0]);
-    std::unique_lock<std::mutex> lock(mu_);
-    EnsureWorkersLocked();
-    done_cv_.wait(lock, [&] { return tail_ - completed_ < kRing; });
-    const uint64_t ticket = ++tail_;
-    Job& j = ring_[(ticket - 1) % kRing];
-    j.engine = engine;
-    j.rows = rows;
-    j.columns = columns;
-    j.out = out;
-    j.count = count;
-    j.chunk = Chunk(count);
-    j.in_flight = 0;
-    j.next.store(0, std::memory_order_relaxed);
-    j.ok.store(true, std::memory_order_relaxed);
-    if (head_ + 1 == ticket) {
-      if (count == 0) {
-        ok_ring_[head_ % kRing] = true;
-        ++head_;
-        completed_ = head_;
-        done_cv_.notify_all();
-      } else {
-        WakeForLocked(count);
-      }
-    }
-    return ticket;
-  }
-
-  bool Wait(uint64_t ticket) {
-    if (ticket == 0)
-      return true;
-    std::unique_lock<std::mutex> lock(mu_);
-    done_cv_.wait(lock, [&] { return completed_ >= ticket; });
-    return ok_ring_[(ticket - 1) % kRing];
-  }
-
-  void Shutdown() {
-    keeper_.Stop();
-    {
-      std::lock_guard<std::mutex> lock(mu_);
-      stop_ = true;
-    }
-    work_cv_.notify_all();
-    for (std::thread& t : workers_)
-      if (t.joinable())
-        t.join();
-    workers_.clear();
-  }
-
-private:
-  struct Job {
-    const ds41_engine* engine = nullptr;
-    const int64_t* rows = nullptr;  // [token][DS41_ENGRAM_COLS]
-    EngramColumns columns;
-    HostRows out;
-    uint64_t count = 0;
-    uint64_t chunk = kEngramRowsPerThread;
-    uint32_t in_flight = 0;
-    std::atomic<uint64_t> next{0};
-    std::atomic<bool> ok{true};
-  };
-
-  void EnsureWorkersLocked() {
-    if (!workers_.empty())
-      return;
-    workers_.reserve(kMaxWorkers);
-    for (uint32_t w = 0; w < kMaxWorkers; ++w)
-      workers_.emplace_back([this] { WorkerLoop(); });
-  }
-
-  /* Rows a worker claims at a time. A decode step's 24 rows each take their
-   * own worker: a row the page cache lacks is one drive read, and four of
-   * them in a row on one worker outlasted the layer they hide behind. */
-  static uint64_t Chunk(uint64_t count) {
-    return std::clamp<uint64_t>(count / kMaxWorkers, 1, kEngramRowsPerThread);
-  }
-
-  void WakeForLocked(uint64_t count) {
-    const uint64_t chunk = Chunk(count);
-    const uint32_t want =
-        (uint32_t)std::min<uint64_t>(kMaxWorkers, (count + chunk - 1) / chunk);
-    if (want >= kMaxWorkers) {
-      work_cv_.notify_all();
-    } else {
-      for (uint32_t i = 0; i < want; ++i)
-        work_cv_.notify_one();
-    }
-  }
-
-  void DrainEmptyLocked() {
-    bool drained = false;
-    while (head_ < tail_ && ring_[head_ % kRing].count == 0) {
-      ok_ring_[head_ % kRing] = true;
-      ++head_;
-      completed_ = head_;
-      drained = true;
-    }
-    if (drained)
-      done_cv_.notify_all();
-  }
-
-  void WorkerLoop() {
-    std::vector<uint8_t> raw;
-    std::unique_lock<std::mutex> lock(mu_);
-    for (;;) {
-      DrainEmptyLocked();
-      if (stop_)
-        return;
-      if (head_ >= tail_ ||
-          ring_[head_ % kRing].next.load(std::memory_order_relaxed) >=
-              ring_[head_ % kRing].count) {
-        work_cv_.wait(lock);
-        continue;
-      }
-      Job* job = &ring_[head_ % kRing];
-      ++job->in_flight;
-      const ds41_engram_tables* e = job->engine->engram;
-      const ds41_tensor* table = e->table;
-      const uint64_t base = table->abs_offset - e->file.shard_offset[0];
-      const gufo::platform::PlatformFile fd = e->file.shard_fd[0];
-      const uint64_t row_bytes = e->row_bytes;
-      EngramRowCache* const cache = e->rows;
-      const uint32_t type = table->type;
-      const int64_t* rows = job->rows;
-      const EngramColumns columns = job->columns;
-      const HostRows out = job->out;
-      const uint64_t count = job->count;
-      const uint64_t chunk = job->chunk;
-      lock.unlock();
-
-      if (raw.size() < row_bytes)
-        raw.resize(row_bytes);
-      for (;;) {
-        const uint64_t i0 =
-            job->next.fetch_add(chunk, std::memory_order_relaxed);
-        if (i0 >= count)
-          break;
-        const uint64_t end = std::min(i0 + chunk, count);
-        for (uint64_t i = i0; i < end; ++i) {
-          if (!job->ok.load(std::memory_order_relaxed))
-            break;
-          const uint64_t t = i / columns.count, column = i % columns.count;
-          float* dst =
-              out.row(t, columns.width()) + column * DS41_ENGRAM_HEAD_DIM;
-          const int64_t row =
-              rows[t * DS41_ENGRAM_COLS + columns.first + column];
-          if (row < 0) {
-            std::fill_n(dst, DS41_ENGRAM_HEAD_DIM, 0.0f);
-            continue;
-          }
-          const uint64_t at = base + (uint64_t)row * row_bytes;
-          bool ok = cache && cache->Get(row, raw.data());
-          if (!ok) {
-            ok = gufo::platform::ReadFileAt(fd, raw.data(), row_bytes, at) ==
-                 row_bytes;
-            if (ok && cache)
-              cache->Put(row, raw.data());
-          }
-          if (!ok || !dequant_row(type, raw.data(), dst, DS41_ENGRAM_HEAD_DIM))
-            job->ok.store(false, std::memory_order_relaxed);
-        }
-      }
-
-      lock.lock();
-      --job->in_flight;
-      if (job->in_flight == 0 &&
-          job->next.load(std::memory_order_relaxed) >= count) {
-        const bool ok = job->ok.load(std::memory_order_relaxed);
-        if (!ok)
-          fprintf(stderr, "ds41: Engram row read failed\n");
-        ok_ring_[head_ % kRing] = ok;
-        ++head_;
-        completed_ = head_;
-        DrainEmptyLocked();
-        done_cv_.notify_all();
-        if (head_ < tail_)
-          WakeForLocked(ring_[head_ % kRing].count);
-      }
-    }
-  }
-
-  DriveKeeper keeper_;
-  std::mutex mu_;
-  std::condition_variable work_cv_;
-  std::condition_variable done_cv_;
-  std::vector<std::thread> workers_;
-  Job ring_[kRing];
-  bool ok_ring_[kRing] = {};
-  uint64_t head_ = 0;
-  uint64_t tail_ = 0;
-  uint64_t completed_ = 0;
-  bool stop_ = false;
-};
+/* What the pool reads for a pass of n tokens. A streamed model's expert store
+ * keeps the drive awake itself. */
+EngramSource engram_source(const ds41_engine* engine, uint32_t n) {
+  return {.tables = engine->engram,
+          .columns = engram_columns(engine, n),
+          .rank = engine->tp ? (int)engine->tp->rank : -1,
+          .keep_awake = !engine->expert_store};
+}
 
 /* Device pages mapped at chosen addresses; ranges whose buffers are never
  * live together share pages. ROCm's hipMemMap takes no offset into a
@@ -733,7 +511,7 @@ struct SharedActivations {
    * while the next batch's rows land in the other. */
   float* engram_ahead[DS41_N_ENGRAM_LAYER] = {};
   EngramAhead ahead;
-  EngramPool engram_pool;
+  EngramPool engram_pool{dequant_row};
   /* views is narrow, or wide while a long prompt runs (ds41_decoder_map_wide):
    * the same device buffers, wide's extra rows mapped. gen counts the
    * switches, so decoders refresh their copy of views. */
@@ -4767,8 +4545,9 @@ double engram_wait_ns(ds41_decoder* d, const int* tokens, uint64_t begin,
   }
   EngramPool& pool = d->shared->engram_pool;
   const auto start = std::chrono::steady_clock::now();
-  if (!pool.Wait(
-          pool.Submit(d->engine, rows.data(), kSample, {.lo = values.data()})))
+  if (!pool.Wait(pool.Submit(engram_source(d->engine, kSample), rows.data(),
+                             kSample, {.lo = values.data()}),
+                 (int)DS41_ENGRAM_LAYERS[0]))
     return std::numeric_limits<double>::infinity();
   const std::chrono::duration<double, std::nano> took =
       std::chrono::steady_clock::now() - start;
@@ -5345,7 +5124,7 @@ int eval_rows(ds41_decoder* d, const int* tokens, uint32_t n,
     engram_tickets[slot] =
         from_ahead ? pending_tickets[slot]
                    : sh.engram_pool.Submit(
-                         d->engine,
+                         engram_source(d->engine, n),
                          &engram_rows[(uint64_t)slot * n * DS41_ENGRAM_COLS], n,
                          engram_src[slot]);
   struct EngramGuard {
@@ -5383,8 +5162,9 @@ int eval_rows(ds41_decoder* d, const int* tokens, uint32_t n,
     ahead.set = set ^ 1;
     for (uint32_t slot = 0; slot < DS41_N_ENGRAM_LAYER; slot++)
       ahead.tickets[slot] = sh.engram_pool.Submit(
-          d->engine, ahead.rows.data() + (uint64_t)slot * m * DS41_ENGRAM_COLS,
-          m, engram_host_rows(sh, ahead.set, slot));
+          engram_source(d->engine, m),
+          ahead.rows.data() + (uint64_t)slot * m * DS41_ENGRAM_COLS, m,
+          engram_host_rows(sh, ahead.set, slot));
   }
 
   /* Embedding, replicated over the hc residual streams; layer 0 pre-mix is
@@ -5453,7 +5233,7 @@ int eval_rows(ds41_decoder* d, const int* tokens, uint32_t n,
     }
     const int slot = ds41_layer_engram_slot(il);
     if (slot >= 0)
-      ok = sh.engram_pool.Wait(engram_tickets[slot]) &&
+      ok = sh.engram_pool.Wait(engram_tickets[slot], (int)il) &&
            engram(d, il, engram_src[slot], n);
     if (d->features) {
       for (uint32_t f = 0; f < DS41_DSPARK_TARGET_LAYERS && ok; f++)
@@ -5753,8 +5533,9 @@ int ds41_decoder_eval_joint(ds41_decoder* const* ds, const int* const* tokens,
   uint64_t engram_tickets[DS41_N_ENGRAM_LAYER] = {};
   for (uint32_t slot = 0; slot < DS41_N_ENGRAM_LAYER; slot++)
     engram_tickets[slot] = lead->shared->engram_pool.Submit(
-        lead->engine, &engram_rows[(uint64_t)slot * total * DS41_ENGRAM_COLS],
-        total, HostRows{lead->engram_pinned[slot]});
+        engram_source(lead->engine, total),
+        &engram_rows[(uint64_t)slot * total * DS41_ENGRAM_COLS], total,
+        HostRows{lead->engram_pinned[slot]});
   struct EngramGuard {
     EngramPool* pool;
     uint64_t ticket;
@@ -5803,7 +5584,7 @@ int ds41_decoder_eval_joint(ds41_decoder* const* ds, const int* const* tokens,
   for (uint32_t il = 0; il < DS41_N_LAYER && ok; il++) {
     const int slot = ds41_layer_engram_slot(il);
     if (slot >= 0)
-      ok = lead->shared->engram_pool.Wait(engram_tickets[slot]) &&
+      ok = lead->shared->engram_pool.Wait(engram_tickets[slot], (int)il) &&
            engram(lead, il, HostRows{lead->engram_pinned[slot]}, total);
     for (uint32_t i = 0; i < count && ok; i++) {
       ds41_decoder* d = ds[i];
