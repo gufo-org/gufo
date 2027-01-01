@@ -435,12 +435,18 @@ Rejected or not taken:
   down projection read by the launch behind the routed gate and up: plain +0.4%
   (three pairs), DSpark -0.5% (one pair). Launches of the read-ahead that may
   overlap: -33%. None kept.
-- **Memory latency on the two hosts** (January 1, one wave that reads a word at
-  a time): 0.28 us on the 192 GiB host and 0.56 us on the other, while their
-  CPUs see 161 and 151 ns. The IOMMU is active on the second only
-  (`iommu=pt`, identity domains); the first one's firmware reports none.
-  Whether it is the cause is not tested: that takes a start with
-  `amd_iommu=off`, which also takes the NPU away.
+- **Memory latency on the two hosts** (January 1 and 2, one wave that reads a
+  word at a time): 0.28 us on the 192 GiB host and 0.56 us on the other under
+  Linux 7.3.9, while their CPUs see 161 and 151 ns. After a restart of the
+  second with Linux 7.4.0, without `amdgpu.gttsize`, it also has 0.28 us. The
+  same build then decodes a 400-token story at 38.8-39.0 tok/s plain (37.6-37.8
+  before) and 46.3-46.5 with DSpark (44.2-45.0 before). Which of the kernel, the
+  option and the restart did it is not separated. It is not the IOMMU alone: it
+  is still active (`iommu=pt`, identity domains).
+  The read-ahead's best settings are the same at the lower latency: the first 2
+  MB of a matvec -0.4 and -0.1% plain, leads of 20 and 28 MiB -0.7 and -0.2%,
+  two workgroups beside a matvec +0.6 and +0.3% plain but -1.1 to -2.4% with
+  DSpark (three pairs).
 - **The routed down projection unordered behind the shared one**: 665 → 670
   and 644 → 649 us per layer on the two hosts.
 - **Keeping the link's interrupt CPUs out of deep idle.** They wake about 5,900
