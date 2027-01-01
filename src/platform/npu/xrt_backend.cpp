@@ -15,6 +15,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 
 #include "src/platform/npu/interrupted.hpp"
 
@@ -27,16 +28,22 @@
 namespace {
 
 thread_local std::string last_error;
+thread_local int last_error_number = 0;
 
 template<typename F>
 const char* Guard(F&& f) noexcept {
   try {
     f();
     return nullptr;
+  } catch (const std::system_error& e) {  // as the driver's errors are
+    last_error = e.what();
+    last_error_number = e.code().value();
   } catch (const std::exception& e) {
     last_error = e.what();
+    last_error_number = 0;
   } catch (...) {
     last_error = "unknown XRT error";
+    last_error_number = 0;
   }
   return last_error.c_str();
 }
@@ -228,6 +235,7 @@ constexpr GufoNpuXrt kApi{
     RunWait,
     RunClose,
     static_cast<int>(ERT_CMD_STATE_COMPLETED),
+    [] { return last_error_number; },
 };
 
 }  // namespace
