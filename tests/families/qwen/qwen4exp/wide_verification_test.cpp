@@ -24,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include "src/families/qwen/qwen4exp_engine/mtp_sampling.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/device_model.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/weight_source.hpp"
@@ -798,6 +799,75 @@ int WideChecks(const Executor& exec) {
   return failures == 0 ? 0 : 1;
 }
 
+/// A sampled wide verification must draw from the distributions of the complete
+/// rows wherever the reasoning budget ends: its compact candidates, and the
+/// rows it leaves empty once the end of reasoning is forced. Neither may move
+/// the selected rows, which later reads start from.
+void WideBudgetChecks(const Executor& exec) {
+  const auto vocab = exec.config().vocab_size;
+  std::string error;
+  for (const std::uint32_t n : {9U, 16U, 32U}) {
+    std::vector<std::int32_t> chain(n);
+    for (std::uint32_t t = 0; t < n; ++t)
+      chain[t] = static_cast<std::int32_t>((t * 40503U + 7) % (vocab - 2));
+    auto session =
+        exec.CreateSession(gufo::core::SessionMode::kSpeculative, 256, &error);
+    if (!session)
+      Throw("wide budget session", error);
+    std::vector<float> first(vocab);
+    const std::array<std::int32_t, 4> prompt{3, 7, 11, 19};
+    std::vector<float> rows(std::size_t{n} * vocab);
+    if (!exec.Forward(*session, prompt, 1, first.data(),
+                      Executor::ForwardMode::kPrefill, &error) ||
+        !exec.ForwardWide(*session, chain, &error) ||
+        !exec.SelectBatchLogits(0, n, rows.data(), &error))
+      Throw("wide budget verification", error);
+    const auto drafts = std::span<const std::int32_t>(chain).subspan(1);
+    std::size_t empty_rows = 0;
+    for (std::uint32_t tokens = 1; tokens <= n; ++tokens) {
+      auto budget = std::make_shared<gufo::sampling::ReasoningBudget>();
+      budget->tokens = tokens;
+      budget->forced = {5, 6, 9};
+      gufo::sampling::SamplerState sampler({.temperature = 0.8F,
+                                            .top_k = 20,
+                                            .top_p = 0.95F,
+                                            .presence_penalty = 0.5F,
+                                            .reasoning_budget = budget});
+      const auto what =
+          " rows=" + std::to_string(n) + " budget=" + std::to_string(tokens);
+      std::vector<std::span<const gufo::sampling::LogitCandidate>> candidates(
+          n - 1);
+      if (!exec.SampledMtpCandidates(candidates, sampler, drafts, &error))
+        Throw("wide candidates" + what, error);
+      std::vector<float> row(vocab);
+      for (std::uint32_t i = 0; i + 1 < n; ++i) {
+        const auto complete =
+            std::span<const float>(rows).subspan(std::size_t{i} * vocab, vocab);
+        if (!exec.ReadVerificationRows(i, row, &error))
+          Throw("wide row" + what, error);
+        RequireExact(complete, row, "wide verification moved its rows" + what);
+        if (candidates[i].empty()) {
+          ++empty_rows;
+        } else {
+          const auto expected = sampler.Distribution(complete);
+          const auto actual = sampler.TryDistributionFromCandidates(
+              candidates[i], gufo::models::qwen4exp::kMtpCandidates);
+          const auto same = [](const auto& a, const auto& b) {
+            return a.token == b.token && a.value == b.value;
+          };
+          if (!actual ||
+              !std::ranges::equal(expected.entries(), actual->entries(), same))
+            throw std::runtime_error("wide candidates differ" + what +
+                                     " row=" + std::to_string(i));
+        }
+        sampler.Accept(static_cast<gufo::sampling::TokenId>(drafts[i]));
+      }
+    }
+    if (empty_rows == 0)
+      throw std::runtime_error("no budget ended at a piece boundary");
+  }
+}
+
 /// A wide verification cancelled between two layers must fail, as a cancelled
 /// narrow pass does: the caller would otherwise verify its chain against an
 /// earlier pass's rows and keep the half-written state.
@@ -1480,6 +1550,8 @@ int main(int argc, char** argv) {
     if (WideChecks(*exec) != 0)
       return 1;
     std::cout << "wide verification matches eight-row passes\n";
+    WideBudgetChecks(*exec);
+    std::cout << "wide sampling matches complete rows at any budget\n";
     if (BatchAttentionChecks(*exec) != 0)
       return 1;
     std::cout << "batched attention matches per-session launches\n";
