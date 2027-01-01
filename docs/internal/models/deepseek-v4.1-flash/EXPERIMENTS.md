@@ -401,7 +401,12 @@ Rejected or not taken:
   microbenchmark): two sums that share a weight read five registers, and in the
   best layout of register banks take 0.91 (four rows) and 0.85 (six) of the
   clocks of single FMAs, 1.2 times as many in a bad one. The compiler pairs a
-  quarter of them by itself. Not tried in a kernel.
+  quarter of them by itself. Not tried in a kernel: see the next entry.
+- **What a cheaper `Q8_0` decoder could gain on a pair** (January 1, as above,
+  same text): 40 instructions without a use, added to the 165 that decode a
+  block in the matvecs of two and more rows, cost DSpark 0.3% greedy and nothing
+  at default sampling (-0.3% and +0.1%, one start per build). Leaving out as many
+  would not show either.
 - **How far plain decode is from the memory's limit** (January 1, as above): a
   token reads at least 5.2 GB of weights on the 192 GiB host and 5.0 GB on the
   other, counted from the matrices' sizes. At 26.2 ms a token that is about
