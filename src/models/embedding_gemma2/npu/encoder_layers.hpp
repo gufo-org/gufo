@@ -25,6 +25,9 @@ public:
   static constexpr int kSets = 2;
   /// Set 0 has room for a text of any length, the other for up to so many rows.
   static constexpr int kShortRows = 4096;
+  /// The same with shares_streams(). The places of both sets and the streams
+  /// of the towers' products then fit in 64 MiB, with 5 MiB to spare.
+  static constexpr int kSharedStreamRows = 1024;
 
   /// A layer's matrices, a row of weights per output, and its norms' weights.
   struct Layer {
@@ -42,11 +45,20 @@ public:
 
   /// With the bases of the rotary embedding of the layers with a window of
   /// kWindow tokens to either side and of each sixth, which sees every row.
+  /// `share_streams` begins with shares_streams(), to count what that takes.
   static EncoderLayers Open(gufo::npu::Device& device,
                             const std::filesystem::path& design,
-                            float window_theta, float full_theta);
+                            float window_theta, float full_theta,
+                            bool share_streams = false);
 
   [[nodiscard]] int max_rows(int set = 0) const noexcept;
+  /// The driver has no room for the instruction streams of every length at once
+  /// (gufo::npu::InstructionSpaceError): they stay in host memory, and a set
+  /// gets those of its next run unless the last one had the same: the same
+  /// length, and as many dispatches.
+  [[nodiscard]] bool shares_streams() const noexcept;
+  /// What those streams take in host memory. 0 without shares_streams().
+  [[nodiscard]] std::size_t host_bytes() const noexcept;
 
   /// In order, from layer 0 on.
   void SetLayer(int layer, const Layer& weights);

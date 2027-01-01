@@ -28,6 +28,13 @@ public:
   using std::runtime_error::runtime_error;
 };
 
+/// The driver has no room for another instruction stream. Up to Linux 7.1 it
+/// keeps 64 MiB for those of a process, from Linux 7.2 on up to 512 MiB.
+class InstructionSpaceError : public Error {
+public:
+  using Error::Error;
+};
+
 /// An NPU accelerator node the kernel driver exposes (`/sys/class/accel`). The
 /// probe reads sysfs only and needs neither XRT nor device access.
 struct DeviceInfo {
@@ -204,7 +211,8 @@ public:
                                   unsigned argument,
                                   Memory memory = Memory::kHostOnly) const;
 
-  /// An empty stream of `capacity` words.
+  /// An empty stream of `capacity` words. Throws InstructionSpaceError where
+  /// the driver has no room for it.
   [[nodiscard]] Instructions AllocateInstructions(std::size_t capacity) const;
   /// A stream read from an mlir-aie `.bin`/`.insts` file (little-endian words).
   [[nodiscard]] Instructions LoadInstructions(

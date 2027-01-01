@@ -1,6 +1,7 @@
 // The NPU runtime on XRT, through the backend of xrt_load.hpp.
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -376,10 +377,13 @@ Buffer Program::Allocate(std::size_t bytes, unsigned argument,
   Buffer out;
   out.impl_ = std::make_unique<Buffer::Impl>();
   out.impl_->xrt = impl_->xrt;
-  Check("NPU buffer allocation",
-        impl_->xrt->buffer_allocate(impl_->program, bytes, argument,
-                                    memory == Memory::kCacheable ? 1 : 0,
-                                    &out.impl_->bo, &out.impl_->map));
+  const bool instructions = memory == Memory::kCacheable;
+  const char* error = impl_->xrt->buffer_allocate(
+      impl_->program, bytes, argument, instructions ? 1 : 0, &out.impl_->bo,
+      &out.impl_->map);
+  if (error && instructions && impl_->xrt->error_number() == ENOSPC)
+    throw InstructionSpaceError(std::string("NPU buffer allocation: ") + error);
+  Check("NPU buffer allocation", error);
   out.impl_->size = bytes;
   return out;
 }

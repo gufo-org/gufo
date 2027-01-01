@@ -44,6 +44,17 @@ there is no second list of buffers. An `Open` allocates everything and writes
 nothing before `if (device.counting()) return`; the weights are packed afterwards,
 by `SetLayer`, `SetHead` and `Upload`. A new buffer belongs before that line.
 
+Instruction streams lie in a heap of the kernel driver, one for each process that
+opens the NPU. Up to Linux 7.1 it has 64 MiB; from Linux 7.2 on, XRT grows it in
+steps of 64 MiB up to 512 MiB. `Program::AllocateInstructions` throws
+`InstructionSpaceError` when a stream doesn't fit. Only `gemma2enc` needs more
+than 64 MiB. Without room for all of its streams, `EncoderLayers` keeps them in
+host memory and gives each of its two sets of buffers one place for the streams
+of its next run (46 MiB for both), which leaves room for the 12 MiB of `BfpGemm`.
+The set for shorter texts then takes up to 1,024 rows instead of 4,096.
+`LittleInstructionSpace` (`src/models/embedding_gemma2/tests`) leaves 64 MiB of
+a newer driver's heap, so the device tests check this on any kernel.
+
 ## Decode passes
 
 A pass of `qwen3dec` streams every weight from memory once, and that takes

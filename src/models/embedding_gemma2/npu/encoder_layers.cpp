@@ -42,6 +42,14 @@ struct Rotation {
   bool operator==(const Rotation&) const = default;
 };
 
+// Instructions, in a buffer of their own or, where the driver has no room for
+// all streams at once, in host memory until a set needs them.
+struct Stream {
+  gufo::npu::Instructions own;
+  std::vector<std::uint32_t> words;
+  std::size_t count{};  // of the words, wherever they are
+};
+
 // gemma2enc.py's layout (kernels/gemma2enc/plan.py): offsets in bf16 elements.
 struct Variant {
   // Rows, those of a tile, and the groups of 32 that the plan has room for.
@@ -55,13 +63,13 @@ struct Variant {
   // norm of what they add and of the one before the next block.
   std::vector<std::array<std::size_t, 4>> vectors;
   std::vector<std::size_t> own;  // each layer's own input
-  gufo::npu::Instructions ins;
+  Stream ins;
   // The same in two dispatches, if there are such for its length: the layers of
   // the first, where the plan of the second is, and the phases of both.
   struct Parts {
     int layers{}, phases[2]{};
     std::size_t rest_plan{};
-    gufo::npu::Instructions first, rest;
+    Stream first, rest;
   } parts;
 };
 
@@ -131,6 +139,13 @@ struct EncoderLayers::Impl {
     const Variant* now{};  // of the next run
     int rows{};            // the last one with a text, and one
     bool in_parts{};
+    // The streams of the next run: all or the rest, and the first part. Where
+    // the driver has no room for every stream, these buffers hold the last
+    // ones.
+    struct Slot {
+      gufo::npu::Instructions buffer;
+      const Stream* holds{};
+    } all, first;
     gufo::npu::Run run;          // the first part, or all
     std::vector<int> positions;  // of the rows whose rotations are written
 
@@ -144,6 +159,20 @@ struct EncoderLayers::Impl {
   } sets[kSets];
   std::vector<std::uint16_t> rotations[2];  // [position][columns]
   double scale = 1;  // of the rows of the next layer, which the weights carry
+  bool shares_streams{};
+
+  // Before the run, and not while one of the set is under way.
+  static void Fill(Set::Slot& slot, const Stream& stream) {
+    if (stream.own || slot.holds == &stream)
+      return;
+    slot.holds = nullptr;
+    slot.buffer.Assign(stream.words);
+    slot.holds = &stream;
+  }
+  static const gufo::npu::Instructions& Of(const Set::Slot& slot,
+                                           const Stream& stream) {
+    return stream.own ? stream.own : slot.buffer;
+  }
 
   void WriteVector(std::size_t at, const std::uint16_t* w, int count,
                    double by) {
@@ -218,10 +247,12 @@ EncoderLayers& EncoderLayers::operator=(EncoderLayers&&) noexcept = default;
 
 EncoderLayers EncoderLayers::Open(gufo::npu::Device& device,
                                   const std::filesystem::path& design,
-                                  float window_theta, float full_theta) {
+                                  float window_theta, float full_theta,
+                                  bool share_streams) {
   EncoderLayers e;
   e.impl_ = std::make_unique<Impl>();
   auto& m = *e.impl_;
+  m.shares_streams = share_streams;
   std::error_code ec;
   for (const auto& entry : std::filesystem::directory_iterator(design, ec)) {
     const std::string name = entry.path().filename().string();
@@ -244,7 +275,7 @@ EncoderLayers EncoderLayers::Open(gufo::npu::Device& device,
         v.plan != most.plan || v.first_norm != most.first_norm ||
         v.vectors != most.vectors)
       throw Error("EncoderLayers: variants disagree on the layout");
-  std::vector<std::pair<gufo::npu::Instructions*, std::filesystem::path>> files;
+  std::vector<std::pair<Stream*, std::filesystem::path>> files;
   for (Variant& v : m.variants) {
     files.emplace_back(&v.ins, file(v, ".bin.gz"));
     if (v.parts.layers > 0) {
@@ -253,17 +284,42 @@ EncoderLayers EncoderLayers::Open(gufo::npu::Device& device,
     }
   }
   if (device.counting()) {
-    for (const auto& [to, path] : files)
-      *to = gufo::npu::LoadCompressedInstructions(device, m.program, path);
+    // Streams in host memory are counted apart.
+    auto host_memory = gufo::npu::Device::Counting();
+    auto& on = m.shares_streams ? host_memory : device;
+    const auto program = gufo::npu::Program::Load(on, file(most, ".xclbin"));
+    for (const auto& [to, path] : files) {
+      auto stream = gufo::npu::LoadCompressedInstructions(on, program, path);
+      to->count = stream.capacity();
+      if (!m.shares_streams)
+        to->own = std::move(stream);
+    }
   } else {
     std::vector<std::future<std::vector<std::uint32_t>>> streams;
     for (const auto& [to, path] : files)
       streams.push_back(std::async(
           std::launch::async, gufo::npu::ReadCompressedInstructions, path));
     for (std::size_t i = 0; i < streams.size(); ++i) {
-      const std::vector<std::uint32_t> words = streams[i].get();
-      *files[i].first = m.program.AllocateInstructions(words.size());
-      files[i].first->Assign(words);
+      Stream& to = *files[i].first;
+      to.words = streams[i].get();
+      to.count = to.words.size();
+      if (m.shares_streams)
+        continue;
+      try {
+        to.own = m.program.AllocateInstructions(to.words.size());
+      } catch (const gufo::npu::InstructionSpaceError&) {
+        // Back to host memory with those before, which makes their room free.
+        m.shares_streams = true;
+        for (std::size_t j = 0; j < i; ++j) {
+          Stream& before = *files[j].first;
+          const auto words = before.own.words();
+          before.words.assign(words.begin(), words.end());
+          before.own = {};
+        }
+        continue;
+      }
+      to.own.Assign(to.words);
+      to.words = std::vector<std::uint32_t>();  // `{}` would keep the memory
     }
   }
   m.b = m.program.Allocate(most.b_size * kDenseBlockBytes, kArgB);
@@ -271,8 +327,23 @@ EncoderLayers EncoderLayers::Open(gufo::npu::Device& device,
     const Variant* largest = &most;
     if (&set != m.sets)
       for (const Variant& v : m.variants)
-        largest = v.M <= kShortRows || &v == m.variants.data() ? &v : largest;
+        largest = v.M <= (m.shares_streams ? kSharedStreamRows : kShortRows) ||
+                          &v == m.variants.data()
+                      ? &v
+                      : largest;
     set.max_rows = largest->M;
+    if (m.shares_streams) {
+      std::size_t all = 0, first = 0;
+      for (const Variant& v : m.variants) {
+        if (v.M > set.max_rows)
+          break;
+        all = std::max({all, v.ins.count, v.parts.rest.count});
+        first = std::max(first, v.parts.first.count);
+      }
+      set.all.buffer = m.program.AllocateInstructions(all);
+      if (first > 0)
+        set.first.buffer = m.program.AllocateInstructions(first);
+    }
     set.a = m.program.Allocate(largest->a_size * 2, kArgA);
     set.c = m.program.Allocate(largest->c_size * 2, kArgC);
     set.d = m.program.Allocate(largest->d_size * 2, kArgD);
@@ -286,6 +357,18 @@ EncoderLayers EncoderLayers::Open(gufo::npu::Device& device,
   if (!device.counting())
     m.SetRotations(window_theta, full_theta);
   return e;
+}
+
+bool EncoderLayers::shares_streams() const noexcept {
+  return impl_->shares_streams;
+}
+
+std::size_t EncoderLayers::host_bytes() const noexcept {
+  std::size_t words = 0;
+  if (impl_->shares_streams)
+    for (const Variant& v : impl_->variants)
+      words += v.ins.count + v.parts.first.count + v.parts.rest.count;
+  return words * 4;
 }
 
 int EncoderLayers::max_rows(int set) const noexcept {
@@ -391,6 +474,9 @@ int EncoderLayers::Begin(int index, std::span<const Text> texts,
     set.c.ToDevice(at * 2, plan.size() * 4);
   };
   set.in_parts = in_parts && v->parts.layers > 0;
+  if (set.in_parts)
+    Impl::Fill(set.first, v->parts.first);
+  Impl::Fill(set.all, set.in_parts ? v->parts.rest : v->ins);
   if (set.in_parts) {
     plan[0] = v->parts.phases[1], plan[1] = v->parts.layers;
     write(v->parts.rest_plan);
@@ -434,8 +520,10 @@ void EncoderLayers::Enter() const {
 void EncoderLayers::Start(int index) {
   auto& m = *impl_;
   Impl::Set& set = m.sets[index];
-  set.run = m.program.Start(set.in_parts ? set.now->parts.first : set.now->ins,
-                            {&set.a, &m.b, &set.c, &set.d});
+  set.run =
+      m.program.Start(set.in_parts ? Impl::Of(set.first, set.now->parts.first)
+                                   : Impl::Of(set.all, set.now->ins),
+                      {&set.a, &m.b, &set.c, &set.d});
 }
 
 void EncoderLayers::Finish(int index) {
@@ -443,7 +531,8 @@ void EncoderLayers::Finish(int index) {
   Impl::Set& set = m.sets[index];
   gufo::npu::Run rest;
   if (set.in_parts)
-    rest = m.program.Start(set.now->parts.rest, {&set.a, &m.b, &set.c, &set.d});
+    rest = m.program.Start(Impl::Of(set.all, set.now->parts.rest),
+                           {&set.a, &m.b, &set.c, &set.d});
   set.run.Wait();
   rest.Wait();
   set.a.FromDevice(0, (set.Place(set.rows - 1) + 1) * kRowStride * 2);
