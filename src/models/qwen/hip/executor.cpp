@@ -303,30 +303,6 @@ std::span<const float> QwenGpuExecutor::CopyLastLogits() {
   return h_logits_;
 }
 
-void QwenGpuExecutor::ComputeSubsetLogits(const void* d_subset_weight,
-                                          core::GgmlType weight_type,
-                                          std::span<float> out_logits) {
-  CheckReset();
-  if (d_subset_weight == nullptr || out_logits.empty() ||
-      out_logits.size() > weights_.config.vocab_size) {
-    throw std::invalid_argument("invalid Qwen subset logits arguments");
-  }
-  auto scratch = arena_.GetScratchView(arena_.GetMaxBatch());
-  const float* final_hidden =
-      scratch.decode.hidden.data() + last_hidden_offset_;
-  LaunchRMSNorm(final_hidden,
-                static_cast<const float*>(weights_.output_norm.data),
-                scratch.decode.normed.data(), weights_.config.hidden_size,
-                1e-6F, arena_.stream);
-  LaunchGEMV(d_subset_weight, weight_type, scratch.decode.normed.data(),
-             scratch.decode.logits.data(), out_logits.size(),
-             weights_.config.hidden_size, arena_.stream);
-  HIP_CHECK(hipMemcpyAsync(out_logits.data(), scratch.decode.logits.data(),
-                           out_logits.size() * sizeof(float),
-                           hipMemcpyDeviceToHost, arena_.stream));
-  HIP_CHECK(hipStreamSynchronize(arena_.stream));
-}
-
 tokenization::TokenId QwenGpuExecutor::SampleLastLogits(
     sampling::SamplerState& sampler) {
   CheckReset();

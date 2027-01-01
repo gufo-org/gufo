@@ -620,24 +620,6 @@ public:
   /// Copies the logits produced by the most recent forward pass to host memory.
   [[nodiscard]] std::span<const float> CopyLastLogits();
 
-  /// Runs output RMSNorm on the final hidden state from the most recent
-  /// forward pass (when `compute_logits=false`) and projects onto a packed
-  /// `[out_logits.size(), hidden_size]` device weight subset.
-  void ComputeSubsetLogits(const void* d_subset_weight,
-                           core::GgmlType weight_type,
-                           std::span<float> out_logits);
-
-  /// Runs multiple independent question suffixes against a pinned shared
-  /// prefix (`pin_len > 0` after `SaveState`) in a single layer-synchronous
-  /// pass, reading the pinned KV/recurrent state without modifying it, and
-  /// projecting each suffix's final hidden state onto its packed codebook
-  /// weight subset.
-  void ForwardSharedPrefixSuffixBatch(
-      std::uint32_t pin_len,
-      std::span<const std::span<const tokenization::TokenId>> suffixes,
-      std::span<const void* const> subset_weights, core::GgmlType weight_type,
-      std::span<const std::span<float>> out_logits);
-
   /// Samples the most recent device-resident logit row and transfers one token.
   [[nodiscard]] tokenization::TokenId SampleLastLogits(
       sampling::SamplerState& sampler);

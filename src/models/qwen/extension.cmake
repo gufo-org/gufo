@@ -60,7 +60,6 @@ gufo_extension_target(
     hip/prefill_chunk.cpp
     hip/prompt_hidden_buffer.cpp
     hip/qwen_speculative_verifier.cpp
-    hip/shared_prefix_batch.cpp
     hip/ssm_replay.cpp
     hip/mtp/model.cpp
     hip/mtp/executor.cpp
