@@ -1093,6 +1093,12 @@ function(gufo_loom_register_tests)
   set_tests_properties(loom_image_wait_test PROPERTIES
     LABELS "cpu;models;loom")
 
+  add_executable(loom_media_input_test ${root}/tests/media_input_test.cpp)
+  target_link_libraries(loom_media_input_test PRIVATE gufo_loom)
+  add_test(NAME loom_media_input_test COMMAND loom_media_input_test)
+  set_tests_properties(loom_media_input_test PROPERTIES
+    LABELS "cpu;models;loom")
+
   # The test compiles the runner itself (its types are file-local) and takes
   # the rest from gufo_loom.
   add_executable(loom_runner_logits_test ${root}/tests/runner_logits_test.cpp

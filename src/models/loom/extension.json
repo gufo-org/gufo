@@ -60,6 +60,10 @@
       "ctest": "loom_image_wait_test"
     },
     {
+      "target": "loom_media_input_test",
+      "ctest": "loom_media_input_test"
+    },
+    {
       "target": "loom_runner_logits_test",
       "ctest": "loom_runner_logits_test"
     }
