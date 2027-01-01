@@ -182,6 +182,17 @@ int main(int argc, char** argv) {
   }
 
   layers = {};
+  // A stream that no driver takes, whatever room it has, is another error.
+  try {
+    const auto program = gufo::npu::Program::Load(
+        device, std::filesystem::path(argv[1]) / "gemma2enc_8192.xclbin");
+    (void)program.AllocateInstructions((std::size_t{1} << 30) / 4);
+    check(false, 0, "a stream of 1 GiB");
+  } catch (const gufo::npu::InstructionSpaceError&) {
+    check(false, 0, "an impossible stream taken for a lack of room");
+  } catch (const gufo::npu::Error& e) {
+    std::printf("a stream of 1 GiB: %s\n", e.what());
+  }
   const gufo::testing::LittleInstructionSpace little(
       device, std::filesystem::path(argv[1]) / "gemma2enc_8192.xclbin");
   open();

@@ -16,17 +16,26 @@ public:
   LittleInstructionSpace(npu::Device& device,
                          const std::filesystem::path& xclbin)
       : program_(npu::Program::Load(device, xclbin)) {
-    constexpr std::size_t kWords = (std::size_t{64} << 20) / 4;
-    try {
-      for (;;)
-        taken_.push_back(program_.AllocateInstructions(kWords));
-    } catch (const npu::InstructionSpaceError&) {
-      if (!taken_.empty())
-        taken_.pop_back();
+    // Everything, in ever smaller blocks, then one of 64 MiB back. An older
+    // driver has no room for such a block: there all of it goes back.
+    std::size_t large = 0;
+    for (std::size_t bytes = kLeft; bytes >= 4096; bytes /= 2) {
+      try {
+        for (;;)
+          taken_.push_back(program_.AllocateInstructions(bytes / 4));
+      } catch (const npu::InstructionSpaceError&) {
+      }
+      if (bytes == kLeft)
+        large = taken_.size();
     }
+    if (large > 0)
+      taken_.erase(taken_.begin());
+    else
+      taken_.clear();
   }
 
 private:
+  static constexpr std::size_t kLeft = std::size_t{64} << 20;
   npu::Program program_;
   std::vector<npu::Instructions> taken_;
 };
