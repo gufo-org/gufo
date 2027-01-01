@@ -516,7 +516,7 @@
           '';
 
           cacheWorkflowsCheck = pkgsSys.runCommand "check-cache-workflows" {
-            nativeBuildInputs = [ pkgsSys.python3 ];
+            nativeBuildInputs = [ pkgsSys.python3 pkgsSys.jq ];
             src = self;
           } ''
             cd "$src"
