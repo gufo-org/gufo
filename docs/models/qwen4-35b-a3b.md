@@ -39,6 +39,46 @@ To download the files yourself:
 Pass the first of the two model files to `--model`; Gufo finds the other. Give
 the drafter with `--dflash-model` and the projector with `--mmproj`.
 
+## Engram table
+
+The second model file holds only the **engram** (also called PLE), a table the
+model looks up for every token. Q4 comes with `IQ4_NL` (11.5 GB), Q8 with
+`Q8_0` (21.8 GB). [Unsloth](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/engram)
+also has `BF16` (41.0 GB, lossless). Gufo doesn't load its `Q5_1` table.
+
+With Q4, use `Q8_0`, or `BF16` if you have the disk space. In two users' tests
+on Strix Halo in December 2026, Q4's mean KL against a Q8 model (lower is
+closer) fell from 0.148 to 0.091 with `Q8_0`, and from 0.084 to 0.066 with
+`Q8_0` and 0.047 with `BF16`. The tests don't separate `BF16` from `Q8_0` on
+average, and show no difference in decode speed. Against the second test's two
+references, KL passed 0.5 at none of 96 positions (a small sample) with `BF16`,
+2 and 0 with `Q8_0`, and 2 and 3 with `IQ4_NL`.
+
+On an SSD, Gufo reads only the rows it needs: a larger table takes no GPU memory,
+and RAM only as reclaimable page cache. On a hard disk, it goes into RAM if it fits.
+
+To use Q8's table with Q4, link it beside Q4's first file in a new directory:
+
+```sh
+models=${GUFO_MODELS_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/gufo/models}
+table=$models/qwen4-35b-a3b-q8/UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf
+mkdir q4-engram
+ln -s "$models"/qwen4-35b-a3b-q4/UD-Q4_K_XL/*-00001-of-00002.gguf q4-engram/
+ln -s "$table" q4-engram/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf
+gufo serve llm --model q4-engram/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+```
+
+Add the drafter and projector [options](#files). Several quants can link to one
+table, each under its own file name. First mark a downloaded table as file 2 of 2
+with Unsloth's script, which edits it in place; then set `table` to its full path:
+
+```sh
+hf download unsloth/Qwen4-35B-A3B-GGUF --include "engram/*BF16*" "engram/set_split.py" --local-dir .
+python3 engram/set_split.py engram/Qwen4-35B-A3B-engram-BF16.gguf_file 2 2
+```
+
+`gufo model install` downloads only a model's own table, and restores it if you swap files inside Gufo's model directory.
+
 ## Text adapters
 
 Use [`--lora`](../lora.md#text-adapters) to register a GGUF adapter. You can target the [trunk projections](../internal/models/qwen4-35b-a3b/README.md#text-adapters) and the language model head (`output.weight`) when it is separate from `token_embd.weight`. MTP and DFlash2 keep their original weights. The adapted model verifies their proposals.
