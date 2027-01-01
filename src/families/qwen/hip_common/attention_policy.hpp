@@ -19,6 +19,7 @@ namespace gufo::hip::detail {
 
 inline constexpr std::size_t kOptimizedAttentionMinBatch{1024};
 inline constexpr std::uint32_t kTiledAttentionQueryHeads{24};
+inline constexpr std::uint32_t kWmmaAttentionQueryHeads16{16};
 inline constexpr std::uint32_t kTiledAttentionKvHeads{4};
 inline constexpr std::uint32_t kTiledAttentionHeadDim{256};
 inline constexpr std::size_t kSplitKDecodeAttentionMinContext{128};
@@ -133,6 +134,38 @@ inline constexpr std::array<AcceleratedAttentionShape, 1>
   return params.batch_size != 0 &&
          IsAcceleratedAttentionShape(params.num_heads, params.num_kv_heads,
                                      params.head_dim) &&
+         static_cast<std::size_t>(params.start_pos) + params.batch_size <=
+             params.max_context &&
+         params.has_k_cache_f16 && params.has_v_cache_f16;
+}
+
+// Geometries supported by the WMMA causal prefill attention kernel. Includes
+// both 24:4 (6:1 GQA, Qwen3.8-27B) and 16:4 (4:1 GQA, Qwen3.5-4B / Mica-4B)
+// at head_dim 256, while leaving `kAcceleratedAttentionShapes` /
+// `IsTiledAttentionSupported` scoped to the 6:1 GQA tiled fallback kernel.
+inline constexpr std::array<AcceleratedAttentionShape, 2> kWmmaAttentionShapes{{
+    {kTiledAttentionQueryHeads, kTiledAttentionKvHeads, kTiledAttentionHeadDim},
+    {kWmmaAttentionQueryHeads16, kTiledAttentionKvHeads,
+     kTiledAttentionHeadDim},
+}};
+
+[[nodiscard]] constexpr bool IsWmmaAttentionShape(
+    std::uint32_t num_heads, std::uint32_t num_kv_heads,
+    std::uint32_t head_dim) noexcept {
+  for (const auto& shape : kWmmaAttentionShapes) {
+    if (shape.num_heads == num_heads && shape.num_kv_heads == num_kv_heads &&
+        shape.head_dim == head_dim) {
+      return true;
+    }
+  }
+  return false;
+}
+
+[[nodiscard]] constexpr bool IsWmmaAttentionSupported(
+    const AttentionSupportParams& params) noexcept {
+  return params.batch_size != 0 &&
+         IsWmmaAttentionShape(params.num_heads, params.num_kv_heads,
+                              params.head_dim) &&
          static_cast<std::size_t>(params.start_pos) + params.batch_size <=
              params.max_context &&
          params.has_k_cache_f16 && params.has_v_cache_f16;
