@@ -93,6 +93,8 @@ struct FakeDecider : gufo::ext::DecisionRunner {
       throw std::invalid_argument("questions: is required");
     if (task == "too_long")
       throw gufo::ext::DecisionInputTooLongError("prompt exceeds max_context");
+    if (task == "cancel unasked")
+      throw gufo::ext::DecisionCancelledError("cancelled unasked");
     if (task == "fail")
       throw std::runtime_error("the graph failed");
     if (task == "fail silently")
@@ -588,7 +590,7 @@ void CheckErrorsAndInFlightCancel() {
   };
 
   // Single-request path: true in-flight cancellation through DecisionHost and
-  // Rust route (not pre-cancelled at run_unless), plus 422 input_too_long.
+  // Rust route (not pre-cancelled at run_unless), plus too-long input.
   {
     const auto service = std::make_shared<server::DecisionService>(
         std::make_unique<FakeDecider>(), "fake-decider", "first");
@@ -620,22 +622,35 @@ void CheckErrorsAndInFlightCancel() {
     check(cancel_resp.body.find("\"cancelled\"") != std::string::npos,
           "in-flight cancel must report code=cancelled");
 
-    // 2. DecisionInputTooLongError via HTTP route -> 422 invalid_request_error.
+    // 2. DecisionInputTooLongError via HTTP route -> 400 invalid_request_error.
     req.body = R"({"do":"too_long"})";
     req.is_cancelled = {};
     const auto too_long_resp = gufo::test::RouteAnswer(host, req);
-    check(too_long_resp.status == 422,
-          "DecisionInputTooLongError must return HTTP 422");
+    check(too_long_resp.status == 400,
+          "DecisionInputTooLongError must return HTTP 400");
     check(too_long_resp.body.find("\"invalid_request_error\"") !=
               std::string::npos,
-          "HTTP 422 must use type=invalid_request_error");
-    check(too_long_resp.body.find("\"input_too_long\"") != std::string::npos,
-          "HTTP 422 must use code=input_too_long");
+          "too-long input must use type=invalid_request_error");
+    check(too_long_resp.body.find("\"context_length_exceeded\"") !=
+              std::string::npos,
+          "too-long input must use code=context_length_exceeded");
     check(too_long_resp.body.find("prompt exceeds max_context") !=
               std::string::npos,
-          "HTTP 422 must preserve exception message");
+          "too-long input must preserve exception message");
 
-    // 3. Direct DecisionHost::decide with empty GufoApiCancel (CLI path).
+    // 3. A cancelled error while the client is connected is a failure.
+    req.body = R"({"do":"cancel unasked"})";
+    for (const bool asks : {false, true}) {
+      req.is_cancelled =
+          asks ? std::function<bool()>([] { return false; }) : nullptr;
+      const auto unasked = gufo::test::RouteAnswer(host, req);
+      check(unasked.status == 500,
+            "a cancelled error with the client connected must return 500");
+      check(unasked.body.find("\"decision_failed\"") != std::string::npos,
+            "a cancelled error with the client connected is decision_failed");
+    }
+
+    // 4. Direct DecisionHost::decide with empty GufoApiCancel (CLI path).
     const auto add = [](void* out, const std::uint8_t* data,
                         std::size_t size) noexcept {
       static_cast<std::string*>(out)->append(
@@ -659,8 +674,10 @@ void CheckErrorsAndInFlightCancel() {
   }
 
   // Batched path: DecisionHost::decide_batch maps DecisionInputTooLongError
-  // and DecisionCancelledError through Rust decide_batched to 422 and 499.
+  // and DecisionCancelledError through Rust decide_batched to 400 and 499.
   {
+    static std::atomic<bool> client_left;
+    client_left = false;
     struct BatchFakeDecider final : gufo::ext::DecisionRunner {
       Value Decide(const Value& request) override {
         auto answer = Value::object();
@@ -678,7 +695,8 @@ void CheckErrorsAndInFlightCancel() {
             answer(i, {},
                    std::make_exception_ptr(gufo::ext::DecisionInputTooLongError(
                        "batch prompt exceeds max_context")));
-          } else if (task == "cancel_batch") {
+          } else if (task == "cancel_batch" || task == "cancel_unasked") {
+            client_left = task == "cancel_batch";
             answer(i, {},
                    std::make_exception_ptr(
                        gufo::ext::DecisionCancelledError("batch cancelled")));
@@ -702,15 +720,23 @@ void CheckErrorsAndInFlightCancel() {
     req.path = "/v1/systemone";
 
     req.body = R"({"do":"too_long"})";
-    const auto batch_422 = gufo::test::RouteAnswer(host, req);
-    check(batch_422.status == 422, "batched input_too_long must return 422");
-    check(batch_422.body.find("\"invalid_request_error\"") != std::string::npos,
-          "batched 422 must report invalid_request_error");
-    check(batch_422.body.find("\"input_too_long\"") != std::string::npos,
-          "batched 422 must report input_too_long");
-    check(batch_422.body.find("batch prompt exceeds max_context") !=
+    const auto batch_too_long = gufo::test::RouteAnswer(host, req);
+    check(batch_too_long.status == 400,
+          "batched too-long input must return 400");
+    check(batch_too_long.body.find("\"invalid_request_error\"") !=
               std::string::npos,
-          "batched 422 must preserve exception message");
+          "batched too-long input must report invalid_request_error");
+    check(batch_too_long.body.find("\"context_length_exceeded\"") !=
+              std::string::npos,
+          "batched too-long input must report context_length_exceeded");
+    check(batch_too_long.body.find("batch prompt exceeds max_context") !=
+              std::string::npos,
+          "batched too-long input must preserve exception message");
+
+    req.is_cancelled = [] { return client_left.load(); };
+    req.body = R"({"do":"cancel_unasked"})";
+    check(gufo::test::RouteAnswer(host, req).status == 500,
+          "batched cancelled error with the client connected must return 500");
 
     req.body = R"({"do":"cancel_batch"})";
     const auto batch_499 = gufo::test::RouteAnswer(host, req);
@@ -718,6 +744,7 @@ void CheckErrorsAndInFlightCancel() {
     check(batch_499.body.find("\"cancelled\"") != std::string::npos,
           "batched 499 must report cancelled");
 
+    client_left = false;
     req.body = R"({"do":"ok"})";
     const auto batch_200 = gufo::test::RouteAnswer(host, req);
     check(batch_200.status == 200, "batched ok must return 200");

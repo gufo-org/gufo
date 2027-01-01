@@ -57,12 +57,13 @@ public:
   /// DecisionCancelledError on cancellation; other exceptions are failures.
   /// Calls are serialized by the host.
   [[nodiscard]] virtual json::Value Decide(const json::Value& request) = 0;
-  /// Cooperative-cancellation entry point called by the host when
-  /// MaxBatch() == 1. `is_cancelled` may be an empty std::function (for
-  /// example under `gufo decide` CLI); callers must check
-  /// `if (is_cancelled && is_cancelled())`. When non-empty, `is_cancelled`
-  /// retains its cancellation context safely across the call and may be polled
-  /// from any thread. Defaults to ignoring `is_cancelled` and calling Decide().
+  /// As Decide, for a request that can be cancelled while it runs. The server
+  /// calls it for every request when MaxBatch() is 1; `gufo decide` calls it
+  /// for every runner, with an empty `is_cancelled`, so test
+  /// `is_cancelled && is_cancelled()`. The check may be polled from any thread,
+  /// and a copy stays valid after the call. Throw DecisionCancelledError only
+  /// once it returned true: with the client still there the error is a failure.
+  /// By default ignores the check and calls Decide.
   [[nodiscard]] virtual json::Value DecideCancellable(
       const json::Value& request, const std::function<bool()>& is_cancelled) {
     (void)is_cancelled;
@@ -85,10 +86,8 @@ public:
   /// once it has its answer. Every request gets the answer that Decide gives
   /// it, whatever happens to the others: a request's own failure goes to its
   /// BatchAnswer, and an exception from DecideBatch fails every request without
-  /// an answer. Serialized with Decide. Cancellation for batched runners is
-  /// checked at queue admission only; cooperative in-flight cancellation is
-  /// supported through DecideCancellable(request, is_cancelled) when
-  /// MaxBatch() == 1.
+  /// an answer. Serialized with Decide. A batch gets no cancellation check: the
+  /// server asks only while a request waits in the queue.
   virtual std::size_t DecideBatch(std::span<const json::Value* const> requests,
                                   const BatchAnswer& answer) {
     json::Value value;

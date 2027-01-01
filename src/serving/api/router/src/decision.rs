@@ -276,8 +276,11 @@ pub fn decide(host: &Host, call: &Call<'_>) -> Result<Answer, Raised> {
     };
     match outcome {
         GUFO_API_DECIDE_ANSWERED => Ok(Answer::ok(text)),
-        GUFO_API_DECIDE_INPUT_TOO_LONG => Answer::error_from(422, &text, client, "input_too_long"),
-        GUFO_API_DECIDE_CANCELLED => {
+        GUFO_API_DECIDE_INPUT_TOO_LONG => {
+            Answer::error_from(400, &text, client, "context_length_exceeded")
+        }
+        // While the client is still there, the runner failed.
+        GUFO_API_DECIDE_CANCELLED if call.cancel.is_cancelled() => {
             Ok(Answer::error(499, b"decision request cancelled", client, "cancelled"))
         }
         GUFO_API_DECIDE_INVALID_REQUEST => {
@@ -383,7 +386,7 @@ mod tests {
     }
 
     #[test]
-    fn maps_422_and_499_on_systemone_route() {
+    fn maps_runner_outcomes_on_systemone_route() {
         let service = GufoDecisionService::from(gufo_decision::Service::new(
             ServedNames::new([b"mica".to_vec()]),
             Vec::new(),
@@ -400,14 +403,15 @@ mod tests {
         assert_eq!(ok.body, br#"{"ok":true}"#);
 
         let too_long = run_route("/v1/systemone", GUFO_API_DECIDE_INPUT_TOO_LONG);
-        assert_eq!(too_long.status, 422);
+        assert_eq!(too_long.status, 400);
         let body = String::from_utf8(too_long.body).unwrap();
         assert!(body.contains("invalid_request_error"), "{body}");
-        assert!(body.contains("input_too_long"), "{body}");
+        assert!(body.contains("context_length_exceeded"), "{body}");
 
+        // The client of this call never leaves.
         let cancelled = run_route("/v1/systemone", GUFO_API_DECIDE_CANCELLED);
-        assert_eq!(cancelled.status, 499);
-        assert_eq!(cancelled.error_code.as_deref(), Some("cancelled"));
+        assert_eq!(cancelled.status, 500);
+        assert_eq!(cancelled.error_code.as_deref(), Some("decision_failed"));
 
         let bad = run_route("/v1/systemone", GUFO_API_DECIDE_INVALID_REQUEST);
         assert_eq!(bad.status, 400);
