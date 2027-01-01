@@ -18,8 +18,9 @@ permissions: {}
 jobs:
   publish:
     name: Update PR comment
-    # A skipped run, such as one for another label, never had a comment, and an
-    # older run that still goes on replaces its own when it ends.
+    # A skipped run, such as one for another label, never gets a comment (see the
+    # jobs check below), and an older run that still goes on replaces its own when
+    # it ends.
     if: >-
       github.repository == 'gufo-org/gufo' &&
       github.event.workflow_run.event == 'pull_request' &&
@@ -98,8 +99,15 @@ jobs:
                    (.body | contains("/actions/runs/" + env.RUN_ID + ")")),
                    (.body | capture("/actions/runs/(?<id>[0-9]+)").id // 0)] | join(" ")' |
             head -1) || true
-          # A newer run of the same commit is under way and reports instead.
-          [[ "${comment_running:-}" != true || "${comment_run:-0}" -le "$RUN_ID" ]] || exit 0
+          # A newer run of the same commit reports instead, but only while it is
+          # under way: a placeholder left behind must not hold back a result.
+          if [[ "${comment_running:-}" == true && "${comment_run:-0}" -gt "$RUN_ID" ]]; then
+            newer=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$comment_run" --jq .status)
+            if [[ "$newer" != completed ]]; then
+              echo "::notice::Run $comment_run of the same commit is under way and reports instead."
+              exit 0
+            fi
+          fi
           publish() {
             if [[ -n "${comment_id:-}" ]]; then
               gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$comment_id" -F body=@"$1" --silent
@@ -121,8 +129,12 @@ jobs:
             # in_progress fires as each job starts, the report job included: only
             # the first event of a run may replace the comment, never its report.
             [[ "${comment_this_run:-}" != true ]] || exit 0
-            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq .status)
-            [[ "$status" != completed ]] || exit 0
+            # A run that skips every job, such as one for another label, is in
+            # progress for some seconds too, but none of its jobs ever is. A run
+            # between two jobs gets its placeholder when the next one starts.
+            working=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" \
+              --jq 'any(.jobs[]; .status == "in_progress")')
+            [[ "$working" == true ]] || exit 0
             cat > placeholder.md <<EOF
           $marker
           $running

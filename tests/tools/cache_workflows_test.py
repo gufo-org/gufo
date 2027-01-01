@@ -6,6 +6,7 @@ that a workflow edit does not rebuild every test. checks.yml runs this file with
 the source-tree gates, and `nix flake check` as `cache-workflows`.
 """
 
+import json
 import os
 import re
 import shutil
@@ -140,6 +141,179 @@ class SanitizerReportTest(unittest.TestCase):
             self.assertEqual(len(calls), 1)
             self.assertIn(expected, calls[0])
             self.assertIn("https://run", calls[0])
+
+
+class FunctionalReportingTest(unittest.TestCase):
+    """The publishing step of devlab-comment.yml, run as written against a stand-in for gh."""
+
+    FAKE_GH = """\
+        import json, os, subprocess, sys
+        from pathlib import Path
+        file = Path(os.environ["STATE"])
+        state = json.loads(file.read_text())
+        args = sys.argv[2:]
+        path = next(a for a in args if a.startswith(("repos/", "rate_limit")))
+        fields = dict(a.split("=", 1) for a in args if "=" in a and a != path)
+        if path == "rate_limit":
+            sys.exit()
+        state["calls"].append(path)
+        file.write_text(json.dumps(state))
+        if state["fail"] and state["fail"] in path:
+            sys.exit("gh: API rate limit exceeded (HTTP 403)")
+        runs = state["runs"]
+        if path.endswith("/pulls"):
+            answer = state["pulls"]
+        elif "/jobs" in path:
+            answer = {"jobs": [{"status": s} for s in runs[path.split("/")[-2]]["jobs"]]}
+        elif "/actions/runs/" in path:
+            answer = {"status": runs[path.split("/")[-1]]["status"]}
+        elif "/statuses/" in path:
+            state["status"] = [fields["state"], fields["target_url"].split("/")[-1]]
+            answer = None
+        elif "body" in fields:
+            state["comment"] = Path(fields["body"][1:]).read_text()
+            answer = None
+        else:
+            answer = [{"id": 5, "user": {"login": "github-actions[bot]"}, "body": state["comment"]}] if state["comment"] else []
+        file.write_text(json.dumps(state))
+        if answer is not None:
+            query = args[args.index("--jq") + 1] if "--jq" in args else "."
+            subprocess.run(["jq", "-r", query], input=json.dumps(answer), text=True, check=True)
+        """
+
+    # The run of `devlab` and that of another label added with it, as on a pull request with both.
+    REAL, SKIPPED = 100, 101
+
+    def setUp(self):
+        text = (ROOT / ".github/workflows/devlab-comment.yml").read_text(encoding="utf-8")
+        self.script = textwrap.dedent(text.split("      - name: Publish PR comment and status\n")[1].split("        run: |\n")[1])
+        self.assertNotIn("${{", self.script)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        (self.tmp / "gh").write_text(f"#!{sys.executable}\n" + textwrap.dedent(self.FAKE_GH))
+        (self.tmp / "gh").chmod(0o755)
+        self.state = {
+            "pulls": [{"number": 7, "draft": False, "state": "open", "head": {"sha": "a" * 40}}],
+            "runs": {}, "comment": "", "status": None, "calls": [], "fail": ""}
+        self.run_is(self.REAL, "in_progress", "completed", "in_progress")
+        self.run_is(self.SKIPPED, "in_progress", "completed", "completed")
+
+    def run_is(self, run, status, *jobs):
+        self.state["runs"][str(run)] = {"status": status, "jobs": jobs}
+
+    def event(self, action, run, report=None, fork=True, ok=True):
+        """Runs the step for one event; returns the paths it asked for."""
+        work = Path(tempfile.mkdtemp(dir=self.tmp))
+        if report:
+            (work / "report").mkdir()
+            (work / "report/comment.md").write_text(f"<!-- devlab-functional -->\nreport ([run](https://x/actions/runs/{run}))\n")
+            (work / "report/status.env").write_text(f"state={report}\ndescription=done\n")
+        self.state["calls"] = []
+        (self.tmp / "state").write_text(json.dumps(self.state))
+        done = subprocess.run(["bash", "-e", "-c", self.script], cwd=work, capture_output=True, text=True, env={
+            **os.environ, "PATH": f"{self.tmp}:{os.environ['PATH']}", "STATE": str(self.tmp / "state"),
+            "GITHUB_REPOSITORY": "o/r", "ACTION": action, "RUN_ID": str(run), "RUN_URL": f"https://x/actions/runs/{run}",
+            "HEAD_SHA": "a" * 40, "HEAD_REPO": "f/r" if fork else "o/r", "HEAD_OWNER": "f", "HEAD_BRANCH": "b"})
+        self.assertEqual(done.returncode == 0, ok, done.stdout + done.stderr)
+        self.state = json.loads((self.tmp / "state").read_text())
+        return self.state["calls"]
+
+    def assert_comment(self, kind, run):
+        text = {"running": "checks running", "report": "\nreport", "ended": "ended without a report"}[kind]
+        self.assertIn(text, self.state["comment"])
+        self.assertIn(f"/actions/runs/{run})", self.state["comment"])
+
+    def test_a_skipped_run_never_replaces_anything(self):
+        for before, after in ((), (self.SKIPPED,)), ((self.SKIPPED,), ()):
+            with self.subTest(before=before, after=after):
+                self.state.update(comment="", status=None)
+                for run in (*before, self.REAL, *after):
+                    self.event("in_progress", run)
+                self.assert_comment("running", self.REAL)
+                self.assertEqual(self.state["status"], ["pending", str(self.REAL)])
+                self.event("completed", self.REAL, report="success")
+                self.assert_comment("report", self.REAL)
+                # Another label after the result: a pending status would never end.
+                self.event("in_progress", self.SKIPPED)
+                self.assert_comment("report", self.REAL)
+                self.assertEqual(self.state["status"], ["success", str(self.REAL)])
+
+    def left_behind(self, run):
+        self.state["comment"] = ("<!-- devlab-functional -->\n<!-- devlab-functional:running -->\n"
+                                 f"checks running [run](https://x/actions/runs/{run})\n")
+        self.state["status"] = ["pending", str(run)]
+
+    def test_a_placeholder_left_behind_does_not_hold_back_a_result(self):
+        self.left_behind(self.SKIPPED)
+        self.run_is(self.SKIPPED, "completed", "completed")
+        self.event("completed", self.REAL, report="success")
+        self.assert_comment("report", self.REAL)
+        self.assertEqual(self.state["status"], ["success", str(self.REAL)])
+        for fork in (True, False):  # cancelled before its report
+            self.left_behind(self.SKIPPED)
+            self.event("completed", self.REAL, fork=fork)
+            self.assert_comment("ended", self.REAL)
+
+    def test_a_newer_run_under_way_reports_instead(self):
+        newer = 102
+        self.run_is(newer, "in_progress", "in_progress")
+        self.event("in_progress", newer)
+        # GitHub can call a run queued while some of its jobs are under way.
+        self.run_is(newer, "queued", "in_progress", "queued")
+        for action, report in (("completed", "failure"), ("completed", None), ("in_progress", None)):
+            self.event(action, self.REAL, report=report)
+            self.assert_comment("running", newer)
+            self.assertEqual(self.state["status"], ["pending", str(newer)])
+        # Unknown: the job fails and can be run again, rather than drop the result silently.
+        self.state["fail"] = f"/actions/runs/{newer}"
+        self.event("completed", self.REAL, report="success", ok=False)
+        self.assert_comment("running", newer)
+        self.state["fail"] = ""
+        self.event("completed", newer, report="success")
+        self.assert_comment("report", newer)
+
+    def test_a_placeholder_comes_from_the_first_event_with_a_job_under_way(self):
+        self.run_is(self.REAL, "in_progress", "completed", "queued")
+        self.event("in_progress", self.REAL)
+        self.assertEqual((self.state["comment"], self.state["status"]), ("", None))
+        self.run_is(self.REAL, "in_progress", "completed", "in_progress")
+        self.assertEqual(len(self.event("in_progress", self.REAL)), 5)
+        self.assert_comment("running", self.REAL)
+        self.assertEqual(len(self.event("in_progress", self.REAL)), 2)
+        self.event("completed", self.REAL, report="failure")
+        self.event("in_progress", self.REAL)  # late event of the report job
+        self.assert_comment("report", self.REAL)
+        self.assertEqual(self.state["status"], ["failure", str(self.REAL)])
+
+    def test_an_unknown_state_of_the_jobs_writes_nothing(self):
+        self.state["fail"] = "/jobs"
+        self.event("in_progress", self.REAL, ok=False)
+        self.assertEqual((self.state["comment"], self.state["status"]), ("", None))
+
+    def test_a_superseded_or_closed_run_only_clears_its_own_placeholder(self):
+        for change in ({"state": "closed"}, {"head": {"sha": "b" * 40}}):
+            with self.subTest(change=change):
+                self.left_behind(self.REAL)
+                current = self.state["pulls"]
+                self.state["pulls"] = [{**current[0], **change}]
+                self.event("in_progress", self.REAL)
+                self.assert_comment("running", self.REAL)
+                self.event("completed", self.REAL, report="success")
+                self.assert_comment("ended", self.REAL)
+                self.assertEqual(self.state["status"][0], "pending")
+                self.left_behind(self.SKIPPED)
+                self.run_is(self.SKIPPED, "completed", "completed")
+                self.event("completed", self.REAL, report="success")
+                self.assert_comment("running", self.SKIPPED)
+                self.state["pulls"] = current
+
+    def test_own_branches_get_no_status_from_here(self):
+        self.event("in_progress", self.SKIPPED, fork=False)
+        self.assertEqual(self.state["comment"], "")
+        self.event("in_progress", self.REAL, fork=False)
+        self.assert_comment("running", self.REAL)
+        self.assertIsNone(self.state["status"])
 
 
 class ReleasePackagingTest(unittest.TestCase):
