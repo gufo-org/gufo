@@ -39,6 +39,11 @@ if(TARGET gufo_qwen)
     ${GUFO_EXTENSION_BUILD_ROOT}
   )
 endif()
+# Extensions that list qwen in `depends` link these: the host library and,
+# in HIP builds, the runtime. Dependents should include only the experimental
+# public headers under include/gufo/ext/families/qwen/ (SURFACE, from
+# gufo_ext_runtime).
+gufo_extension_export(TARGET gufo_qwen NAME qwen)
 
 gufo_extension_target(
   NAME gufo_qwen_hip
@@ -88,6 +93,7 @@ if(TARGET gufo_qwen_hip)
     ${GUFO_EXTENSION_BUILD_ROOT}
   )
 endif()
+gufo_extension_export(TARGET gufo_qwen_hip NAME qwen_hip)
 
 if(TARGET gufo_qwen_hip)
   add_library(gufo_qwen27b INTERFACE)
