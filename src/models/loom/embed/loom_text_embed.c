@@ -71,6 +71,7 @@ static void loom_text_embed_pause(unsigned microseconds) {
 
 // Uses the Loom declarations and loom_text_embed_pause above.
 #include "loom_image_wait.h"
+#include "loom_media_input.h"
 
 static char* loom_text_embed_strndup(const char* text, size_t length) {
   char* copy = (char*)malloc(length + 1);
@@ -1004,23 +1005,11 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_chat_prepare(
                                   "this package does not accept images");
       } else {
         // Image requests keep the checked input with its media spans.
-        const iree_host_size_t capacity =
-            loom_serve_text_model_context_capacity(embed->model);
-        status = loom_serve_text_input_prepare(
-            &request->chat, (loom_serve_text_input_prefix_t){0}, false,
-            capacity, &request->input, embed->allocator);
-        if (iree_status_is_ok(status)) {
-          request->has_input = true;
-          count = request->input.count;
-          if (tokens) {
-            if (count > capacity) {
-              status = iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                                        "prompt exceeds the token buffer");
-            } else {
-              memcpy(tokens, request->input.tokens, count * sizeof(int32_t));
-            }
-          }
-        }
+        status = loom_text_embed_prepare_media_input(
+            &request->chat,
+            loom_serve_text_model_context_capacity(embed->model), tokens,
+            capacity, embed->allocator, &request->input, &request->has_input,
+            &count);
       }
     }
     *out_count = count;
@@ -1035,6 +1024,9 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_chat_prepare(
   }
   if (!iree_status_is_ok(status) || !out_request) {
     if (iree_status_is_ok(status)) {
+      if (request->has_input) {
+        loom_serve_text_input_deinitialize(&request->input, embed->allocator);
+      }
       loom_serve_text_chat_deinitialize(&request->chat);
     }
     iree_string_builder_deinitialize(&request->response);
