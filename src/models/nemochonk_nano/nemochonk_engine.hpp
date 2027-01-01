@@ -517,8 +517,8 @@ public:
   /// position() - 1 from h_last and `token`, the next token the session
   /// will run; that row is exact and stays. Step i > 0 runs row
   /// position() - 1 + i from step i - 1's MTP hidden and `token`, step i -
-  /// 1's draft; it is scratch until Accept recomputes it. The signs of the
-  /// output head's Hadamard-rotated 1-bit screen prefix ranks the whole
+  /// 1's draft; it is scratch until Accept recomputes it. The
+  /// Hadamard-rotated 1-bit prefix of the output head's screen ranks the whole
   /// vocabulary; the best kShortlist rows get their Q8 logits.
   void MtpDraft(Session& s, std::int32_t token, int step);
   /// Runs `tokens` (at most kMaxCopyRows) like Decode, recording the
