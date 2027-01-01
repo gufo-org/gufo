@@ -319,7 +319,7 @@ EncoderLayers EncoderLayers::Open(gufo::npu::Device& device,
         continue;
       }
       to.own.Assign(to.words);
-      to.words = {};
+      to.words = std::vector<std::uint32_t>();  // `{}` would keep the memory
     }
   }
   m.b = m.program.Allocate(most.b_size * kDenseBlockBytes, kArgB);
