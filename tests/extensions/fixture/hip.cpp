@@ -18,7 +18,6 @@
 #include <gufo/ext/ggml_dequant.hpp>
 #include <gufo/ext/snapshot_copy.hpp>
 #include <gufo/ext/transfer_pool.hpp>
-#include <gufo/ext/weight_upload.hpp>
 #endif
 
 // This symbol and registration function must be absent from a CPU executable.

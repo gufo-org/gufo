@@ -118,7 +118,6 @@ include/gufo/ext/types.hpp
 include/gufo/ext/utf8.hpp
 include/gufo/ext/version.hpp
 include/gufo/ext/video.hpp
-include/gufo/ext/weight_upload.hpp
 src/ext/asr.hpp
 src/ext/audio_generation.hpp
 src/ext/continuation.hpp

@@ -26,8 +26,8 @@
 #include <gufo/ext/component_cache_resources.hpp>
 #include <gufo/ext/device_memory.hpp>
 #include <gufo/ext/experimental/host_allocations.hpp>
+#include <gufo/ext/experimental/weight_upload.hpp>
 #include <gufo/ext/transfer_pool.hpp>
-#include <gufo/ext/weight_upload.hpp>
 #endif
 
 // Linking the implementation must not publish the private headers behind it.

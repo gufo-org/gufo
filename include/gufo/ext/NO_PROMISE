@@ -158,6 +158,7 @@ src/runtime/hip/snapshot_transfer.hpp
 src/runtime/hip/state_memory.hpp
 src/runtime/hip/state_region.hpp
 src/runtime/hip/state_shared_page.hpp
+src/runtime/hip/weight_upload.hpp
 src/runtime/lora/adapter.hpp
 src/runtime/lora/device_lora.hpp
 src/runtime/lora/lora_leases.hpp

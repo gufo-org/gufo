@@ -5,8 +5,6 @@ API:
 
 - `gufo/ext/ggml_dequant.hpp`: the GGML block layouts, `quant::Dequantize*`,
   `quant::DequantizeRow` and `quant::DotProduct*`.
-- `gufo/ext/weight_upload.hpp` (HIP): `hip::WeightUpload`, the bounded
-  disk-to-device weight pipeline.
 - `gufo/ext/device_memory.hpp` (HIP): `mem::MemGetInfo`, `hipMemGetInfo` less
   the state promised to sessions but not mapped yet. It is now a function of
   the host instead of an inline one; calls are unchanged.
