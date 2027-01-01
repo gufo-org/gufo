@@ -184,29 +184,27 @@ token order. One pass gives all seven proposals.
   norm are one kernel (`ConvAddNorm`), the block embedding of every session is
   one launch, and F16 copies are written only for Q8_0 consumers: with the
   injection before it, 88 kernel launches against 137.
-- Head: a draft-only Q2_K copy of the target's Q8_0 head (151 MB, made at
-  load, tiled per 16 rows so a wave's load of one half superblock reads 512
-  contiguous bytes; up to 8 rows, each block takes two 16-row tiles and the
-  scale products use packed 16-bit multiplies: 820 → 715 µs) shortlists 64
-  rows per draft row, which are rescored exactly with the
-  Q8_0 rows before the top 16. On 448 drafter rows the true top 16 were in the
-  2-bit top 64 99.4% of the time. Proposals of more than 32 rows (five or more
-  sessions) take the Q8_0 head's top 16 directly: at 64 rows the Q2_K GEMV
-  takes 4.2 ms, the Q8_0 one 2.8.
+- Head: a draft-only 1-bit index of the target's Q8_0 head
+  (`dflash2_popsieve.hip`, 57 MB, made at load) shortlists 588 rows per draft
+  row for proposals of every size. Each head row has the head's mean direction
+  taken out and is rotated by two rounds of signed 256-point Hadamard
+  transforms, so that no few channels dominate its signs; the draft row gets
+  the same rotation and 4-bit values. The ids are dealt over 196 chunks of
+  1,024 rows, and each chunk gives its best three. The Q8_0 rows then score
+  the shortlist exactly and the top 16 of it go to the selector. A row's
+  shortlist does not depend on the other rows of its batch.
 - Width policy: a DFlash2 calibration prior per request kind
   (`DraftCalibration::Dflash2`), measured with every draft verified. The
   former DSpark prior (still the copy drafts' starting point) underrates
   DFlash2's proposals (0.25 against a measured 0.44 at probability 0.4–0.5),
   and the policy never revisited bins its first rejections had lowered.
-- Shortlist: the top 64 of each row by an exact radix select (the largest
-  value of each 32-column group, the 64th largest of those as a threshold,
-  then the values of the groups that reach it), 79 → 35 µs for 7 rows.
 - Injection (after each verification, the kept rows): the features are
   quantized straight from F32 for `fc`, its norm writes the int8 input of the
   ten K/V GEMVs, and one kernel stores the five layers' rows.
 - A proposal costs 2.37 ms over HTTP at short context (2.64 before the
-  fusions above, same setup): layers about 1.6, head 0.72, shortlist and
-  selection 0.08; the injection 0.21 ms per cycle.
+  fusions above, same setup), measured with the former Q2_K head: layers about
+  1.6, head 0.72, shortlist and selection 0.08; the injection 0.21 ms per
+  cycle.
 
 ## Serving
 
