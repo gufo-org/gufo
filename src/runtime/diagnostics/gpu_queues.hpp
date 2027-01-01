@@ -34,9 +34,15 @@ struct QueueCensus {
 /// Counts the queues every process on the device currently holds, including
 /// processes this one does not own: the KFD nodes are world-readable, so a
 /// llama.cpp server or a stray benchmark is visible here too. Reads no HIP
-/// state and is safe to call before the runtime initialises.
+/// state and is safe to call before the runtime initialises. The budget is per
+/// GPU, so queues on a second GPU that this build has no kernels for are left
+/// out.
 [[nodiscard]] QueueCensus QueryQueueCensus(
     const std::filesystem::path& sys_root = "/sys");
+
+/// The same for a build with these comma-separated HIP targets.
+[[nodiscard]] QueueCensus QueryQueueCensus(
+    const std::filesystem::path& sys_root, std::string_view gpu_targets);
 
 /// Server modality, which decides how many hardware queues to ask for.
 enum class QueueProfile : std::uint8_t {

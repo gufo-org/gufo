@@ -4,8 +4,10 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "src/platform/os/env.hpp"
@@ -36,15 +38,27 @@ public:
   FakeKfd(const FakeKfd&) = delete;
   FakeKfd& operator=(const FakeKfd&) = delete;
 
-  void AddProcess(int pid, int compute, int sdma) {
+  /// A topology node as KFD lists it: a CPU has gpu_id 0 and version 0.
+  void AddNode(int node, std::uint32_t gpu_id, std::uint32_t gfx_version) {
+    const auto dir = root_ / "class" / "kfd" / "kfd" / "topology" / "nodes" /
+                     std::to_string(node);
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "gpu_id") << gpu_id << '\n';
+    std::ofstream(dir / "properties")
+        << "cpu_cores_count 0\nsimd_count 80\ngfx_target_version "
+        << gfx_version << "\nunique_id 18446744073709551615\n";
+  }
+
+  /// A `gpu_id` of 0 leaves the queues without a `gpuid` file.
+  void AddProcess(int pid, int compute, int sdma, std::uint32_t gpu_id = 0) {
     const auto queues = proc_root() / std::to_string(pid) / "queues";
     std::filesystem::create_directories(queues);
     int index = 0;
     for (int i = 0; i < compute; ++i, ++index) {
-      Write(queues / std::to_string(index), "0");
+      Write(queues / std::to_string(index), "0", gpu_id);
     }
     for (int i = 0; i < sdma; ++i, ++index) {
-      Write(queues / std::to_string(index), "1");
+      Write(queues / std::to_string(index), "1", gpu_id);
     }
   }
 
@@ -55,10 +69,14 @@ private:
     return root_ / "class" / "kfd" / "kfd" / "proc";
   }
 
-  static void Write(const std::filesystem::path& queue, std::string_view type) {
+  static void Write(const std::filesystem::path& queue, std::string_view type,
+                    std::uint32_t gpu_id) {
     std::filesystem::create_directories(queue);
     std::ofstream file(queue / "type", std::ios::binary);
     file << type;
+    if (gpu_id != 0) {
+      std::ofstream(queue / "gpuid", std::ios::binary) << gpu_id;
+    }
   }
 
   std::filesystem::path root_;
@@ -270,11 +288,130 @@ void OperatorValueOverridesProviderCap() {
   Expect(plan.operator_cap == 1, "operator value is kept");
 }
 
+class ScopedEnv {
+public:
+  explicit ScopedEnv(std::string name) : name_(std::move(name)) {
+    if (const char* value = std::getenv(name_.c_str()); value != nullptr) {
+      previous_ = value;
+    }
+  }
+
+  ~ScopedEnv() {
+    if (previous_.has_value()) {
+      (void)gufo::platform::SetEnv(name_, *previous_);
+    } else {
+      gufo::platform::UnsetEnv(name_);
+    }
+  }
+
+  ScopedEnv(const ScopedEnv&) = delete;
+  ScopedEnv& operator=(const ScopedEnv&) = delete;
+
+private:
+  std::string name_;
+  std::optional<std::string> previous_;
+};
+
+constexpr std::string_view kTargets = "gfx1150,gfx1151";
+
+void CensusSkipsGpusTheBuildCannotUse() {
+  FakeKfd kfd;
+  kfd.AddNode(0, 0, 0);
+  kfd.AddNode(1, 17795, 110000);
+  kfd.AddNode(2, 30078, 110501);
+  kfd.AddProcess(101, 6, 1, 17795);
+  kfd.AddProcess(202, 3, 1, 30078);
+  kfd.AddProcess(303, 1, 0);
+
+  const auto census = QueryQueueCensus(kfd.sys_root(), kTargets);
+  Expect(census.compute_queues == 4,
+         "queues on the gfx1100 GPU are left out, one without a gpuid is not");
+  Expect(census.sdma_queues == 1, "SDMA queues follow the same rule");
+  Expect(census.processes == 2, "a process only on the other GPU is left out");
+}
+
+/// Two GPUs with six and three queues; returns how many the census counts.
+std::uint32_t CountWithVersions(std::uint32_t first, std::uint32_t second,
+                                std::string_view targets = kTargets) {
+  FakeKfd kfd;
+  kfd.AddNode(1, 17795, first);
+  kfd.AddNode(2, 30078, second);
+  kfd.AddProcess(101, 6, 0, 17795);
+  kfd.AddProcess(202, 3, 0, 30078);
+  return targets.empty()
+             ? QueryQueueCensus(kfd.sys_root()).compute_queues
+             : QueryQueueCensus(kfd.sys_root(), targets).compute_queues;
+}
+
+void CensusFollowsTheBuildTargets() {
+  Expect(CountWithVersions(110000, 110500) == 3, "gfx1150 is in the list");
+  Expect(CountWithVersions(110000, 110500, "gfx1151") == 9,
+         "without a supported GPU every queue is counted");
+  Expect(CountWithVersions(0, 110501) == 9,
+         "a GPU without a version is counted");
+  Expect(CountWithVersions(110003, 110501, "gfx1103,gfx1151") == 9,
+         "both GPUs are counted when the build supports both");
+  Expect(CountWithVersions(90010, 110501, "gfx90a") == 6,
+         "the stepping is a hexadecimal digit");
+  // A build has kernels for gfx1150, gfx1151 or both.
+  Expect(CountWithVersions(110000, 110500, {}) == 3 ||
+             CountWithVersions(110000, 110501, {}) == 3,
+         "the default targets are those of the build");
+}
+
+/// Which GPU is HIP device 0 depends on more than the topology and the
+/// variables, so neither may hide queues of the GPU in use: the second one.
+void CensusKeepsQueuesWhateverIsVisible() {
+  ScopedEnv restore_rocr("ROCR_VISIBLE_DEVICES");
+  ScopedEnv restore_hip("HIP_VISIBLE_DEVICES");
+  ScopedEnv restore_cuda("CUDA_VISIBLE_DEVICES");
+  struct Case {
+    std::uint32_t other_version;
+    const char* rocr;
+    const char* hip;
+    const char* cuda;
+    std::string_view message;
+  };
+  for (const auto& test : {
+           Case{110000, "1", nullptr, nullptr, "selected by index"},
+           Case{110000, nullptr, "", "1", "HIP reads CUDA's when its is empty"},
+           Case{110000, nullptr, nullptr, nullptr,
+                "a container with the render node of the second GPU only"},
+           Case{110000, "0", nullptr, nullptr,
+                "the same container with an index"},
+           Case{80003, nullptr, nullptr, nullptr,
+                "ROCr skips an old first GPU"},
+           Case{80003, nullptr, "0", nullptr,
+                "HIP's index does not count the skipped GPU"},
+       }) {
+    const auto set = [](const char* name, const char* value) {
+      if (value == nullptr) {
+        gufo::platform::UnsetEnv(name);
+      } else {
+        Expect(gufo::platform::SetEnv(name, value), "set a variable");
+      }
+    };
+    set("ROCR_VISIBLE_DEVICES", test.rocr);
+    set("HIP_VISIBLE_DEVICES", test.hip);
+    set("CUDA_VISIBLE_DEVICES", test.cuda);
+    FakeKfd kfd;
+    kfd.AddNode(1, 17795, test.other_version);
+    kfd.AddNode(2, 30078, 110501);
+    kfd.AddProcess(101, 1, 0, 17795);
+    kfd.AddProcess(202, 7, 0, 30078);
+    Expect(QueryQueueCensus(kfd.sys_root(), kTargets).compute_queues == 7,
+           test.message);
+  }
+}
+
 }  // namespace
 
 int main() {
   CensusCountsComputeQueuesAcrossProcesses();
   CensusIsEmptyWithoutKfd();
+  CensusSkipsGpusTheBuildCannotUse();
+  CensusFollowsTheBuildTargets();
+  CensusKeepsQueuesWhateverIsVisible();
   ProfilesPickTheirMeasuredCap();
   UnmeasuredProfileKeepsTheRuntimeDefault();
   UnmeasuredProfileIsClampedWhenRoomIsShort();

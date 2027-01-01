@@ -1,11 +1,13 @@
 #include "src/runtime/diagnostics/gpu_queues.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cstdlib>
 #include <fstream>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <vector>
 
 #include "src/platform/os/env.hpp"
 
@@ -42,15 +44,78 @@ std::uint32_t PreferredCap(QueueProfile profile) {
   return 0;
 }
 
+/// The HIP target of a KFD `gfx_target_version`, which holds major * 10000 +
+/// minor * 100 + stepping: 110501 is gfx1151.
+std::string GfxTarget(std::uint64_t version) {
+  constexpr std::string_view kHex = "0123456789abcdef";
+  std::string target = "gfx" + std::to_string(version / 10000);
+  for (const auto digit : {version / 100 % 100, version % 100}) {
+    target += digit < kHex.size() ? kHex[digit] : '?';
+  }
+  return target;
+}
+
+/// Whether the comma-separated `gpu_targets` name `target`.
+bool HasTarget(std::string_view gpu_targets, std::string_view target) {
+  while (!gpu_targets.empty()) {
+    const auto comma = gpu_targets.find(',');
+    if (gpu_targets.substr(0, comma) == target) {
+      return true;
+    }
+    gpu_targets.remove_prefix(
+        comma == std::string_view::npos ? gpu_targets.size() : comma + 1);
+  }
+  return false;
+}
+
+/// KFD ids of the GPUs this process cannot run on, because the build has no
+/// kernels for them: its queues never land there, whatever the visibility
+/// variables select. Empty, which counts every queue, unless a GPU the build
+/// supports is listed; a GPU whose version cannot be read is never in the list.
+///
+/// HSA_OVERRIDE_GFX_VERSION is not considered. Used to run on an unsupported
+/// GPU in a machine that also has a supported one, it makes this leave out the
+/// queues of the GPU in use.
+std::vector<std::string> OtherGpuIds(const std::filesystem::path& sys_root,
+                                     std::string_view gpu_targets) {
+  std::vector<std::string> others;
+  bool supported = false;
+  std::error_code error;
+  for (const auto& node : std::filesystem::directory_iterator(
+           sys_root / "class" / "kfd" / "kfd" / "topology" / "nodes",
+           std::filesystem::directory_options::skip_permission_denied, error)) {
+    std::ifstream properties(node.path() / "properties");
+    std::string key;
+    std::uint64_t value = 0;
+    while (properties >> key >> value) {
+      if (key != "gfx_target_version" || value == 0) {
+        continue;
+      }
+      if (HasTarget(gpu_targets, GfxTarget(value))) {
+        supported = true;
+      } else if (auto id = ReadTrimmed(node.path() / "gpu_id"); !id.empty()) {
+        others.push_back(std::move(id));
+      }
+    }
+  }
+  return supported ? others : std::vector<std::string>{};
+}
+
 }  // namespace
 
 QueueCensus QueryQueueCensus(const std::filesystem::path& sys_root) {
+  return QueryQueueCensus(sys_root, GUFO_HIP_TARGETS);
+}
+
+QueueCensus QueryQueueCensus(const std::filesystem::path& sys_root,
+                             std::string_view gpu_targets) {
   QueueCensus census;
   const auto root = sys_root / "class" / "kfd" / "kfd" / "proc";
   std::error_code error;
   if (!std::filesystem::is_directory(root, error)) {
     return census;
   }
+  const auto others = OtherGpuIds(sys_root, gpu_targets);
   for (const auto& process : std::filesystem::directory_iterator(
            root, std::filesystem::directory_options::skip_permission_denied,
            error)) {
@@ -62,6 +127,10 @@ QueueCensus QueryQueueCensus(const std::filesystem::path& sys_root) {
     for (const auto& queue : std::filesystem::directory_iterator(
              queues, std::filesystem::directory_options::skip_permission_denied,
              error)) {
+      if (std::ranges::find(others, ReadTrimmed(queue.path() / "gpuid")) !=
+          others.end()) {
+        continue;
+      }
       const auto type = ReadTrimmed(queue.path() / "type");
       if (type == "0") {
         ++census.compute_queues;

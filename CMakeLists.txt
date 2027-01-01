@@ -533,6 +533,10 @@ endif()
 target_compile_definitions(gufo_diagnostics PRIVATE
   GUFO_REVISION="${GUFO_REVISION}"
   GUFO_CXX_COMPILER="${GUFO_CXX_COMPILER}")
+# The queue census leaves out GPUs the build has no kernels for.
+string(REPLACE ";" "," gufo_hip_targets "${CMAKE_HIP_ARCHITECTURES}")
+set_property(SOURCE src/runtime/diagnostics/gpu_queues.cpp APPEND PROPERTY
+  COMPILE_DEFINITIONS GUFO_HIP_TARGETS="${gufo_hip_targets}")
 
 if (ENGINE_ENABLE_HIP)
   target_sources(gufo_diagnostics PRIVATE
