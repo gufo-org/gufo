@@ -7,7 +7,8 @@ Nix release build `28444b8d`, whose code is `main` at `76e50187`, weights
 `b068eecc`, ROCm 10.1, Linux 7.3.9, Strix Halo 128 GB): pp2048 + tg128 on a
 cached prefix of the given depth, greedy, thinking off. Depth 0 is not
 measured; the grid starts at 4,096 tokens. The llama.cpp column is
-`llama-bench -fa 1` at `59b71652` and was not re-run.
+`llama-bench -fa 1` at `59b71652` and was not re-run. At `b068eecc`, the
+engram (PLE) table is IQ4_NL in UD-Q4_K_XL and Q8_0 in UD-Q8_K_XL.
 
 <!-- bench:single-ar-q4 -->
 | Depth (tokens) | Gufo Prefill (tok/s) | llama.cpp Prefill (tok/s) | Gain | Gufo Decode (tok/s) | llama.cpp Decode (tok/s) | Gain |
