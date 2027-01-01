@@ -1,6 +1,7 @@
 #include "gufo/ext/generated/alpha_constants.hpp"
 
 #if defined(ENGINE_ENABLE_HIP)
+#include <gufo/ext/device_memory.hpp>
 #include <gufo/ext/experimental/admission_query.hpp>
 #include <gufo/ext/experimental/dispatch_telemetry.hpp>
 #include <gufo/ext/experimental/gemv_dispatcher.hpp>
@@ -14,6 +15,7 @@
 #include <gufo/ext/experimental/managed_alloc.hpp>
 #include <gufo/ext/experimental/snapshot_transfer.hpp>
 #include <gufo/ext/experimental/weight_upload.hpp>
+#include <gufo/ext/ggml_dequant.hpp>
 #include <gufo/ext/snapshot_copy.hpp>
 #include <gufo/ext/transfer_pool.hpp>
 #endif
