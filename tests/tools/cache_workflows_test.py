@@ -259,6 +259,8 @@ class FunctionalReportingTest(unittest.TestCase):
         newer = 102
         self.run_is(newer, "in_progress", "in_progress")
         self.event("in_progress", newer)
+        # GitHub can call a run queued while some of its jobs are under way.
+        self.run_is(newer, "queued", "in_progress", "queued")
         for action, report in (("completed", "failure"), ("completed", None), ("in_progress", None)):
             self.event(action, self.REAL, report=report)
             self.assert_comment("running", newer)
