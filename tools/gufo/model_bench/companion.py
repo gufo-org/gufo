@@ -43,7 +43,7 @@ from gufo import benchmarks as bench
 from gufo.benchmarks.record import RECORD_SCHEMA, apply_record
 from gufo.benchmarks.samples import EXAMPLE_FIELDS, MAX_CUSTOM_EXAMPLES, example_problems
 
-from . import store
+from . import cpu_load, store
 from .config import BenchConfig, TableSpec
 from .servers import HipMemory, Server, drop_file_cache, wait_process_exit
 
@@ -652,12 +652,18 @@ def run_asr_single(session: Session, table: TableSpec) -> None:
     audio_s = len(pcm) / 2 / rate
     server = session.server(table, None, "single")
     walls, firsts, encode, text = [], [], [], []
+    background = []
     with server:
         for index in range(session.warmups(table.spec) + session.reps(table.spec, 5)):
             streamed = asr_request(server.base_url, wav, stream=True)
+            measured = index >= session.warmups(table.spec)
+            before = cpu_load.sample(server_pid(server)) if measured else None
             plain = asr_request(server.base_url, wav, stream=False)
-            if index < session.warmups(table.spec):
+            if not measured:
                 continue
+            load = cpu_load.other_cpus(before, cpu_load.sample(server_pid(server)))
+            if load is not None:
+                background.append(load)
             timing = server_timing(plain.headers)
             walls.append(plain.wall_s)
             firsts.append(streamed.first_s)
@@ -666,6 +672,12 @@ def run_asr_single(session: Session, table: TableSpec) -> None:
         transcript = plain.json().get("text", "")
     wait_process_exit(server)
     wall = median(walls)
+    load_notes = []
+    if background:
+        load_notes.append(f"Logical CPUs busy outside the server during JSON requests (including client), "
+                          f"median {median(background):.2f}, range {min(background):.2f} to {max(background):.2f} "
+                          f"({len(background)}/{len(walls)} samples)")
+        print(f"{table.id}: {load_notes[0]}")
     print(f"{table.id}: {wall:.3f} s, first text {median(firsts):.3f} s, {audio_s / wall:.1f}x real time")
     session.record(table, suite_of(table), [{
         "params": {"audio_s": round(audio_s, 3)}, "status": "measured", "metrics": {
@@ -677,7 +689,7 @@ def run_asr_single(session: Session, table: TableSpec) -> None:
             f"{len(walls)} warm requests after {session.warmups(table.spec)} warm-up",
             "wall time of a JSON response; first text from a separate streamed request "
             "(`stream=true`, first transcript.text.delta); stage times from Server-Timing, "
-            "encode = features + audio encoder", f"transcript: {transcript.strip()}"])
+            "encode = features + audio encoder", f"transcript: {transcript.strip()}", *load_notes])
     if session.samples:
         asr_sample(session, pcm, rate, transcript)
 

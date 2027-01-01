@@ -1705,6 +1705,70 @@ def _check_benchmarks():
 class CompanionRunnerTest(unittest.TestCase):
     """CPU-only parts of the companion and studio runner and its samples check."""
 
+    def test_background_cpu_accounting(self):
+        from gufo.model_bench import cpu_load
+
+        # Seven system CPU seconds minus two server seconds over two wall seconds.
+        start = (10., 50., 8.)
+        self.assertEqual(cpu_load.other_cpus(start, (12., 57., 10.)), 2.5)
+        self.assertEqual(cpu_load.other_cpus(start, (11., 51., 9.01)), 0.)
+        self.assertIsNone(cpu_load.other_cpus(start, None))
+        self.assertIsNone(cpu_load.other_cpus(start, start))
+        self.assertIsNone(cpu_load.other_cpus(start, (11., 49., 9.)))
+        self.assertIsNone(cpu_load.sample(None))
+        with mock.patch.object(cpu_load.sys, "platform", "linux"), mock.patch.object(
+                cpu_load, "_linux_seconds", side_effect=PermissionError):
+            self.assertIsNone(cpu_load.sample(42))
+
+    def test_background_cpu_linux_counters(self):
+        from gufo.model_bench import cpu_load
+
+        stat = b"cpu 100 20 30 400 50 6 7 8 9 10"
+        process = b"42 (worker ) thread) S " + b"0 " * 10 + b"23 7 1 1"
+        with mock.patch.object(os, "sysconf", return_value=100, create=True), \
+                mock.patch.object(Path, "open", mock.mock_open(read_data=stat)), \
+                mock.patch.object(Path, "read_bytes", return_value=process):
+            self.assertEqual(cpu_load._linux_seconds(42), (1.63, 0.3))
+
+    def asr_single_load(self, samples):
+        """Notes of a run with one warm-up and two measured pairs, and the order of its calls."""
+        from gufo.model_bench import companion
+
+        calls, values = [], iter(samples)
+
+        def request(_url, _wav, *, stream):
+            calls.append("stream" if stream else "json")
+            return reply
+
+        def sample(_pid):
+            calls.append("sample")
+            return next(values)
+
+        session, table, reply = mock.MagicMock(), mock.Mock(), mock.Mock()
+        session.samples = False
+        session.warmups.return_value, session.reps.return_value = 1, 2
+        table.id, table.spec = "single", {"title": "ASR", "axes": [], "metrics": []}
+        reply.wall_s, reply.first_s, reply.headers = 0.5, 0.1, {}
+        reply.json.return_value = {"text": "test"}
+        with mock.patch.object(companion, "asr_clip", return_value=(bytes(32000), 16000)), \
+                mock.patch.object(companion, "wav_bytes", return_value=b"wave"), \
+                mock.patch.object(companion, "wait_process_exit"), \
+                mock.patch.object(companion, "asr_request", side_effect=request), \
+                mock.patch.object(companion.cpu_load, "sample", side_effect=sample):
+            companion.run_asr_single(session, table)
+        return session.record.call_args.args[-1], calls
+
+    def test_asr_load_note_excludes_warmup_and_stream(self):
+        notes, calls = self.asr_single_load([(1., 10., 3.), (2., 14., 4.), None, None])
+        # Only the measured JSON requests lie between two samples.
+        self.assertEqual(calls, ["stream", "json", *["stream", "sample", "json", "sample"] * 2])
+        self.assertIn("median 3.00", notes[-1])
+        self.assertIn("1/2 samples", notes[-1])
+
+    def test_asr_load_note_needs_a_sample(self):
+        notes, _ = self.asr_single_load([None] * 4)
+        self.assertFalse([note for note in notes if "CPUs busy" in note])
+
     def test_server_timing_and_image_stages(self):
         from gufo.model_bench import companion
 
