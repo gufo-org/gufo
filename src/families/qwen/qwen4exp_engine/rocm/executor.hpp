@@ -914,6 +914,8 @@ public:
       const sampling::SamplerState& sampler);
   /// Candidate spans remain valid until this executor next verifies a
   /// request. One transfer serves all rows; no full CPU rows are reconstructed.
+  /// A wide copy leaves the rows after the reasoning budget's end empty: read
+  /// those with ReadVerificationRows.
   [[nodiscard]] bool SampledMtpCandidates(
       std::span<std::span<const sampling::LogitCandidate>> rows,
       const sampling::SamplerState& sampler,

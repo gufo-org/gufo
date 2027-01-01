@@ -81,6 +81,12 @@ set_tests_properties(qwen4exp.dflash2_metadata PROPERTIES
   LABELS "qwen4exp;families;qwen;cpu")
 add_dependencies(qwen4exp_tests qwen4exp_dflash2_metadata_test)
 
+gufo_add_test(qwen4exp_wide_sampling_test DISCOVER
+  SOURCES wide_sampling_test.cpp
+  LIBS gufo_qwen_qwen4exp_engine_host
+  LABELS cpu families qwen qwen4exp)
+add_dependencies(qwen4exp_tests qwen4exp_wide_sampling_test)
+
 add_executable(qwen4exp_screened_row_test screened_row_test.cpp)
 target_include_directories(qwen4exp_screened_row_test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(qwen4exp_screened_row_test PRIVATE gufo_qwen_qwen4exp_engine_host)

@@ -2312,10 +2312,11 @@ bool Session::FinishDecode(const DecodeRequest& request,
         return row ? std::optional(walk.Distribution(*row)) : std::nullopt;
       }
       if (gpu_verification && !cpu_rows) {
-        auto compact =
-            walk.TryDistributionFromCandidates(candidates[i], kMtpCandidates);
-        if (compact)
-          return compact;
+        if (!candidates[i].empty()) {
+          if (auto compact = walk.TryDistributionFromCandidates(candidates[i],
+                                                                kMtpCandidates))
+            return compact;
+        }
         verify_logits_.resize(std::max<std::size_t>(exec.max_speculative(), k) *
                               vocab);
         auto row = std::span(verify_logits_).subspan(i * vocab, vocab);
