@@ -18,6 +18,7 @@
 #include <system_error>
 
 #include "src/platform/npu/interrupted.hpp"
+#include "src/platform/npu/run_lifecycle.hpp"
 
 #if defined(_WIN32)
 #define GUFO_NPU_XRT_EXPORT
@@ -68,6 +69,7 @@ struct Buffer {
 struct Run {
   std::shared_ptr<Device> device;
   xrt::run run;
+  bool settled = false;
 };
 
 // Handles are owning pointers to shared_ptr so that programs, buffers and
@@ -204,18 +206,15 @@ const char* RunStart(void* program, std::uint32_t opcode,
 }
 
 const char* RunWait(void* run, int* state) {
-  return Guard(
-      [&] { *state = static_cast<int>(static_cast<Run*>(run)->run.wait()); });
+  return Guard([&] {
+    auto* r = static_cast<Run*>(run);
+    *state = gufo::npu::WaitRun(r->settled, [&] { return r->run.wait(); });
+  });
 }
 
 void RunClose(void* run, int waited) {
-  std::unique_ptr<Run> owned(static_cast<Run*>(run));
-  if (!waited) {
-    try {
-      owned->run.wait();
-    } catch (...) {
-    }
-  }
+  (void)gufo::npu::CloseRun(std::unique_ptr<Run>(static_cast<Run*>(run)),
+                            waited != 0, [](Run& r) { return r.run.wait(); });
 }
 
 constexpr GufoNpuXrt kApi{

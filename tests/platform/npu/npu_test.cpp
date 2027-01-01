@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -16,6 +17,7 @@
 #include <vector>
 
 #include "src/platform/npu/interrupted.hpp"
+#include "src/platform/npu/run_lifecycle.hpp"
 
 namespace fs = std::filesystem;
 namespace npu = gufo::npu;
@@ -194,6 +196,143 @@ void InterruptedOpenIsTriedAgain() {
          "tried again after an error without a number");
 }
 
+// Only runs that reached a terminal ERT state may be destroyed; an incomplete
+// run is released instead of triggering xrt::run_impl::~run_impl()'s abort().
+void UnsettledRunIsNotDestroyed() {
+  for (const int terminal : {4, 5, 6, 8, 9, 10, 11})
+    Expect(npu::IsTerminalRunState(terminal),
+           "terminal ERT state rejected: " + std::to_string(terminal));
+  for (const int non_terminal : {-1, 0, 1, 2, 3, 7, 12})
+    Expect(!npu::IsTerminalRunState(non_terminal),
+           "non-terminal ERT state accepted: " + std::to_string(non_terminal));
+
+  struct FakeRun {
+    bool settled = false;
+    bool* destroyed = nullptr;
+    explicit FakeRun(bool* d) : destroyed(d) {}
+    ~FakeRun() {
+      if (destroyed)
+        *destroyed = true;
+    }
+  };
+
+  // Null handle closes cleanly without invoking wait.
+  {
+    int waits = 0;
+    Expect(npu::CloseRun(std::unique_ptr<FakeRun>{}, false,
+                         [&](FakeRun&) {
+                           ++waits;
+                           return 4;
+                         }),
+           "null handle close");
+    Expect(waits == 0, "null handle waited");
+  }
+
+  // Normal waited terminal states (COMPLETED and driver-final TIMEOUT) destroy
+  // cleanly without a second wait.
+  for (const int terminal : {4, 8}) {
+    bool destroyed = false;
+    auto h = std::make_unique<FakeRun>(&destroyed);
+    const int state = npu::WaitRun(h->settled, [&] { return terminal; });
+    Expect(state == terminal && h->settled, "terminal WaitRun did not settle");
+    int fallback_waits = 0;
+    const bool closed = npu::CloseRun(std::move(h), true, [&](FakeRun&) {
+      ++fallback_waits;
+      return 4;
+    });
+    Expect(closed && destroyed && fallback_waits == 0,
+           "settled waited run did not destroy cleanly");
+  }
+
+  // RunWait throwing leaves settled=false; CloseRun(waited=true) must neither
+  // wait again nor destroy the incomplete handle.
+  {
+    bool destroyed = false;
+    auto h = std::make_unique<FakeRun>(&destroyed);
+    FakeRun* raw = h.get();
+    bool threw = false;
+    try {
+      (void)npu::WaitRun(h->settled, []() -> int {
+        throw std::system_error(EIO, std::system_category(), "wait failed");
+      });
+    } catch (const std::system_error&) {
+      threw = true;
+    }
+    Expect(threw && !raw->settled, "throwing WaitRun marked settled");
+    int fallback_waits = 0;
+    const bool closed = npu::CloseRun(std::move(h), true, [&](FakeRun&) {
+      ++fallback_waits;
+      return 4;
+    });
+    Expect(!closed && !destroyed && fallback_waits == 0,
+           "RunClose destroyed or re-waited after throwing RunWait");
+    raw->destroyed = nullptr;
+    delete raw;
+  }
+
+  // RunWait returning a non-terminal state (RUNNING=3 or SUBMITTED=7) must not
+  // destroy the handle.
+  for (const int non_terminal : {3, 7}) {
+    bool destroyed = false;
+    auto h = std::make_unique<FakeRun>(&destroyed);
+    FakeRun* raw = h.get();
+    const int state = npu::WaitRun(h->settled, [&] { return non_terminal; });
+    Expect(state == non_terminal && !raw->settled,
+           "non-terminal WaitRun marked settled");
+    const bool closed =
+        npu::CloseRun(std::move(h), true, [](FakeRun&) { return 4; });
+    Expect(!closed && !destroyed,
+           "RunClose destroyed handle after non-terminal WaitRun");
+    raw->destroyed = nullptr;
+    delete raw;
+  }
+
+  // Unwaited CloseRun whose fallback wait reaches a terminal state destroys
+  // cleanly.
+  {
+    bool destroyed = false;
+    auto h = std::make_unique<FakeRun>(&destroyed);
+    int fallback_waits = 0;
+    const bool closed = npu::CloseRun(std::move(h), false, [&](FakeRun&) {
+      ++fallback_waits;
+      return 4;
+    });
+    Expect(closed && destroyed && fallback_waits == 1,
+           "unwaited run with terminal fallback did not destroy");
+  }
+
+  // Unwaited CloseRun whose fallback wait throws must not destroy the handle.
+  {
+    bool destroyed = false;
+    auto h = std::make_unique<FakeRun>(&destroyed);
+    FakeRun* raw = h.get();
+    int fallback_waits = 0;
+    const bool closed =
+        npu::CloseRun(std::move(h), false, [&](FakeRun&) -> int {
+          ++fallback_waits;
+          throw std::system_error(ENODEV, std::system_category(), "reset");
+        });
+    Expect(!closed && !destroyed && fallback_waits == 1,
+           "unwaited run destroyed after throwing fallback wait");
+    raw->destroyed = nullptr;
+    delete raw;
+  }
+
+  // Unwaited CloseRun whose fallback wait returns a non-terminal state must
+  // not destroy the handle.
+  {
+    bool destroyed = false;
+    auto h = std::make_unique<FakeRun>(&destroyed);
+    FakeRun* raw = h.get();
+    const bool closed =
+        npu::CloseRun(std::move(h), false, [](FakeRun&) { return 7; });
+    Expect(!closed && !destroyed,
+           "unwaited run destroyed after non-terminal fallback wait");
+    raw->destroyed = nullptr;
+    delete raw;
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -204,6 +343,7 @@ int main(int argc, char** argv) {
     DispatchAndPatch(argv[1]);
     OpenWithoutNpu();
     InterruptedOpenIsTriedAgain();
+    UnsettledRunIsNotDestroyed();
     return 0;
   } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
