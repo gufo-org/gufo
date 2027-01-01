@@ -40,9 +40,17 @@ namespace gufo::models::nemochonk::hipk {
 
 /// Sketch of a Q8 matrix (BuildScreen).
 struct ScreenMatrix {
-  /// The signs of a row's first 2,048 values: [n / 256][16][256 rows].
+  /// First 768 sign dims (6 steps) of the 2,048-dim prefix:
+  /// [n / 256][6][256 rows], contiguous (24 MiB at n = 262,144) so the draft
+  /// shortlist's lead pass stays inside the 32 MiB MALL.
   const uint4* prefix{nullptr};
-  const std::uint32_t* rest{nullptr};   // [n][32 sign words, 96 of second bits]
+  /// Remaining 1,280 sign dims (10 steps) of the 2,048-dim prefix:
+  /// [n / 256][10][256 rows].
+  const uint4* prefix_tail{nullptr};
+  /// Remaining 1,024 sign dims, dense row-major: [n][32 words] (128 B/row).
+  const std::uint32_t* rest_signs{nullptr};
+  /// Second magnitude bits for all 3,072 dims, dense row-major: [n][96 words].
+  const std::uint32_t* rest_second{nullptr};
   const float* prefix_scales{nullptr};  // [n]
   const float2* scales{nullptr};        // [n], one-bit and two-bit
   const float* columns{nullptr};        // [k], the inputs' factors
@@ -86,5 +94,18 @@ void ScreenHead(hipStream_t s, const Q8Matrix& w, const ScreenMatrix& screen,
                 const float* x, int ldx, float* logits, int ldy, int rows,
                 void* scratch, float margin, const float* delta = nullptr,
                 bool bounds = false);
+
+/// Two-stage fused draft shortlist reusing `screen`'s Hadamard-rotated 1-bit
+/// codes (0 extra VRAM): scores all `screen.n` rows on the contiguous 768-dim
+/// lead (`screen.prefix`, 24 MiB), filters per block at mean + 0.85*std, scores
+/// surviving rows on the dense 1,024-dim `screen.rest_signs` (1,792 rotated
+/// dims total) via 4-bit v_dot8_i32_iu4, and emits `m` unique candidate row IDs
+/// per input into ids[t * ld_ids .. t * ld_ids + m) via fused strided-block
+/// top-k. Uses `scratch` (ScreenScratchBytes) with no intermediate score
+/// buffer. Bit-identical across batch sizes (each row produces the exact same
+/// IDs as rows == 1).
+void ScreenDraftShortlist(hipStream_t s, const ScreenMatrix& screen,
+                          const float* x, int ldx, int rows, int m,
+                          void* scratch, std::int32_t* ids, int ld_ids);
 
 }  // namespace gufo::models::nemochonk::hipk

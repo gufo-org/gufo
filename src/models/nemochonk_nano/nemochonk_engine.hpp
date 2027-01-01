@@ -518,8 +518,8 @@ public:
   /// will run; that row is exact and stays. Step i > 0 runs row
   /// position() - 1 + i from step i - 1's MTP hidden and `token`, step i -
   /// 1's draft; it is scratch until Accept recomputes it. The signs of the
-  /// output head rank the whole vocabulary; the best kShortlist rows (the
-  /// best kShortlist / 128 of each 2048 ids) get their Q8 logits.
+  /// output head's Hadamard-rotated 1-bit screen prefix ranks the whole
+  /// vocabulary; the best kShortlist rows get their Q8 logits.
   void MtpDraft(Session& s, std::int32_t token, int step);
   /// Runs `tokens` (at most kMaxCopyRows) like Decode, recording the
   /// recurrent state after each row so that Accept can keep any prefix.
@@ -584,7 +584,7 @@ public:
                   float* values = nullptr);
 
   /// Rows the shortlist head rescores exactly.
-  static constexpr int kShortlist = 2048;
+  static constexpr int kShortlist = 1024;
   /// A greedy draft step: MtpDraft, then the shortlist's best token (lower
   /// position on ties) and its probability under the softmax of the
   /// shortlist's logits (synchronizes).
@@ -632,8 +632,6 @@ private:
   /// The need of the planned blocks_; `managed`: where the trunk goes.
   [[nodiscard]] Need Count(std::size_t weights, std::size_t mtp_weights,
                            bool stream, bool managed) const;
-  /// Fills the sign head from the output head.
-  void BuildSignHead();
   void BuildScreenHead();
   Engine() = default;
   struct StateLayout {
@@ -697,9 +695,14 @@ private:
   /// il < 0: the MTP layer's mixer (each lane's session's MTP cache).
   void BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows,
                   const hip::DeviceLoraPlan* lora = nullptr);
+  /// Shortlist count used by MtpDraft / MtpDraftBatch (kShortlist via
+  /// ScreenDraftShortlist, or kMaxDraftTop in the unscreened GemvQ8 fallback).
+  [[nodiscard]] int DraftShortlistCount() const {
+    return screen_head_.prefix != nullptr ? kShortlist : kMaxDraftTop;
+  }
   /// MtpDraft of every session (MtpDraftGreedyBatch): each session's
   /// hidden to draft_hidden_ [step][i], its shortlist ids and logits to
-  /// sl_ids_ / sl_logits_ [i][kShortlist].
+  /// sl_ids_ / sl_logits_ [i][DraftShortlistCount()].
   void MtpDraftBatch(std::span<Session* const> sessions,
                      std::span<const std::int32_t> tokens, int step);
   /// Rows [row0, row0 + rows) of a batched pass: one session's tokens from
@@ -922,14 +925,8 @@ private:
   const float* mtp_head_norm_{};
   void* mtp_arena_{nullptr};
   std::size_t mtp_bytes_{0};
-  /// The shortlist head: signs of every output row rank the vocabulary,
-  /// the Q8 rows rescore the best kShortlist.
-  std::uint32_t* sign_bits_{};
-  float* sign_scale_{};
-  std::int32_t* sign_dims_{};
-  float* sign_spread_{};
-  hipk::SignMatrix sign_head_{};
-  /// Q4 screen of the output head (greedy verification; with a drafter).
+  /// Q4 screen of the output head (greedy verification and MTP draft
+  /// shortlist).
   hipk::ScreenMatrix screen_head_{};
   std::byte* screen_sketch_{nullptr};  // screen_head_'s memory
   void* screen_scratch_{nullptr};

@@ -8,4 +8,8 @@ if(TARGET gufo_nemochonk_nano_hip)
     SOURCES nemochonk_lora_kernel_test.hip
     LIBS gufo_nemochonk_nano_hip hip::host
     LABELS hip gpu rdna35 nemochonk-nano nemochonk-nano-gpu)
+  gufo_add_test(nemochonk_nano_draft_shortlist_test
+    SOURCES nemochonk_draft_shortlist_test.cpp
+    LIBS gufo_nemochonk_nano_hip hip::host
+    LABELS hip gpu rdna35 nemochonk-nano nemochonk-nano-gpu)
 endif()
