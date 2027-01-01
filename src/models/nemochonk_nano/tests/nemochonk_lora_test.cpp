@@ -295,6 +295,19 @@ TEST_CASE("NemoChonk LoRA binds complete pairs and rejects invalid GGUFs") {
             "blk.1.attn_output.weight", "blk.2.attn_output.weight",
             "blk.2.ffn_up.weight", "blk.2.ffn_down.weight", "output.weight",
             "token_embd.weight"}));
+  // Older GGML writers drop the trailing 1 of a rank-1 lora_a.
+  std::vector<TensorSpec> rank1{good[0], good[1]};
+  rank1[0].dims = {Config::kEmbd};
+  rank1[0].bytes = Config::kEmbd * sizeof(float);
+  rank1[1].dims = {1, Config::kGdpQ};
+  rank1[1].bytes = Config::kGdpQ * sizeof(float);
+  WriteAdapter(path, "nemochonk", rank1);
+  adapter = read();
+  REQUIRE(adapter.pairs.size() == 1);
+  CHECK(adapter.pairs[0].rank == 1);
+  CHECK(adapter.pairs[0].a.size() == Config::kEmbd);
+  rank1[0].dims = {Config::kGdpInner};
+  rejects("nemochonk", rank1, "dimensions disagree with declared site");
   // MQA blocks have no gate; dense blocks have no MoE sites.
   auto undeclared = good;
   undeclared[0].name = "blk.1.attn_gate.weight.lora_a";

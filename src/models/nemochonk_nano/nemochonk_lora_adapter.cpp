@@ -243,7 +243,11 @@ TextAdapter ReadLoraAdapter(
     const bool experts = site.layout == TextLayout::ExpertStack;
     const bool embedding = site.layout == TextLayout::Embedding;
     auto dims = experts ? 3u : 2u;
-    const auto& a = pair.a->dimensions;
+    auto a = pair.a->dimensions;
+    // GGML writers before December 2026 dropped trailing ones, so a rank-1
+    // lora_a can be stored as [inputs].
+    if (a.size() == 1)
+      a.push_back(1);
     const auto& b = pair.b->dimensions;
     if (!FactorDims(a, dims) || a[embedding ? 1 : 0] != site.inputs ||
         (experts && a[2] != site.experts))
