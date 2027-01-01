@@ -1411,42 +1411,66 @@ __global__ void __launch_bounds__(256)
 }
 
 // Exact rescoring of shortlisted head rows: wave per (row, candidate), the
-// Q8_0 head row against the F16 hidden row.
+// Q8_0 head row against the F16 hidden row (4 blocks per step, 2-byte safe).
 template<class S>
 __global__ void __launch_bounds__(256)
     k_rescore(const uint8_t* __restrict__ head, const _Float16* __restrict__ h,
-              const int* __restrict__ ids, int per_row, int total,
+              const int* __restrict__ ids, int per_row, int total, int vocab,
               float* __restrict__ out) {
   constexpr int kEmbd = S::E;
+  constexpr int kBlocks = kEmbd / 32;
+  static_assert(kBlocks % 4 == 0);
   const int wid = blockIdx.x * 8 + threadIdx.x / 32, l = threadIdx.x % 32;
   if (wid >= total)
     return;
+  const int tok = ids[wid];
+  if (tok < 0 || (vocab >= 0 && tok >= vocab)) {
+    if (l == 0)
+      out[wid] = -INFINITY;
+    return;
+  }
   const int r = wid / per_row;
-  const uint8_t* w = head + (size_t)ids[wid] * (kEmbd / 32) * 34;
-  const _Float16* x = h + (size_t)r * kEmbd;
+  const uint8_t* w = head + static_cast<size_t>(tok) * kBlocks * 34;
+  const _Float16* x = h + static_cast<size_t>(r) * kEmbd;
   float acc = 0.f;
-  for (int b = 0; b < kEmbd / 32; ++b) {
-    const uint8_t* blk = w + b * 34;
-    acc += __half2float(*(const __half*)blk) * (float)(int8_t)blk[2 + l] *
-           (float)x[b * 32 + l];
+  for (int b = 0; b < kBlocks; b += 4) {
+#pragma unroll
+    for (int u = 0; u < 4; ++u) {
+      const uint8_t* blk = w + (b + u) * 34;
+      __half dh;
+      __builtin_memcpy(&dh, blk, 2);
+      const float d = __half2float(dh);
+      const float q = static_cast<float>(static_cast<int8_t>(blk[2 + l]));
+      const float xv = static_cast<float>(x[(b + u) * 32 + l]);
+      acc = fmaf(d * q, xv, acc);
+    }
   }
   acc = wsum(acc);
   if (l == 0)
-    out[wid] = acc;
+    out[wid] = acc == acc ? acc : -INFINITY;
 }
 
-// The 16 best of each row's `kShortlist` (value, id) pairs: wave per row.
+// The 16 best of each row's `per_row` (value, id) pairs: wave per row for
+// per_row <= 512, block of 256 threads for wider lists.
+template<int kMaxP>
 __global__ void __launch_bounds__(32)
     k_top16_of_list(const float* __restrict__ v, const int* __restrict__ id,
-                    float* vals, int* ids) {
-  constexpr int P = kShortlist / 32;
+                    int per_row, float* vals, int* ids) {
   const int row = blockIdx.x, l = threadIdx.x;
-  float cv[P];
-  int ci[P];
+  float cv[kMaxP];
+  int ci[kMaxP];
 #pragma unroll
-  for (int p = 0; p < P; ++p) {
-    cv[p] = v[row * kShortlist + l + 32 * p];
-    ci[p] = id[row * kShortlist + l + 32 * p];
+  for (int p = 0; p < kMaxP; ++p) {
+    const int idx = l + 32 * p;
+    if (idx < per_row) {
+      const float fv = v[static_cast<size_t>(row) * per_row + idx];
+      const int fi = id[static_cast<size_t>(row) * per_row + idx];
+      cv[p] = (fi >= 0 && fv == fv) ? fv : -INFINITY;
+      ci[p] = (fi >= 0 && fv == fv) ? fi : 0x7fffffff;
+    } else {
+      cv[p] = -INFINITY;
+      ci[p] = 0x7fffffff;
+    }
   }
   float lv = INFINITY;
   int li = -1;
@@ -1454,7 +1478,7 @@ __global__ void __launch_bounds__(32)
     float bv = -INFINITY;
     int bi = 0x7fffffff;
 #pragma unroll
-    for (int p = 0; p < P; ++p)
+    for (int p = 0; p < kMaxP; ++p)
       if (before(lv, li, cv[p], ci[p]) && before(cv[p], ci[p], bv, bi)) {
         bv = cv[p];
         bi = ci[p];
@@ -1474,6 +1498,100 @@ __global__ void __launch_bounds__(32)
     }
     lv = bv;
     li = bi;
+  }
+}
+
+__global__ void __launch_bounds__(256)
+    k_top16_of_list_wide(const float* __restrict__ v,
+                         const int* __restrict__ id, int per_row, float* vals,
+                         int* ids) {
+  __shared__ float s_v[8];
+  __shared__ int s_i[8];
+  const int row = blockIdx.x, tid = threadIdx.x;
+  const int wave = tid >> 5, lane = tid & 31;
+  const float* rv = v + static_cast<size_t>(row) * per_row;
+  const int* ri = id + static_cast<size_t>(row) * per_row;
+
+  constexpr int kCap = 8;  // up to 2048 entries cached in registers
+  float cv[kCap];
+  int ci[kCap];
+  const bool cached = per_row <= kCap * 256;
+  if (cached) {
+#pragma unroll
+    for (int p = 0; p < kCap; ++p) {
+      const int idx = tid + p * 256;
+      if (idx < per_row) {
+        const float fv = rv[idx];
+        const int fi = ri[idx];
+        cv[p] = (fi >= 0 && fv == fv) ? fv : -INFINITY;
+        ci[p] = (fi >= 0 && fv == fv) ? fi : 0x7fffffff;
+      } else {
+        cv[p] = -INFINITY;
+        ci[p] = 0x7fffffff;
+      }
+    }
+  }
+
+  float lv = INFINITY;
+  int li = -1;
+  for (int k = 0; k < kTopK; ++k) {
+    float bv = -INFINITY;
+    int bi = 0x7fffffff;
+    if (cached) {
+#pragma unroll
+      for (int p = 0; p < kCap; ++p)
+        if (before(lv, li, cv[p], ci[p]) && before(cv[p], ci[p], bv, bi)) {
+          bv = cv[p];
+          bi = ci[p];
+        }
+    } else {
+      for (int idx = tid; idx < per_row; idx += 256) {
+        const float fv = rv[idx];
+        const int fi = ri[idx];
+        const float f = (fi >= 0 && fv == fv) ? fv : -INFINITY;
+        const int i = (fi >= 0 && fv == fv) ? fi : 0x7fffffff;
+        if (before(lv, li, f, i) && before(f, i, bv, bi)) {
+          bv = f;
+          bi = i;
+        }
+      }
+    }
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) {
+      const float ov = __shfl_xor(bv, o, 32);
+      const int oi = __shfl_xor(bi, o, 32);
+      if (before(ov, oi, bv, bi)) {
+        bv = ov;
+        bi = oi;
+      }
+    }
+    if (lane == 0) {
+      s_v[wave] = bv;
+      s_i[wave] = bi;
+    }
+    __syncthreads();
+    if (wave == 0) {
+      float mv = lane < 8 ? s_v[lane] : -INFINITY;
+      int mi = lane < 8 ? s_i[lane] : 0x7fffffff;
+#pragma unroll
+      for (int o = 4; o > 0; o >>= 1) {
+        const float ov = __shfl_xor(mv, o, 32);
+        const int oi = __shfl_xor(mi, o, 32);
+        if (before(ov, oi, mv, mi)) {
+          mv = ov;
+          mi = oi;
+        }
+      }
+      if (lane == 0) {
+        vals[row * kTopK + k] = mv;
+        ids[row * kTopK + k] = mi;
+        s_v[0] = mv;
+        s_i[0] = mi;
+      }
+    }
+    __syncthreads();
+    lv = s_v[0];
+    li = s_i[0];
   }
 }
 
@@ -1675,15 +1793,24 @@ void Q8ToQ2K(hipStream_t s, const void* src, int rows, int k, void* dst) {
 }
 template<class S>
 void Rescore(hipStream_t s, const void* head, const _Float16* h, const int* ids,
-             int rows, float* out) {
-  const int total = rows * kShortlist;
+             int rows, float* out, int per_row, int vocab) {
+  if (rows <= 0 || per_row <= 0)
+    return;
+  const int total = rows * per_row;
   k_rescore<S><<<(total + 7) / 8, 256, 0, s>>>(
-      static_cast<const uint8_t*>(head), h, ids, kShortlist, total, out);
+      static_cast<const uint8_t*>(head), h, ids, per_row, total, vocab, out);
   Chk("rescore");
 }
 void Top16OfList(hipStream_t s, const float* v, const int* id, int rows,
-                 float* vals, int* ids) {
-  k_top16_of_list<<<rows, 32, 0, s>>>(v, id, vals, ids);
+                 float* vals, int* ids, int per_row) {
+  if (rows <= 0 || per_row <= 0)
+    return;
+  if (per_row <= 64)
+    k_top16_of_list<2><<<rows, 32, 0, s>>>(v, id, per_row, vals, ids);
+  else if (per_row <= 512)
+    k_top16_of_list<16><<<rows, 32, 0, s>>>(v, id, per_row, vals, ids);
+  else
+    k_top16_of_list_wide<<<rows, 256, 0, s>>>(v, id, per_row, vals, ids);
   Chk("top16 of list");
 }
 
@@ -1706,7 +1833,7 @@ void Top16OfList(hipStream_t s, const float* v, const int* id, int rows,
                               const float*, const int*, float, float);        \
   template void Attn<S>(hipStream_t, const AttnArgs&);                        \
   template void Rescore<S>(hipStream_t, const void*, const _Float16*,         \
-                           const int*, int, float*);
+                           const int*, int, float*, int, int);
 GUFO_DFLASH2_SHAPE(Shape2304x8)
 GUFO_DFLASH2_SHAPE(Shape2048x16)
 #undef GUFO_DFLASH2_SHAPE

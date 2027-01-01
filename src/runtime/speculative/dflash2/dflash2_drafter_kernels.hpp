@@ -128,14 +128,16 @@ void TopK(hipStream_t s, const float* logits, int ld, int n, int rows,
 inline std::size_t TopKWorkspace(int rows, int n) {
   return static_cast<std::size_t>(rows) * ((n + 31) / 32);
 }
-/// out[r][c] = Q8_0 head row ids[r][c] . h[r] (F16 [rows][E]), c <
-/// kShortlist.
+/// out[r][c] = Q8_0 head row ids[r][c] . h[r] (F16 [rows][E]), c < per_row.
+/// Invalid or out-of-range IDs (< 0, or >= vocab when vocab >= 0) write -inf.
 template<class S>
 void Rescore(hipStream_t s, const void* head, const _Float16* h, const int* ids,
-             int rows, float* out);
-/// The 16 best (value, id) of each row's kShortlist pairs.
+             int rows, float* out, int per_row = kShortlist, int vocab = -1);
+/// The 16 best (value, id) of each row's `per_row` pairs. Invalid entries
+/// (id < 0 or NaN value) are ignored; if fewer than 16 valid entries exist,
+/// remaining slots receive (-inf, 0x7fffffff).
 void Top16OfList(hipStream_t s, const float* v, const int* id, int rows,
-                 float* vals, int* ids);
+                 float* vals, int* ids, int per_row = kShortlist);
 
 /// The candidate path walk of one block per session: for proposal j (0..n-1),
 /// score[c] = cap * tanh((vals[j][c] + <P[pred] * hid[j], S[ids[j][c]]>) /
