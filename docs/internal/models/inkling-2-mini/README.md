@@ -170,10 +170,10 @@ token order. One pass gives all seven proposals.
   checkpoints, a request that restores a boundary and prefills its tail
   would draft from a few tokens.
 - GEMVs: int8 WMMA over activations quantized per 32 values. Q8_0 matrices
-  use `q8::Gemv8NQ` (`dflash2_drafter_q8.hip`), Q4_K, Q6_K and Q2_K `d2::GemvK` (nibbles,
-  sign-shifted 6-bit values and 2-bit values times their 4-bit scale as int8
-  operands; the minimum terms from per-32 or per-16 activation sums, laid out
-  so each lane loads its rows' values instead of shuffling them). 8 waves per
+  use `q8::Gemv8NQ` (`dflash2_drafter_q8.hip`), Q4_K and Q6_K `d2::GemvK`
+  (nibbles and sign-shifted 6-bit values as int8 operands; the minimum terms
+  from per-32 activation sums, laid out so each lane loads its rows' values
+  instead of shuffling them). 8 waves per
   16-row tile; as of November 30, 2026, at 8 rows 215 GB/s on the Q4_K head
   and 190 on gate+up. More rows make the K-quant GEMVs compute bound (64
   rows: Q4_K gate+up 77 GB/s, Q8_0 162). Q6_K waves take 128-value halves of
@@ -185,7 +185,7 @@ token order. One pass gives all seven proposals.
   one launch, and F16 copies are written only for Q8_0 consumers: with the
   injection before it, 88 kernel launches against 137.
 - Head: a draft-only 1-bit index of the target's Q8_0 head
-  (`dflash2_popsieve.hip`, 57 MB, made at load) shortlists 588 rows per draft
+  (`dflash2_popsieve.hip`, 57 MiB, made at load) shortlists 588 rows per draft
   row for proposals of every size. Each head row has the head's mean direction
   taken out and is rotated by two rounds of signed 256-point Hadamard
   transforms, so that no few channels dominate its signs; the draft row gets

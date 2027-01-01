@@ -2,12 +2,12 @@
 // shortlist (src/runtime/speculative/dflash2/dflash2_popsieve.{hpp,hip}):
 //   1. Exact Top-1 and Top-16 recall on outlier-heavy hidden states (both
 //      Shape2304x8 and Shape2048x16) against exact Q8_0 logits.
-//   2. Bit-exact batch invariance across rows = 1, 2, 4, 7, 8, 15, 28, 56, 64.
+//   2. Bit-exact batch invariance across rows = 1, 2, 3, 4, 5, 7, 8, 14, 15,
+//      28, 56, 57, 64.
 //   3. Edge cases: tiny vocab (32), non-multiple vocab (1001), zero and
 //      NaN/Inf inputs, out-of-range Rescore/Top16OfList handling.
 //   4. Optional `--bench`: Stage-1 + Stage-2 + Top16 latency at Inkling-2-Mini
-//      (V=200,058, E=2304) and LFM3 (V=65,536, E=2048) shapes vs Q2_K + TopK
-//      and full Q8_0.
+//      (V=200,058, E=2304) and LFM3 (V=65,536, E=2048) shapes.
 #include "src/runtime/speculative/dflash2/dflash2_popsieve.hpp"
 
 #include <hip/hip_fp16.h>
@@ -27,7 +27,6 @@
 #include <vector>
 
 #include "src/runtime/speculative/dflash2/dflash2_drafter_kernels.hpp"
-#include "src/runtime/speculative/dflash2/dflash2_drafter_q8.hpp"
 
 namespace d2 = gufo::speculative::dflash2;
 
@@ -573,13 +572,8 @@ void BenchShape(int vocab, const char* label,
     for (int j = 2; j < 34; ++j)
       h_w[i + j] = static_cast<std::uint8_t>((rng() % 251) - 125);
   }
-  void *d_w = nullptr, *d_pop = nullptr, *d_scratch = nullptr,
-       *d_head2 = nullptr;
-  void* d_qa = nullptr;
-  float *d_qs = nullptr, *d_xs = nullptr, *d_xs16 = nullptr,
-        *d_logits = nullptr;
-  float *d_tk_ws = nullptr, *d_cand_v = nullptr, *d_cand_x = nullptr,
-        *d_vals = nullptr;
+  void *d_w = nullptr, *d_pop = nullptr, *d_scratch = nullptr;
+  float *d_cand_x = nullptr, *d_vals = nullptr;
   int *d_cand_i = nullptr, *d_ids = nullptr;
   _Float16* d_x = nullptr;
   const int m = d2::PopSieveStage1Count(vocab);
@@ -589,24 +583,10 @@ void BenchShape(int vocab, const char* label,
   Hip(hipMemcpy(d_w, h_w.data(), h_w.size(), hipMemcpyHostToDevice));
   Hip(hipMalloc(&d_pop, d2::PopSieveHeadBytes(vocab, kE)));
   Hip(hipMalloc(&d_scratch, d2::PopSieveScratchBytes(kE)));
-  Hip(hipMalloc(&d_head2,
-                static_cast<std::size_t>(head_rows) * (kE / 256) * 84));
-  Hip(hipMalloc(&d_qa, kMaxR * kE));
-  Hip(hipMalloc(reinterpret_cast<void**>(&d_qs), kMaxR * (kE / 32) * 4));
-  Hip(hipMalloc(reinterpret_cast<void**>(&d_xs), kMaxR * (kE / 32) * 4));
-  Hip(hipMalloc(reinterpret_cast<void**>(&d_xs16), kMaxR * (kE / 16) * 4));
-  Hip(hipMalloc(reinterpret_cast<void**>(&d_logits),
-                static_cast<std::size_t>(kMaxR) * head_rows * 4));
-  Hip(hipMalloc(reinterpret_cast<void**>(&d_tk_ws),
-                d2::TopKWorkspace(kMaxR, head_rows) * 4));
-  Hip(hipMalloc(reinterpret_cast<void**>(&d_cand_v),
-                kMaxR * d2::kShortlist * 4));
-  Hip(hipMalloc(
-      reinterpret_cast<void**>(&d_cand_x),
-      static_cast<std::size_t>(kMaxR) * std::max(m, d2::kShortlist) * 4));
-  Hip(hipMalloc(
-      reinterpret_cast<void**>(&d_cand_i),
-      static_cast<std::size_t>(kMaxR) * std::max(m, d2::kShortlist) * 4));
+  Hip(hipMalloc(reinterpret_cast<void**>(&d_cand_x),
+                static_cast<std::size_t>(kMaxR) * m * 4));
+  Hip(hipMalloc(reinterpret_cast<void**>(&d_cand_i),
+                static_cast<std::size_t>(kMaxR) * m * 4));
   Hip(hipMalloc(reinterpret_cast<void**>(&d_vals), kMaxR * d2::kTopK * 4));
   Hip(hipMalloc(reinterpret_cast<void**>(&d_ids), kMaxR * d2::kTopK * 4));
 
@@ -629,19 +609,9 @@ void BenchShape(int vocab, const char* label,
   float build_pop_ms = 0;
   Hip(hipEventElapsedTime(&build_pop_ms, a, b));
 
-  Hip(hipEventRecord(a));
-  d2::Q8ToQ2K(nullptr, d_w, head_rows, kE, d_head2);
-  Hip(hipEventRecord(b));
-  Hip(hipEventSynchronize(b));
-  float build_q2_ms = 0;
-  Hip(hipEventElapsedTime(&build_q2_ms, a, b));
-
-  std::printf(
-      "\n[BENCH %s V=%d E=%d M=%d] build: PopSieve=%.2f ms (%.1f MiB) vs "
-      "Q2_K=%.2f ms (%.1f MiB)\n",
-      label, vocab, kE, m, build_pop_ms,
-      d2::PopSieveHeadBytes(vocab, kE) / (1024.0 * 1024.0), build_q2_ms,
-      (static_cast<double>(head_rows) * (kE / 256) * 84) / (1024.0 * 1024.0));
+  std::printf("\n[BENCH %s V=%d E=%d M=%d] build: %.2f ms (%.1f MiB)\n", label,
+              vocab, kE, m, build_pop_ms,
+              d2::PopSieveHeadBytes(vocab, kE) / (1024.0 * 1024.0));
 
   for (int rows : row_list) {
     auto time_med = [&](auto&& fn) {
@@ -665,32 +635,18 @@ void BenchShape(int vocab, const char* label,
     const float pop_s1 = time_med([&] {
       d2::PopSieveShortlist<S>(nullptr, head, d_x, rows, d_scratch, d_cand_i);
     });
+    const float pop_s2 = time_med([&] {
+      d2::Rescore<S>(nullptr, d_w, d_x, d_cand_i, rows, d_cand_x, m, vocab);
+      d2::Top16OfList(nullptr, d_cand_x, d_cand_i, rows, d_vals, d_ids, m);
+    });
     const float pop_tot = time_med([&] {
       d2::PopSieveShortlist<S>(nullptr, head, d_x, rows, d_scratch, d_cand_i);
       d2::Rescore<S>(nullptr, d_w, d_x, d_cand_i, rows, d_cand_x, m, vocab);
       d2::Top16OfList(nullptr, d_cand_x, d_cand_i, rows, d_vals, d_ids, m);
     });
-    const float base_tot = time_med([&] {
-      if (rows <= 32) {
-        const void* wh = d_head2;
-        float* yl = d_logits;
-        d2::GemvK(nullptr, 10, 1, &wh, &head_rows, kE, d_x, &yl, rows, d_qa,
-                  d_qs, d_xs, d_xs16);
-        d2::TopK(nullptr, d_logits, head_rows, vocab, rows, d_tk_ws, d_cand_v,
-                 d_cand_i, d2::kShortlist);
-        d2::Rescore<S>(nullptr, d_w, d_x, d_cand_i, rows, d_cand_x);
-        d2::Top16OfList(nullptr, d_cand_x, d_cand_i, rows, d_vals, d_ids);
-      } else {
-        d2::q8::Gemv8(nullptr, d_w, head_rows, kE, d_x, d_logits, rows, d_qa,
-                      d_qs);
-        d2::TopK(nullptr, d_logits, head_rows, vocab, rows, d_tk_ws, d_vals,
-                 d_ids);
-      }
-    });
     std::printf(
-        "  rows=%2d: PopSieve S1=%6.1f us  Total=%6.1f us  Baseline=%6.1f us  "
-        "Speedup=%.2fx\n",
-        rows, pop_s1, pop_tot, base_tot, base_tot / pop_tot);
+        "  rows=%2d: Stage1=%6.1f us  Rescore+Top16=%6.1f us  Total=%6.1f us\n",
+        rows, pop_s1, pop_s2, pop_tot);
   }
 
   (void)hipEventDestroy(a);
@@ -698,14 +654,6 @@ void BenchShape(int vocab, const char* label,
   (void)hipFree(d_w);
   (void)hipFree(d_pop);
   (void)hipFree(d_scratch);
-  (void)hipFree(d_head2);
-  (void)hipFree(d_qa);
-  (void)hipFree(d_qs);
-  (void)hipFree(d_xs);
-  (void)hipFree(d_xs16);
-  (void)hipFree(d_logits);
-  (void)hipFree(d_tk_ws);
-  (void)hipFree(d_cand_v);
   (void)hipFree(d_cand_x);
   (void)hipFree(d_cand_i);
   (void)hipFree(d_vals);

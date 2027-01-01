@@ -33,7 +33,7 @@ using core::GgmlType;
 using core::GgufReader;
 using core::GgufTensorInfo;
 
-/// A weight matrix: Q8_0 (q8::Gemv8's int8 WMMA GEMV) or a K-quant of the
+/// A weight matrix: Q8_0 (q8::Gemv8NQ's int8 WMMA GEMV) or a K-quant of the
 /// Q4_K_M recipe (Q4_K, Q6_K: d2::GemvK). Activations are F16, quantized to
 /// int8 per 32 values by the GEMVs.
 struct Mat {
@@ -244,7 +244,7 @@ private:
           d2::q8::Gemv8NQ(s, cnt, p, mm, k, yy, rows, qa8, qs8);
         } else {
           d2::GemvK(s, static_cast<int>(type), cnt, p, mm, k, x16, yy, rows, qa,
-                    qs, xs, nullptr, kquant);
+                    qs, xs, kquant);
           kquant = true;
         }
       }

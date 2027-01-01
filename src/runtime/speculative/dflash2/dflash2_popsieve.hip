@@ -483,7 +483,7 @@ __device__ __forceinline__ void DotNibbles(std::uint32_t x, std::uint32_t y,
       : "v"(x), "s"(y));
 }
 
-/// Stage-1 shortlist kernel: scores `kT` rows (up to 16) across one strided
+/// Stage-1 shortlist kernel: scores `kT` rows (up to 8) across one strided
 /// chunk of `tiles_per_chunk * 256` vocab rows using v_dot8_i32_iu4 with
 /// scalar-cache query broadcast, and emits `k_per_chunk` deterministic
 /// candidate token IDs per row (ordered by score descending, orig ascending).
