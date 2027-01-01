@@ -140,6 +140,9 @@ ds41_read_meter ds41_meter_launch(uint64_t groups, uint64_t group_bytes);
  * every launch so far has run. */
 uint64_t* ds41_meter_started();
 uint64_t ds41_meter_launched();
+/* The device's word beside the count, for ds41_v41_read_on: its last launch
+ * that ended early. Only with a count. */
+uint32_t* ds41_meter_left();
 
 /* Counts this workgroup's share. */
 __device__ __forceinline__ void ds41_meter_add(const ds41_read_meter& meter) {

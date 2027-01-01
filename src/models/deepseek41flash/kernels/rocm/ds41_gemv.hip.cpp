@@ -551,9 +551,9 @@ std::atomic<uint64_t> meter_launched{0};
 
 uint64_t* ds41_meter_started() {
   static uint64_t* const started = [] {
-    uint64_t* p = nullptr;
-    if (hipMalloc(&p, sizeof(*p)) != hipSuccess ||
-        hipMemset(p, 0, sizeof(*p)) != hipSuccess ||
+    uint64_t* p = nullptr;  // and ds41_meter_left
+    if (hipMalloc(&p, 2 * sizeof(*p)) != hipSuccess ||
+        hipMemset(p, 0, 2 * sizeof(*p)) != hipSuccess ||
         hipDeviceSynchronize() != hipSuccess) {
       (void)hipGetLastError();
       p = nullptr;
@@ -561,6 +561,10 @@ uint64_t* ds41_meter_started() {
     return p;
   }();
   return started;
+}
+
+uint32_t* ds41_meter_left() {
+  return reinterpret_cast<uint32_t*>(ds41_meter_started() + 1);
 }
 
 uint64_t ds41_meter_launched() {
