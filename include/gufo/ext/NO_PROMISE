@@ -170,6 +170,7 @@ src/runtime/mem/ledger.hpp
 src/runtime/mem/releasable.hpp
 src/runtime/mem/remap_barrier.hpp
 src/runtime/mem/shared_rows.hpp
+src/runtime/quant/ggml_dequant.hpp
 src/runtime/quant/ggml_gemm.hpp
 src/runtime/speculative/dflash2/dflash2_drafter.hpp
 src/runtime/speculative/prompt_views.hpp

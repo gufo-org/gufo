@@ -283,6 +283,7 @@ src/runtime/model/reasoning.hpp
 src/runtime/model/session_mode.hpp
 src/runtime/quant/ggml_dequant.hpp
 src/runtime/quant/ggml_gemm.hpp
+src/runtime/quant/ggml_row_decode.hpp
 src/runtime/sampling/sampling.hpp
 src/runtime/sampling/text_sampling_defaults.hpp
 src/runtime/sched/cancellable_gate.hpp

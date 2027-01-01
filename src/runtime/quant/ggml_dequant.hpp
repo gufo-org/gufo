@@ -4,9 +4,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
-#include <vector>
 
-#include "src/formats/gguf/cpp/gguf_reader.hpp"
+#include "src/runtime/quant/ggml_row_decode.hpp"
 
 namespace gufo::quant {
 
@@ -104,24 +103,6 @@ static_assert(sizeof(block_iq3_s) == 110, "block_iq3_s must be 110 bytes");
 inline constexpr std::int8_t kValuesIq4Nl[16] = {
     -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
 
-// Standard 16-bit float helper
-float Fp16ToFloat(std::uint16_t h) noexcept;
-
-// Dequantize row of Q4_K to float
-void DequantizeQ4_K(const void* src, float* dst, std::size_t k);
-
-// Dequantize row of Q5_K to float
-void DequantizeQ5_K(const void* src, float* dst, std::size_t k);
-
-// Dequantize row of Q6_K to float
-void DequantizeQ6_K(const void* src, float* dst, std::size_t k);
-
-// Dequantize row of Q3_K to float
-void DequantizeQ3_K(const void* src, float* dst, std::size_t k);
-
-// Dequantize row of Q8_K to float
-void DequantizeQ8_K(const void* src, float* dst, std::size_t k);
-
 // Compute dot product of quantized row with FP32 vector
 float DotProductQ4_K(const void* row_data, std::span<const float> vec,
                      std::size_t k);
@@ -135,21 +116,6 @@ float DotProductQ3_K(const void* row_data, std::span<const float> vec,
 float DotProductQ8_K(const void* row_data, std::span<const float> vec,
                      std::size_t k);
 
-// Dequantize row of Q8_0 to float
-void DequantizeQ8_0(const void* src, float* dst, std::size_t k);
-
-// Dequantize row of Q5_1 to float
-void DequantizeQ5_1(const void* src, float* dst, std::size_t k);
-
-// Dequantize row of IQ4_NL to float
-void DequantizeIQ4_NL(const void* src, float* dst, std::size_t k);
-
-// Dequantize row of IQ4_XS to float
-void DequantizeIQ4_XS(const void* src, float* dst, std::size_t k);
-
-// Dequantize row of IQ3_S to float
-void DequantizeIQ3_S(const void* src, float* dst, std::size_t k);
-
 // Compute dot product of IQ4_NL quantized row with FP32 vector
 float DotProductIQ4_NL(const void* row_data, std::span<const float> vec,
                        std::size_t k);
@@ -159,26 +125,6 @@ float DotProductIQ4_XS(const void* row_data, std::span<const float> vec,
 // Compute dot product of IQ3_S quantized row with FP32 vector
 float DotProductIQ3_S(const void* row_data, std::span<const float> vec,
                       std::size_t k);
-
-// The remaining GGML block formats, element for element as ggml-quants.c's
-// dequantize_row_* (Q4_0, Q4_1, Q5_0: 32 elements; Q2_K and the IQ1/IQ2/IQ3
-// formats: 256).
-void DequantizeQ4_0(const void* src, float* dst, std::size_t k);
-void DequantizeQ4_1(const void* src, float* dst, std::size_t k);
-void DequantizeQ5_0(const void* src, float* dst, std::size_t k);
-void DequantizeQ2_K(const void* src, float* dst, std::size_t k);
-void DequantizeIQ2_XXS(const void* src, float* dst, std::size_t k);
-void DequantizeIQ2_XS(const void* src, float* dst, std::size_t k);
-void DequantizeIQ2_S(const void* src, float* dst, std::size_t k);
-void DequantizeIQ3_XXS(const void* src, float* dst, std::size_t k);
-void DequantizeIQ1_S(const void* src, float* dst, std::size_t k);
-void DequantizeIQ1_M(const void* src, float* dst, std::size_t k);
-
-/// Dequantizes `k` elements of one row of any GGML storage type this header
-/// sizes (F32/F16/BF16 included); false for any other type or a row that is
-/// not block aligned.
-[[nodiscard]] bool DequantizeRow(core::GgmlType type, const void* src,
-                                 float* dst, std::size_t k);
 
 /// Returns the 512-entry IQ3_S grid table (each entry packs four uint8
 /// magnitudes).
