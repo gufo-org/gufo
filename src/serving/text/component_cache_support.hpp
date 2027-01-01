@@ -295,13 +295,11 @@ inline void TrimTails(const SessionTails& tails) {
                                         .count()));
 }
 
-// Backing bytes that active captures hold. Excludes surrendered, lent, and
-// retired blocks (all reserved as kBackingAssigned) using saturating
-// subtraction. Reading the ledger snapshot before the atomic counters avoids
-// under-counting during Surrender/SelectPages/Restore; during the narrow
-// Recommit window (which frees kBackingAssigned before lowering
-// surrendered_bytes so CanFit never misses blocks in flight) saturating
-// subtraction prevents underflow.
+// Backing bytes that captures hold, without the blocks that are reserved
+// because their pages are surrendered, lent or retired. The ledger and the
+// counters are read one after the other, so a unit that moves between them
+// meanwhile can count too little or too much for that one read: a waiting
+// capture then gives up early or polls once more.
 inline std::size_t StagedBytes(
     const cache::ResourceLedger& ledger,
     const cache::ComponentCacheResources* resources = nullptr) {

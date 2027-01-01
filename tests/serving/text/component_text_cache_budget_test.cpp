@@ -974,6 +974,30 @@ void OverRamCaptureStagesPrivateStateUnderPressure(bool protect) {
 }
 }  // namespace
 
+// Backing given back to the host, lent or retired stays reserved in the ledger,
+// but no capture holds it: a capture must not wait for a write to release it.
+TEST_CASE("StagedBytesCountsOnlyCaptures") {
+  using component_cache_detail::StagedBytes;
+  cache::ResourceLedger ledger({1024, 1024, 0, 1024});
+  std::vector<cache::ResourceCharge> blocks;
+  for (int i = 0; i < 4; ++i)
+    blocks.push_back(
+        ledger.Reserve(cache::ResourceCategory::kBackingFree, 64).Convert());
+  const auto reserved = cache::ResourceCharge::ReserveBacking(
+      std::span(blocks).first(3), cache::ResourceCategory::kBackingAssigned);
+  cache::ComponentCacheResources resources;
+  CHECK(StagedBytes(ledger, &resources) == 3 * 64);
+  resources.surrendered_backing_bytes = [] { return std::size_t{64}; };
+  CHECK(StagedBytes(ledger, &resources) == 2 * 64);
+  resources.lent_backing_bytes = [] { return std::size_t{64}; };
+  CHECK(StagedBytes(ledger, &resources) == 64);
+  resources.retired_backing_bytes = [] { return std::size_t{64}; };
+  CHECK(StagedBytes(ledger, &resources) == 0);
+  const auto capture =
+      blocks[3].ReserveBacking(cache::ResourceCategory::kPrivateState);
+  CHECK(StagedBytes(ledger, &resources) == 64);
+}
+
 // An off RAM cache commits no backing, grows none before prefill and takes no
 // capture, yet a session keeps its own live frontier and its metrics stay
 // whole.

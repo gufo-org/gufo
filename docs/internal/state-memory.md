@@ -535,7 +535,9 @@ shows what a release achieved.
   bytes released, the evictions and the time. The released backing comes
   back as captures need it, under the cache's usual growth rules (free 2 MiB
   blocks above the free floor), so it stays away while the other process
-  holds the memory.
+  holds the memory. It is still part of the budget, so a full cache takes it back
+  too. An optional frontier copy does not: it needs backing that is free or
+  was never committed.
 - **Only at idle.** Unmapping a device page waits until no GPU work is in
   flight. Beside a decode loop it waited 0.05–15 s per page, without slowing
   the loop; at idle it takes 1.5 ms per 128 MiB. Measured on Flash-Next: a

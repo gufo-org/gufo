@@ -261,8 +261,10 @@ struct BackingState : std::enable_shared_from_this<BackingState> {
   }
   // Index in `surrendered_pages` of a page belonging to a contiguous run of at
   // least `min_blocks` formed by surrendered state pages plus currently free
-  // blocks in the same segment, or surrendered_pages.size() if none can. Call
-  // with `growth` held.
+  // blocks in the same segment, or surrendered_pages.size() if none can. Pages
+  // committed again for this request are free blocks here, so each call adds to
+  // the run the earlier ones began instead of starting another. Call with
+  // `growth` held.
   std::size_t FindRecommitPage(std::size_t min_blocks) const {
     if (surrendered_pages.empty())
       return 0;
@@ -292,24 +294,13 @@ struct BackingState : std::enable_shared_from_this<BackingState> {
         g_end = g_begin;
         continue;
       }
-      // Fast path: contiguous surrendered pages alone already satisfy
-      // min_blocks (zero ledger locks).
       std::size_t seg_surrendered_blocks = 0;
-      std::size_t s_run = 0;
-      std::size_t prev_p = 0;
       for (std::size_t k = g_begin; k < g_end; ++k) {
-        const auto p = by_page[k].first;
-        const auto p_begin = p * page_blocks;
-        const auto p_blocks =
+        const auto p_begin = by_page[k].first * page_blocks;
+        seg_surrendered_blocks +=
             std::min(seg_end, p_begin + page_blocks) - p_begin;
-        seg_surrendered_blocks += p_blocks;
-        s_run = (k > g_begin && p == prev_p + 1) ? s_run + p_blocks : p_blocks;
-        prev_p = p;
-        if (s_run >= min_blocks)
-          return by_page[k].second;
       }
-      if (total_free_blocks == 0 ||
-          seg_surrendered_blocks + total_free_blocks < min_blocks) {
+      if (seg_surrendered_blocks + total_free_blocks < min_blocks) {
         g_end = g_begin;
         continue;
       }
@@ -356,7 +347,12 @@ struct BackingState : std::enable_shared_from_this<BackingState> {
   // as without state pages. Call with `growth` held.
   std::optional<bool> Recommit(std::size_t min_blocks = 1) {
     if (!surrendered_pages.empty()) {
-      const auto idx = FindRecommitPage(min_blocks);
+      std::size_t idx = surrendered_pages.size();
+      try {
+        idx = FindRecommitPage(min_blocks);
+      } catch (const std::bad_alloc&) {
+        return false;  // No room to look: the capture is refused, as in Grow.
+      }
       if (idx < surrendered_pages.size()) {
         const auto page = lendable->page_bytes();
         const auto p = surrendered_pages[idx];

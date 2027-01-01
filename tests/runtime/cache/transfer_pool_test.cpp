@@ -366,10 +366,6 @@ private:
 };
 FakeEngine* device_engine{};
 
-// Engine leases complete when their engine copies do, with no event on the
-// native stream, so nothing waits behind work queued there. Native work in the
-// same lease is covered too. Every lease drains its engine copies before its
-// slot returns, and the pool's fences go with the pool.
 void SurrenderedPinnedSegmentRecommitsAtCapacity() {
   using namespace gufo;
   cache::ResourceLedger ledger(
@@ -382,6 +378,8 @@ void SurrenderedPinnedSegmentRecommitsAtCapacity() {
   auto resources = hip::CreateHipComponentCacheResources(
       std::make_unique<Adapter>(), ledger, std::move(hooks));
   resources->commit_backing(kBudgetBytes);
+  // As a cache that retains checkpoints does.
+  resources->set_shed([] { return false; });
   const std::size_t capacity = resources->backing_capacity_bytes();
   assert(capacity == 16384);
   const cache::PayloadRequest req{cache::testing::kRecurrent,
@@ -425,6 +423,8 @@ void SurrenderedRecommitHeadroomAndGrowCap() {
     auto resources = hip::CreateHipComponentCacheResources(
         std::make_unique<Adapter>(), ledger, std::move(hooks));
     resources->commit_backing(kBudgetBytes);
+    // As a cache that retains checkpoints does.
+    resources->set_shed([] { return false; });
     const std::size_t capacity = resources->backing_capacity_bytes();
     const cache::PayloadRequest req{cache::testing::kRecurrent,
                                     cache::ResourceCategory::kPrivateState, 0,
@@ -519,6 +519,10 @@ void SurrenderedRecommitHeadroomAndGrowCap() {
   assert(registered.empty() && registered_bytes == 0);
 }
 
+// Engine leases complete when their engine copies do, with no event on the
+// native stream, so nothing waits behind work queued there. Native work in the
+// same lease is covered too. Every lease drains its engine copies before its
+// slot returns, and the pool's fences go with the pool.
 void EngineTransfers() {
   using namespace gufo;
   FakeEngine engine;
