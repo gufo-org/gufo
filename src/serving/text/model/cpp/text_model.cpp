@@ -394,6 +394,11 @@ bool TextModel::load(const std::string& model_path, std::string* error,
       !prepare_runner_options(*provider, reader.get(), &options, error)) {
     return false;
   }
+  // Left out for a model directory, which has no GGUF to read it from, and when
+  // the reader cannot name the main type, such as Inkling's NVFP4.
+  std::string ftype = reader ? reader->GetQuantizationLabel() : std::string{};
+  if (ftype == "unknown" || ftype.starts_with("UNKNOWN"))
+    ftype.clear();
   report(0.05, "Loading weights");
   std::shared_ptr<ext::TextModelRunner> runner;
 #if defined(GUFO_HAS_TP2)
@@ -424,8 +429,14 @@ bool TextModel::load(const std::string& model_path, std::string* error,
     return false;
   }
   report(0.9, "Preparing sessions and cache");
-  return load(std::move(runner), error, session_count, scheduler_policy,
-              disk_cache_config, ram_cache_config, options.lora);
+  if (!load(std::move(runner), error, session_count, scheduler_policy,
+            disk_cache_config, ram_cache_config, options.lora))
+    return false;
+  const std::lock_guard<std::mutex> lock(impl_->state_mutex);
+  auto updated = std::make_shared<detail::TextModelState>(*impl_->state);
+  updated->model_ftype = std::move(ftype);
+  impl_->Publish(std::move(updated));
+  return true;
 }
 
 #else

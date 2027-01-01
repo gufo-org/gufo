@@ -30,6 +30,7 @@ pub static SERVED: LazyLock<Arc<ModelRecord>> = LazyLock::new(|| {
         names: ServedNames::new([b"m".to_vec(), b"alias".to_vec()]),
         path: b"/models/m".to_vec(),
         version: Vec::new(),
+        ftype: b"Q5_K mixed".to_vec(),
         settings: GufoModelSettings {
             context: 4096,
             images: true,

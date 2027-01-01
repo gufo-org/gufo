@@ -30,6 +30,7 @@ pub struct GufoModelFacts {
     pub names_len: usize,
     pub path: GufoModelBytes,
     pub version: GufoModelBytes,
+    pub ftype: GufoModelBytes,
     pub settings: GufoModelSettings,
 }
 
@@ -53,6 +54,7 @@ unsafe fn read(facts: &GufoModelFacts) -> Option<ModelRecord> {
         names: ServedNames::new(names),
         path: owned(facts.path)?,
         version: owned(facts.version)?,
+        ftype: owned(facts.ftype)?,
         settings: facts.settings,
     })
 }

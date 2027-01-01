@@ -25,7 +25,11 @@ fn props_body(
         o.key("model_alias").string(own);
         o.key("template").string(b"");
         o.key("model_info").object(|_| {});
-        for (key, value) in [("model_path", &served.path), ("build_info", &served.version)] {
+        for (key, value) in [
+            ("model_path", &served.path),
+            ("model_ftype", &served.ftype),
+            ("build_info", &served.version),
+        ] {
             if !value.is_empty() {
                 o.key(key).string(value);
             }

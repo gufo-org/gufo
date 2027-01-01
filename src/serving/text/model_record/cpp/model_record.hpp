@@ -26,6 +26,7 @@ public:
     std::vector<std::string> names;
     std::string path;
     std::string version;
+    std::string ftype;
     std::size_t context{0};
     bool images{false};
     std::size_t lora_count{0};

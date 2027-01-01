@@ -286,9 +286,10 @@ public:
   [[nodiscard]] virtual RequestCapabilities request_capabilities() const {
     return {};
   }
-  /// The served model file and build revision, as llama-server's /props
-  /// reports them. Empty when unknown.
+  /// The served model file, its quantization and the build revision, as
+  /// llama-server's /props reports them. Empty when unknown.
   [[nodiscard]] virtual std::string model_path() const { return {}; }
+  [[nodiscard]] virtual std::string model_ftype() const { return {}; }
   [[nodiscard]] virtual std::string build_info() const { return {}; }
   [[nodiscard]] virtual SamplingDefaults sampling_defaults() const {
     return {};
@@ -407,6 +408,7 @@ inline ModelRecord TextGenerationBackend::served() const {
       .names = model_ids(),
       .path = model_path(),
       .version = build_info(),
+      .ftype = model_ftype(),
       .context = max_context(),
       .images = capabilities.images,
       .lora_count = capabilities.lora_count,

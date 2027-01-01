@@ -32,6 +32,7 @@ fn facts(names: &[GufoModelBytes], enabled: i32) -> GufoModelFacts {
         names_len: names.len(),
         path: GufoModelBytes::new(b"/m"),
         version: GufoModelBytes::new(b""),
+        ftype: GufoModelBytes::new(b"Q5_K mixed"),
         settings: settings(enabled),
     }
 }
@@ -52,6 +53,7 @@ fn a_version_copies_what_it_was_made_of() {
     drop(name);
     assert_eq!(made.names.primary, b"own");
     assert_eq!((&made.path[..], &made.version[..]), (&b"/m"[..], &b""[..]));
+    assert_eq!(made.ftype, b"Q5_K mixed");
     assert_eq!((made.settings.context, made.settings.max_tokens), (4096, 77));
 }
 

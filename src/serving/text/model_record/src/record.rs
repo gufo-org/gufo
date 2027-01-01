@@ -7,9 +7,10 @@ use gufo_serve_host::ServedNames;
 #[derive(Debug, Clone)]
 pub struct ModelRecord {
     pub names: ServedNames,
-    /// Empty when unknown, as is the version.
+    /// Empty when unknown, as are the version and the quantization.
     pub path: Vec<u8>,
     pub version: Vec<u8>,
+    pub ftype: Vec<u8>,
     pub settings: GufoModelSettings,
 }
 

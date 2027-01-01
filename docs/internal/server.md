@@ -2624,7 +2624,8 @@ Slots and metrics are separate snapshots; requests can advance between polls.
 `GET /props` reports what a text server runs, in llama-server's shape, so
 llama-server tooling can record which model, build and settings answered it.
 `?model=` is accepted and not required. `model_alias` is the served model
-name, `model_path` is `--model`, `build_info`
+name, `model_path` is `--model`, `model_ftype` the tensor type that holds most
+of a GGUF's weights, with ` mixed` after it below an 80% share, `build_info`
 the version and revision `gufo --version` prints, `total_slots` the
 `--sessions` count, `default_generation_settings.n_ctx` the per-session context
 and `default_generation_settings.params` the sampling a request without

@@ -611,6 +611,7 @@ TEST_CASE("TestLlamaProps") {
   assert(bare.member_str("model") == "test");
   assert(bare.member_str("model_alias") == "test");
   assert(!bare.contains("model_path"));
+  assert(!bare.contains("model_ftype"));
   assert(!bare.contains("build_info"));
   assert(!bare.contains("total_slots"));
   const auto* generation = bare.find("default_generation_settings");
@@ -622,12 +623,14 @@ TEST_CASE("TestLlamaProps") {
   assert(!bare.find("modalities")->find("vision")->as_bool(true));
 
   server.backend->served_path = "/models/model-00001-of-00002.gguf";
+  server.backend->served_ftype = "Q5_K mixed";
   server.backend->served_build = "0.2.0 (abc1234)";
   server.backend->sessions.resize(2);
   server.backend->image_support = true;
   server.backend->defaults.max_tokens = 512;
   const auto full = props("/props");
   assert(full.member_str("model_path") == "/models/model-00001-of-00002.gguf");
+  assert(full.member_str("model_ftype") == "Q5_K mixed");
   assert(full.member_str("build_info") == "0.2.0 (abc1234)");
   assert(full.member_size("total_slots") == 2);
   assert(full.find("default_generation_settings")

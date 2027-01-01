@@ -177,7 +177,7 @@ fn the_routes_read_the_record_of_the_model() {
         answered(&host, "GET", "/props", "").unwrap().1,
         concat!(
             r#"{"model":"m","model_alias":"m","template":"","model_info":{},"#,
-            r#""model_path":"/models/m","total_slots":2,"max_prompt_tokens":9,"#,
+            r#""model_path":"/models/m","model_ftype":"Q5_K mixed","total_slots":2,"max_prompt_tokens":9,"#,
             r#""default_generation_settings":{"n_ctx":4096,"params":{"#,
             r#""temperature":0.699999988079071,"top_k":2,"top_p":0,"min_p":0,"seed":-1,"#,
             r#""repeat_penalty":0,"repeat_last_n":64,"frequency_penalty":0,"#,
