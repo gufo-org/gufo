@@ -45,6 +45,7 @@ ModelRecord::ModelRecord(const Facts& facts) {
       .names_len = names.size(),
       .path = Bytes(facts.path),
       .version = Bytes(facts.version),
+      .ftype = Bytes(facts.ftype),
       .settings =
           {
               .context = facts.context,

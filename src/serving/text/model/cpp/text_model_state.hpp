@@ -61,6 +61,8 @@ struct TextModelState {
   ReasoningOptions reasoning_defaults;
   std::string model_path;
   std::string build_info;
+  /// The quantization its GGUF stores; empty when unknown.
+  std::string model_ftype;
   /// What the members above say, for the routes.
   std::optional<ModelRecord> record;
   [[nodiscard]] ModelRecord MakeRecord() const;

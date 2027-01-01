@@ -46,6 +46,7 @@ ModelRecord TextModelState::MakeRecord() const {
       .names = std::move(names),
       .path = model_path,
       .version = build_info,
+      .ftype = model_ftype,
       .context = max_context,
       .images = supports_images,
       .lora_count = registry ? registry->size() : 0,

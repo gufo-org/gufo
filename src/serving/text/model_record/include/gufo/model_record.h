@@ -41,6 +41,7 @@ typedef struct GufoModelFacts {
   size_t names_len;
   GufoModelBytes path;    /* empty: unknown */
   GufoModelBytes version; /* empty: unknown */
+  GufoModelBytes ftype;   /* empty: unknown */
   GufoModelSettings settings;
 } GufoModelFacts;
 

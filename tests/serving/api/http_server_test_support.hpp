@@ -123,8 +123,10 @@ public:
   std::optional<SharedState> shared_state() const override { return shared; }
   std::optional<SharedState> shared;
   std::string model_path() const override { return served_path; }
+  std::string model_ftype() const override { return served_ftype; }
   std::string build_info() const override { return served_build; }
   std::string served_path;
+  std::string served_ftype;
   std::string served_build;
   std::shared_ptr<GenerationRequest> start_complete(
       std::string_view prompt, std::size_t max_tokens,
