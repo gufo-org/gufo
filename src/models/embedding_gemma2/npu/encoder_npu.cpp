@@ -346,7 +346,8 @@ struct Encoder::Impl {
   void LoadLayers(gufo::ext::MemoryNeed need) {
     whole = std::make_unique<EncoderLayers>(OpenLayers(device));
     if (whole->shares_streams()) {
-      // Only the driver knows that before, when asked for the room.
+      // A second announcement, as only the driver knows this, when asked for
+      // the room. The first one was higher, host memory included.
       auto counting = gufo::npu::Device::Counting();
       need.host_bytes = OpenLayers(counting, true).host_bytes();
       need.npu_bytes = counting.counted_bytes() + gufo::npu::kDriverBytes;
@@ -355,8 +356,8 @@ struct Encoder::Impl {
           stderr,
           "embedding_gemma2 npu: the NPU driver has no room for the "
           "instructions of every text length at once (Linux 7.2 and "
-          "later have); they are copied when the length changes, which "
-          "is slightly slower\n");
+          "later have); they are copied when a run needs others than the "
+          "last, which is slightly slower\n");
     }
     if (std::size_t(whole->max_rows()) < kMaxTokens)
       throw std::runtime_error("the design's rows are fewer than a text's");

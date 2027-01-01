@@ -52,7 +52,7 @@ than 64 MiB. Without room for all of its streams, `EncoderLayers` keeps them in
 host memory and gives each of its two sets of buffers one place for the streams
 of its next run (46 MiB for both), which leaves room for the 12 MiB of `BfpGemm`.
 The set for shorter texts then takes up to 1,024 rows instead of 4,096.
-`LittleInstructionSpace` (`src/models/embedding_gemma2/tests`) takes the rest of
+`LittleInstructionSpace` (`src/models/embedding_gemma2/tests`) leaves 64 MiB of
 a newer driver's heap, so the device tests check this on any kernel.
 
 ## Decode passes

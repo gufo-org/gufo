@@ -54,7 +54,8 @@ public:
   [[nodiscard]] int max_rows(int set = 0) const noexcept;
   /// The driver has no room for the instruction streams of every length at once
   /// (gufo::npu::InstructionSpaceError): they stay in host memory, and a set
-  /// gets those of its next run when they are not the last one's.
+  /// gets those of its next run unless the last one had the same: the same
+  /// length, and as many dispatches.
   [[nodiscard]] bool shares_streams() const noexcept;
   /// What those streams take in host memory. 0 without shares_streams().
   [[nodiscard]] std::size_t host_bytes() const noexcept;
