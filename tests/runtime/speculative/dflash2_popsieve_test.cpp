@@ -288,10 +288,10 @@ void CheckShape(int vocab, const char* label) {
     REQUIRE(edge_ids[j] >= 0 && edge_ids[j] < vocab, "%s zero edge bad id %d",
             label, edge_ids[j]);
     REQUIRE(std::isfinite(edge_vals[j]), "%s zero edge non-finite val", label);
-    // NaN/Inf row rescored with Q8_0 yields NaN -> -inf -> 0x7fffffff.
+    // A NaN/Inf row's logits become -inf, but its ids must stay real: the
+    // drafter reads the codebook rows they name.
     const int id = edge_ids[d2::kTopK + j];
-    REQUIRE(id >= 0 && (id < vocab || id == 0x7fffffff),
-            "%s nan edge bad id %d", label, id);
+    REQUIRE(id >= 0 && id < vocab, "%s nan edge bad id %d", label, id);
   }
 
   (void)hipFree(d_w);
@@ -324,6 +324,25 @@ void CheckDispatchAndWideLayouts(int vocab, const char* label) {
   std::vector<_Float16> h_x(static_cast<std::size_t>(kMaxR) * kE);
   for (auto& v : h_x)
     v = static_cast<_Float16>(nd(rng));
+  // Every row points at 16 head rows, far above all others' logits, spread
+  // over the whole vocabulary.
+  const auto target = [&](int r, int p) {
+    return static_cast<int>(
+        (r * 997LL + p * (static_cast<long long>(vocab) / 16 + 1) + 13) %
+        vocab);
+  };
+  for (int r = 0; r < kMaxR; ++r) {
+    std::vector<float> acc(kE, 0.f);
+    for (int p = 0; p < d2::kTopK; ++p) {
+      const auto wt = DequantRow(h_w, target(r, p), kE);
+      for (int i = 0; i < kE; ++i)
+        acc[i] += (0.5f - 0.015f * p) * wt[i];
+    }
+    for (int i = 0; i < kE; ++i) {
+      auto& v = h_x[static_cast<std::size_t>(r) * kE + i];
+      v = static_cast<_Float16>(static_cast<float>(v) + acc[i]);
+    }
+  }
 
   const int m = d2::PopSieveStage1Count(vocab);
   void *d_w = nullptr, *d_pop = nullptr, *d_scratch = nullptr;
@@ -360,7 +379,8 @@ void CheckDispatchAndWideLayouts(int vocab, const char* label) {
                   hipMemcpyDeviceToHost));
   }
 
-  for (int rows : {2, 4, 7, 8, 14, 15, 28, 56, 64}) {
+  long found = 0, wanted = 0;
+  for (int rows : {2, 3, 4, 5, 7, 8, 14, 15, 28, 56, 57, 64}) {
     d2::PopSieveShortlist<S>(nullptr, head, d_x, rows, d_scratch, d_cand_i);
     d2::Rescore<S>(nullptr, d_w, d_x, d_cand_i, rows, d_cand_x, m, vocab);
     d2::Top16OfList(nullptr, d_cand_x, d_cand_i, rows, d_vals, d_ids, m);
@@ -388,8 +408,16 @@ void CheckDispatchAndWideLayouts(int vocab, const char* label) {
         REQUIRE(id >= 0 && id < vocab && std::isfinite(v),
                 "%s rows=%d r=%d k=%d bad top16 id=%d", label, rows, r, k, id);
       }
+      const int* best = &got_ids[static_cast<std::size_t>(r) * d2::kTopK];
+      for (int p = 0; p < d2::kTopK; ++p)
+        found += std::count(best, best + d2::kTopK, target(r, p));
+      wanted += d2::kTopK;
     }
   }
+  std::printf("%s V=%d E=%d M=%d: R@16=%.2f%%\n", label, vocab, kE, m,
+              100.0 * found / wanted);
+  REQUIRE(found >= wanted * 99 / 100, "%s found %ld of %ld", label, found,
+          wanted);
 
   (void)hipFree(d_w);
   (void)hipFree(d_pop);
@@ -701,6 +729,9 @@ int main(int argc, char** argv) {
   CheckDispatchAndWideLayouts<d2::Shape2304x8>(16385, "Inkling2-t2");
   CheckDispatchAndWideLayouts<d2::Shape2304x8>(65537, "Inkling2-t4");
   CheckDispatchAndWideLayouts<d2::Shape2048x16>(16385, "LFM3-t2");
+  // The served models' own layouts.
+  CheckDispatchAndWideLayouts<d2::Shape2304x8>(200058, "Inkling2");
+  CheckDispatchAndWideLayouts<d2::Shape2048x16>(65536, "LFM3");
   CheckRescoreAndTop16Paths();
 
   if (bench) {
