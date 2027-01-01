@@ -2692,6 +2692,54 @@ void TestFailedModelIsLost() {
     CHECK((f.runner->PollDevice() == ext::DeviceProbeStatus::kLost) == !refused,
           "the idle probe agrees");
   }
+  // A mixed undrafted batch (hosted and device rows in one epoch) runs through
+  // decode_batch_tokens and must also mark the model lost on a fatal failure.
+  for (const bool refused : {true, false}) {
+    fake::reset();
+    fake::state().script = PeakScript;
+    Fixture f(true, 2);
+    CHECK(f.runner->DeviceUsable(), "mixed batch: loaded model is usable");
+    struct One {
+      std::unique_ptr<LoomSlot> slot;
+      std::unique_ptr<LoomState> state;
+      std::unique_ptr<sampling::SamplerState> sampler;
+    };
+    std::vector<One> ones(2);
+    for (std::uint32_t r = 0; r < 2; ++r) {
+      ones[r].slot = std::make_unique<LoomSlot>(r, f.pool);
+      loom_text_embed_decoder_t* decoder = nullptr;
+      loom_text_embed_decoder_open(f.model->embed(), &decoder);
+      ones[r].state = std::make_unique<LoomState>(*ones[r].slot, decoder);
+      auto prepared = f.runner->PreparePrompt(Fixture::DefaultRequest());
+      f.runner->SetPromptContext(*ones[r].state, prepared->context);
+      for (std::size_t offset = 0;;) {
+        const auto step =
+            f.runner->Prefill(*ones[r].state, prepared->tokens, offset, 64);
+        offset += step.consumed_tokens;
+        if (step.decode_ready)
+          break;
+      }
+      sampling::SamplingConfig config;
+      if (r == 0)
+        config.logprobs = 2;
+      ones[r].sampler = std::make_unique<sampling::SamplerState>(
+          config, std::span<const sampling::TokenId>());
+    }
+    fake::state().decode_error =
+        refused ? "model.c:1340: INVALID_ARGUMENT; invalid text epoch span 0"
+                : "UNKNOWN";
+    const ext::TextRunnerDecode decodes[] = {
+        {*ones[0].state, 8, *ones[0].sampler},
+        {*ones[1].state, 8, *ones[1].sampler}};
+    auto steps = f.runner->DecodeBatch(std::span(decodes, 2));
+    CHECK(steps[0].failure != nullptr && steps[1].failure != nullptr,
+          "mixed batch: both rows failed");
+    CHECK(f.runner->DeviceUsable() == refused,
+          refused ? "mixed batch: a refused plan keeps the model"
+                  : "mixed batch: the model is lost");
+    CHECK((f.runner->PollDevice() == ext::DeviceProbeStatus::kLost) == !refused,
+          "mixed batch: the idle probe agrees");
+  }
   fake::reset();
 }
 

@@ -1376,7 +1376,7 @@ public:
           all_rows.push_back(row);
           all_tokens.push_back(loom_text_embed_row_token(embed, row));
         }
-        model_->Check(
+        model_->Run(
             loom_text_embed_decode_batch_tokens(
                 embed, all_rows.data(), all_rows.size(), all_tokens.data()),
             "decode");

@@ -455,6 +455,8 @@ int loom_text_embed_decode_batch(loom_text_embed_t* e, const uint32_t* rows,
 int loom_text_embed_decode_batch_tokens(loom_text_embed_t* e,
                                         const uint32_t* rows, size_t count,
                                         const int32_t* tokens) {
+  if (!fake::state().decode_error.empty())
+    return Fail(e, fake::state().decode_error.c_str());
   fake::Epoch epoch;
   epoch.host_tokens = true;
   for (size_t i = 0; i < count; ++i) {
