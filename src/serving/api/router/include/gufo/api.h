@@ -152,6 +152,8 @@ typedef struct GufoApiDecision GufoApiDecision;
 #define GUFO_API_DECIDE_ANSWERED 1
 #define GUFO_API_DECIDE_INVALID_REQUEST 2
 #define GUFO_API_DECIDE_FAILED 3
+#define GUFO_API_DECIDE_INPUT_TOO_LONG 4
+#define GUFO_API_DECIDE_CANCELLED 5
 
 /* Gets the outcome and the text of request `index` of a batch, once. */
 typedef void (*GufoApiDecisionSink)(void* answered, size_t index, int outcome,
@@ -177,8 +179,9 @@ typedef struct GufoApiDecisionRunner {
      `milliseconds`, unless NULL, receives how long an answer took, without
      the writing of its JSON. */
   int (*decide)(void* context, const GufoApiDecision* request,
-                GufoHttpSliceView model, double* milliseconds,
-                GufoHttpBytesSink reply, GufoHttpBytesSink error, void* out);
+                GufoHttpSliceView model, GufoApiCancel cancel,
+                double* milliseconds, GufoHttpBytesSink reply,
+                GufoHttpBytesSink error, void* out);
   /* The most requests `decide_batch` takes. With 1 or less every request goes
      through `decide`, one at a time. */
   size_t max_batch;
