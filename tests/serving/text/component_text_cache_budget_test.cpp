@@ -1234,5 +1234,21 @@ TEST_CASE("ReserveStateAndReclaimStateKeepLiveFrontierWithoutFallback") {
                     &claim->reservation, {}, 0, &claim->pinned_slot, true);
   REQUIRE(lease);
   CHECK(lease->cached_tokens() == 16);
-  lease->Invalidate();
+  auto& state = dynamic_cast<State&>(lease->state());
+  const std::vector<TextRunnerToken> tail{301};
+  runner->adapter->Append(state.slot, tail, tail);
+  (void)lease->Commit({}, {}, prompt2);
+  lease.reset();
+  claim.reset();
+
+  // ReclaimState on its own, without the pin ReserveState takes, trims the
+  // slot's unused tail but must not free the frontier this prompt continues.
+  std::vector<TextRunnerToken> prompt3 = prompt2;
+  prompt3.push_back(302);
+  CHECK(!cache.ReclaimState(6 * kPage, prompt3, nullptr, {}, /*reuse=*/true,
+                            /*stable=*/14));
+  auto next = cache.Acquire(prompt3, {}, {}, true, 14, true);
+  REQUIRE(next);
+  CHECK(next->cached_tokens() == 17);
+  next->Invalidate();
 }
