@@ -1,5 +1,38 @@
 # Qwen3.8 Flash-Next quality
 
+## Routed expert text LoRA, January 1, 2027
+
+On gfx1151 at upstream base `01cc695c` with UD-Q4_K_XL (Q5_1 routed down
+stacks on 43 layers, Q8_0 on 5), the shared Q8_0 MTP head and the Q4_K_M
+DFlash2 drafter, `qwen38_flash_next_text_lora_test` passed with request
+adapters on `ffn_down_exps` of all 48 trunk layers. The generated fixtures add
+rank 5 on layer 0 and ranks 1 and 2 elsewhere. The optional adapter was
+`khimaros/unsloth-Qwen3.8-Flash-Next-hierophant-LoRA-GGUF` at revision
+`7e1a5f9e` (rank 1, F16, 72 dense and 36 routed sites).
+
+- The FP64 routed oracle ran every adapted layer through 3-row and 13-row
+  decode, the one-row fused launch, the 13-row packed pass, 40-row matrix work,
+  and prefill of 3 and 40 rows. Routing and the down input kept their bytes,
+  each unweighted row moved by its own expert's update, and the epilogue
+  weighted the moved rows.
+
+  | Adapter | Layers | Worst error / tolerance (F32, F16, weighted) |
+  | --- | ---: | --- |
+  | Generated | 48 | 0.0026, 0.893, 0.076 |
+  | hierophant | 36 | 0.124, 0.9996, 0.072 |
+
+  An F16 row rounds once per term, so half a unit in the last place is most of
+  its tolerance.
+- Omitting the update after the matrix, one-row fused, separate decode or
+  packed launches failed the oracle on layer 0. Omitting it only for fused
+  launches of two to eight rows failed the comparison of adapted MTP with AR.
+- Adapted greedy AR, MTP (16/21 drafts accepted) and DFlash2 (14/20; stock
+  13/21) emitted the same tokens. Packed verification of 2, 7 and 4 rows
+  returned all 3,228,160 logits byte-equal to scalar decoding.
+- With extension stages the test checks that a routed adapter is still refused.
+- `qwen38_flash_next_memory_need_test` passed: an indexed update uses no
+  session scratch, so the announced need did not change.
+
 ## Screened output head and draft lengths, December 22, 2026
 
 UD-Q4_K_XL on gfx1151 against `main` `e355a35d8`.

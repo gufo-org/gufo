@@ -382,6 +382,33 @@ Four users share a queue of 48 requests with DFlash2 (average of two alternating
 rounds, total tok/s): 103.6 → 110.3 at the default sampling (+6.5%) and 112.4 →
 113.4 greedy (+0.9%).
 
+## Routed text LoRA (January 1, 2027)
+
+On gfx1151 in the balanced power profile with UD-Q4_K_XL, release builds of
+`main` (`01cc695c`) and the routed `ffn_down_exps` change served the same
+greedy requests over HTTP (`gufo serve llm --sessions 1 --context 16384`, no
+prompt cache, top-5 logprobs, 128 tokens; 32 for the 4,096-token prompt).
+Three rounds in rotated order, a fresh server per leg. Without an adapter, all
+replies and logprobs matched `main` byte for byte in AR, MTP and DFlash2, and
+no request differed by more than 1.7%.
+
+The adapter is the rank-1 hierophant file from
+[quality](QUALITY.md#routed-expert-text-lora-january-1-2027) with 72 dense and
+36 routed sites. The table compares it with stock requests on the same server,
+at scale 1e-20, which runs every update and leaves the text unchanged. Cells
+are prefill, then decode time per token.
+
+| Prompt tokens | AR | MTP | DFlash2 |
+| ---: | ---: | ---: | ---: |
+| 512 | +4.3%, +9.7% | +4.6%, +3.5% | +4.3%, +2.0% |
+| 2,048 | +7.7%, +9.4% | +7.9%, +1.7% | +7.4%, +1.0% |
+| 2,120 | +7.6%, +9.4% | +7.4%, +2.6% | +7.5%, +1.4% |
+| 4,096 | +8.4%, +8.6% | +8.5%, +1.8% | +8.6%, +2.1% |
+
+A copy without the routed pairs, which `main` also accepts, separates the two
+parts in AR: the routed sites add about 6% to prefill and 0.2 ms/token to
+decode. The other 2.6 ms/token is the dense sites' cost, the same on `main`.
+
 ## Loading time
 
 C1, context capacity 262144. Cold target/drafter files to HTTP readiness
