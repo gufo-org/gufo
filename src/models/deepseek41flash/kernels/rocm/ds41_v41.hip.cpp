@@ -4,6 +4,9 @@
 #include <hip/hip_ext.h>
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
+#ifdef DS41_AQL_QUEUES
+#include <hsa/amd_hsa_queue.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -5122,15 +5125,11 @@ constexpr int64_t kOnSmall = 8ll << 20;
  * this kernel stays, so does the GPU's clock, which falls to a fifth within
  * 2.5 ms without work and takes the next layer to recover. */
 constexpr uint32_t kOnPatience = 23'000'000;
-
-/* The launches that gave up, each in the slot of its number, and the last one
- * that then found its two predecessors had. The null stream's queue can end up
- * on the same hardware pipe as this kernel's, now and then for a whole request:
- * it then starts nothing while this kernel stays, 8 ms a layer. */
-struct ReadOnStops {
-  uint32_t* launch;  // [4], on the device
-  uint32_t* stuck;   // for the host
-};
+/* Cycles of such waiting, some 11 us, between two looks at the launch's queue.
+ * Its write index lies in host memory, where the host writes it with every
+ * launch: looks by all waves cost 6% of the decode speed, by one wave of a
+ * workgroup nothing measurable. */
+constexpr uint32_t kOnLook = 1u << 15;
 
 /* The wave's cycle count, 20 bits. (A wall clock is a message of which the
  * whole GPU handles one at a time: waves that keep asking stop the others.) */
@@ -5139,6 +5138,26 @@ __device__ __forceinline__ uint32_t shader_cycles() {
   asm volatile("s_getreg_b32 %0, hwreg(HW_REG_SHADER_CYCLES, 0, 20)"
                : "=s"(now));
   return now;
+}
+
+#ifdef DS41_AQL_QUEUES
+/* The packets that the host has queued behind this launch in its hardware
+ * queue. */
+__device__ __forceinline__ uint32_t queued_behind() {
+  /* The queue lies in the constant address space, which has no atomic loads,
+   * and its write index changes: the compiler must not see where it points. */
+  auto address = reinterpret_cast<uint64_t>(__builtin_amdgcn_queue_ptr());
+  asm volatile("" : "+s"(address));
+  const auto* queue = reinterpret_cast<const amd_queue_t*>(address);
+  const auto packet =
+      reinterpret_cast<uint64_t>(__builtin_amdgcn_dispatch_ptr());
+  const auto ring = reinterpret_cast<uint64_t>(queue->hsa_queue.base_address);
+  const uint64_t at = (packet - ring) / sizeof(hsa_kernel_dispatch_packet_t);
+  const uint64_t end =
+      __hip_atomic_load(const_cast<const uint64_t*>(&queue->write_dispatch_id),
+                        __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_SYSTEM);
+  // The ring's size is a power of two.
+  return (uint32_t)(end - at - 1) & (queue->hsa_queue.size - 1);
 }
 
 /* The bytes of `next` a matvec reads, all its slots together. */
@@ -5152,23 +5171,10 @@ __device__ __forceinline__ int64_t read_on_bytes(const ds41_v41_weights& next) {
 
 __global__ void __launch_bounds__(kOnThreads)
     read_on_kernel(ds41_v41_read_on_list list, const uint64_t* started,
-                   uint64_t launched, ReadOnStops stops, uint32_t number) {
+                   uint64_t launched, uint32_t* left, const uint32_t* launches,
+                   uint32_t launch) {
   const uint32_t part = __builtin_amdgcn_readfirstlane(threadIdx.x / 32);
   const uint32_t lane = threadIdx.x % 32;
-  const auto stopped = [&](uint32_t launch) {
-    return __hip_atomic_load(&stops.launch[launch % 4], __ATOMIC_RELAXED,
-                             __HIP_MEMORY_SCOPE_AGENT) == launch;
-  };
-  const auto stop = [&] {
-    __hip_atomic_store(&stops.launch[number % 4], number, __ATOMIC_RELAXED,
-                       __HIP_MEMORY_SCOPE_AGENT);
-  };
-  if (stopped(number - 1) && stopped(number - 2)) {
-    stop();
-    __hip_atomic_store(stops.stuck, number, __ATOMIC_RELAXED,
-                       __HIP_MEMORY_SCOPE_SYSTEM);
-    return;
-  }
   int64_t seen = INT64_MIN / 2;  // started bytes, from `launched`
   int64_t reached = seen;        // the same without the entries not read
   bool still = false;            // the last two looks agree
@@ -5224,18 +5230,47 @@ __global__ void __launch_bounds__(kOnThreads)
             continue;
           const int64_t in = s * (int64_t)next.bytes * ways + c * kOnChunk;
           const auto passed = [&] { return at + in + kOnChunk <= seen; };
-          uint32_t waited = 0, last = shader_cycles();
+          uint32_t waited = 0, looked = 0, last = shader_cycles();
           while (!passed() &&
                  !((still || cached) && listed + in < reached + kOnLead)) {
             __builtin_amdgcn_s_sleep(1);
             take(ask());
             const uint32_t now = shader_cycles();
             waited = still ? waited + (now - last) % (1u << 20) : 0;
+            if (waited == 0)
+              looked = 0;
             last = now;
-            if (waited > kOnPatience) {
-              stop();
-              return;
+            /* Anything but later launches of this kernel (a packet each)
+             * waits for this one to end, and may be the matvec that it waits
+             * for. The host counts a launch before it queues it. One wave of
+             * a workgroup looks and tells all, whose own looks are as rare:
+             * the word shares a cache line with the count that every matvec
+             * adds to. What decides to end is one lane's value: with a value
+             * of each lane, the compiler keeps the state of this whole loop
+             * per lane, which cost a pair 3% of its decode speed. */
+            if (waited - looked > kOnLook) {
+              looked = waited;
+              const uint32_t last_left = __hip_atomic_load(
+                  left, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+              if ((int32_t)(__builtin_amdgcn_readfirstlane(last_left) -
+                            launch) >= 0)
+                return;
+              if (part == 0) {
+                const uint32_t behind = queued_behind();
+                __atomic_signal_fence(__ATOMIC_SEQ_CST);  // the count after it
+                const uint32_t later =
+                    __hip_atomic_load(launches, __ATOMIC_RELAXED,
+                                      __HIP_MEMORY_SCOPE_SYSTEM) -
+                    launch;
+                if (__builtin_amdgcn_readfirstlane(behind > later)) {
+                  __hip_atomic_store(left, launch, __ATOMIC_RELAXED,
+                                     __HIP_MEMORY_SCOPE_AGENT);
+                  return;
+                }
+              }
             }
+            if (waited > kOnPatience)
+              return;
           }
           if (passed())
             continue;
@@ -5271,101 +5306,66 @@ __global__ void __launch_bounds__(kOnThreads)
   }
 }
 
-/* The stream of ds41_v41_read_on. A low-priority one: HIP gives each priority
- * hardware queues of its own, so the launch never sits in the null stream's
- * queue, ahead of the matvecs it paces itself by. */
-class ReadOnStream {
-public:
-  ReadOnStream();
+#endif
 
-  /* The stream for the next launch, whose number is `number`, or null. A stream
-   * whose launches keep the null stream from starting is replaced: a new
-   * queue gets a pipe anew. */
-  hipStream_t next(uint32_t* number) {
-    if (rest_ != 0) {
-      rest_--;
-      return nullptr;
-    }
-    if (stream_ && std::atomic_ref(*stops_.stuck).load() != 0) {
-      Finish();
-      (void)hipStreamDestroy(stream_);
-      const bool again = number_ - replaced_ < kSoon;
-      fprintf(stderr, "ds41: read-ahead moved to another queue%s\n",
-              again ? ", after a rest" : "");
-      *stops_.stuck = 0;
-      Create();
-      number_ += 4;  // follows none that gave up
-      replaced_ = number_;
-      if (again) {
-        rest_ = kRest;
-        return nullptr;
-      }
-    }
-    *number = ++number_;
-    return stream_;
-  }
-  void Finish() const {
-    if (stream_)
-      (void)hipStreamSynchronize(stream_);
-  }
-  const ReadOnStops& stops() const { return stops_; }
-
-private:
-  /* Launches, some fifty of which a pass makes. */
-  static constexpr uint32_t kSoon = 1000, kRest = 5000;
-
-  void Create() {
-    if (hipStreamCreateWithPriority(&stream_, hipStreamNonBlocking,
-                                    priority_) != hipSuccess) {
+/* A stream of its own, but not always a hardware queue of its own: HIP spreads
+ * a process's streams over GPU_MAX_HW_QUEUES queues (two under `serve llm`),
+ * moves them between the queues while they are idle, and ignores their
+ * priority unless DEBUG_HIP_IGNORE_STREAM_PRIORITY=0 (ROCm 10.1). On the null
+ * stream's queue the launch sits ahead of the matvecs it paces itself by, so
+ * it must leave instead of waiting for them (queued_behind). */
+hipStream_t read_on_stream() {
+  static const hipStream_t stream = [] {
+    hipStream_t s = nullptr;
+    int least = 0, greatest = 0;
+    if (hipDeviceGetStreamPriorityRange(&least, &greatest) != hipSuccess ||
+        least == 0 ||
+        hipStreamCreateWithPriority(&s, hipStreamNonBlocking, least) !=
+            hipSuccess) {
       (void)hipGetLastError();
-      stream_ = nullptr;
+      s = nullptr;
     }
-  }
-
-  gufo::hip::HostAllocations host_;
-  ReadOnStops stops_{};
-  hipStream_t stream_ = nullptr;
-  int priority_ = 0;
-  uint32_t number_ = kSoon, replaced_ = 0, rest_ = 0;
-};
-
-ReadOnStream::ReadOnStream() {
-  int least = 0, greatest = 0;
-  if (host_.Allocate(&stops_.stuck, sizeof(uint32_t)) != hipSuccess ||
-      hipMalloc(&stops_.launch, 4 * sizeof(uint32_t)) != hipSuccess ||
-      hipMemset(stops_.launch, 0, 4 * sizeof(uint32_t)) != hipSuccess ||
-      hipDeviceSynchronize() != hipSuccess ||
-      hipDeviceGetStreamPriorityRange(&least, &greatest) != hipSuccess ||
-      least == 0) {
-    (void)hipGetLastError();
-    return;
-  }
-  priority_ = least;
-  Create();
+    return s;
+  }();
+  return stream;
 }
 
-ReadOnStream& read_on_stream() {
-  static auto* const stream = new ReadOnStream;  // outlives the HIP runtime
-  return *stream;
+/* The launches of the kernel so far, which it compares with its queue. */
+uint32_t* read_on_launches() {
+  static uint32_t* const launches = [] {
+    uint32_t* p = nullptr;
+    if (hipHostMalloc(reinterpret_cast<void**>(&p), sizeof(*p),
+                      hipHostMallocCoherent) != hipSuccess) {
+      (void)hipGetLastError();
+      return static_cast<uint32_t*>(nullptr);
+    }
+    *p = 0;
+    return p;
+  }();
+  return launches;
 }
 
 extern "C" int ds41_v41_read_on(const ds41_v41_read_on_list* list) {
   if (list->count > DS41_V41_READ_ON_MAX)
     return 1;
+  hipStream_t const stream = read_on_stream();
   uint64_t* const started = ds41_meter_started();
-  if (!started || list->count == 0)
+  uint32_t* const launches = read_on_launches();
+  if (!stream || !started || !launches || list->count == 0)
     return 0;
-  uint32_t number = 0;
-  hipStream_t const stream = read_on_stream().next(&number);
-  if (!stream)
-    return 0;
+#ifdef DS41_AQL_QUEUES
+  const uint32_t launch =
+      std::atomic_ref(*launches).fetch_add(1, std::memory_order_release) + 1;
   read_on_kernel<<<kOnTeams, kOnThreads, 0, stream>>>(
-      *list, started, ds41_meter_launched(), read_on_stream().stops(), number);
+      *list, started, ds41_meter_launched(), ds41_meter_left(), launches,
+      launch);
+#endif
   return launch_ok("read on");
 }
 
 extern "C" void ds41_v41_read_on_finish(void) {
-  read_on_stream().Finish();
+  if (hipStream_t const stream = read_on_stream())
+    (void)hipStreamSynchronize(stream);
 }
 
 /* A route sketch: n_experts rows of kGuessDim / 2 bytes, two weights a byte, a

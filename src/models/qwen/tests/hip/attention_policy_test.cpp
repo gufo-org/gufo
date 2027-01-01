@@ -200,6 +200,41 @@ void TestBackendSupportPredicates() {
   Check(!IsTiledAttentionSupported(params), "missing V cache is rejected");
 }
 
+void TestWmmaShapeTable() {
+  using gufo::hip::detail::AcceleratedAttentionShape;
+  using gufo::hip::detail::AttentionSupportParams;
+  using gufo::hip::detail::IsWmmaAttentionShape;
+  using gufo::hip::detail::IsWmmaAttentionSupported;
+  using gufo::hip::detail::kWmmaAttentionShapes;
+
+  Check(kWmmaAttentionShapes.size() == 2,
+        "WMMA table holds 24-head and 16-head shapes");
+  Check(IsWmmaAttentionShape(24, 4, 256), "24/4/256 is a WMMA shape");
+  Check(IsWmmaAttentionShape(16, 4, 256), "16/4/256 is a WMMA shape");
+  Check(!IsWmmaAttentionShape(16, 4, 128), "16/4/128 is not a WMMA shape");
+  Check(!IsWmmaAttentionShape(16, 8, 256), "16/8/256 is not a WMMA shape");
+  Check(!IsWmmaAttentionShape(32, 4, 256), "32/4/256 is not a WMMA shape");
+
+  for (const std::uint32_t num_heads : {0U, 16U, 24U, 32U}) {
+    for (const std::uint32_t num_kv_heads : {0U, 4U, 8U}) {
+      for (const std::uint32_t head_dim : {0U, 128U, 256U}) {
+        const AttentionSupportParams params{.batch_size = 1024,
+                                            .start_pos = 0,
+                                            .max_context = 4096,
+                                            .num_heads = num_heads,
+                                            .num_kv_heads = num_kv_heads,
+                                            .head_dim = head_dim,
+                                            .has_k_cache_f16 = true,
+                                            .has_v_cache_f16 = true};
+        const bool expected = (num_heads == 24 || num_heads == 16) &&
+                              num_kv_heads == 4 && head_dim == 256;
+        Check(IsWmmaAttentionSupported(params) == expected,
+              "WMMA support predicate admits exactly 24/4/256 and 16/4/256");
+      }
+    }
+  }
+}
+
 void TestDecodeSplitPolicy() {
   using gufo::hip::detail::DecodeAttentionScratchElements;
   using gufo::hip::detail::IsFusedQkNormSupported;
@@ -248,6 +283,7 @@ int main() {
   TestDispatchThresholdAndFallbackOrder();
   TestAttentionScaleFollowsHeadDim();
   TestAcceleratedShapeTable();
+  TestWmmaShapeTable();
   TestBackendSupportPredicates();
   TestDecodeSplitPolicy();
   Check(gufo::hip::detail::BatchedAttentionScoresFitLds(16128),

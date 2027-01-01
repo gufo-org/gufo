@@ -75,11 +75,13 @@ typedef struct ds41_v41_read_on_list {
 /* Reads the weights of the matvecs launched after this call, listed
  * in launch order, into the last level cache a few megabytes ahead of them, so
  * that DRAM stays busy while small kernels run and an exchange crosses the
- * link. It runs beside the null stream on a queue of its own and paces itself
- * by the bytes the matvecs have started to read. It writes nothing, waits for
- * nothing that is not already launched for more than a few milliseconds, and
- * a list that differs from the launches costs time, not results. The ids must
- * hold the listed experts by the time the matvec before them starts. */
+ * link. It runs on a stream of its own beside the null stream and paces itself
+ * by the bytes the matvecs have started to read. It writes nothing, ends
+ * instead of waiting when its hardware queue holds other work behind it, and
+ * otherwise waits for launches that do not come for a few milliseconds at most;
+ * a list that differs from the launches costs time, not results. Without HSA
+ * queues (Windows) it does nothing. The ids must hold the listed experts by the
+ * time the matvec before them starts. */
 int ds41_v41_read_on(const ds41_v41_read_on_list* list);
 /* Waits until every ds41_v41_read_on has ended: before weights are freed. */
 void ds41_v41_read_on_finish(void);

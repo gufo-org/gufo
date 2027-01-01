@@ -153,6 +153,8 @@ to `max_new_tokens` and return minutes of noise.
 
 `gufo serve decision` answers `POST /v1/systemone` with one JSON decision per
 request. The request and answer shapes belong to the model; malformed JSON and
-requests the model refuses return 400. Requests run one at a time, unless the
-model can answer several short ones together, and one whose client disconnects
-while it waits is skipped.
+requests the model refuses return 400. A model can report an input longer than
+its context with code `context_length_exceeded`. Requests run one at a time,
+unless the model can answer several short ones together; one whose client
+disconnects while it waits is skipped. Some models also stop a running request
+when its client disconnects.

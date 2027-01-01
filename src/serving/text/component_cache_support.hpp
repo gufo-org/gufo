@@ -27,6 +27,7 @@
 #include "src/runtime/cache/checkpoint_events.hpp"
 #include "src/runtime/cache/component_resources.hpp"
 #include "src/runtime/cache/disk_catalog.hpp"
+#include "src/runtime/cache/prefix_index.hpp"
 #include "src/runtime/cache/retention.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/mem/account.hpp"
@@ -71,6 +72,27 @@ inline cache::Identity At(const cache::InputIdentity& input,
                           std::size_t boundary) {
   const auto bytes = input.At(boundary);
   return {bytes.begin(), bytes.end()};
+}
+
+// Shared prefix query policy across Acquire, AwaitedWrites, WarmDisk,
+// ReserveState, and ReclaimState so all sites agree on live-frontier reuse.
+// Only zero `stable` when neither RAM nor disk checkpoints can ever exist
+// (!can_persist_checkpoints); read-only queries keep `stable` gating for
+// non-live checkpoints while `allow_live_without_fallback` preserves exact
+// live frontiers for both capturing and read-only callers.
+inline cache::PrefixQuery MakePrefixQuery(
+    const cache::Identity& compatibility,
+    std::span<const ContinuationToken> prompt,
+    const cache::InputIdentity& input, std::size_t stable, bool reuse,
+    bool can_persist_checkpoints) {
+  if (!can_persist_checkpoints)
+    stable = 0;
+  return {compatibility,
+          prompt,
+          input,
+          stable,
+          reuse,
+          /*allow_live_without_fallback=*/reuse};
 }
 
 // How long a restore of `bytes` stops the thread that runs it: RAM restores
@@ -750,6 +772,47 @@ inline void LogDeferredBacking(const cache::ComponentCacheResources& resources,
           "--cache-ram-bytes off to disable it");
 }
 
+inline void LogHostPressureRelease(std::uint64_t shortfall, std::size_t want,
+                                   std::size_t trimmed, std::size_t released,
+                                   std::size_t evicted, Clock::time_point start,
+                                   const ext::HostMemorySample& sample) {
+  Logger::Warn(
+      "cache",
+      "schema=component-cache-v1 event=host_pressure_release "
+      "shortfall_bytes=" +
+          std::to_string(shortfall) + " wanted_bytes=" + std::to_string(want) +
+          " trimmed_bytes=" + std::to_string(trimmed) +
+          " released_bytes=" + std::to_string(released) +
+          " evicted=" + std::to_string(evicted) + " ms=" +
+          std::to_string(
+              std::chrono::duration<double, std::milli>(Clock::now() - start)
+                  .count()) +
+          " " + ext::DescribeHostMemory(sample));
+}
+
+inline void LogStateReclaimed(std::size_t bytes, std::size_t tail_bytes,
+                              std::size_t frontier_bytes, std::size_t frontiers,
+                              std::size_t deferred, std::size_t dropped_writes,
+                              double reassign_ms, double unmap_ms,
+                              std::size_t chargeable_bytes, bool enough,
+                              Clock::time_point start) {
+  // Dropping a frontier with its disk write loses that checkpoint.
+  (dropped_writes != 0 ? Logger::Warn : Logger::Info)(
+      "memory", "event=state_reclaimed needed_bytes=" + std::to_string(bytes) +
+                    " tail_bytes=" + std::to_string(tail_bytes) +
+                    " frontier_bytes=" + std::to_string(frontier_bytes) +
+                    " frontiers=" + std::to_string(frontiers) +
+                    " deferred_writes=" + std::to_string(deferred) +
+                    " dropped_writes=" + std::to_string(dropped_writes) +
+                    " reassign_ms=" + std::to_string(reassign_ms) +
+                    " unmap_ms=" + std::to_string(unmap_ms) +
+                    " chargeable_bytes=" + std::to_string(chargeable_bytes) +
+                    " enough=" + (enough ? "true" : "false") + " ms=" +
+                    std::to_string(std::chrono::duration<double, std::milli>(
+                                       Clock::now() - start)
+                                       .count()));
+}
+
 // Called once the expert cache was filled up to `grant` bytes. After a failed
 // fill the model still serves, reading its misses as they come, but not without
 // the GPU, which a fill can cost on Windows. Losing it before the first
@@ -788,6 +851,30 @@ inline void LogRestoreFailure(std::size_t tokens,
                      std::to_string(tokens) + " reason=" + reason);
   } catch (...) {
   }
+}
+
+inline void LogAcquireResult(
+    bool live, bool disk_hit, std::size_t cached, std::size_t restored,
+    std::size_t remapped, std::size_t prompt_size,
+    const std::optional<cache::CostEstimate>& estimate) {
+  Logger::Info("cache", "schema=component-cache-v1 event=acquire reuse=" +
+                            std::string(live       ? "live"
+                                        : disk_hit ? "disk"
+                                        : cached   ? "ram"
+                                                   : "none") +
+                            " selected_tokens=" + std::to_string(cached) +
+                            " restored_bytes=" + std::to_string(restored) +
+                            " remapped_bytes=" + std::to_string(remapped));
+  if (estimate)
+    Logger::Info("cache",
+                 "schema=component-cache-v1 event=cost_estimate from=" +
+                     std::to_string(cached) +
+                     " to=" + std::to_string(prompt_size) + " prefill_ms=" +
+                     std::to_string(
+                         1000 * estimate->PrefillSeconds(cached, prompt_size)) +
+                     " restore_ms=" +
+                     std::to_string(
+                         1000 * estimate->RestoreSeconds(restored, disk_hit)));
 }
 
 }  // namespace gufo::server::component_cache_detail

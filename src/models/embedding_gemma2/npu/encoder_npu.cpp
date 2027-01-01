@@ -257,12 +257,14 @@ struct Encoder::Impl {
         // Without that design only media fail, with their first request.
       }
     }
-    gufo::ext::AnnounceNeed({.npu_bytes = at_ready + gufo::npu::kDriverBytes,
-                             .later_bytes = counting.counted_bytes() - at_ready,
-                             .error_bytes = gufo::ext::kCountedNeedErrorBytes});
+    gufo::ext::MemoryNeed need{
+        .npu_bytes = at_ready + gufo::npu::kDriverBytes,
+        .later_bytes = counting.counted_bytes() - at_ready,
+        .error_bytes = gufo::ext::kCountedNeedErrorBytes};
+    gufo::ext::AnnounceNeed(need);
     device = gufo::npu::Device::Open();
     if (with_layers)
-      LoadLayers();
+      LoadLayers(need);
     else
       LoadProducts();
     cpu = for_cpu.get();
@@ -334,14 +336,29 @@ struct Encoder::Impl {
     return fits;
   }
 
-  [[nodiscard]] EncoderLayers OpenLayers(gufo::npu::Device& on) const {
+  [[nodiscard]] EncoderLayers OpenLayers(gufo::npu::Device& on,
+                                         bool share_streams = false) const {
     return EncoderLayers::Open(
         on, gufo::npu::FindDesign("gemma2enc"), config->layers[0].rope_theta,
-        config->layers[EncoderLayers::kPeriod - 1].rope_theta);
+        config->layers[EncoderLayers::kPeriod - 1].rope_theta, share_streams);
   }
 
-  void LoadLayers() {
+  void LoadLayers(gufo::ext::MemoryNeed need) {
     whole = std::make_unique<EncoderLayers>(OpenLayers(device));
+    if (whole->shares_streams()) {
+      // A second announcement, as only the driver knows this, when asked for
+      // the room. The first one was higher, host memory included.
+      auto counting = gufo::npu::Device::Counting();
+      need.host_bytes = OpenLayers(counting, true).host_bytes();
+      need.npu_bytes = counting.counted_bytes() + gufo::npu::kDriverBytes;
+      gufo::ext::AnnounceNeed(need);
+      std::fprintf(
+          stderr,
+          "embedding_gemma2 npu: the NPU driver has no room for the "
+          "instructions of every text length at once (Linux 7.2 and "
+          "later have); they are copied when a run needs others than the "
+          "last, which is slightly slower\n");
+    }
     if (std::size_t(whole->max_rows()) < kMaxTokens)
       throw std::runtime_error("the design's rows are fewer than a text's");
     for (int l = 0; l < EncoderLayers::kLayers; ++l) {

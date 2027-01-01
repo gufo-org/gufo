@@ -1,4 +1,4 @@
-# Building Gufo (Windows / Strix Halo)
+# Building Gufo (Windows / RDNA 3.5)
 
 Windows x86-64 is a supported native build target for development, sharing
 the source tree of the Linux production build. Production packages are cut
@@ -31,6 +31,28 @@ Do not obtain DLLs from third-party download sites or replace system DLLs.
 The ordinary VC++ Redistributable does not supply this LLVM runtime.
 Microsoft's DLL is [not redistributable](https://learn.microsoft.com/en-us/cpp/build/reference/openmp-enable-openmp-2-0-support?view=msvc-170);
 release packaging builds the upstream runtime instead.
+
+## Building for Strix Point and Gorgon Point (gfx1150)
+
+The release ZIP targets gfx1151. For a Radeon 880M or 890M, build with the
+[gfx1150 TheRock 10.1.0 SDK](https://stable.repo.amd.com/rocm/core/tarball/therock-dist-windows-gfx1150-10.1.0.tar.gz)
+and `-DCMAKE_HIP_ARCHITECTURES=gfx1150` instead. The SDK and the selected
+architecture must match; use a fresh build directory when changing targets.
+
+The local build and packaging script automates this setup on Windows with
+Visual Studio 2022, Git, Python 3 and Rust installed. From the repository root:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools/windows/build-strix-point.ps1 -Work D:\gufo-build
+```
+
+Use dedicated, short build paths without spaces and outside `C:\Users`. The
+script checks the SDK archives, builds Qwen4-35B-A3B by default and produces a
+ZIP and SHA-256 file.
+It does not include model weights. `-Extensions "*"` selects all model
+extensions; that configuration is not covered by the downstream hardware run.
+Without IRON (see below) the ZIP has no NPU designs, which `--npu` needs.
+This is a local packaging option, not an additional official release artifact.
 
 ## 1. Prerequisites
 

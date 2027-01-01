@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -33,19 +34,45 @@ struct DecisionMedia {
   bool audio{false};
 };
 
+/// Thrown by a DecisionRunner when the rendered prompt exceeds max_context.
+class DecisionInputTooLongError : public std::runtime_error {
+public:
+  using std::runtime_error::runtime_error;
+};
+
+/// Thrown by a DecisionRunner when an in-flight request is cancelled.
+class DecisionCancelledError : public std::runtime_error {
+public:
+  using std::runtime_error::runtime_error;
+};
+
 /// Abstract capability runner for decision models: a request of typed
 /// questions about text and media, answered with calibrated typed values.
 /// The JSON shapes are the model's own (for d1, the /v1/systemone body).
 class DecisionRunner {
 public:
   virtual ~DecisionRunner() = default;
-  /// Throws std::invalid_argument for a request the model rejects; other
-  /// exceptions are failures. Calls are serialized by the host.
+  /// Throws std::invalid_argument for a request the model rejects,
+  /// DecisionInputTooLongError when it exceeds max_context, and
+  /// DecisionCancelledError on cancellation; other exceptions are failures.
+  /// Calls are serialized by the host.
   [[nodiscard]] virtual json::Value Decide(const json::Value& request) = 0;
+  /// As Decide, for a request that can be cancelled while it runs. The server
+  /// calls it for every request when MaxBatch() is 1; `gufo decide` calls it
+  /// for every runner, with an empty `is_cancelled`, so test
+  /// `is_cancelled && is_cancelled()`. The check may be polled from any thread,
+  /// and a copy stays valid after the call. Throw DecisionCancelledError only
+  /// once it returned true: with the client still there the error is a failure.
+  /// By default ignores the check and calls Decide.
+  [[nodiscard]] virtual json::Value DecideCancellable(
+      const json::Value& request, const std::function<bool()>& is_cancelled) {
+    (void)is_cancelled;
+    return Decide(request);
+  }
   /// The most requests DecideBatch answers faster together. The host then
   /// passes it the requests that wait when the runner is free; no request
-  /// waits for company. With 1 every request goes through Decide. Read once,
-  /// when the server starts.
+  /// waits for company. With 1 every request goes through DecideCancellable.
+  /// Read once, when the server starts.
   [[nodiscard]] virtual std::size_t MaxBatch() const { return 1; }
   /// Receives the answer of request `index`, or why it has none, as Decide
   /// would throw it. Called once per request, on the thread of DecideBatch and
@@ -59,7 +86,8 @@ public:
   /// once it has its answer. Every request gets the answer that Decide gives
   /// it, whatever happens to the others: a request's own failure goes to its
   /// BatchAnswer, and an exception from DecideBatch fails every request without
-  /// an answer. Serialized with Decide.
+  /// an answer. Serialized with Decide. A batch gets no cancellation check: the
+  /// server asks only while a request waits in the queue.
   virtual std::size_t DecideBatch(std::span<const json::Value* const> requests,
                                   const BatchAnswer& answer) {
     json::Value value;

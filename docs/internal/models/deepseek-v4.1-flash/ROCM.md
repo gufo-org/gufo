@@ -155,10 +155,8 @@ goes on with the experts that the layer's input suggests, before the router
 has chosen (`ds41_v41_guess_routes`). The drafter keeps a list of its own, and
 the end of each pass reads ahead for the next one: a verification for the
 drafter's first stage, the drafter for the verification's first layer.
-A read-ahead whose matvecs do not start gives up after 8 ms. Now and then that
-happens in every layer of a whole request, most likely when the driver puts its
-queue and the matvecs' queue on one hardware pipe. The third launch that gives
-up in a row says so, and the next ones run on a new queue.
+The read-ahead's launch can share the matvecs' hardware queue, ahead of them.
+It looks every 11 us whether other work is queued behind it, and then ends.
 
 **Router screen.** For up to eight rows the BF16 router reads a four-bit sketch
 of itself first (`kernels/rocm/ds41_router_screen.hip.cpp`), which bounds every

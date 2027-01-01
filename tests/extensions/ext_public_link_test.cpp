@@ -6,7 +6,7 @@
 #include <cstring>
 #include <gufo/ext/cache.hpp>
 #include <gufo/ext/crypto.hpp>
-#include <gufo/ext/experimental/ggml_dequant.hpp>
+#include <gufo/ext/ggml_dequant.hpp>
 #include <gufo/ext/gguf_identity.hpp>
 #include <gufo/ext/gguf_reader.hpp>
 #include <gufo/ext/image.hpp>
@@ -24,6 +24,7 @@
 
 #if defined(ENGINE_ENABLE_HIP)
 #include <gufo/ext/component_cache_resources.hpp>
+#include <gufo/ext/device_memory.hpp>
 #include <gufo/ext/experimental/host_allocations.hpp>
 #include <gufo/ext/experimental/weight_upload.hpp>
 #include <gufo/ext/transfer_pool.hpp>
@@ -107,6 +108,7 @@ int main() {
 #if defined(ENGINE_ENABLE_HIP)
   // These need a device to run, so the test only resolves them.
   Referenced(&hip::WeightUpload::Create);
+  Referenced(&mem::MemGetInfo);
   Referenced(&hip::TransferPool::TryAcquire);
   Referenced(&hip::CreateHipComponentCacheResources);
   auto allocate = static_cast<hipError_t (hip::HostAllocations::*)(

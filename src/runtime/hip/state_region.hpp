@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -59,13 +60,21 @@ public:
   [[nodiscard]] std::size_t mapped_bytes() const noexcept {
     return mapped_bytes_.load(std::memory_order_relaxed);
   }
+  /// Monotonic generation incremented on every TrimTo(), allowing background
+  /// map-ahead to abort if a trim ran concurrently.
+  [[nodiscard]] std::uint64_t trim_gen() const noexcept {
+    return trim_gen_.load(std::memory_order_acquire);
+  }
   /// Backs rows [0, rows) of every segment now. Rows past the shape clamp.
   /// Lock-free when they are already backed.
   [[nodiscard]] bool Ensure(std::size_t rows, std::string* error = nullptr);
   /// Ensure() for map-ahead: backs at most AheadLimit(rows), read under the
   /// region's lock, so a session trimmed meanwhile (TrimTo lowers the need
-  /// first) is not mapped again.
-  [[nodiscard]] bool EnsureAhead(std::size_t rows);
+  /// first) is not mapped again. When `expected_trim_gen` is given, returns
+  /// false immediately if TrimTo() ran since that generation was observed.
+  [[nodiscard]] bool EnsureAhead(
+      std::size_t rows,
+      std::optional<std::uint64_t> expected_trim_gen = std::nullopt);
   /// Asks the pool thread to back rows [0, rows). Returns at once. While
   /// sessions share their state, only rows the account's need covers are
   /// mapped ahead.
@@ -201,6 +210,7 @@ private:
   std::size_t requested_rows_{0};
   std::atomic<std::size_t> backed_rows_{0};
   std::atomic<std::size_t> mapped_bytes_{0};
+  std::atomic<std::uint64_t> trim_gen_{0};
 };
 
 }  // namespace gufo::mem

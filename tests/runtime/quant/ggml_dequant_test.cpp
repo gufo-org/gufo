@@ -581,6 +581,22 @@ void TestDequantizeRowMatchesGgufPy() {
   }
 }
 
+void TestDequantizeRowRefusesTypesWithoutDecoder() {
+  using gufo::core::GgmlType;
+  const std::array<std::uint8_t, 256> source{};
+  for (const auto type : {GgmlType::kQ8_1, GgmlType::kMXFP4, GgmlType::kI32}) {
+    std::array<float, 32> values{};
+    values.fill(7.0F);
+    if (gufo::quant::DequantizeRow(type, source.data(), values.data(),
+                                   values.size()) ||
+        values[0] != 7.0F || values[31] != 7.0F) {
+      std::cerr << "DequantizeRow decoded " << gufo::core::ToString(type)
+                << '\n';
+      std::exit(1);
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -592,6 +608,7 @@ int main() {
   TestQ8_0();
   TestQ5_K();
   TestDequantizeRowMatchesGgufPy();
+  TestDequantizeRowRefusesTypesWithoutDecoder();
   if (const char* model = std::getenv("GUFO_MTP_MODEL");
       model != nullptr && std::string_view(model).size() > 0) {
     TestModelRows(model);

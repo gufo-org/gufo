@@ -1,6 +1,7 @@
 // The encoder of `--npu` against the GPU's: texts of every length that takes a
 // path or a variant of its own, and images. An embedding must also be the same
-// alone and beside others. Then the way of hosts without AVX-512 BF16. Skips
+// alone and beside others, and where the driver has little room for
+// instructions. Then the way of hosts without AVX-512 BF16. Skips
 // (77) without the model, the GPU or the NPU.
 
 #include <algorithm>
@@ -18,6 +19,7 @@
 #include "src/models/embedding_gemma2/audio_processor.hpp"
 #include "src/models/embedding_gemma2/hip/encoder_runtime.hpp"
 #include "src/models/embedding_gemma2/npu/encoder_npu.hpp"
+#include "src/models/embedding_gemma2/tests/instruction_space.hpp"
 #include "src/models/embedding_gemma2/tokenizer.hpp"
 #include "tests/support/model_path.hpp"
 
@@ -236,7 +238,32 @@ int main() {
       ok = false;
     }
 
+  // Texts take turns with the towers, whose program needs room as well.
   npu.reset();
+  {
+    auto device = gufo::npu::Device::Open();
+    const gufo::testing::LittleInstructionSpace little(
+        device, gufo::npu::FindDesign("gemma2enc") / "gemma2enc_8192.xclbin");
+    npu = embedding_gemma2::npu::Encoder::Create(model, &error);
+    Embeddings again;
+    if (!npu || !npu->EmbedMultimodal(sequences, &again, &error)) {
+      std::printf("FAIL: %s\n", error.c_str());
+      return 1;
+    }
+    for (std::size_t step = 0; step < sequences.size(); ++step) {
+      const std::size_t i = step * 11 % sequences.size();
+      Embeddings alone;
+      if (again[i] != together[i] ||
+          !npu->EmbedMultimodal({sequences[i]}, &alone, &error) ||
+          alone[0] != together[i]) {
+        std::printf("%zu tokens: another embedding with shared streams %s\n",
+                    sequences[i].tokens.size(), error.c_str());
+        ok = false;
+      }
+    }
+    npu.reset();
+  }
+
   npu = embedding_gemma2::npu::Encoder::Create(model, &error,
                                                /*per_product=*/true);
   if (!npu || !npu->EmbedMultimodal(sequences, &together, &error)) {

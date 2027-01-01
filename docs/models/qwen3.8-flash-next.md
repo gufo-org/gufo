@@ -25,7 +25,9 @@ gufo chat --model flash-next-q4
 The first `gufo serve` [downloads](README.md#model-files) the weights, the
 DFlash2 drafter and the image projector. Commands given the model's ID load all
 three. To use files of your own, pass the path of the first shard; Gufo finds
-the others.
+the others. The fourth shard is the engram table (`IQ4_NL`, 28.8 GB). You can
+[swap it](qwen4-35b-a3b.md#engram-table) for `Q8_0` or `BF16` from this model's
+repository, marked `4 4`; the quality gain is not measured for this model.
 
 To run the MTP head instead, add `--speculative mtp`. It is an optional 2.8 GB
 file: a first start with that option downloads it, and `gufo model install

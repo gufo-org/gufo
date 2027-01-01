@@ -8,11 +8,11 @@
     "kernels/rocm/ds41_gemv.hip.cpp": {
       "split_scratch": [2, "kernel scratch, made by the first use"],
       "chain_states": [1, "kernel scratch, made by the first use"],
-      "ds41_meter_started": [1, "a counter of eight bytes, made by the first use"],
+      "ds41_meter_started": [1, "two words of eight bytes, made by the first use"],
       "ds41_v41_pack_q8_0": [1, "about 28 MiB while a matrix is packed at load, freed before the function returns"]
     },
     "kernels/rocm/ds41_v41.hip.cpp": {
-      "ReadOnStream": [2, "a few words, made by the first use"]
+      "read_on_launches": [1, "a counter of four bytes, made by the first use"]
     },
     "kernels/rocm/mmq/ds41_ggml_stubs.hip.cpp": {
       "ds41_pool_set_stream": [1, "the kernels' temporaries, from the pool during a pass"]
@@ -28,7 +28,7 @@
       "ds41_engine_enable_image_routing": [1, "one float for each expert of each layer"]
     },
     "runtime/v41_decode.cpp": {
-      "engram_columns": [1, "AliasPool::Map, whose bytes the count takes from the pool's plan; more only while a long prompt runs"],
+      "engram_source": [1, "AliasPool::Map, whose bytes the count takes from the pool's plan; more only while a long prompt runs"],
       "alloc": [1, "the counted path itself: it adds up instead when asked to count"],
       "alloc_pinned": [1, "the counted path itself: it adds up instead when asked to count"],
       "ds41_decoder_create": [2, "the routes of a trace, made only when one is requested; a streaming decoder's routes as the host reads them, a few KiB"],

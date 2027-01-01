@@ -861,37 +861,6 @@ bool DividedInputsCase(int type, uint32_t n, std::mt19937& rng) {
   return ok;
 }
 
-// A read-ahead whose matvecs never start gives up. The third in a row does so
-// at once, and the next ones get another queue.
-bool StuckReadOnCase() {
-  constexpr uint64_t kBytes = 64ull << 20;  // more than one reads ahead
-  uint8_t* w = nullptr;
-  bool ok = hipMalloc(&w, kBytes) == hipSuccess &&
-            hipDeviceSynchronize() == hipSuccess;
-  ds41_v41_read_on_list list{};
-  list.next[list.count++] = {.w = w,
-                             .up = nullptr,
-                             .table = nullptr,
-                             .up_table = nullptr,
-                             .ids = nullptr,
-                             .bytes = kBytes,
-                             .slots = 1};
-  double ms[5] = {};
-  for (double& each : ms) {
-    const auto start = std::chrono::steady_clock::now();
-    ok = ok && ds41_v41_read_on(&list) == 0;
-    ds41_v41_read_on_finish();
-    each = std::chrono::duration<double, std::milli>(
-               std::chrono::steady_clock::now() - start)
-               .count();
-  }
-  ok = ok && ms[2] < ms[1] / 2 && ms[3] > ms[2];
-  std::printf("stuck read-ahead: %.2f %.2f %.2f %.2f %.2f ms: %s\n", ms[0],
-              ms[1], ms[2], ms[3], ms[4], ok ? "as expected" : "FAIL");
-  (void)hipFree(w);
-  return ok;
-}
-
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -930,6 +899,5 @@ int main(int argc, char** argv) {
   for (const int type : {8, 14})
     for (uint32_t n : {1u, 2u, 5u, 6u})
       ok = DividedInputsCase(type, n, rng) && ok;
-  ok = StuckReadOnCase() && ok;
   return ok ? 0 : 1;
 }

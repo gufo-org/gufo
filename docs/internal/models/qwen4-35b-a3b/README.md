@@ -50,6 +50,9 @@ Attention, indexer, DeltaNet head and PLE n-gram shapes are the same.
   - IQ4_NL `token_embd` (Q4 before Dynamic 3.5) → Q8_0 (exact; same blocks and
     scale, int8 code book);
   - F16 `ple_conv1d` → F32.
+- The engram (PLE) table binds as IQ4_NL, Q8_0, BF16 or Q5_0, and stays on disk
+  unless the storage is slow and it fits in RAM (`ChooseNgramPlacement`). The
+  public page covers [choosing, swapping and sharing it](../../../models/qwen4-35b-a3b.md#engram-table).
 - The Q6_K `ffn_down_exps` of layers 16–39 are kept as stored: the routed
   vector and MMQ kernels decode Q6_K, and every WMMA pass sends those rows to
   the 128-row `RoutedDownF16Kernel` (also in narrower passes, through a

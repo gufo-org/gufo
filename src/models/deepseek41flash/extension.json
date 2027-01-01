@@ -299,6 +299,12 @@
       ],
       "role": "test"
     },
+    "deepseek41flash_engram_pool_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
     "deepseek41flash_tp_load_test": {
       "requires": [
         "testing"
@@ -407,6 +413,13 @@
       ],
       "role": "test"
     },
+    "deepseek41flash_read_on_test": {
+      "requires": [
+        "testing",
+        "hip"
+      ],
+      "role": "test"
+    },
     "deepseek41flash_text_lora_test": {
       "requires": [
         "testing",
@@ -506,6 +519,10 @@
     {
       "target": "deepseek41flash_tp_load_test",
       "ctest": "deepseek41flash\\.tp_load"
+    },
+    {
+      "target": "deepseek41flash_engram_pool_test",
+      "ctest": "deepseek41flash\\.engram_pool"
     },
     {
       "target": "deepseek41flash_openai_chat_test",

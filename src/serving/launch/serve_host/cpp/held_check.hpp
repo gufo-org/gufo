@@ -6,15 +6,21 @@
 
 namespace gufo::server {
 
-/// The cancellation check a route passes, as a runner takes it. The runner may
-/// keep a copy after the request ends: it holds a reference to the context,
-/// unless `retain` is null for a context that outlives every use.
+/// The cancellation check a route passes, as a runner takes it. Returns an
+/// empty check when `cancelled` is null (without retaining `context`). The
+/// runner may keep a copy after the request ends: it holds a reference to the
+/// context, unless `retain` is null for a context that outlives every use.
 template<class Cancel>
 std::function<bool()> HeldCheck(Cancel cancel) {
+  if (cancel.cancelled == nullptr)
+    return {};
   if (cancel.retain == nullptr)
     return [cancel] { return cancel.cancelled(cancel.context) != 0; };
-  const std::shared_ptr<const void> held(cancel.retain(cancel.context),
-                                         cancel.release);
+  const std::shared_ptr<const void> held(
+      cancel.retain(cancel.context), [release = cancel.release](const void* p) {
+        if (release != nullptr)
+          release(p);
+      });
   return [cancelled = cancel.cancelled, held] {
     return cancelled(held.get()) != 0;
   };

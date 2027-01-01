@@ -118,6 +118,14 @@ if(TARGET gufo_deepseek41flash_hip)
     "$<BUILD_INTERFACE:${DEEPSEEK41FLASH_RUNTIME_DIR}>"
     "$<BUILD_INTERFACE:${DEEPSEEK41FLASH_ROCM_DIR}>"
     ${ROCWMMA_INCLUDE_DIR})
+  # ds41_v41_read_on looks into its HSA queue, which HIP on Windows has not.
+  if(NOT WIN32)
+    target_compile_definitions(gufo_deepseek41flash_hip PRIVATE DS41_AQL_QUEUES)
+    if(TARGET hsa-runtime64::hsa-runtime64)
+      target_include_directories(gufo_deepseek41flash_hip SYSTEM PRIVATE
+        $<TARGET_PROPERTY:hsa-runtime64::hsa-runtime64,INTERFACE_INCLUDE_DIRECTORIES>)
+    endif()
+  endif()
 endif()
 
 # Serving runner, prompt/chat/bench drivers and the provider registration.
@@ -191,6 +199,8 @@ _deepseek41flash_test(tp_dspark "cpu;tp"
   LINK_LIBRARIES gufo_deepseek41flash)
 _deepseek41flash_test(tp_load "cpu;tp"
   LINK_LIBRARIES gufo_deepseek41flash)
+_deepseek41flash_test(engram_pool "cpu"
+  LINK_LIBRARIES gufo_deepseek41flash)
 
 # The GPU tests and probes need HIP, and the ones whose fixtures use POSIX file
 # calls need Linux: extension.json declares both, so these calls build nothing
@@ -208,10 +218,16 @@ _deepseek41flash_test(tokenizer "hip;tokenization"
 _deepseek41flash_test(checkpoint_size "hip;cache"
   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
 foreach(name IN ITEMS attention candidate_mask draft_sampling expert_store
-                      fused_rows hc_state_pass head_screen mmq_typed q8_levels)
+                      fused_rows hc_state_pass head_screen mmq_typed q8_levels
+                      read_on)
   _deepseek41flash_test(${name} "hip;gpu;rdna35;quality;deepseek41flash-gpu"
     LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
 endforeach()
+if(TARGET deepseek41flash_read_on_test)
+  # One queue: the launch shares it with the null stream.
+  set_tests_properties(deepseek41flash.read_on PROPERTIES
+    ENVIRONMENT "GPU_MAX_HW_QUEUES=1")
+endif()
 # Needs a model: GUFO_DS41_MODEL, or the first argument.
 _deepseek41flash_test(text_lora "hip;gpu;rdna35;external-model;deepseek41flash-gpu-slow"
   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)

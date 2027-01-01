@@ -76,6 +76,8 @@ pub const GUFO_API_MAX_DOCUMENTS: usize = 2048;
 pub const GUFO_API_DECIDE_ANSWERED: c_int = 1;
 pub const GUFO_API_DECIDE_INVALID_REQUEST: c_int = 2;
 pub const GUFO_API_DECIDE_FAILED: c_int = 3;
+pub const GUFO_API_DECIDE_INPUT_TOO_LONG: c_int = 4;
+pub const GUFO_API_DECIDE_CANCELLED: c_int = 5;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -210,6 +212,7 @@ pub struct GufoApiDecisionRunner {
             context: *mut c_void,
             request: *const GufoApiDecision,
             model: GufoHttpSliceView,
+            cancel: GufoApiCancel,
             milliseconds: *mut f64,
             reply: GufoHttpBytesSink,
             error: GufoHttpBytesSink,

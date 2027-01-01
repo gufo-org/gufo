@@ -71,10 +71,16 @@ struct PrefixQuery {
   InputIdentity input;
   Rows stable_prefix_tokens{};
   bool reuse{true};
+  // Opt-in: retain exact live frontiers past stable_prefix_tokens even when
+  // no non-live fallback checkpoint exists at or before stable_prefix_tokens.
+  // Callers must check PrefixLookup::fallback_attested before stamping any
+  // subsequent capture's established_stable_prefix.
+  bool allow_live_without_fallback{false};
 };
 struct PrefixLookup {
   ResourceCharge metadata;
   SelectionReason reason{SelectionReason::kNoCompatibleBoundary};
+  bool fallback_attested{false};
   std::optional<PrefixCandidate> selected;
   // Deepest first, then live, resident, mixed and durable; then checkpoint ID
   // or slot/generation ascending. Entry ID resolves otherwise identical ties.

@@ -1,16 +1,19 @@
 // The layers in one dispatch and in two on the NPU, with weights and inputs
 // from a random generator: the same bits, also after a first dispatch whose
-// second never came. Skips (77) without the NPU.
+// second never came, and where the driver has no room for every length's
+// instructions. Skips (77) without the NPU.
 
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <random>
 #include <vector>
 
 #include "src/models/embedding_gemma2/npu/encoder_layers.hpp"
+#include "src/models/embedding_gemma2/tests/instruction_space.hpp"
 
 using gufo::models::embedding_gemma2::npu::EncoderLayers;
 using Bf16s = std::vector<std::uint16_t>;
@@ -129,9 +132,12 @@ int main(int argc, char** argv) {
     std::printf("SKIP: %s\n", e.what());
     return 77;
   }
-  layers = EncoderLayers::Open(device, argv[1], 10000.0F, 1000000.0F);
-  std::mt19937 random(7);
-  SetLayers(layers, random);
+  const auto open = [&] {
+    layers = EncoderLayers::Open(device, argv[1], 10000.0F, 1000000.0F);
+    std::mt19937 random(7);
+    SetLayers(layers, random);
+  };
+  open();
   bool ok = true;
   const auto check = [&](bool right, int rows, const char* what) {
     if (!right)
@@ -140,6 +146,14 @@ int main(int argc, char** argv) {
   };
   const Text large(1000, 1), small(200, 2);
   const Bf16s small_whole = Run(layers, 1, small, How::kWhole);
+  const auto large_rows = [&] {
+    std::vector<Bf16s> out;
+    for (const int rows : {8192, 2000, 5000})
+      out.push_back(Run(layers, 0, Text(rows, unsigned(rows)), How::kWhole));
+    return out;
+  };
+  const std::vector<Bf16s> larger = large_rows();
+  std::vector<std::pair<Text, Bf16s>> results;
   // A length for each program with parts, and one without.
   for (const int rows : {136, 300, 512, 700, 1024, 1100}) {
     const Text text(rows, unsigned(rows));
@@ -164,6 +178,45 @@ int main(int argc, char** argv) {
           check(Run(layers, 0, text, how) == whole, rows,
                 "other bits after half of another text");
         }
+    results.emplace_back(text, whole);
+  }
+
+  layers = {};
+  // A stream that no driver takes, whatever room it has, is another error.
+  try {
+    const auto program = gufo::npu::Program::Load(
+        device, std::filesystem::path(argv[1]) / "gemma2enc_8192.xclbin");
+    (void)program.AllocateInstructions((std::size_t{1} << 30) / 4);
+    check(false, 0, "a stream of 1 GiB");
+  } catch (const gufo::npu::InstructionSpaceError&) {
+    check(false, 0, "an impossible stream taken for a lack of room");
+  } catch (const gufo::npu::Error& e) {
+    std::printf("a stream of 1 GiB: %s\n", e.what());
+  }
+  const gufo::testing::LittleInstructionSpace little(
+      device, std::filesystem::path(argv[1]) / "gemma2enc_8192.xclbin");
+  open();
+  check(layers.shares_streams(), 0, "room for every length's instructions");
+  auto counting = gufo::npu::Device::Counting();
+  const auto counted =
+      EncoderLayers::Open(counting, argv[1], 10000.0F, 1000000.0F, true);
+  check(layers.host_bytes() > 0 && counted.host_bytes() == layers.host_bytes(),
+        0, "another size of the instructions in host memory than counted");
+  check(large_rows() == larger, 8192, "other bits with shared streams");
+  for (std::size_t i = 0; i < results.size(); ++i) {
+    const auto& [text, whole] = results[i * 5 % results.size()];
+    for (const How how : {How::kInParts, How::kWhole})
+      for (const int set : {0, 1}) {
+        if (text.rows > layers.max_rows(set))
+          continue;
+        // The other set gets other instructions between the two dispatches.
+        Bf16s beside;
+        const Bf16s rows = Run(layers, set, text, how, [&] {
+          beside = Run(layers, !set, small, How::kWhole);
+        });
+        check(rows == whole && beside == small_whole, text.rows,
+              "other bits with shared streams");
+      }
   }
   std::printf("%s\n", ok ? "PASS" : "FAIL");
   return !ok;

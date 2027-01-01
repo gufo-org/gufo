@@ -478,7 +478,14 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
       backing->shared->Sweep();
       released = backing->shared->ReleaseFree(bytes);
     }
-    if (released < bytes && backing->pool)
+    // Only a cache that retains checkpoints, and so installs a shed, gives its
+    // backing up. With the RAM cache off the backing stages disk captures:
+    // without it each later capture would wait and then be refused (#1260).
+    const bool retains = [&] {
+      const std::lock_guard lock(backing->shed_mutex);
+      return bool(backing->shed);
+    }();
+    if (released < bytes && retains && backing->pool)
       released += backing->pool->Surrender(bytes - released);
     return released;
   };

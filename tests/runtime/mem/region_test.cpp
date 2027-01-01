@@ -596,6 +596,24 @@ void MapAhead() {
   assert(region->Ensure(40000, &error));
 }
 
+// A trim ends the map-ahead it overtakes, queued or running: the pool thread
+// must not map the released rows again.
+void TrimEndsMapAhead() {
+  std::string error;
+  for (int round = 0; round < 20; ++round) {
+    auto account =
+        std::make_shared<gufo::mem::StateAccount>(/*margin_tokens=*/0);
+    auto region = Region::Create(
+        {.row_bytes = 2048, .rows = 1 << 16, .segments = 4}, &error, account);
+    assert(region && region->demand_mapped());
+    assert(region->Ensure(16, &error));
+    region->MapAhead(40000);
+    (void)account->TrimTo(16);
+    PagePool::ForDevice(0)->Drain();
+    assert(region->backed_rows() <= 1024);  // one page per segment
+  }
+}
+
 // Pages recycled from a released region come back zeroed, as new ones do;
 // so does memory a whole allocation reuses.
 void Recycled() {
@@ -1078,6 +1096,7 @@ int main() {
   FullScratch();
   SettleEndsHolds();
   MapAhead();
+  TrimEndsMapAhead();
   GraphAcrossGrowth();
   SharedPages();
   SharedSegments();

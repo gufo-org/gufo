@@ -611,6 +611,70 @@ void WindowTransferBytes() {
   }
   assert(ledger.Snapshot().total_bytes == 0);
 }
+void LiveFrontierWithoutStableFallback() {
+  // Default-constructed lookups and early returns fail closed.
+  PrefixLookup empty_lookup;
+  assert(!empty_lookup.fallback_attested);
+  ResourceLedger ledger{kIndexLimits};
+  PrefixIndex index{ledger};
+  index.Register({1}, kIndexComponents);
+  Tokens live_tokens(16);
+  for (std::size_t i = 0; i < live_tokens.size(); ++i)
+    live_tokens[i] = static_cast<Token>(100 + i);
+  (void)index.Insert(IndexLive(live_tokens));
+  Tokens prompt2 = live_tokens;
+  prompt2.push_back(200);
+  prompt2.push_back(201);
+  // Early returns (kDisabled, kUnknownCompatibility) report unattested.
+  {
+    auto disabled_query = Query(prompt2, 0);
+    disabled_query.reuse = false;
+    const auto disabled = index.Lookup(disabled_query);
+    assert(disabled.reason == SelectionReason::kDisabled);
+    assert(!disabled.fallback_attested);
+    auto unknown_query = Query(prompt2, 0);
+    unknown_query.compatibility = {99};
+    const auto unknown = index.Lookup(unknown_query);
+    assert(unknown.reason == SelectionReason::kUnknownCompatibility);
+    assert(!unknown.fallback_attested);
+  }
+  // Default contract (allow_live_without_fallback=false) stays unchanged.
+  const auto strict = index.Lookup(Query(prompt2, 14));
+  assert(strict.reason == SelectionReason::kStablePrefixBoundary);
+  assert(!strict.selected);
+  assert(!strict.fallback_attested);
+  // Opt-in policy keeps exact live frontier while reporting unattested.
+  auto opt_in_query = Query(prompt2, 14);
+  opt_in_query.allow_live_without_fallback = true;
+  auto opt_in = index.Lookup(opt_in_query);
+  assert(opt_in.selected && opt_in.selected->live &&
+         opt_in.selected->boundary == 16 && !opt_in.fallback_attested);
+  // PrefixLookup move-assignment preserves fallback_attested (both false/true).
+  PrefixLookup moved_false;
+  moved_false.fallback_attested = true;
+  moved_false = std::move(opt_in);
+  assert(moved_false.selected && !moved_false.fallback_attested);
+
+  // Non-live checkpoint past stable_prefix_tokens is still rejected even when
+  // allow_live_without_fallback=true if no fallback exists at/before stable.
+  const Tokens deep_prefix(live_tokens.begin(), live_tokens.begin() + 15);
+  (void)index.Insert(
+      IndexCheckpoint(ledger, deep_prefix, {1}, {}, kIndexComponents),
+      ResidentComponents());
+  const auto live_only = index.Lookup(opt_in_query);
+  assert(live_only.candidates.size() == 1 && live_only.selected &&
+         live_only.selected->live && !live_only.fallback_attested);
+
+  const Tokens stable_prefix(live_tokens.begin(), live_tokens.begin() + 14);
+  (void)index.Insert(
+      IndexCheckpoint(ledger, stable_prefix, {1}, {}, kIndexComponents),
+      ResidentComponents());
+  auto attested = index.Lookup(opt_in_query);
+  assert(attested.selected && attested.fallback_attested);
+  PrefixLookup moved_true;
+  moved_true = std::move(attested);
+  assert(moved_true.selected && moved_true.fallback_attested);
+}
 int main() {
   SelectionTable();
   WindowTransferBytes();
@@ -625,5 +689,6 @@ int main() {
   DeferredCompaction();
   AdmissionBeforeAllocation();
   AdmissionAndValidation();
+  LiveFrontierWithoutStableFallback();
   std::cout << "prefix index tests passed\n";
 }

@@ -78,26 +78,27 @@ void Compare(const char* label, const std::vector<float>& got,
             << " non_finite=" << non_finite << "\n";
   if (non_finite != 0 || rel > tolerance) {
     std::cerr << label
-              << ": WMMA prefill attention disagrees with the tiled kernel\n";
+              << ": WMMA prefill attention disagrees with its reference\n";
     std::abort();
   }
 }
 
 void RunCase(std::uint32_t start_pos, std::size_t batch_size, bool want_lse,
-             std::uint32_t key_begin = 0) {
-  std::cout << "wmma prefill attention: start_pos=" << start_pos
-            << " batch=" << batch_size << " lse=" << (want_lse ? "yes" : "no")
-            << "\n";
+             std::uint32_t key_begin = 0, std::uint32_t num_heads = kNumHeads) {
+  std::cout << "wmma prefill attention: heads=" << num_heads
+            << " start_pos=" << start_pos << " batch=" << batch_size
+            << " lse=" << (want_lse ? "yes" : "no")
+            << " key_begin=" << key_begin << "\n";
 
   const auto kMaxContext = std::max<std::uint32_t>(
       1024, start_pos + static_cast<std::uint32_t>(batch_size) + 64);
   const std::size_t attention_size =
-      static_cast<std::size_t>(kNumHeads) * kHeadDim;
+      static_cast<std::size_t>(num_heads) * kHeadDim;
   const std::size_t kv_size = static_cast<std::size_t>(kNumKvHeads) * kHeadDim;
   const std::size_t total_kv =
       static_cast<std::size_t>(kNumKvHeads) * kMaxContext * kHeadDim;
   const std::size_t q_elements = batch_size * attention_size;
-  const std::size_t lse_elements = batch_size * kNumHeads;
+  const std::size_t lse_elements = batch_size * num_heads;
 
   Rng rng(0xA11CEU ^ (start_pos * 131U) ^
           static_cast<std::uint32_t>(batch_size));
@@ -159,28 +160,40 @@ void RunCase(std::uint32_t start_pos, std::size_t batch_size, bool want_lse,
   float* lse_ref = want_lse ? d_lse_ref : nullptr;
   float* lse_new = want_lse ? d_lse_new : nullptr;
 
-  // Reference: the tiled kernel, which also packs the FP16 cache.
+  // Reference: the tiled kernel, which also packs the FP16 cache. It is written
+  // for 24 heads only and must keep rejecting every other shape.
   HIP_CHECK(hipMemset(d_out_ref, 0, q_elements * sizeof(float)));
-  if (!gufo::hip::LaunchBatchedAttentionTile(
+  const bool tiled = num_heads == kNumHeads;
+  if (gufo::hip::LaunchBatchedAttentionTile(
           d_q, d_k, d_v, d_gate, d_cache, v_cache, d_cache_f16, cache_f16_v,
           d_out_ref, /*layer_idx=*/0, start_pos, batch_size, kMaxContext,
-          kNumHeads, kNumKvHeads, kHeadDim, nullptr, lse_ref, key_begin,
-          false)) {
-    std::cerr << "tiled attention rejected the production shape\n";
+          num_heads, kNumKvHeads, kHeadDim, nullptr, lse_ref, key_begin,
+          false) != tiled) {
+    std::cerr << "tiled attention support changed for " << num_heads
+              << " heads\n";
     std::abort();
   }
 
-  // Candidate: the WMMA kernel over the same range. The cache is already
-  // packed, so suppress the write and prove it reads the same bytes.
+  // Candidate: the WMMA kernel over the same range. After the tiled kernel the
+  // cache is already packed, so suppress the write and prove it reads the same
+  // bytes. Without one, WMMA packs the cache itself.
   HIP_CHECK(hipMemset(d_out_new, 0, q_elements * sizeof(float)));
   if (!gufo::hip::LaunchQwenWmmaAttention(
           d_q, d_k, d_v, d_gate, d_cache, v_cache, d_cache_f16, cache_f16_v,
           d_out_new, /*layer_idx=*/0, start_pos, batch_size, kMaxContext,
-          kNumHeads, kNumKvHeads, kHeadDim, nullptr, lse_new, key_begin,
-          /*skip_kv_write=*/true)) {
+          num_heads, kNumKvHeads, kHeadDim, nullptr, lse_new, key_begin,
+          /*skip_kv_write=*/tiled)) {
     std::cerr << "WMMA attention rejected the production shape\n";
     std::abort();
   }
+  // The scalar kernel covers the other shapes. It reads the FP32 cache and has
+  // no log-sum-exp output or first key.
+  const bool has_reference = tiled || (!want_lse && key_begin == 0);
+  if (!tiled && has_reference)
+    gufo::hip::LaunchBatchedAttention(
+        d_q, d_k, d_v, d_gate, d_cache, v_cache, d_cache_f16, cache_f16_v,
+        d_out_ref, /*layer_idx=*/0, start_pos, batch_size, kMaxContext,
+        num_heads, kNumKvHeads, kHeadDim, nullptr, /*skip_kv_write=*/true);
   HIP_CHECK(hipDeviceSynchronize());
 
   std::vector<float> ref(q_elements);
@@ -189,48 +202,66 @@ void RunCase(std::uint32_t start_pos, std::size_t batch_size, bool want_lse,
                       hipMemcpyDeviceToHost));
   HIP_CHECK(hipMemcpy(got.data(), d_out_new, q_elements * sizeof(float),
                       hipMemcpyDeviceToHost));
-  Compare("context", got, ref, 2e-3);
+  if (has_reference)
+    Compare("context", got, ref, 2e-3);
 
   // Independent FP64 attention over the original FP32 inputs, before the
   // kernel rounds Q/K/V and probabilities. Include the first and last query
-  // of head zero so partial causal tiles cannot hide behind kernel agreement.
-  std::vector<float> oracle, selected;
+  // of every head so that neither partial causal tiles nor the query-to-KV head
+  // mapping can hide behind kernel agreement.
+  std::vector<float> oracle, selected, oracle_lse, selected_lse;
+  std::vector<float> lse_got(lse_elements);
+  if (want_lse)
+    HIP_CHECK(hipMemcpy(lse_got.data(), d_lse_new, lse_elements * sizeof(float),
+                        hipMemcpyDeviceToHost));
+  const std::size_t gqa = num_heads / kNumKvHeads;
   for (const auto row : {std::size_t{0}, batch_size - 1}) {
     const auto end = start_pos + row + 1;
-    std::vector<double> scores(end, -INFINITY);
-    double maximum = -INFINITY;
-    for (std::size_t key = key_begin; key < end; ++key) {
-      double dot = 0;
-      for (std::size_t dim = 0; dim < kHeadDim; ++dim) {
-        const float value = key < start_pos
-                                ? h_cache[key * kHeadDim + dim]
-                                : h_k[(key - start_pos) * kv_size + dim];
-        dot += double(h_q[row * attention_size + dim]) * value;
-      }
-      scores[key] = dot / std::sqrt(double(kHeadDim));
-      maximum = std::max(maximum, scores[key]);
-    }
-    double sum = 0;
-    for (std::size_t key = key_begin; key < end; ++key) {
-      scores[key] = std::exp(scores[key] - maximum);
-      sum += scores[key];
-    }
-    for (std::size_t dim = 0; dim < kHeadDim; ++dim) {
-      double value = 0;
+    for (std::size_t head = 0; head < num_heads; ++head) {
+      const std::size_t query = row * attention_size + head * kHeadDim;
+      const std::size_t cached = head / gqa * kMaxContext * kHeadDim;
+      const std::size_t fresh = head / gqa * kHeadDim;
+      std::vector<double> scores(end, -INFINITY);
+      double maximum = -INFINITY;
       for (std::size_t key = key_begin; key < end; ++key) {
-        const float v = key < start_pos
-                            ? h_cache[total_kv + key * kHeadDim + dim]
-                            : h_v[(key - start_pos) * kv_size + dim];
-        value += scores[key] * v;
+        const float* k_row =
+            key < start_pos ? h_cache.data() + cached + key * kHeadDim
+                            : h_k.data() + (key - start_pos) * kv_size + fresh;
+        double dot = 0;
+        for (std::size_t dim = 0; dim < kHeadDim; ++dim)
+          dot += double(h_q[query + dim]) * k_row[dim];
+        scores[key] = dot / std::sqrt(double(kHeadDim));
+        maximum = std::max(maximum, scores[key]);
       }
-      value = sum > 0 ? value / sum : 0;
-      if (!want_lse)
-        value /= 1 + std::exp(-double(h_gate[row * attention_size + dim]));
-      oracle.push_back(static_cast<float>(value));
-      selected.push_back(got[row * attention_size + dim]);
+      double sum = 0;
+      std::vector<double> context(kHeadDim);
+      for (std::size_t key = key_begin; key < end; ++key) {
+        const float* v_row =
+            key < start_pos
+                ? h_cache.data() + total_kv + cached + key * kHeadDim
+                : h_v.data() + (key - start_pos) * kv_size + fresh;
+        const double weight = std::exp(scores[key] - maximum);
+        sum += weight;
+        for (std::size_t dim = 0; dim < kHeadDim; ++dim)
+          context[dim] += weight * v_row[dim];
+      }
+      for (std::size_t dim = 0; dim < kHeadDim; ++dim) {
+        double value = sum > 0 ? context[dim] / sum : 0;
+        if (!want_lse)
+          value /= 1 + std::exp(-double(h_gate[query + dim]));
+        oracle.push_back(static_cast<float>(value));
+        selected.push_back(got[query + dim]);
+      }
+      // An empty key range has no finite log-sum-exp to compare.
+      if (want_lse && sum > 0) {
+        oracle_lse.push_back(static_cast<float>(maximum + std::log(sum)));
+        selected_lse.push_back(lse_got[head * batch_size + row]);
+      }
     }
   }
   Compare("FP64 original-input oracle", selected, oracle, 2e-3);
+  if (want_lse)
+    Compare("FP64 log-sum-exp oracle", selected_lse, oracle_lse, 2e-3);
 
   // Same launch again: the prefetch must not let a register from one tile reach
   // another, which would show up here as run-to-run drift.
@@ -238,7 +269,7 @@ void RunCase(std::uint32_t start_pos, std::size_t batch_size, bool want_lse,
   if (!gufo::hip::LaunchQwenWmmaAttention(
           d_q, d_k, d_v, d_gate, d_cache, v_cache, d_cache_f16, cache_f16_v,
           d_out_new, /*layer_idx=*/0, start_pos, batch_size, kMaxContext,
-          kNumHeads, kNumKvHeads, kHeadDim, nullptr, lse_new, key_begin,
+          num_heads, kNumKvHeads, kHeadDim, nullptr, lse_new, key_begin,
           /*skip_kv_write=*/true)) {
     std::cerr << "WMMA attention rejected the production shape on replay\n";
     std::abort();
@@ -268,7 +299,7 @@ void RunCase(std::uint32_t start_pos, std::size_t batch_size, bool want_lse,
                 d_q + offset * attention_size, d_k, d_v,
                 d_gate + offset * attention_size, d_cache, v_cache, d_cache_f16,
                 cache_f16_v, d_out_new + offset * attention_size, 0,
-                start_pos + offset, count, kMaxContext, kNumHeads, kNumKvHeads,
+                start_pos + offset, count, kMaxContext, num_heads, kNumKvHeads,
                 kHeadDim, nullptr, nullptr, key_begin, true))
           std::abort();
       }
@@ -323,7 +354,7 @@ void RunCase(std::uint32_t start_pos, std::size_t batch_size, bool want_lse,
       const auto v_work = work[1].first(sizes[1]);
       if (!gufo::hip::LaunchQwenWmmaAttention(
               d_q, d_k, d_v, d_gate, d_cache, v_cache, d_cache_f16, cache_f16_v,
-              d_out_new, 0, start_pos, batch_size, kMaxContext, kNumHeads,
+              d_out_new, 0, start_pos, batch_size, kMaxContext, num_heads,
               kNumKvHeads, kHeadDim, nullptr, lse_new, key_begin, true, k_work,
               v_work))
         std::abort();
@@ -352,7 +383,7 @@ void RunCase(std::uint32_t start_pos, std::size_t batch_size, bool want_lse,
         if (!gufo::hip::LaunchQwenWmmaAttention(
                 d_q, d_k, d_v, d_gate, d_cache, v_cache, d_cache_f16,
                 cache_f16_v, d_out_new, 0, start_pos, batch_size, kMaxContext,
-                kNumHeads, kNumKvHeads, kHeadDim, nullptr, lse_new, key_begin,
+                num_heads, kNumKvHeads, kHeadDim, nullptr, lse_new, key_begin,
                 true, k_work, v_work, first_query))
           std::abort();
         HIP_CHECK(hipMemcpy(again.data(), d_out_new, q_elements * sizeof(float),
@@ -371,7 +402,7 @@ void RunCase(std::uint32_t start_pos, std::size_t batch_size, bool want_lse,
           HIP_CHECK(hipMemcpy(actual.data(), d_lse_new,
                               lse_elements * sizeof(float),
                               hipMemcpyDeviceToHost));
-          for (std::size_t head = 0; head < kNumHeads; ++head) {
+          for (std::size_t head = 0; head < num_heads; ++head) {
             const auto offset = head * batch_size + first_query;
             if (std::memcmp(actual.data() + offset,
                             lse_expected.data() + offset,
@@ -416,7 +447,7 @@ void RunCase(std::uint32_t start_pos, std::size_t batch_size, bool want_lse,
                  "fallback\n";
   }
 
-  if (want_lse) {
+  if (want_lse && tiled) {
     std::vector<float> lref(lse_elements);
     std::vector<float> lgot(lse_elements);
     HIP_CHECK(hipMemcpy(lref.data(), d_lse_ref, lse_elements * sizeof(float),
@@ -470,6 +501,15 @@ int main() {
   RunCase(8192, 1024, true, 16);
   RunCase(8192, 1024, true, 17);
   RunCase(8192, 1024, false, 9216);
+
+  // 16 query heads over the same four KV heads (4:1 GQA).
+  RunCase(0, 32, false, 0, 16);
+  RunCase(0, 100, false, 0, 16);
+  RunCase(0, 1025, false, 0, 16);
+  RunCase(1500, 128, false, 0, 16);
+  RunCase(8192, 1024, false, 0, 16);
+  RunCase(8192, 1024, true, 16, 16);
+  RunCase(8192, 1024, true, 17, 16);
 
   std::cout << "Qwen WMMA prefill attention ops test passed on gfx1151.\n";
   return 0;

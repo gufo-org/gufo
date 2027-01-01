@@ -12,7 +12,7 @@
 extern "C" {
 
 /// Bumped whenever a field changes; Gufo refuses a module of another version.
-#define GUFO_NPU_XRT_VERSION 3u
+#define GUFO_NPU_XRT_VERSION 4u
 /// The one symbol the module exports: `const GufoNpuXrt* (void)`.
 #define GUFO_NPU_XRT_SYMBOL "gufo_npu_xrt"
 
@@ -63,6 +63,8 @@ struct GufoNpuXrt {
   void (*run_close)(void* run, int waited);
   /// XRT's state of a completed command.
   int completed_state;
+  /// The errno of the calling thread's last call that failed, 0 if it had none.
+  int (*error_number)(void);
 };
 
 const GufoNpuXrt* gufo_npu_xrt(void);

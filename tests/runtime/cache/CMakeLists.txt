@@ -23,6 +23,7 @@ target_link_libraries(gufo_cache_fake PUBLIC gufo_cache)
 add_executable(cache_transfer_pool_test transfer_pool_test.cpp
   ${PROJECT_SOURCE_DIR}/src/runtime/hip/component_cache_resources.cpp
   ${PROJECT_SOURCE_DIR}/src/runtime/hip/committed_backing.cpp
+  ${PROJECT_SOURCE_DIR}/src/runtime/hip/device_memory.cpp
   ${PROJECT_SOURCE_DIR}/src/runtime/hip/host_allocations.cpp
   ${PROJECT_SOURCE_DIR}/src/runtime/hip/transfer_pool.cpp)
 target_include_directories(cache_transfer_pool_test BEFORE PRIVATE
