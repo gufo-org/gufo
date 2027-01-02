@@ -1604,6 +1604,12 @@ endfunction()
   set_tests_properties(voice_duplex_test PROPERTIES
     LABELS "cpu;server;audio" TIMEOUT 30)
 
+  gufo_add_test(voice_items_test DISCOVER
+    SOURCES tests/serving/audio/voice_items_test.cpp
+    LIBS gufo_test_text
+    LABELS cpu server audio
+    TIMEOUT 30)
+
   add_executable(voice_clear_desync_test
     tests/serving/audio/voice_clear_desync_test.cpp)
   target_link_libraries(voice_clear_desync_test PRIVATE gufo_test_text)

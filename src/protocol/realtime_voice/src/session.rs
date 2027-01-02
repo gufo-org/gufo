@@ -11,8 +11,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use gufo_json::{Limits, Number, Numbers, Object, Value, ValueError, dump, parse_value};
 
 mod host;
+mod item;
 mod turn;
 pub use host::Host;
+pub use item::{ImageDetail, Item, ItemFeatures, Part, Role};
 pub use turn::{DuplexState, Turn};
 
 pub const SAMPLE_RATE: u32 = 24_000;
@@ -239,6 +241,10 @@ struct State {
     /// System items changed while user audio was open: the host learns the
     /// instructions once the turn closes.
     reconfigure: bool,
+    item_features: ItemFeatures,
+    /// Items the provider accepted and has not reported as consumed. Kept
+    /// only when it reports them.
+    unread: Vec<String>,
 }
 
 pub struct Session {
@@ -273,6 +279,8 @@ impl Session {
                 instructions: String::new(),
                 system_items: Vec::new(),
                 reconfigure: false,
+                item_features: ItemFeatures::default(),
+                unread: Vec::new(),
             }),
         }
     }
@@ -914,6 +922,7 @@ impl Session {
                     ));
                 }
                 host.delete_user_turn().map_err(DispatchError::Protocol)?;
+                state.unread.retain(|id| *id != latest);
                 state.deletable = None;
                 state.previous_item = before;
                 self.emit_deleted(latest, host)
@@ -975,10 +984,10 @@ impl Session {
                     .as_object()
                     .ok_or_else(|| DispatchError::Protocol("item must be an object".to_string()))?;
                 let item_kind = member_str(item_obj, "type");
-                // System items only change the instructions, so they may
-                // arrive while the user speaks.
-                if !audio_open || member_str(item_obj, "role") == "system" {
-                } else {
+                // System items that only change the instructions may arrive
+                // while the user speaks.
+                let system_messages = state.item_features.system_messages;
+                if audio_open && (system_messages || member_str(item_obj, "role") != "system") {
                     return Err(DispatchError::Protocol(
                         "commit or clear the audio buffer before adding an item".to_string(),
                     ));
@@ -996,6 +1005,7 @@ impl Session {
                 }
                 set_member(&mut echo, "object", Value::String("realtime.item".to_string()));
                 set_member(&mut echo, "status", Value::String("completed".to_string()));
+                let id = member_str(&echo, "id").to_string();
                 if item_kind == "function_call_output" {
                     check_members(item_obj, &["type", "id", "call_id", "output"], "item")?;
                     let call_id = member_str(item_obj, "call_id");
@@ -1015,28 +1025,41 @@ impl Session {
                             .iter()
                             .position(|id| id == call_id)
                             .ok_or_else(|| "unknown or completed function call".to_string())?;
-                        host.add_tool_output(call_id, output)?;
+                        let item = Item {
+                            id,
+                            role: Role::Tool,
+                            call_id: call_id.to_string(),
+                            parts: vec![Part::Text(output.to_string())],
+                        };
+                        self.add_item(state, item, echo, host)?;
                         state.pending_calls.swap_remove(index);
-                    } else if state.outputs.len() >= MAX_PENDING_OUTPUTS {
+                        return Ok(false);
+                    }
+                    if state.outputs.len() >= MAX_PENDING_OUTPUTS {
                         return Err(DispatchError::Protocol(
                             "too many pending function_call_output items".to_string(),
                         ));
-                    } else {
-                        state.outputs.push(output.to_string());
                     }
+                    state.outputs.push(output.to_string());
                     self.emit_item_created(state, Value::Object(echo), host)?;
                     return Ok(false);
                 }
                 if item_kind == "message" && member_str(item_obj, "role") == "system" {
                     check_members(item_obj, &["type", "id", "role", "content"], "item")?;
-                    let id = member_str(&echo, "id").to_string();
+                    if system_messages {
+                        let parts = system_text(item_obj)?.into_iter().map(Part::Text).collect();
+                        flush_outputs(state, host)?;
+                        let item = Item { id, role: Role::System, call_id: String::new(), parts };
+                        self.add_item(state, item, echo, host)?;
+                        return Ok(false);
+                    }
                     if state.system_items.iter().any(|item| item.id == id) {
                         return Err(DispatchError::Protocol(format!("item {id} already exists")));
                     }
                     if state.system_items.len() >= MAX_SYSTEM_ITEMS {
                         return Err(DispatchError::Protocol("at most 64 system items".to_string()));
                     }
-                    let text = system_text(item_obj)?;
+                    let text = system_text(item_obj)?.concat();
                     state.system_items.push(SystemItem {
                         id,
                         text,
@@ -1066,13 +1089,20 @@ impl Session {
                     ));
                 }
                 flush_outputs(state, host)?;
-                let mut text = String::new();
+                let mut parts = Vec::new();
+                let mut budget = item::MAX_PICTURE_BYTES;
                 let mut spoken: Option<Vec<u8>> = None;
                 for part in content {
+                    if state.item_features.images && item::is_picture(part) {
+                        parts.push(item::parse_picture(part, &mut budget)?);
+                        continue;
+                    }
                     let part_obj =
                         check_object_members(part, &["type", "text", "audio"], "content part")?;
                     match member_str(part_obj, "type") {
-                        "input_text" => text.push_str(member_str(part_obj, "text")),
+                        "input_text" => {
+                            parts.push(Part::Text(member_str(part_obj, "text").to_string()));
+                        }
                         "input_audio" if duplex => {
                             return Err(DispatchError::Protocol(
                                 "continuous duplex takes audio through input_audio_buffer.append"
@@ -1089,7 +1119,8 @@ impl Session {
                         }
                     }
                 }
-                if spoken.is_some() && !text.is_empty() {
+                let empty = Part::Text(String::new());
+                if spoken.is_some() && parts.iter().any(|part| *part != empty) {
                     return Err(DispatchError::Protocol(
                         "a message is text or speech, not both".to_string(),
                     ));
@@ -1111,10 +1142,11 @@ impl Session {
                             }));
                         }
                     }
+                    self.emit_user_item(state, Value::Object(echo), host)?;
                 } else {
-                    host.add_user_text(&text).map_err(DispatchError::Protocol)?;
+                    let item = Item { id, role: Role::User, call_id: String::new(), parts };
+                    self.add_item(state, item, echo, host)?;
                 }
-                self.emit_user_item(state, Value::Object(echo), host)?;
                 Ok(false)
             }
             "response.create" => {
@@ -1682,6 +1714,11 @@ fn decode_audio_pcm(audio: Option<&Value>) -> Result<Vec<u8>, String> {
 
 /// Strict canonical base64 of an even number of bytes, at most `limit`.
 pub(crate) fn decode_pcm16(text: &str, limit: usize) -> Option<Vec<u8>> {
+    decode_base64(text, limit).filter(|pcm| pcm.len().is_multiple_of(2))
+}
+
+/// Strict canonical base64 of at most `limit` bytes.
+fn decode_base64(text: &str, limit: usize) -> Option<Vec<u8>> {
     let bytes = text.as_bytes();
     if !bytes.len().is_multiple_of(4) || bytes.len() / 4 > limit.div_ceil(3) {
         return None;
@@ -1692,7 +1729,7 @@ pub(crate) fn decode_pcm16(text: &str, limit: usize) -> Option<Vec<u8>> {
     out.resize(cap, 0);
     let written = gufo_base64::decode(bytes, true, limit, &mut out).ok()?;
     out.truncate(written);
-    out.len().is_multiple_of(2).then_some(out)
+    Some(out)
 }
 
 #[cfg(test)]
@@ -1808,21 +1845,21 @@ fn parse_response_options(resp: &Object, settings: &mut Settings) -> Result<(), 
     Ok(())
 }
 
-/// The text of a system message: its `input_text` parts.
-fn system_text(item: &Object) -> Result<String, String> {
+/// The `input_text` parts of a system message.
+fn system_text(item: &Object) -> Result<Vec<String>, String> {
     let err = || "a system message has input_text content".to_string();
     let content = item
         .get("content")
         .and_then(Value::as_array)
         .filter(|parts| !parts.is_empty())
         .ok_or_else(err)?;
-    let mut text = String::new();
+    let mut text = Vec::new();
     for part in content {
         let part = check_object_members(part, &["type", "text"], "content part")?;
         if member_str(part, "type") != "input_text" {
             return Err(err());
         }
-        text.push_str(member_str(part, "text"));
+        text.push(member_str(part, "text").to_string());
     }
     Ok(text)
 }
@@ -2029,6 +2066,10 @@ mod tests {
         recorded_bytes: usize,
         no_response_options: bool,
         duplex_ready: Option<bool>,
+        item_features: ItemFeatures,
+        items: Vec<Item>,
+        refuse_items: bool,
+        read: Vec<String>,
     }
 
     impl Host for FakeHost {
@@ -2087,21 +2128,35 @@ mod tests {
             Ok(())
         }
 
-        fn add_user_text(&mut self, text: &str) -> Result<(), String> {
-            self.user_texts.push(text.to_string());
+        fn item_features(&self) -> ItemFeatures {
+            self.item_features
+        }
+
+        fn add_item(&mut self, item: &Item) -> Result<(), String> {
+            if self.refuse_items {
+                return Err("no room".into());
+            }
+            let text = |part: &Part| match part {
+                Part::Text(text) => text.clone(),
+                Part::Image { .. } => String::new(),
+            };
+            let text: String = item.parts.iter().map(text).collect();
+            match item.role {
+                Role::Tool if self.refuse_controls => return Err("result refused".into()),
+                Role::Tool => self.duplex_results.push((item.call_id.clone(), text)),
+                Role::User => self.user_texts.push(text),
+                Role::System => {}
+            }
+            self.items.push(item.clone());
             Ok(())
+        }
+
+        fn take_consumed_items(&mut self) -> Result<Vec<String>, String> {
+            Ok(std::mem::take(&mut self.read))
         }
 
         fn add_tool_outputs(&mut self, outputs: &[String]) -> Result<(), String> {
             self.tool_outputs.push(outputs.to_vec());
-            Ok(())
-        }
-
-        fn add_tool_output(&mut self, id: &str, output: &str) -> Result<(), String> {
-            if self.refuse_controls {
-                return Err("result refused".into());
-            }
-            self.duplex_results.push((id.into(), output.into()));
             Ok(())
         }
 
@@ -2150,6 +2205,7 @@ mod tests {
     mod duplex;
     mod duplex_control;
     mod duplex_info;
+    mod items;
     mod turns;
 
     // Open WebUI 0.13 voice calls: input transcription, a voice, server turn

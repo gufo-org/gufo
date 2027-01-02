@@ -1,4 +1,4 @@
-use super::{DuplexState, Settings, Transcription, VadSettings};
+use super::{DuplexState, Item, ItemFeatures, Settings, Transcription, VadSettings};
 
 pub trait Host {
     fn send_event(&mut self, json: &str) -> bool;
@@ -14,9 +14,15 @@ pub trait Host {
     fn interrupt(&mut self) -> Result<(), String> {
         Err("this conversation cannot be interrupted".into())
     }
-    /// One asynchronous duplex result, identified by the original call.
-    fn add_tool_output(&mut self, _call_id: &str, _output: &str) -> Result<(), String> {
-        Err("this conversation cannot accept duplex tool results".into())
+    fn item_features(&self) -> ItemFeatures {
+        ItemFeatures::default()
+    }
+    /// A user message, a system message with `system_messages`, or one
+    /// asynchronous duplex result. The only place to refuse it.
+    fn add_item(&mut self, item: &Item) -> Result<(), String>;
+    /// IDs of accepted items the model has read since the last call.
+    fn take_consumed_items(&mut self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
     }
     fn configure(&mut self, settings: &Settings) -> Result<(), String>;
     fn on_vad_settings(&mut self, vad: Option<VadSettings>);
@@ -25,7 +31,7 @@ pub trait Host {
     fn commit_audio(&mut self) -> Result<bool, String>;
     fn clear_audio(&mut self) -> Result<(), String>;
     fn truncate_reply(&mut self, samples: usize) -> Result<(), String>;
-    fn add_user_text(&mut self, text: &str) -> Result<(), String>;
+    /// Turn-based results, in order.
     fn add_tool_outputs(&mut self, outputs: &[String]) -> Result<(), String>;
     /// Whether `name` names the served model (`audio.input.transcription.model`).
     fn serves_model(&mut self, name: &str) -> bool;

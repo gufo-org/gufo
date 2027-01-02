@@ -409,7 +409,10 @@ public:
     return model_.audio_open(conversation_.get());
   }
   bool AddUserText(std::string_view text, std::string* error) override {
-    return Ask(error, model_.add_user_text, ServeBytes(text));
+    const GufoAudioItemPart part{.text = ServeBytes(text)};
+    const GufoAudioItem item{
+        .role = GUFO_AUDIO_ITEM_USER, .parts = &part, .part_count = 1};
+    return Ask(error, model_.add_item, &item);
   }
   bool AddToolOutputs(std::span<const std::string> outputs,
                       std::string* error) override {
@@ -441,8 +444,12 @@ public:
   }
   bool AddToolOutput(std::string_view call_id, std::string_view output,
                      std::string* error) override {
-    return Ask(error, model_.add_tool_output, ServeBytes(call_id),
-               ServeBytes(output));
+    const GufoAudioItemPart part{.text = ServeBytes(output)};
+    const GufoAudioItem item{.role = GUFO_AUDIO_ITEM_TOOL,
+                             .call_id = ServeBytes(call_id),
+                             .parts = &part,
+                             .part_count = 1};
+    return Ask(error, model_.add_item, &item);
   }
   bool Respond(const Settings& settings, const Callbacks& callbacks,
                Reply* reply, std::string* error) override {

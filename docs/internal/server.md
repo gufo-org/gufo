@@ -812,7 +812,8 @@ item when it is a user message that nothing followed and the conversation
 implements `DeleteUserTurn`; other requests get an error event. System
 message items (`role: "system"`, `input_text` parts) join the session's
 instructions in order until deleted; while the user speaks they apply once
-the turn closes. `response.create` takes `metadata` (echoed in
+the turn closes. With `item_features().system_messages` they are messages
+instead, as described below. `response.create` takes `metadata` (echoed in
 `response.created` and `response.done`) and, when the conversation supports
 response options, `instructions` for that reply, `tool_choice` `none` or
 `tools: []` (the session's tools may be repeated), and `conversation: "none"`
@@ -846,6 +847,27 @@ share the queue byte limit and take priority over waiting audio. The worker
 calls `Interrupt` between provider calls, including after an append before
 it streams a reply. Bound work inside `AppendAudio` as it cannot poll
 for cancellation. Clients should flush playback immediately.
+
+User messages, system messages and continuous tool results reach
+`VoiceConversation::AddItem` with their ID. The default forwards text to
+`AddUserText` or `AddToolOutput`. Turn-based tool results still arrive
+together through `AddToolOutputs`. `item_features()` is read once on open and
+sent as [`item_features`](../server/audio.md#pictures-system-messages-and-consumed-items)
+in the session, beside `duplex`; clients see it when one feature is true.
+
+- `images`: `AddItem` also gets pictures, as the encoded file with a detail of
+  low, high or auto. Gufo checks the data URL, its media type and its base64,
+  at most 3 MiB per message, but doesn't decode the file.
+- `system_messages`: a system item goes to `AddItem` and `Configure` isn't
+  called. In a turn-based conversation it can't arrive while the user speaks.
+- `consumed`: the worker calls `TakeConsumedItems` after each event, before it
+  starts a reply, and after each `Respond`. It sends
+  `conversation.item.consumed` once per accepted item and ignores other IDs. An
+  ID can't be reused while its item is unread.
+
+`AddItem` is the only place to refuse an item, so check it completely there,
+including whether there is room. An accepted item waits until the model reads
+it, also across `Interrupt` and `ClearAudio`.
 
 `POST /v1/systemone` (`gufo serve decision`) answers one JSON decision
 request with the loaded model; a `model` field, when present, must name it.
