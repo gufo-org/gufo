@@ -494,6 +494,15 @@ impl Listener for OnlyPieces<'_> {
         self.0.piece(text, logprobs)
     }
 
+    fn piece_with_held(
+        &mut self,
+        text: &[u8],
+        logprobs: Option<&[crate::result::Logprob]>,
+        held: Option<usize>,
+    ) -> bool {
+        self.0.piece_with_held(text, logprobs, held)
+    }
+
     fn progress(&mut self, _: gufo_text_scheduler::Progress) -> bool {
         true
     }

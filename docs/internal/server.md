@@ -1421,6 +1421,8 @@ token. Streaming choices carry the same metadata beside `delta`.
 Raw Completions accepts an integer `logprobs` from 0 to 20. Its choices
 return parallel `tokens`, `token_logprobs`, `top_logprobs`, and `text_offset`
 arrays. Offsets count Unicode characters and continue across streaming chunks.
+When a stop sequence matches, scored tokens can belong to the hidden stop text;
+their offsets then lie past the returned text.
 Zero requests only the selected token. Omitted/null settings disable collection;
 Chat also accepts `false`. Positive Chat `top_logprobs` requires `logprobs: true`.
 
