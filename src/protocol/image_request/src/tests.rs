@@ -106,6 +106,9 @@ fn grids_round_ties_to_even() {
     assert_eq!(size::init_canvas(2172, 2172), (2144, 2144));
     assert_eq!(size::init_canvas(1, 1), (32, 32));
     assert_eq!((size::other(512, 64, 48), size::other(512, 48, 64)), (384, 672));
+    assert_eq!(size::other(4096, 1, 1_000_000), i32::MAX);
+    assert_eq!(size::other(32769, 1, 65535), i32::MAX);
+    assert_eq!(size::grid(i32::MAX), i32::MAX);
 }
 
 #[test]
@@ -214,6 +217,14 @@ fn sdapi_numbers_and_order() {
     let options =
         json(Api::Img2img, r#"{"prompt":"p","init_images":["64,48"],"width":512}"#).unwrap();
     assert_eq!((options.width, options.height, options.strength), (512, 384, 0.75));
+    // Extreme init-image aspect ratios saturate instead of overflowing i32,
+    // leaving gufo_image_service::check to reject the oversized side.
+    let tall =
+        json(Api::Img2img, r#"{"prompt":"p","init_images":["1,1000000"],"width":4096}"#).unwrap();
+    assert_eq!((tall.width, tall.height), (4096, i32::MAX));
+    let wide =
+        json(Api::Img2img, r#"{"prompt":"p","init_images":["65535,1"],"height":32769}"#).unwrap();
+    assert_eq!((wide.width, wide.height), (i32::MAX, 32769));
 }
 
 #[test]
