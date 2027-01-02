@@ -1175,7 +1175,7 @@ struct Encoder::Impl {
     auto gated = [&](std::uint16_t* out, std::size_t out_w,
                      const std::uint16_t* add, std::size_t add_stride) {
       return [=](int t0, int n_rows, int n0, int w, const std::uint16_t* tile) {
-        float buf[128], res[kGateBlock], side[128];
+        float buf[128], res[128], side[128];
         for (int i = 0; i < n_rows; ++i) {
           const std::size_t r = std::size_t(t0 + i);
           host::Bf16ToFloat(tile + std::size_t(i) * 128, buf, std::size_t(w));
