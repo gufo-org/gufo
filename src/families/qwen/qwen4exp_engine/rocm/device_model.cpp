@@ -1769,7 +1769,8 @@ bool DeviceModel::KeepDraftSketch(const void* q4k, std::uint32_t rows,
 
 bool DeviceModel::SetDraftVocab(
     std::uint32_t prefix_rows, std::vector<std::int32_t> specials,
-    std::vector<std::vector<std::int32_t>> extension, std::string* error_msg) {
+    std::vector<std::vector<std::int32_t>> extension, std::string* error_msg,
+    bool skip_prefix_copy) {
   const auto fail = [&](const std::string& message) {
     if (error_msg != nullptr)
       *error_msg = message;
@@ -1827,38 +1828,72 @@ bool DeviceModel::SetDraftVocab(
   draft_output_ = head;
   draft_output_.rows = prefix_rows;
   if (head.type == core::GgmlType::kQ8_0 && head.cols % 256 == 0) {
-    // Drafts read a Q4_K copy of the Q8_0 prefix: the head is the larger
-    // part of each draft step's weight traffic, and its proposals are
-    // verified, so this changes acceptance only. Each row of the copy is
-    // the same at any batch width.
-    const std::size_t bytes =
-        std::size_t{prefix_rows} * (head.cols / 256) * 144;
-    void* q4k = nullptr;
-    if (!Keep(&q4k, bytes + kTailMargin))
-      return fail("device allocation failed for the Q4_K draft head");
-    if (!planned_) {
-      QuantizeQ8_0ToQ4K(head.data, q4k, prefix_rows, head.cols, nullptr);
-      if (hipMemsetAsync(static_cast<std::uint8_t*>(q4k) + bytes, 0,
-                         kTailMargin, nullptr) != hipSuccess ||
-          hipStreamSynchronize(nullptr) != hipSuccess)
-        return fail("Q4_K draft head quantization failed");
+    if (skip_prefix_copy) {
+      // The MTP prefix will be shortlisted directly from head_sketch_ and
+      // rescored against target_head(), so we omit the Q4_K prefix copy and
+      // its 2.25-bit sketch. Keep only the extension sketch (and its tiny
+      // counter words) when script extensions are present.
+      if (head.cols <= 3072 && draft_extension_.count != 0) {
+        const auto counter_words =
+            static_cast<std::size_t>(qwen4exp_mmq_q4_K_sketch_counters());
+        void* counters = nullptr;
+        if (!Keep(&counters, counter_words * sizeof(std::uint32_t)))
+          return fail("device allocation failed for draft extension counters");
+        if (!planned_ &&
+            (hipMemsetAsync(counters, 0, counter_words * sizeof(std::uint32_t),
+                            nullptr) != hipSuccess ||
+             hipStreamSynchronize(nullptr) != hipSuccess))
+          return fail("draft extension counters failed");
+        draft_sketch_.counters = static_cast<std::uint32_t*>(counters);
+        if (!KeepDraftSketch(draft_extension_.rows, draft_extension_.count,
+                             head.cols, false, &draft_extension_.sketch,
+                             error_msg))
+          return false;
+      }
+    } else {
+      // Drafts read a Q4_K copy of the Q8_0 prefix: the head is the larger
+      // part of each draft step's weight traffic, and its proposals are
+      // verified, so this changes acceptance only. Each row of the copy is
+      // the same at any batch width.
+      const std::size_t bytes =
+          std::size_t{prefix_rows} * (head.cols / 256) * 144;
+      void* q4k = nullptr;
+      if (!Keep(&q4k, bytes + kTailMargin))
+        return fail("device allocation failed for the Q4_K draft head");
+      if (!planned_) {
+        QuantizeQ8_0ToQ4K(head.data, q4k, prefix_rows, head.cols, nullptr);
+        if (hipMemsetAsync(static_cast<std::uint8_t*>(q4k) + bytes, 0,
+                           kTailMargin, nullptr) != hipSuccess ||
+            hipStreamSynchronize(nullptr) != hipSuccess)
+          return fail("Q4_K draft head quantization failed");
+      }
+      draft_output_.data = q4k;
+      draft_output_.type = core::GgmlType::kQ4_K;
+      // Greedy drafts find their argmax candidates in a two-bit sketch of
+      // these rows and rescore only those (Executor::DraftLogits), and so in
+      // one of the extension's, which can hold half as many rows again.
+      if (head.cols <= 3072 &&
+          (!KeepDraftSketch(q4k, prefix_rows, head.cols, true, &draft_sketch_,
+                            error_msg) ||
+           (draft_extension_.count != 0 &&
+            !KeepDraftSketch(draft_extension_.rows, draft_extension_.count,
+                             head.cols, false, &draft_extension_.sketch,
+                             error_msg))))
+        return false;
     }
-    draft_output_.data = q4k;
-    draft_output_.type = core::GgmlType::kQ4_K;
-    // Greedy drafts find their argmax candidates in a two-bit sketch of
-    // these rows and rescore only those (Executor::DraftLogits), and so in one
-    // of the extension's, which can hold half as many rows again.
-    if (head.cols <= 3072 &&
-        (!KeepDraftSketch(q4k, prefix_rows, head.cols, true, &draft_sketch_,
-                          error_msg) ||
-         (draft_extension_.count != 0 &&
-          !KeepDraftSketch(draft_extension_.rows, draft_extension_.count,
-                           head.cols, false, &draft_extension_.sketch,
-                           error_msg))))
-      return false;
   }
   draft_specials_ = std::move(specials);
   return true;
+}
+
+bool DeviceModel::HeadSketchEligible(bool planar) const noexcept {
+  if (tp_world_size_ != 1)
+    return false;
+  if (!planar && output_bf16_.empty())
+    return false;
+  const DeviceTensor& head = target_head();
+  return qwen4exp_mmq_head_sketch_bytes(static_cast<int>(head.rows),
+                                        static_cast<int>(head.cols)) != 0;
 }
 
 bool DeviceModel::Keep(void** pointer, std::size_t bytes) {
@@ -1946,6 +1981,16 @@ bool DeviceModel::AddHeadSketch(std::string* error_msg) {
       *error_msg = "device allocation failed for the output head sketch";
     return false;
   }
+  const std::size_t mtp_table_bytes =
+      !draft_output_.empty() ? qwen4exp_mmq_mtp_draft_table_bytes(
+                                   static_cast<int>(draft_output_.rows), cols)
+                             : 0;
+  void* mtp_table = nullptr;
+  if (mtp_table_bytes != 0 && !Keep(&mtp_table, mtp_table_bytes)) {
+    if (error_msg != nullptr)
+      *error_msg = "device allocation failed for the MTP draft shortlist table";
+    return false;
+  }
   head_sketched_ = planned_;
   if (planned_)
     return true;
@@ -1961,6 +2006,24 @@ bool DeviceModel::AddHeadSketch(std::string* error_msg) {
   if (status == 0) {
     head_sketch_ = sketch;
     head_sketched_ = true;
+    if (mtp_table_bytes != 0) {
+      if (qwen4exp_mmq_mtp_draft_table_build(
+              sketch, rows, static_cast<int>(draft_output_.rows), cols,
+              mtp_table, nullptr) != 0 ||
+          hipStreamSynchronize(nullptr) != hipSuccess) {
+        if (error_msg != nullptr)
+          *error_msg = "MTP draft shortlist table build failed";
+        return false;
+      }
+      mtp_draft_table_ = mtp_table;
+    }
+  } else if (output_q6k_.empty() && output_bf16_.empty() && head_planar_ &&
+             draft_output_.data == output_.data) {
+    // SetDraftVocab skipped the Q4_K prefix copy expecting head_sketch_ to
+    // drive the MTP shortlist, and output_ was converted in place to planar
+    // Q8_0p. Drop the prefix view so fallback drafts score the full planar
+    // output_ head rather than treating planar bytes as raw Q8_0.
+    draft_output_ = {};
   }
   return true;
 }

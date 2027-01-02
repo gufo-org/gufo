@@ -1445,6 +1445,27 @@ private:
                   std::uint32_t n_tokens, std::string* error_msg) const;
   bool MoeBatch(const DeviceLayer& l, const float* x, float* out,
                 std::uint32_t rows, std::string* error) const;
+  /// Whether the MTP draft-head shortlist over head_sketch_ is ready.
+  [[nodiscard]] bool MtpShortlistReady() const noexcept;
+  /// Target head format enum (QWEN4EXP_MMQ_MTP_HEAD_*) and pointer for MTP
+  /// shortlist exact rescoring, or {-1, nullptr} if unavailable.
+  [[nodiscard]] std::pair<int, const void*> MtpShortlistHead() const noexcept;
+  struct MtpShortlistItem {
+    const Session* session;
+    std::int32_t* token_out;
+    MtpCandidateLogits* cand_out;
+  };
+  /// Scores the draft prefix, per-session draft tables and optional script
+  /// extensions for 1..8 MTP sessions via head_sketch_ + target_head() exact
+  /// rescoring, writing greedy token/confidence and/or top-64 candidates.
+  bool MtpShortlistBatch(const float* x,
+                         std::span<const MtpShortlistItem> items,
+                         float* ext_scratch, std::size_t ext_stride,
+                         std::string* error_msg) const;
+  /// Scores only the session's active draft_extension() runs into `logits`.
+  bool DraftExtensionLogits(const Session& session, const float* x,
+                            float* logits, std::uint32_t* sketch_max,
+                            std::string* error_msg) const;
   /// Whether a draft of `session` requesting the small head gets it.
   bool UseDraftSubset(const Session& session, bool requested) const noexcept {
     return requested && !model_->draft_output().empty() &&
@@ -2018,6 +2039,7 @@ private:
   static constexpr std::size_t kCompactPenaltyLimit = 4096;
   std::uint32_t* verification_ids_{nullptr};
   std::uint32_t* verification_scratch_ids_{nullptr};
+  std::byte* mtp_shortlist_scratch_{nullptr};
   std::uint32_t* verification_allowed_masks_{nullptr};
   std::uint32_t* verification_allowed_masks_host_{nullptr};
   sampling::LogitCandidate* verification_candidates_{nullptr};

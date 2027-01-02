@@ -713,6 +713,53 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
       return false;
     if (!AnyActive(items))
       return true;
+    if (subset_rows != 0 && MtpShortlistReady()) {
+      for (std::uint32_t r = 0; r < subset_rows; r += kDecodeRows) {
+        const auto count = std::min(kDecodeRows, subset_rows - r);
+        std::array<MtpShortlistItem, kDecodeRows> sl_items{};
+        for (std::uint32_t i = 0; i < n; ++i) {
+          if (slot[i] < r || slot[i] >= r + count)
+            continue;
+          const auto local = slot[i] - r;
+          sl_items[local] = {
+              .session = items[i].session,
+              .token_out = items[i].output.candidates == nullptr
+                               ? reinterpret_cast<std::int32_t*>(
+                                     batch_candidates_host_[i].ids.data())
+                               : nullptr,
+              .cand_out = items[i].output.candidates != nullptr
+                              ? batch_candidates_host_ + i
+                              : nullptr};
+        }
+        if (!MtpShortlistBatch(
+                base.mixed + std::size_t{r} * prefix_head.cols,
+                std::span<const MtpShortlistItem>{sl_items.data(), count},
+                batch_logits_, model_->draft_extension().count, error))
+          return false;
+      }
+      if (subset_rows != n &&
+          !DenseBatch(full_head,
+                      base.mixed + std::size_t{subset_rows} * full_head.cols,
+                      batch_logits_ + std::size_t{subset_rows} * kSmall,
+                      n - subset_rows, error))
+        return false;
+      for (std::uint32_t i = 0; i < n; ++i) {
+        if (slot[i] < subset_rows)
+          continue;
+        if (!items[i].session->CheckCancellation(nullptr))
+          continue;
+        if (items[i].output.candidates == nullptr)
+          SelectDraftToken(logits_of(i), s_.mtp_argmax,
+                           reinterpret_cast<std::int32_t*>(
+                               batch_candidates_host_[i].ids.data()),
+                           rows_of(i), DraftIds{}, stream_);
+        else
+          SelectDraftCandidates(logits_of(i), s_.mtp_scratch_ids,
+                                batch_candidates_host_ + i, rows_of(i),
+                                DraftIds{}, stream_);
+      }
+      return true;
+    }
     if (subset_rows != 0) {
       float* staged =
           batch_logits_ + capacity - std::size_t{subset_rows} * prefix;

@@ -899,6 +899,12 @@ bool Executor::TakeBuffers(hip::BufferSink& sink) {
       verification_penalty_capacity_ = rows * kCompactPenaltyLimit;
       verification_penalty_host_.reserve(verification_penalty_capacity_);
     }
+    if (model_->has_mtp() && model_->has_head_sketch() &&
+        !model_->draft_output().empty()) {
+      mtp_shortlist_scratch_ =
+          sink.Take<std::byte>(qwen4exp_mmq_mtp_shortlist_scratch_bytes(
+              static_cast<int>(model_->draft_table_rows())));
+    }
   }
   if (model_->head_screens() && !AllocateScreen(sink))
     return false;
@@ -1716,6 +1722,151 @@ DeviceTensor Executor::DraftTable(const Session& session) const noexcept {
 bool Executor::SketchedExtension(const Session& session) const noexcept {
   return model_->draft_extension().sketch.codes != nullptr &&
          session.mtp_.draft_table_rows > model_->draft_table_rows();
+}
+
+bool Executor::DraftExtensionLogits(const Session& session, const float* x,
+                                    float* logits, std::uint32_t* sketch_max,
+                                    std::string* error_msg) const {
+  const auto& extension = model_->draft_extension();
+  const bool sketched = SketchedExtension(session);
+  std::uint32_t done = model_->draft_table_rows();
+  return ForEachExtensionRun(
+      extension.offsets, session.mtp_.draft_extension,
+      [&](std::uint32_t first, std::uint32_t count) {
+        float* out = logits + (done - model_->draft_table_rows());
+        done += count;
+        auto* q4k = extension.rows + std::size_t{first} * extension.row_bytes;
+        if (sketched) {
+          const auto& sketch = extension.sketch;
+          const std::uint32_t cols = model_->draft_output().cols;
+          const std::size_t group = std::size_t{first} * (cols / 32);
+          Q8Input q;
+          if (!Quantize(x, 1, cols, &q, error_msg))
+            return false;
+          if (qwen4exp_mmq_q4_K_sketch_vec_preq(
+                  static_cast<const DraftSketchGroup*>(sketch.codes) + group,
+                  static_cast<const std::uint8_t*>(sketch.scales) + group,
+                  sketch.row_scales + first, q4k, q.data, out,
+                  model_->draft_sketch().counters, static_cast<int>(count),
+                  static_cast<int>(cols), kDraftSketchMargin, stream_,
+                  sketch_max, done < session.mtp_.draft_table_rows) != 0) {
+            AssignError(error_msg, "draft extension sketch failed");
+            return false;
+          }
+          return true;
+        }
+        DeviceTensor rows = model_->draft_source();
+        rows.data = q4k;
+        rows.type = extension.type;
+        rows.rows = count;
+        rows.c12 = nullptr;
+        rows.c12_side = nullptr;
+        rows.c11 = {};
+        return Dense(rows, x, out, 1, error_msg);
+      });
+}
+
+std::pair<int, const void*> Executor::MtpShortlistHead() const noexcept {
+  if (!model_->output_q6k().empty() && model_->head_planar())
+    return {QWEN4EXP_MMQ_MTP_HEAD_Q6_KP, model_->output_q6k().data};
+  if (!model_->output_bf16().empty())
+    return {QWEN4EXP_MMQ_MTP_HEAD_BF16, model_->output_bf16().data};
+  if (model_->head_planar())
+    return {QWEN4EXP_MMQ_MTP_HEAD_Q8_0P, model_->output().data};
+  return {-1, nullptr};
+}
+
+bool Executor::MtpShortlistReady() const noexcept {
+  return mtp_shortlist_scratch_ != nullptr &&
+         model_->head_sketch() != nullptr &&
+         model_->mtp_draft_table() != nullptr &&
+         !model_->draft_output().empty() && MtpShortlistHead().first >= 0;
+}
+
+bool Executor::MtpShortlistBatch(const float* x,
+                                 std::span<const MtpShortlistItem> items,
+                                 float* ext_scratch, std::size_t ext_stride,
+                                 std::string* error_msg) const {
+  const int n = static_cast<int>(items.size());
+  if (n < 1 || n > QWEN4EXP_MMQ_MTP_MAX_TOKENS) {
+    AssignError(error_msg, "invalid MTP shortlist batch size");
+    return false;
+  }
+  const auto [head_fmt, head_data] = MtpShortlistHead();
+  const auto& target = model_->target_head();
+  const int head_rows = static_cast<int>(target.rows);
+  const int cols = static_cast<int>(target.cols);
+  const int prefix = static_cast<int>(model_->draft_output().rows);
+  const int table_cap = static_cast<int>(model_->draft_table_rows());
+
+  Q8Input q{};
+  if (head_fmt != QWEN4EXP_MMQ_MTP_HEAD_BF16 &&
+      !Quantize(x, static_cast<std::uint32_t>(n),
+                static_cast<std::uint32_t>(cols), &q, error_msg))
+    return false;
+
+  qwen4exp_mmq_mtp_batch batch{};
+  batch.count = n;
+  std::uint32_t ext_mask = 0;
+  std::uint32_t any_ext_mask = 0;
+  for (int t = 0; t < n; ++t) {
+    const auto& item = items[static_cast<std::size_t>(t)];
+    auto& seq = batch.seq[t];
+    seq.table_ids = item.session->mtp_.draft_ids;
+    seq.table_rows = table_cap;
+    seq.token_out = item.token_out;
+    if (item.cand_out != nullptr) {
+      seq.cand_ids_out = item.cand_out->ids.data();
+      seq.cand_logits_out = item.cand_out->logits.data();
+      seq.cand_size_out = &item.cand_out->size;
+    }
+    if (item.session->mtp_.draft_table_rows > model_->draft_table_rows()) {
+      any_ext_mask |= 1U << t;
+      if (SketchedExtension(*item.session))
+        ext_mask |= 1U << t;
+    }
+  }
+
+  std::uint32_t* ext_max_words =
+      ext_mask != 0 && model_->draft_sketch().counters != nullptr
+          ? model_->draft_sketch().counters + 2
+          : nullptr;
+
+  if (qwen4exp_mmq_mtp_shortlist_score(
+          model_->head_sketch(), model_->mtp_draft_table(), head_data, head_fmt,
+          head_rows, prefix, cols, x, q.data, n, &batch, mtp_shortlist_scratch_,
+          table_cap, ext_max_words, ext_mask, stream_) != 0) {
+    AssignError(error_msg, "MTP shortlist score failed");
+    return false;
+  }
+
+  if (any_ext_mask != 0) {
+    for (int t = 0; t < n; ++t) {
+      if ((any_ext_mask >> t & 1U) == 0U)
+        continue;
+      const auto& item = items[static_cast<std::size_t>(t)];
+      float* ext_out = ext_scratch + static_cast<std::size_t>(t) * ext_stride;
+      std::uint32_t* max_word =
+          ext_max_words != nullptr && (ext_mask >> t & 1U) != 0U
+              ? ext_max_words + t
+              : nullptr;
+      if (!DraftExtensionLogits(*item.session,
+                                x + static_cast<std::size_t>(t) * cols, ext_out,
+                                max_word, error_msg))
+        return false;
+      batch.seq[t].ext_logits = ext_out;
+      batch.seq[t].ext_ids = item.session->mtp_.draft_ids + table_cap;
+      batch.seq[t].ext_rows =
+          static_cast<int>(item.session->mtp_.draft_table_rows) - table_cap;
+    }
+  }
+
+  if (qwen4exp_mmq_mtp_shortlist_finish(
+          n, prefix, &batch, mtp_shortlist_scratch_, table_cap, stream_) != 0) {
+    AssignError(error_msg, "MTP shortlist finish failed");
+    return false;
+  }
+  return true;
 }
 
 bool Executor::DraftTableLogits(const Session& session, const float* x,

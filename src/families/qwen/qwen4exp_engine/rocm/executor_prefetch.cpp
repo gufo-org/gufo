@@ -81,8 +81,25 @@ void Executor::Prefetch(std::uint32_t n_tokens, const DeviceTensor* a,
 }
 
 void Executor::PrefetchDraftHead() const {
+  if (!decode_prefetch_ || prefill_phase)
+    return;
+  if (const void* mtp_table = model_->mtp_draft_table(); mtp_table != nullptr) {
+    PrefetchRanges ranges;
+    ranges.data[0] = mtp_table;
+    ranges.bytes[0] =
+        std::min(kPrefetchDraftBytes,
+                 qwen4exp_mmq_mtp_draft_lead_bytes(
+                     static_cast<int>(model_->draft_output().rows),
+                     static_cast<int>(model_->draft_output().cols)) /
+                     16 * 16);
+    if (ranges.bytes[0] == 0)
+      return;
+    ranges.count = 1;
+    QueuePrefetch(ranges, kPrefetchBlocks);
+    return;
+  }
   const auto& sketch = model_->draft_sketch();
-  if (!decode_prefetch_ || prefill_phase || sketch.codes == nullptr)
+  if (sketch.codes == nullptr)
     return;
   PrefetchRanges ranges;
   ranges.data[0] = sketch.codes;

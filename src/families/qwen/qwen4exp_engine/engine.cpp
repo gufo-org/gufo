@@ -273,15 +273,6 @@ std::shared_ptr<Model> Model::Load(
          !m->device_->UseDraftSource(rocm::FromTensor(head), error_msg)))
       return nullptr;
   }
-  if (vocab.used &&
-      !m->device_->SetDraftVocab(m->draft_prefix_, std::move(vocab.specials),
-                                 std::move(vocab.groups), error_msg))
-    return nullptr;
-  // Decode steps (Session::DecodeStep, and Evaluate after ExpectSelection)
-  // screen the output head for greedy and top-k selections
-  // (Executor::Forward's `screen`): its planar layout, in its own bytes.
-  // The conversion follows every load-time copy of its rows (draft tables,
-  // the drafter's Q2_K head); the drafter rescores the planar rows.
   std::string planar_error;
   const bool planar_head =
       m->builtin_traversal_ && m->device_->PlanarHeadEligible(&planar_error);
@@ -289,6 +280,17 @@ std::shared_ptr<Model> Model::Load(
     AssignError(error_msg, planar_error);
     return nullptr;
   }
+  const bool skip_prefix_copy =
+      m->builtin_traversal_ && m->device_->HeadSketchEligible(planar_head);
+  if (vocab.used && !m->device_->SetDraftVocab(
+                        m->draft_prefix_, std::move(vocab.specials),
+                        std::move(vocab.groups), error_msg, skip_prefix_copy))
+    return nullptr;
+  // Decode steps (Session::DecodeStep, and Evaluate after ExpectSelection)
+  // screen the output head for greedy and top-k selections
+  // (Executor::Forward's `screen`): its planar layout, in its own bytes.
+  // The conversion follows every load-time copy of its rows (draft tables,
+  // the drafter's Q2_K head); the drafter rescores the planar rows.
   if (dflash &&
       !m->OpenDflash2(options.dflash_model_path, planar_head, error_msg))
     return nullptr;
@@ -354,11 +356,14 @@ Model::ExecutorSetup Model::SetUpExecutor() const {
 void Model::Announce(rocm::DeviceModel& planned,
                      const DraftVocabulary& vocab) const {
   // Information only: whatever cannot be planned here is left to the load.
+  const bool planar = builtin_traversal_ && planned.PlanarHeadEligible(nullptr);
+  const bool skip_prefix_copy =
+      builtin_traversal_ && planned.HeadSketchEligible(planar);
   if (vocab.used)
     (void)planned.SetDraftVocab(draft_prefix_, vocab.specials, vocab.groups,
-                                nullptr);
+                                nullptr, skip_prefix_copy);
   if (builtin_traversal_)
-    (void)planned.PrepareHead(planned.PlanarHeadEligible(nullptr), nullptr);
+    (void)planned.PrepareHead(planar, nullptr);
   auto exec = SetUpExecutor().options;
   hip::CountingSink drafter;
   hip::CountingSink drafter_state;

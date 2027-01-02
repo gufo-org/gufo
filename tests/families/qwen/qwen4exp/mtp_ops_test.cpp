@@ -1025,6 +1025,679 @@ void CheckQ4KSketch(std::uint32_t kCols) {
             << " candidates per input)\n";
 }
 
+void CheckMtpHeadShortlist(std::uint32_t kCols) {
+  constexpr std::uint32_t kRows = 16384;
+  // Non-multiple of 256 to exercise partial trailing shortlist blocks.
+  constexpr std::uint32_t kPrefix = 12301;
+  constexpr std::uint32_t kTable = 1024;
+  constexpr std::uint32_t kExtRows = 257;
+  constexpr std::uint32_t kInputs = 8;
+  const std::uint32_t kBlocks = kCols / 32;
+  std::uint32_t state = 0x517CC1B7U ^ kCols;
+  const auto next = [&] {
+    state = state * 1664525U + 1013904223U;
+    return state >> 8;
+  };
+  std::vector<std::uint8_t> q8(std::size_t{kRows} * kBlocks * 34);
+  for (std::size_t b = 0; b < std::size_t{kRows} * kBlocks; ++b) {
+    const auto d =
+        static_cast<_Float16>(1.0e-4F * static_cast<float>(1 + next() % 60));
+    std::memcpy(&q8[b * 34], &d, 2);
+    for (int i = 0; i < 32; ++i)
+      q8[b * 34 + 2 + i] = static_cast<std::uint8_t>(
+          static_cast<std::int8_t>(static_cast<int>(next() % 255) - 127));
+  }
+  auto head_planar = Allocate<std::uint8_t>(q8.size());
+  CheckHip(
+      hipMemcpy(head_planar.get(), q8.data(), q8.size(), hipMemcpyHostToDevice),
+      "shortlist head upload");
+  if (qwen4exp_mmq_q8_0p_convert(head_planar.get(), kRows, kCols, nullptr) != 0)
+    throw std::runtime_error("shortlist planar convert");
+  const std::size_t sketch_bytes = qwen4exp_mmq_head_sketch_bytes(kRows, kCols);
+  auto sketch = Allocate<std::uint8_t>(sketch_bytes);
+  if (qwen4exp_mmq_q8_0p_head_sketch(head_planar.get(), kRows, kCols,
+                                     sketch.get(), nullptr) != 0)
+    throw std::runtime_error("shortlist head sketch");
+  const std::size_t table_bytes =
+      qwen4exp_mmq_mtp_draft_table_bytes(kPrefix, kCols);
+  auto draft_table = Allocate<std::uint8_t>(table_bytes);
+  if (qwen4exp_mmq_mtp_draft_table_build(sketch.get(), kRows, kPrefix, kCols,
+                                         draft_table.get(), nullptr) != 0)
+    throw std::runtime_error("shortlist table build");
+  auto scratch =
+      Allocate<std::uint8_t>(qwen4exp_mmq_mtp_shortlist_scratch_bytes(kTable));
+
+  // Build per-session draft tables: 32 valid tokens above kPrefix, rest -1.
+  std::vector<std::int32_t> h_tids(std::size_t{kInputs} * kTable, -1);
+  for (std::uint32_t t = 0; t < kInputs; ++t) {
+    for (int k = 0; k < 32; ++k)
+      h_tids[std::size_t{t} * kTable + k] = static_cast<std::int32_t>(
+          kPrefix + (t * 37 + k * 13) % (kRows - kPrefix));
+  }
+  auto d_tids = Allocate<std::int32_t>(h_tids.size());
+  CheckHip(
+      hipMemcpy(d_tids.get(), h_tids.data(),
+                h_tids.size() * sizeof(std::int32_t), hipMemcpyHostToDevice),
+      "shortlist table ids");
+
+  // Build peaked inputs: half peaking in prefix, half peaking in draft_table.
+  std::vector<float> x(std::size_t{kInputs} * kCols);
+  for (std::uint32_t t = 0; t < kInputs; ++t) {
+    const std::uint32_t spike =
+        (t % 2 == 0) ? (next() % kPrefix)
+                     : static_cast<std::uint32_t>(
+                           h_tids[std::size_t{t} * kTable + (t % 32)]);
+    for (std::uint32_t i = 0; i < kCols; ++i) {
+      float v =
+          static_cast<float>(static_cast<int>(next() % 2001) - 1000) / 500.0F;
+      const std::size_t b =
+          (std::size_t{spike} * kBlocks + i / 32) * 34 + 2 + i % 32;
+      v += 0.08F * static_cast<float>(static_cast<std::int8_t>(q8[b]));
+      x[std::size_t{t} * kCols + i] = v;
+    }
+  }
+  auto d_x = Allocate<float>(x.size());
+  auto d_xq8 = Allocate<std::uint8_t>(qwen4exp_mmq_q8_1_bytes(kInputs, kCols));
+  CheckHip(hipMemcpy(d_x.get(), x.data(), x.size() * sizeof(float),
+                     hipMemcpyHostToDevice),
+           "shortlist x");
+  if (qwen4exp_mmq_quantize_q8_1(d_x.get(), d_xq8.get(), kInputs, kCols,
+                                 nullptr) != 0)
+    throw std::runtime_error("shortlist quantize");
+
+  // Exact full-head logits for reference.
+  auto d_exact = Allocate<float>(std::size_t{kInputs} * kRows);
+  if (qwen4exp_mmq_q8_0p_dense_vec_preq(head_planar.get(), d_xq8.get(),
+                                        d_exact.get(), kRows, kInputs, kCols,
+                                        nullptr) != 0)
+    throw std::runtime_error("shortlist exact reference");
+  std::vector<float> h_exact(std::size_t{kInputs} * kRows);
+  CheckHip(hipMemcpy(h_exact.data(), d_exact.get(),
+                     h_exact.size() * sizeof(float), hipMemcpyDeviceToHost),
+           "shortlist exact download");
+
+  // Synthetic extension logits/ids for sessions 2 and 5 (row 5 wins in ext).
+  std::vector<float> h_ext_logits(std::size_t{kInputs} * kExtRows, -10.0F);
+  std::vector<std::int32_t> h_ext_ids(kExtRows);
+  for (std::uint32_t i = 0; i < kExtRows; ++i)
+    h_ext_ids[i] = static_cast<std::int32_t>(kRows + 100 + i);
+  for (std::uint32_t i = 0; i < kExtRows; ++i) {
+    h_ext_logits[2 * kExtRows + i] = -5.0F + 0.01F * static_cast<float>(i);
+    h_ext_logits[5 * kExtRows + i] = -5.0F + 0.01F * static_cast<float>(i);
+  }
+  h_ext_logits[5 * kExtRows + 131] = 250.0F;
+  auto d_ext_logits = Allocate<float>(h_ext_logits.size());
+  auto d_ext_ids = Allocate<std::int32_t>(h_ext_ids.size());
+  auto d_ext_max = Allocate<std::uint32_t>(kInputs);
+  CheckHip(
+      hipMemcpy(d_ext_logits.get(), h_ext_logits.data(),
+                h_ext_logits.size() * sizeof(float), hipMemcpyHostToDevice),
+      "shortlist ext logits");
+  CheckHip(
+      hipMemcpy(d_ext_ids.get(), h_ext_ids.data(),
+                h_ext_ids.size() * sizeof(std::int32_t), hipMemcpyHostToDevice),
+      "shortlist ext ids");
+  CheckHip(hipMemset(d_ext_max.get(), 0, kInputs * sizeof(std::uint32_t)),
+           "shortlist ext max");
+
+  auto d_tok_out = Allocate<std::int32_t>(kInputs * 2);
+  auto d_cids = Allocate<std::uint32_t>(kInputs * QWEN4EXP_MMQ_MTP_CANDIDATES);
+  auto d_cvals = Allocate<float>(kInputs * QWEN4EXP_MMQ_MTP_CANDIDATES);
+  auto d_csize = Allocate<std::size_t>(kInputs);
+
+  qwen4exp_mmq_mtp_batch batch{};
+  batch.count = kInputs;
+  constexpr std::uint32_t kExtMask = (1U << 2) | (1U << 5);
+  for (std::uint32_t t = 0; t < kInputs; ++t) {
+    batch.seq[t].table_ids = d_tids.get() + std::size_t{t} * kTable;
+    batch.seq[t].table_rows = kTable;
+    if ((kExtMask >> t) & 1U) {
+      batch.seq[t].ext_logits = d_ext_logits.get() + std::size_t{t} * kExtRows;
+      batch.seq[t].ext_ids = d_ext_ids.get();
+      batch.seq[t].ext_rows = kExtRows;
+    }
+    batch.seq[t].token_out = d_tok_out.get() + t * 2;
+    batch.seq[t].cand_ids_out =
+        d_cids.get() + std::size_t{t} * QWEN4EXP_MMQ_MTP_CANDIDATES;
+    batch.seq[t].cand_logits_out =
+        d_cvals.get() + std::size_t{t} * QWEN4EXP_MMQ_MTP_CANDIDATES;
+    batch.seq[t].cand_size_out = d_csize.get() + t;
+  }
+  if (qwen4exp_mmq_mtp_shortlist_score(
+          sketch.get(), draft_table.get(), head_planar.get(),
+          QWEN4EXP_MMQ_MTP_HEAD_Q8_0P, kRows, kPrefix, kCols, d_x.get(),
+          d_xq8.get(), kInputs, &batch, scratch.get(), kTable, d_ext_max.get(),
+          kExtMask, nullptr) != 0 ||
+      qwen4exp_mmq_mtp_shortlist_finish(kInputs, kPrefix, &batch, scratch.get(),
+                                        kTable, nullptr) != 0)
+    throw std::runtime_error("shortlist Q8_0P batch failed");
+
+  std::vector<std::int32_t> batch_tok(kInputs * 2);
+  std::vector<std::uint32_t> batch_cids(kInputs * QWEN4EXP_MMQ_MTP_CANDIDATES);
+  std::vector<float> batch_cvals(kInputs * QWEN4EXP_MMQ_MTP_CANDIDATES);
+  std::vector<std::size_t> batch_csize(kInputs);
+  std::vector<std::uint32_t> h_ext_max(kInputs);
+  CheckHip(
+      hipMemcpy(batch_tok.data(), d_tok_out.get(),
+                batch_tok.size() * sizeof(std::int32_t), hipMemcpyDeviceToHost),
+      "tok dl");
+  CheckHip(hipMemcpy(batch_cids.data(), d_cids.get(),
+                     batch_cids.size() * sizeof(std::uint32_t),
+                     hipMemcpyDeviceToHost),
+           "cids dl");
+  CheckHip(hipMemcpy(batch_cvals.data(), d_cvals.get(),
+                     batch_cvals.size() * sizeof(float), hipMemcpyDeviceToHost),
+           "cvals dl");
+  CheckHip(hipMemcpy(batch_csize.data(), d_csize.get(),
+                     batch_csize.size() * sizeof(std::size_t),
+                     hipMemcpyDeviceToHost),
+           "csize dl");
+  CheckHip(hipMemcpy(h_ext_max.data(), d_ext_max.get(),
+                     h_ext_max.size() * sizeof(std::uint32_t),
+                     hipMemcpyDeviceToHost),
+           "ext_max dl");
+
+  const auto order_word = [](float v) -> std::uint32_t {
+    std::uint32_t u = 0;
+    std::memcpy(&u, &v, sizeof(u));
+    return (u & 0x80000000U) != 0U ? ~u : (u | 0x80000000U);
+  };
+  for (std::uint32_t t = 0; t < kInputs; ++t) {
+    if (((kExtMask >> t) & 1U) != 0U) {
+      float pref_max = -std::numeric_limits<float>::infinity();
+      for (std::uint32_t r = 0; r < kPrefix; ++r)
+        pref_max = std::max(pref_max, h_exact[std::size_t{t} * kRows + r]);
+      if (h_ext_max[t] != order_word(pref_max))
+        throw std::runtime_error("WriteExtMaxKernel value mismatch row " +
+                                 std::to_string(t));
+    }
+    if (((kExtMask >> t) & 1U) == 0U && h_ext_max[t] != 0U)
+      throw std::runtime_error("WriteExtMaxKernel wrote unmasked ext_max_word");
+  }
+
+  // Verify all 64 returned candidates are sorted descending with unique IDs.
+  for (std::uint32_t t = 0; t < kInputs; ++t) {
+    const std::size_t off = std::size_t{t} * QWEN4EXP_MMQ_MTP_CANDIDATES;
+    for (std::size_t k = 0; k < QWEN4EXP_MMQ_MTP_CANDIDATES; ++k) {
+      if (!std::isfinite(batch_cvals[off + k]))
+        throw std::runtime_error("non-finite candidate logit");
+      if (k > 0 && batch_cvals[off + k] > batch_cvals[off + k - 1])
+        throw std::runtime_error("candidates not sorted descending");
+      for (std::size_t j = 0; j < k; ++j)
+        if (batch_cids[off + j] == batch_cids[off + k])
+          throw std::runtime_error("duplicate candidate ID");
+    }
+  }
+
+  const std::size_t q8_row = qwen4exp_mmq_q8_1_bytes(1, kCols);
+  for (std::uint32_t t = 0; t < kInputs; ++t) {
+    float best_v = -std::numeric_limits<float>::infinity();
+    std::int32_t best_tok = -1;
+    for (std::uint32_t r = 0; r < kPrefix; ++r) {
+      const float v = h_exact[std::size_t{t} * kRows + r];
+      if (v > best_v) {
+        best_v = v;
+        best_tok = static_cast<std::int32_t>(r);
+      }
+    }
+    for (std::uint32_t k = 0; k < kTable; ++k) {
+      const std::int32_t id = h_tids[std::size_t{t} * kTable + k];
+      if (id < 0)
+        continue;
+      const float v = h_exact[std::size_t{t} * kRows + id];
+      if (v > best_v) {
+        best_v = v;
+        best_tok = id;
+      }
+    }
+    if ((kExtMask >> t) & 1U) {
+      for (std::uint32_t i = 0; i < kExtRows; ++i) {
+        const float v = h_ext_logits[std::size_t{t} * kExtRows + i];
+        if (v > best_v) {
+          best_v = v;
+          best_tok = h_ext_ids[i];
+        }
+      }
+    }
+    double sum_exp = 0.0;
+    for (std::uint32_t r = 0; r < kPrefix; ++r)
+      sum_exp += std::exp(double(h_exact[std::size_t{t} * kRows + r]) - best_v);
+    for (std::uint32_t k = 0; k < kTable; ++k) {
+      const std::int32_t id = h_tids[std::size_t{t} * kTable + k];
+      if (id >= 0)
+        sum_exp +=
+            std::exp(double(h_exact[std::size_t{t} * kRows + id]) - best_v);
+    }
+    if ((kExtMask >> t) & 1U) {
+      for (std::uint32_t i = 0; i < kExtRows; ++i)
+        sum_exp += std::exp(
+            double(h_ext_logits[std::size_t{t} * kExtRows + i]) - best_v);
+    }
+    const float exact_p = static_cast<float>(1.0 / sum_exp);
+    float got_p = 0.0f;
+    std::memcpy(&got_p, &batch_tok[t * 2 + 1], sizeof(float));
+    if (batch_tok[t * 2] != best_tok)
+      throw std::runtime_error("Q8_0P shortlist argmax mismatch row " +
+                               std::to_string(t));
+    if (batch_csize[t] != QWEN4EXP_MMQ_MTP_CANDIDATES ||
+        batch_cids[t * QWEN4EXP_MMQ_MTP_CANDIDATES] !=
+            static_cast<std::uint32_t>(best_tok))
+      throw std::runtime_error("Q8_0P shortlist top-64[0] mismatch");
+    if (!(got_p > 0.0f && got_p <= 1.0001f &&
+          std::fabs(got_p - exact_p) < 0.05f))
+      throw std::runtime_error("Q8_0P shortlist confidence mismatch: got " +
+                               std::to_string(got_p) + " vs exact " +
+                               std::to_string(exact_p));
+
+    // Verify N=1 batch invariance.
+    qwen4exp_mmq_mtp_batch one{};
+    one.count = 1;
+    one.seq[0] = batch.seq[t];
+    one.seq[0].token_out = d_tok_out.get();
+    one.seq[0].cand_ids_out = d_cids.get();
+    one.seq[0].cand_logits_out = d_cvals.get();
+    one.seq[0].cand_size_out = d_csize.get();
+    if (qwen4exp_mmq_mtp_shortlist_score(
+            sketch.get(), draft_table.get(), head_planar.get(),
+            QWEN4EXP_MMQ_MTP_HEAD_Q8_0P, kRows, kPrefix, kCols,
+            d_x.get() + std::size_t{t} * kCols, d_xq8.get() + t * q8_row, 1,
+            &one, scratch.get(), kTable, nullptr, 0, nullptr) != 0 ||
+        qwen4exp_mmq_mtp_shortlist_finish(1, kPrefix, &one, scratch.get(),
+                                          kTable, nullptr) != 0)
+      throw std::runtime_error("Q8_0P shortlist single failed");
+    std::int32_t s_tok[2];
+    CheckHip(
+        hipMemcpy(s_tok, d_tok_out.get(), sizeof(s_tok), hipMemcpyDeviceToHost),
+        "single tok");
+    if (s_tok[0] != batch_tok[t * 2] || s_tok[1] != batch_tok[t * 2 + 1])
+      throw std::runtime_error("Q8_0P shortlist batch invariance failed row " +
+                               std::to_string(t));
+  }
+
+  // Edge cases: all-zero, NaN, and +Inf inputs, plus ext_rows > 0 with null
+  // ext_logits, table_rows == 0, table_rows == 1280, prefix == 1, and invalid
+  // API parameters.
+  std::vector<float> edge_x(3 * kCols, 0.0F);
+  edge_x[kCols + 7] = std::numeric_limits<float>::quiet_NaN();
+  edge_x[2 * kCols + 3] = std::numeric_limits<float>::infinity();
+  CheckHip(hipMemcpy(d_x.get(), edge_x.data(), edge_x.size() * sizeof(float),
+                     hipMemcpyHostToDevice),
+           "edge x");
+  if (qwen4exp_mmq_quantize_q8_1(d_x.get(), d_xq8.get(), 3, kCols, nullptr) !=
+      0)
+    throw std::runtime_error("edge quantize");
+  qwen4exp_mmq_mtp_batch edge{};
+  edge.count = 3;
+  for (std::uint32_t t = 0; t < 3; ++t) {
+    edge.seq[t].table_ids = d_tids.get() + std::size_t{t} * kTable;
+    edge.seq[t].table_rows = t == 0 ? 0 : kTable;
+    edge.seq[t].ext_rows = t == 0 ? 32 : 0;
+    edge.seq[t].ext_logits = nullptr;
+    edge.seq[t].token_out = d_tok_out.get() + t * 2;
+    edge.seq[t].cand_ids_out =
+        d_cids.get() + std::size_t{t} * QWEN4EXP_MMQ_MTP_CANDIDATES;
+    edge.seq[t].cand_logits_out =
+        d_cvals.get() + std::size_t{t} * QWEN4EXP_MMQ_MTP_CANDIDATES;
+    edge.seq[t].cand_size_out = d_csize.get() + t;
+  }
+  if (qwen4exp_mmq_mtp_shortlist_score(
+          sketch.get(), draft_table.get(), head_planar.get(),
+          QWEN4EXP_MMQ_MTP_HEAD_Q8_0P, kRows, kPrefix, kCols, d_x.get(),
+          d_xq8.get(), 3, &edge, scratch.get(), kTable, nullptr, 0,
+          nullptr) != 0 ||
+      qwen4exp_mmq_mtp_shortlist_finish(3, kPrefix, &edge, scratch.get(),
+                                        kTable, nullptr) != 0)
+    throw std::runtime_error("edge shortlist failed");
+  std::int32_t edge_tok[6];
+  std::size_t edge_sz[3];
+  CheckHip(hipMemcpy(edge_tok, d_tok_out.get(), sizeof(edge_tok),
+                     hipMemcpyDeviceToHost),
+           "edge tok");
+  CheckHip(
+      hipMemcpy(edge_sz, d_csize.get(), sizeof(edge_sz), hipMemcpyDeviceToHost),
+      "edge sz");
+  if (edge_tok[0] != 0 || edge_sz[0] != QWEN4EXP_MMQ_MTP_CANDIDATES)
+    throw std::runtime_error("zero-input shortlist produced unexpected result");
+  for (int bad = 1; bad <= 2; ++bad) {
+    float bad_p = -1.0F;
+    std::memcpy(&bad_p, &edge_tok[bad * 2 + 1], sizeof(float));
+    if (edge_tok[bad * 2] != 0 || bad_p != 0.0F || edge_sz[bad] != 0)
+      throw std::runtime_error("NaN/Inf shortlist produced unexpected result");
+  }
+
+  // Max table boundary (table_rows == 1280) and tiny prefix (prefix == 1).
+  constexpr std::uint32_t kMaxTable = 1280;
+  auto big_scratch = Allocate<std::uint8_t>(
+      qwen4exp_mmq_mtp_shortlist_scratch_bytes(kMaxTable));
+  std::vector<std::int32_t> h_big_tids(kMaxTable, -1);
+  h_big_tids[kMaxTable - 1] = static_cast<std::int32_t>(kRows - 1);
+  auto d_big_tids = Allocate<std::int32_t>(kMaxTable);
+  CheckHip(hipMemcpy(d_big_tids.get(), h_big_tids.data(),
+                     h_big_tids.size() * sizeof(std::int32_t),
+                     hipMemcpyHostToDevice),
+           "big tids");
+  auto tiny_table =
+      Allocate<std::uint8_t>(qwen4exp_mmq_mtp_draft_table_bytes(1, kCols));
+  if (qwen4exp_mmq_mtp_draft_table_build(sketch.get(), kRows, 1, kCols,
+                                         tiny_table.get(), nullptr) != 0)
+    throw std::runtime_error("prefix=1 table build failed");
+  qwen4exp_mmq_mtp_batch boundary{};
+  boundary.count = 1;
+  boundary.seq[0].table_ids = d_big_tids.get();
+  boundary.seq[0].table_rows = kMaxTable;
+  boundary.seq[0].token_out = d_tok_out.get();
+  boundary.seq[0].cand_ids_out = d_cids.get();
+  boundary.seq[0].cand_logits_out = d_cvals.get();
+  boundary.seq[0].cand_size_out = d_csize.get();
+  if (qwen4exp_mmq_mtp_shortlist_score(
+          sketch.get(), tiny_table.get(), head_planar.get(),
+          QWEN4EXP_MMQ_MTP_HEAD_Q8_0P, kRows, 1, kCols, d_x.get(), d_xq8.get(),
+          1, &boundary, big_scratch.get(), kMaxTable, nullptr, 0,
+          nullptr) != 0 ||
+      qwen4exp_mmq_mtp_shortlist_finish(1, 1, &boundary, big_scratch.get(),
+                                        kMaxTable, nullptr) != 0)
+    throw std::runtime_error("prefix=1 / table=1280 shortlist failed");
+  std::size_t boundary_sz = 0;
+  CheckHip(hipMemcpy(&boundary_sz, d_csize.get(), sizeof(boundary_sz),
+                     hipMemcpyDeviceToHost),
+           "boundary sz");
+  if (boundary_sz != 2)
+    throw std::runtime_error("prefix=1 / 1 valid table slot should emit 2");
+
+  // Negative API checks: invalid head_fmt and table_cap > 1280.
+  if (qwen4exp_mmq_mtp_shortlist_score(
+          sketch.get(), draft_table.get(), head_planar.get(), 99, kRows,
+          kPrefix, kCols, d_x.get(), d_xq8.get(), 1, &boundary,
+          big_scratch.get(), kMaxTable, nullptr, 0, nullptr) != -1)
+    throw std::runtime_error("invalid head_fmt was accepted");
+  if (qwen4exp_mmq_mtp_shortlist_score(
+          sketch.get(), draft_table.get(), head_planar.get(),
+          QWEN4EXP_MMQ_MTP_HEAD_Q8_0P, kRows, kPrefix, kCols, d_x.get(),
+          d_xq8.get(), 1, &boundary, big_scratch.get(), 1281, nullptr, 0,
+          nullptr) != -1)
+    throw std::runtime_error("table_cap > 1280 was accepted");
+
+  std::cout << "MTP head shortlist (Q8_0P), K = " << kCols
+            << ": exact argmax (prefix + table + ext), top-64, confidence, "
+               "batch invariance and edge cases passed\n";
+}
+
+void CheckMtpHeadShortlistQ6Kp() {
+  constexpr std::uint32_t kRows = 16384;
+  constexpr std::uint32_t kPrefix = 12301;
+  constexpr std::uint32_t kCols = 2048;
+  constexpr std::uint32_t kTable = 1024;
+  constexpr std::uint32_t kInputs = 4;
+  constexpr std::size_t kBlockBytes = 210;
+  constexpr std::size_t kRowBytes = (kCols / 256) * kBlockBytes;
+  if (qwen4exp_mmq_q6_Kp_supported(kRows, kCols) == 0)
+    return;
+  std::uint32_t state = 0x6A09E667U;
+  const auto next = [&] {
+    state = state * 1664525U + 1013904223U;
+    return state >> 8;
+  };
+  std::vector<std::uint8_t> q6(std::size_t{kRows} * kRowBytes);
+  for (std::size_t b = 0; b < q6.size(); b += kBlockBytes) {
+    for (int i = 0; i < 208; ++i)
+      q6[b + i] = static_cast<std::uint8_t>(next());
+    const auto d = static_cast<_Float16>((next() % 9 == 0 ? -1 : 1) * 2.0e-5F *
+                                         static_cast<float>(1 + next() % 60));
+    std::memcpy(&q6[b + 208], &d, 2);
+  }
+  const auto q6_val = [&](std::uint32_t row, std::uint32_t i) -> float {
+    const std::uint8_t* b =
+        q6.data() + std::size_t{row} * kRowBytes + (i / 256) * kBlockBytes;
+    const int v = static_cast<int>(i % 256);
+    const int h = v / 128, l = v % 128 % 32, q = v % 128 / 32;
+    const int code = ((b[64 * h + 32 * (q % 2) + l] >> (4 * (q / 2))) & 15) |
+                     (((b[128 + 32 * h + l] >> (2 * q)) & 3) << 4);
+    _Float16 d;
+    std::memcpy(&d, b + 208, 2);
+    return static_cast<float>(d) *
+           static_cast<float>(static_cast<std::int8_t>(b[192 + v / 16])) *
+           static_cast<float>(code - 32);
+  };
+  auto head_planar = Allocate<std::uint8_t>(q6.size());
+  CheckHip(
+      hipMemcpy(head_planar.get(), q6.data(), q6.size(), hipMemcpyHostToDevice),
+      "q6k head upload");
+  if (qwen4exp_mmq_q6_Kp_convert(head_planar.get(), kRows, kCols, nullptr) != 0)
+    throw std::runtime_error("q6k planar convert");
+  auto sketch =
+      Allocate<std::uint8_t>(qwen4exp_mmq_head_sketch_bytes(kRows, kCols));
+  if (qwen4exp_mmq_q6_Kp_head_sketch(head_planar.get(), kRows, kCols,
+                                     sketch.get(), nullptr) != 0)
+    throw std::runtime_error("q6k head sketch");
+  auto draft_table = Allocate<std::uint8_t>(
+      qwen4exp_mmq_mtp_draft_table_bytes(kPrefix, kCols));
+  if (qwen4exp_mmq_mtp_draft_table_build(sketch.get(), kRows, kPrefix, kCols,
+                                         draft_table.get(), nullptr) != 0)
+    throw std::runtime_error("q6k draft table build");
+  auto scratch =
+      Allocate<std::uint8_t>(qwen4exp_mmq_mtp_shortlist_scratch_bytes(kTable));
+
+  std::vector<std::int32_t> h_tids(std::size_t{kInputs} * kTable, -1);
+  for (std::uint32_t t = 0; t < kInputs; ++t)
+    for (int k = 0; k < 16; ++k)
+      h_tids[std::size_t{t} * kTable + k] = static_cast<std::int32_t>(
+          kPrefix + (t * 41 + k * 19) % (kRows - kPrefix));
+  auto d_tids = Allocate<std::int32_t>(h_tids.size());
+  CheckHip(
+      hipMemcpy(d_tids.get(), h_tids.data(),
+                h_tids.size() * sizeof(std::int32_t), hipMemcpyHostToDevice),
+      "q6k tids");
+
+  std::vector<float> x(std::size_t{kInputs} * kCols);
+  for (std::uint32_t t = 0; t < kInputs; ++t) {
+    const std::uint32_t spike =
+        (t % 2 == 0) ? (next() % kPrefix)
+                     : static_cast<std::uint32_t>(
+                           h_tids[std::size_t{t} * kTable + (t % 16)]);
+    for (std::uint32_t i = 0; i < kCols; ++i)
+      x[std::size_t{t} * kCols + i] =
+          static_cast<float>(static_cast<int>(next() % 2001) - 1000) / 800.0F +
+          12.0F * q6_val(spike, i);
+  }
+  auto d_x = Allocate<float>(x.size());
+  auto d_xq8 = Allocate<std::uint8_t>(qwen4exp_mmq_q8_1_bytes(kInputs, kCols));
+  CheckHip(hipMemcpy(d_x.get(), x.data(), x.size() * sizeof(float),
+                     hipMemcpyHostToDevice),
+           "q6k x");
+  if (qwen4exp_mmq_quantize_q8_1(d_x.get(), d_xq8.get(), kInputs, kCols,
+                                 nullptr) != 0)
+    throw std::runtime_error("q6k quantize");
+
+  auto d_exact = Allocate<float>(std::size_t{kInputs} * kRows);
+  if (qwen4exp_mmq_q6_Kp_head_preq(head_planar.get(), d_xq8.get(),
+                                   d_exact.get(), kRows, kInputs, kCols,
+                                   nullptr) != 0)
+    throw std::runtime_error("q6k exact reference");
+  std::vector<float> h_exact(std::size_t{kInputs} * kRows);
+  CheckHip(hipMemcpy(h_exact.data(), d_exact.get(),
+                     h_exact.size() * sizeof(float), hipMemcpyDeviceToHost),
+           "q6k exact dl");
+
+  auto d_tok = Allocate<std::int32_t>(kInputs * 2);
+  auto d_cids = Allocate<std::uint32_t>(kInputs * QWEN4EXP_MMQ_MTP_CANDIDATES);
+  auto d_cvals = Allocate<float>(kInputs * QWEN4EXP_MMQ_MTP_CANDIDATES);
+  auto d_csize = Allocate<std::size_t>(kInputs);
+  qwen4exp_mmq_mtp_batch batch{};
+  batch.count = kInputs;
+  for (std::uint32_t t = 0; t < kInputs; ++t) {
+    batch.seq[t].table_ids = d_tids.get() + std::size_t{t} * kTable;
+    batch.seq[t].table_rows = kTable;
+    batch.seq[t].token_out = d_tok.get() + t * 2;
+    batch.seq[t].cand_ids_out =
+        d_cids.get() + std::size_t{t} * QWEN4EXP_MMQ_MTP_CANDIDATES;
+    batch.seq[t].cand_logits_out =
+        d_cvals.get() + std::size_t{t} * QWEN4EXP_MMQ_MTP_CANDIDATES;
+    batch.seq[t].cand_size_out = d_csize.get() + t;
+  }
+  if (qwen4exp_mmq_mtp_shortlist_score(
+          sketch.get(), draft_table.get(), head_planar.get(),
+          QWEN4EXP_MMQ_MTP_HEAD_Q6_KP, kRows, kPrefix, kCols, d_x.get(),
+          d_xq8.get(), kInputs, &batch, scratch.get(), kTable, nullptr, 0,
+          nullptr) != 0 ||
+      qwen4exp_mmq_mtp_shortlist_finish(kInputs, kPrefix, &batch, scratch.get(),
+                                        kTable, nullptr) != 0)
+    throw std::runtime_error("q6k shortlist failed");
+  std::vector<std::int32_t> h_tok(kInputs * 2);
+  std::vector<float> h_cvals(kInputs * QWEN4EXP_MMQ_MTP_CANDIDATES);
+  CheckHip(
+      hipMemcpy(h_tok.data(), d_tok.get(), h_tok.size() * sizeof(std::int32_t),
+                hipMemcpyDeviceToHost),
+      "q6k tok dl");
+  CheckHip(hipMemcpy(h_cvals.data(), d_cvals.get(),
+                     h_cvals.size() * sizeof(float), hipMemcpyDeviceToHost),
+           "q6k cvals dl");
+  for (std::uint32_t t = 0; t < kInputs; ++t) {
+    float best_v = -std::numeric_limits<float>::infinity();
+    std::int32_t best_tok = -1;
+    for (std::uint32_t r = 0; r < kPrefix; ++r)
+      if (h_exact[std::size_t{t} * kRows + r] > best_v) {
+        best_v = h_exact[std::size_t{t} * kRows + r];
+        best_tok = static_cast<std::int32_t>(r);
+      }
+    for (std::uint32_t k = 0; k < kTable; ++k) {
+      const std::int32_t id = h_tids[std::size_t{t} * kTable + k];
+      if (id >= 0 && h_exact[std::size_t{t} * kRows + id] > best_v) {
+        best_v = h_exact[std::size_t{t} * kRows + id];
+        best_tok = id;
+      }
+    }
+    if (h_tok[t * 2] != best_tok ||
+        std::fabs(h_cvals[t * QWEN4EXP_MMQ_MTP_CANDIDATES] - best_v) >
+            1e-4F * std::max(1.0F, std::fabs(best_v)))
+      throw std::runtime_error(
+          "Q6_KP shortlist argmax/logit mismatch row " + std::to_string(t) +
+          ": got tok=" + std::to_string(h_tok[t * 2]) +
+          " val=" + std::to_string(h_cvals[t * QWEN4EXP_MMQ_MTP_CANDIDATES]) +
+          " vs best tok=" + std::to_string(best_tok) +
+          " val=" + std::to_string(best_v));
+  }
+  std::cout << "MTP head shortlist (Q6_KP), K = 2048: exact argmax and "
+               "rescored logits passed\n";
+}
+
+void CheckMtpHeadShortlistBF16(std::uint32_t kCols) {
+  constexpr std::uint32_t kRows = 16384;
+  constexpr std::uint32_t kPrefix = 12301;
+  constexpr std::uint32_t kTable = 1024;
+  constexpr std::uint32_t kInputs = 4;
+  std::uint32_t state = 0xBB67AE85U ^ kCols;
+  const auto next = [&] {
+    state = state * 1664525U + 1013904223U;
+    return state >> 8;
+  };
+  std::vector<std::uint16_t> bf16(std::size_t{kRows} * kCols);
+  const auto to_bf16 = [](float v) -> std::uint16_t {
+    std::uint32_t u = 0;
+    std::memcpy(&u, &v, sizeof(u));
+    return static_cast<std::uint16_t>(u >> 16);
+  };
+  const auto from_bf16 = [](std::uint16_t b) -> float {
+    const std::uint32_t u = static_cast<std::uint32_t>(b) << 16;
+    float v = 0;
+    std::memcpy(&v, &u, sizeof(v));
+    return v;
+  };
+  for (auto& w : bf16)
+    w = to_bf16((static_cast<float>(next() % 2001) - 1000.0F) * 1.0e-4F);
+
+  auto d_head = Allocate<std::uint16_t>(bf16.size());
+  CheckHip(
+      hipMemcpy(d_head.get(), bf16.data(), bf16.size() * sizeof(std::uint16_t),
+                hipMemcpyHostToDevice),
+      "bf16 head upload");
+  auto sketch =
+      Allocate<std::uint8_t>(qwen4exp_mmq_head_sketch_bytes(kRows, kCols));
+  if (qwen4exp_mmq_bf16_head_sketch(d_head.get(), kRows, kCols, sketch.get(),
+                                    nullptr) != 0)
+    throw std::runtime_error("bf16 head sketch");
+  auto draft_table = Allocate<std::uint8_t>(
+      qwen4exp_mmq_mtp_draft_table_bytes(kPrefix, kCols));
+  if (qwen4exp_mmq_mtp_draft_table_build(sketch.get(), kRows, kPrefix, kCols,
+                                         draft_table.get(), nullptr) != 0)
+    throw std::runtime_error("bf16 draft table build");
+  auto scratch =
+      Allocate<std::uint8_t>(qwen4exp_mmq_mtp_shortlist_scratch_bytes(kTable));
+
+  std::vector<std::int32_t> h_tids(std::size_t{kInputs} * kTable, -1);
+  for (std::uint32_t t = 0; t < kInputs; ++t)
+    for (int k = 0; k < 16; ++k)
+      h_tids[std::size_t{t} * kTable + k] = static_cast<std::int32_t>(
+          kPrefix + (t * 29 + k * 17) % (kRows - kPrefix));
+  auto d_tids = Allocate<std::int32_t>(h_tids.size());
+  CheckHip(
+      hipMemcpy(d_tids.get(), h_tids.data(),
+                h_tids.size() * sizeof(std::int32_t), hipMemcpyHostToDevice),
+      "bf16 tids");
+
+  std::vector<float> x(std::size_t{kInputs} * kCols);
+  std::vector<std::uint32_t> spikes(kInputs);
+  for (std::uint32_t t = 0; t < kInputs; ++t) {
+    spikes[t] = (t % 2 == 0) ? (next() % kPrefix)
+                             : static_cast<std::uint32_t>(
+                                   h_tids[std::size_t{t} * kTable + (t % 16)]);
+    for (std::uint32_t i = 0; i < kCols; ++i)
+      x[std::size_t{t} * kCols + i] =
+          (static_cast<float>(next() % 2001) - 1000.0F) / 800.0F +
+          20.0F * from_bf16(bf16[std::size_t{spikes[t]} * kCols + i]);
+  }
+  auto d_x = Allocate<float>(x.size());
+  CheckHip(hipMemcpy(d_x.get(), x.data(), x.size() * sizeof(float),
+                     hipMemcpyHostToDevice),
+           "bf16 x");
+
+  auto d_tok = Allocate<std::int32_t>(kInputs * 2);
+  auto d_cids = Allocate<std::uint32_t>(kInputs * QWEN4EXP_MMQ_MTP_CANDIDATES);
+  auto d_cvals = Allocate<float>(kInputs * QWEN4EXP_MMQ_MTP_CANDIDATES);
+  auto d_csize = Allocate<std::size_t>(kInputs);
+  qwen4exp_mmq_mtp_batch batch{};
+  batch.count = kInputs;
+  for (std::uint32_t t = 0; t < kInputs; ++t) {
+    batch.seq[t].table_ids = d_tids.get() + std::size_t{t} * kTable;
+    batch.seq[t].table_rows = kTable;
+    batch.seq[t].token_out = d_tok.get() + t * 2;
+    batch.seq[t].cand_ids_out =
+        d_cids.get() + std::size_t{t} * QWEN4EXP_MMQ_MTP_CANDIDATES;
+    batch.seq[t].cand_logits_out =
+        d_cvals.get() + std::size_t{t} * QWEN4EXP_MMQ_MTP_CANDIDATES;
+    batch.seq[t].cand_size_out = d_csize.get() + t;
+  }
+  if (qwen4exp_mmq_mtp_shortlist_score(
+          sketch.get(), draft_table.get(), d_head.get(),
+          QWEN4EXP_MMQ_MTP_HEAD_BF16, kRows, kPrefix, kCols, d_x.get(), nullptr,
+          kInputs, &batch, scratch.get(), kTable, nullptr, 0, nullptr) != 0 ||
+      qwen4exp_mmq_mtp_shortlist_finish(kInputs, kPrefix, &batch, scratch.get(),
+                                        kTable, nullptr) != 0)
+    throw std::runtime_error("bf16 shortlist failed");
+
+  std::vector<std::int32_t> h_tok(kInputs * 2);
+  std::vector<float> h_cvals(kInputs * QWEN4EXP_MMQ_MTP_CANDIDATES);
+  CheckHip(
+      hipMemcpy(h_tok.data(), d_tok.get(), h_tok.size() * sizeof(std::int32_t),
+                hipMemcpyDeviceToHost),
+      "bf16 tok dl");
+  CheckHip(hipMemcpy(h_cvals.data(), d_cvals.get(),
+                     h_cvals.size() * sizeof(float), hipMemcpyDeviceToHost),
+           "bf16 cvals dl");
+  for (std::uint32_t t = 0; t < kInputs; ++t) {
+    double ref = 0.0;
+    for (std::uint32_t i = 0; i < kCols; ++i)
+      ref += double(from_bf16(bf16[std::size_t{spikes[t]} * kCols + i])) *
+             double(x[std::size_t{t} * kCols + i]);
+    if (h_tok[t * 2] != static_cast<std::int32_t>(spikes[t]) ||
+        std::fabs(h_cvals[t * QWEN4EXP_MMQ_MTP_CANDIDATES] -
+                  static_cast<float>(ref)) > 1e-3F)
+      throw std::runtime_error("BF16 shortlist argmax/logit mismatch row " +
+                               std::to_string(t));
+  }
+  std::cout << "MTP head shortlist (BF16), K = " << kCols
+            << ": exact argmax and rescored logits passed\n";
+}
+
 int main() {
   try {
     CheckSelectedHiddenNorm();
@@ -1033,6 +1706,10 @@ int main() {
     CheckQ4KSketch(2560);
     CheckQ4KSketchRows(2048);
     CheckQ4KSketchRows(2560);
+    CheckMtpHeadShortlist(2048);
+    CheckMtpHeadShortlist(2560);
+    CheckMtpHeadShortlistQ6Kp();
+    CheckMtpHeadShortlistBF16(2048);
     CheckPenaltyArgmax(257);
     CheckPenaltyArgmax(248320);
     CheckArgmax(1);
