@@ -88,6 +88,28 @@ void TestSelectSessionRows() {
   expect(select(8, limit, kGiB), 8, 8, "refused fit stays refused");
 }
 
+// Buffers that cost no configured session are kept, however many further
+// sessions they take the room of.
+void TestSameAdmission() {
+  // One session of 159 MiB in 2 GiB: twelve fit, and eleven beside 208 MiB.
+  const auto fit = [](std::size_t sessions, std::size_t capacity) {
+    return qfn::FitCopyRowWidth(sessions, 159 * kMiB, 149 * kMiB, capacity);
+  };
+  Require(fit(1, 2 * kGiB).fit.full_sessions == 12 &&
+              fit(1, 2 * kGiB - 208 * kMiB).fit.full_sessions == 11,
+          "the case needs different numbers of full sessions");
+  Require(qfn::SameAdmission(fit(1, 2 * kGiB), fit(1, 2 * kGiB - 208 * kMiB)),
+          "room for further sessions is not admission");
+  Require(!qfn::SameAdmission(fit(1, 2 * kGiB), fit(1, 100 * kMiB)),
+          "losing the session is");
+  // Sixteen share what the full contexts hold: one fewer shrinks the pool.
+  Require(fit(16, 2 * kGiB).fit.kind == mem::SessionFit::Kind::kShared,
+          "the case needs shared sessions");
+  Require(
+      !qfn::SameAdmission(fit(16, 2 * kGiB), fit(16, 2 * kGiB - 208 * kMiB)),
+      "a smaller shared pool is another admission");
+}
+
 void TestSelectCopyRows() {
   // Widest kFits wins immediately over narrower widths.
   const auto widest_fits = qfn::SelectCopyRows(64, [](std::uint32_t rows) {
@@ -277,6 +299,7 @@ void TestSelectCopyRowsMatchesMainExhaustive() {
 
 int main() {
   TestSelectSessionRows();
+  TestSameAdmission();
   TestSelectCopyRows();
   TestSelectCopyRowsMatchesMainExhaustive();
 }

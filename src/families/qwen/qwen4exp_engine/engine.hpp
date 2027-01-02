@@ -253,6 +253,11 @@ public:
   /// Caps wide copy verification (Executor::LimitCopyRows); call before any
   /// session is created.
   void LimitCopyRows(std::uint32_t rows) noexcept;
+  /// Caps reads of copied tokens (Executor::LimitReadRows), likewise.
+  void LimitReadRows(std::uint32_t rows) noexcept;
+  /// Logs whether long copies are read as a prompt and what that reserves;
+  /// `fits` is FitCopyRows' verdict.
+  void LogCopyReads(bool fits) const;
   /// Caps the pinned logit rows (Executor::LimitFrontierRows), likewise.
   void LimitFrontierRows(std::uint32_t rows) noexcept;
   [[nodiscard]] std::uint32_t MaxCopyRows() const noexcept;
@@ -785,10 +790,42 @@ private:
   std::uint32_t think_scan_request_start_{
       speculative::PromptLookup<>::kNoState};
   /// Verification rows (anchor included) the next copy-only cycle of a
-  /// greedy session decoding alone may use; 0 before the first. A copy
-  /// accepted whole at this width doubles it up to max_copy_rows(); any
-  /// rejected copy returns it to the ordinary verifier width.
+  /// greedy session decoding alone may use; 0 before the first. Copies
+  /// accepted whole widen it (ObserveCopyWidth); any rejected copy returns it
+  /// to the ordinary verifier width.
   std::uint32_t copy_rows_{0};
+  /// Copies are read as a prompt pass once a request has copied this many
+  /// tokens and its copies are this long in the mean: below, decode passes of
+  /// eight rows are as fast. A pass's fixed part costs as much as
+  /// kCopyReadFixed rows (170 ms and 1.25 ms per row, 35B-A3B on a Radeon
+  /// 780M). Other chips may use it too: with half or twice the ratio, a read
+  /// loses 6 % more time to its fixed part and rejected rows together.
+  static constexpr std::uint32_t kCopyReadFrom = 24;
+  static constexpr float kCopyReadMean = 32.0F;
+  static constexpr float kCopyReadFixed = 136.0F;
+  /// Rows a copy of this request may read at once, or 0.
+  [[nodiscard]] std::uint32_t ReadRows(
+      const sampling::SamplerState& sampler) const;
+  /// The same for the next cycle, with the memory of the read taken.
+  [[nodiscard]] std::uint32_t PrepareCopyRead(
+      const sampling::SamplerState& sampler);
+  /// Verifies `chain` as a prompt pass (Executor::ReadCopies).
+  bool ReadCopyChain(const sampling::SamplerState& sampler,
+                     std::span<const std::int32_t> chain,
+                     std::string* error_msg);
+  /// The frontier after a read whose row `row` is the last kept one.
+  void KeepCopiedRow(std::uint64_t pass, std::uint32_t row);
+  /// Sets the width of the next copy-only cycle from one of `rows` rows that
+  /// kept `keep`.
+  void ObserveCopyWidth(std::uint32_t rows, std::uint32_t keep,
+                        const sampling::SamplerState& sampler);
+  /// Forgets what the request's copies showed.
+  void ResetCopies();
+  /// The request's tokens from copies and the copies that broke off, on top
+  /// of one of kCopyPrior tokens.
+  static constexpr float kCopyPrior = 96.0F;
+  std::uint32_t copy_tokens_{0};
+  std::uint32_t copy_breaks_{0};
   /// Whole copies accepted in a row at copy_rows_ (two widen it).
   std::uint32_t copy_streak_{0};
   /// The request's recent share of accepted copied tokens (decayed per copy).

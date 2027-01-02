@@ -70,6 +70,12 @@
         "made by the first pass that needs it, not by the load"
       ]
     },
+    "rocm/executor_read.cpp": {
+      "ReserveCopyRead": [
+        5,
+        "made by the first pass that needs it, not by the load"
+      ]
+    },
     "rocm/executor_screen.cpp": {
       "PrepareScreen": [
         1,

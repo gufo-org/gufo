@@ -58,6 +58,17 @@ struct CopyRowFit {
   return {fit, from_held};
 }
 
+/// Whether `a` and `b` admit the same. Sessions that all fit at full context
+/// lose nothing when fewer further ones would: `full_sessions` only sizes the
+/// pool that sessions share.
+[[nodiscard]] inline bool SameAdmission(const CopyRowFit& a,
+                                        const CopyRowFit& b) noexcept {
+  return a.fit.kind == b.fit.kind &&
+         (a.fit.kind != mem::SessionFit::Kind::kShared ||
+          (a.fit.full_sessions == b.fit.full_sessions &&
+           a.from_held == b.from_held));
+}
+
 /// Widest copy verification width (multiples of 8 from `max_rows` down to 8)
 /// that fits every session at full context, else the widest width that shares
 /// from `full_sessions` alone (`from_held`), else the widest width that shares

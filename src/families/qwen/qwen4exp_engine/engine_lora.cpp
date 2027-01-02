@@ -137,10 +137,7 @@ bool Session::InstallLora(
     valid_ = false;
   // A restored snapshot skips Sync: drop what this request learned under the
   // previous selection.
-  copy_rows_ = 0;
-  copy_streak_ = 0;
-  copy_trust_ = 1.0F;
-  copied_ = false;
+  ResetCopies();
   ResetSampledDraftPolicy();
   return invalidated;
 }

@@ -313,6 +313,75 @@ struct ExecutorTestAccess {
                        exec.stream_) != hipSuccess)
       throw std::runtime_error("shared-expert poison failed");
   }
+  static bool MayReadCopies(const Executor& exec, const Session& session) {
+    return exec.MayReadCopies(session);
+  }
+  /// A copy read without its screened head, which needs a real head's sketch.
+  static bool ReadAndKeep(const Executor& exec, Session& session,
+                          std::span<const std::int32_t> chain,
+                          std::uint32_t keep, std::string* error) {
+    if (!exec.ReserveCopyRead(session) ||
+        !exec.StartCopyRead(session, chain, error))
+      return false;
+    exec.reading_copies_ = true;
+    const HiddenSink none = [](const HiddenRows&, std::string*) {
+      return true;
+    };
+    const bool ok = exec.Forward(session, chain, 0, nullptr,
+                                 Executor::ForwardMode::kPrefill, error, {}, {},
+                                 nullptr, &none);
+    exec.reading_copies_ = false;
+    if (!ok)
+      return false;
+    // The head input of the last kept row has to become the session's row 0.
+    constexpr std::uint64_t kPass = 1;
+    session.read_pass_ = kPass;
+    std::vector<std::uint8_t> input(exec.ScreenInputBytes(1)), kept(input);
+    for (std::size_t i = 0; i < input.size(); ++i)
+      input[i] = static_cast<std::uint8_t>(i * 31 + keep);
+    auto* row = const_cast<void*>(exec.ReadInput(session, kPass, keep - 1));
+    if (row == nullptr ||
+        hipMemcpy(row, input.data(), input.size(), hipMemcpyHostToDevice) !=
+            hipSuccess ||
+        !exec.KeepCopies(session, keep, error) ||
+        hipMemcpy(kept.data(), session.screen_inputs_, kept.size(),
+                  hipMemcpyDeviceToHost) != hipSuccess)
+      return false;
+    if (kept != input || exec.ReadInput(session, kPass, 0) != nullptr) {
+      *error = "the last kept row's head input was not handed over";
+      return false;
+    }
+    return true;
+  }
+  /// Every recurrent layer's state and history, then the PLE history.
+  static std::vector<float> Recurrent(const Executor& exec,
+                                      const Session& session) {
+    const auto& c = exec.config();
+    const std::size_t state =
+        std::size_t{c.ssm_num_v_heads} * c.ssm_head_dim * c.ssm_head_dim;
+    const std::size_t conv =
+        std::size_t{c.ssm_conv_kernel - 1} * c.SsmConvChannels();
+    std::vector<float> out;
+    const auto add = [&](const float* device, std::size_t floats) {
+      const auto at = out.size();
+      out.resize(at + floats);
+      if (hipDeviceSynchronize() != hipSuccess ||
+          hipMemcpy(out.data() + at, device, floats * sizeof(float),
+                    hipMemcpyDeviceToHost) != hipSuccess)
+        throw std::runtime_error("recurrent state download failed");
+    };
+    for (const auto& l : session.linear_)
+      if (l.state != nullptr) {
+        add(l.state, state);
+        add(l.conv_state, conv);
+      }
+    if (session.ple_history_ != nullptr)
+      add(session.ple_history_, std::size_t{c.PleConvHistory()} * c.HcDim());
+    return out;
+  }
+  static std::uint32_t Blocks(const Session& session) {
+    return session.blocks_;
+  }
   /// RecurrenceInParts must not depend on where a long pass is cut: every
   /// split gives the output rows, final state and checkpoints of one part.
   /// Forward cuts only passes of complete known models, so this calls it
@@ -707,6 +776,104 @@ void DecodeGraphChecks(const Executor& exec) {
   Access::RequireIdle(exec);
   Access::SetDecodeOverlap(exec, calibrated);
   std::cout << "capture exception/cancellation recovery exact\n";
+}
+
+/// A prompt pass over copied tokens that is cut back (ReadCopies, KeepCopies)
+/// must leave the session where a prompt pass over the kept tokens alone does.
+int CopyReadChecks(const Executor& exec) {
+  using Access = rocm::ExecutorTestAccess;
+  const auto vocab = exec.config().vocab_size;
+  std::string error;
+  int failures = 0;
+  {
+    // Another session must not read copies between two layers of a prompt.
+    const auto session = [&] {
+      auto made = exec.CreateSession(gufo::core::SessionMode::kAutoregressive,
+                                     2304, &error);
+      if (!made)
+        Throw("copy read session", error);
+      return made;
+    };
+    auto prompt = session();
+    auto other = session();
+    int between = 0;
+    int refused = 0;
+    exec.SetLayerHook(exec.LayerHookBoundaries(exec.config().num_layers), [&] {
+      ++between;
+      refused += !Access::MayReadCopies(exec, *other);
+    });
+    const std::vector<std::int32_t> tokens(64, 11);
+    if (!exec.Forward(*prompt, tokens, 0, nullptr,
+                      Executor::ForwardMode::kPrefill, &error))
+      Throw("prompt with a layer hook", error);
+    exec.SetLayerHook({}, {});
+    const bool ok = between > 0 && refused == between &&
+                    Access::MayReadCopies(exec, *other);
+    std::cout << "copy reads refused between layers: " << refused << " of "
+              << between << (ok ? "" : "  FAILED") << '\n';
+    failures += !ok;
+  }
+  for (const std::uint32_t prompt : {5U, 300U, 1100U}) {
+    const auto prefill = [&] {
+      auto session = exec.CreateSession(
+          gufo::core::SessionMode::kAutoregressive, 2304, &error);
+      if (!session)
+        Throw("copy read session", error);
+      std::vector<std::int32_t> tokens(prompt);
+      for (std::uint32_t t = 0; t < prompt; ++t)
+        tokens[t] =
+            static_cast<std::int32_t>((t * 2246822519U + 29U) % (vocab - 2));
+      if (!exec.Forward(*session, tokens, 0, nullptr,
+                        Executor::ForwardMode::kPrefill, &error))
+        Throw("copy read prefill", error);
+      return session;
+    };
+    for (const std::uint32_t n : {33U, 200U, 512U}) {
+      std::vector<std::int32_t> chain(n);
+      for (std::uint32_t t = 0; t < n; ++t)
+        chain[t] =
+            static_cast<std::int32_t>((t * 40503U + prompt) % (vocab - 2));
+      for (const std::uint32_t keep :
+           {1U, 2U, 7U, 8U, 9U, 31U, 32U, 130U, 199U, 333U, n - 1, n}) {
+        if (keep > n)
+          continue;
+        auto read = prefill();
+        if (!Access::ReadAndKeep(exec, *read, chain, keep, &error))
+          Throw("copy read", error);
+        auto again = prefill();
+        if (!exec.Forward(*again, std::span(chain).first(keep), 0, nullptr,
+                          Executor::ForwardMode::kPrefill, &error))
+          Throw("kept tokens", error);
+        const auto a = Access::Recurrent(exec, *read);
+        const auto b = Access::Recurrent(exec, *again);
+        double apart = 0, size = 0;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+          apart += (a[i] - b[i]) * static_cast<double>(a[i] - b[i]);
+          size += b[i] * static_cast<double>(b[i]);
+        }
+        const double state = std::sqrt(apart / size);
+        double logits = 0;
+        for (const std::int32_t token : {11, 12, 13}) {
+          std::vector<float> x(vocab), y(vocab);
+          if (!exec.Forward(*read, std::span(&token, 1), 1, x.data(),
+                            Executor::ForwardMode::kDecode, &error) ||
+              !exec.Forward(*again, std::span(&token, 1), 1, y.data(),
+                            Executor::ForwardMode::kDecode, &error))
+            Throw("step after a copy read", error);
+          for (std::size_t i = 0; i < vocab; ++i)
+            logits = std::max<double>(logits, std::abs(x[i] - y[i]));
+        }
+        const bool ok = read->position() == again->position() &&
+                        Access::Blocks(*read) == Access::Blocks(*again) &&
+                        state == 0 && logits == 0;
+        std::cout << "copy read prompt=" << prompt << " rows=" << n
+                  << " keep=" << keep << ": state " << state << ", logits "
+                  << logits << (ok ? "" : "  FAILED") << '\n';
+        failures += !ok;
+      }
+    }
+  }
+  return failures == 0 ? 0 : 1;
 }
 
 /// A wide copy verification (ForwardWide) must give every row the logits of
@@ -1463,11 +1630,13 @@ int main(int argc, char** argv) {
       argc == 2 && std::string_view(argv[1]) == "--decode-batch-only";
   const bool cancel_only =
       argc == 2 && std::string_view(argv[1]) == "--cancelled-wide-only";
+  const bool copies_only =
+      argc == 2 && std::string_view(argv[1]) == "--copy-read-only";
   const std::string_view rank_experts = "--expert-rows=";
   const bool experts_only =
       argc == 2 && std::string_view(argv[1]).starts_with(rank_experts);
   const bool focused = graph_only || router_only || cancel_only || experts_only;
-  if (argc != 1 && !focused && !batch_only)
+  if (argc != 1 && !focused && !batch_only && !copies_only)
     return 2;
   try {
     auto config = SyntheticConfig();
@@ -1539,6 +1708,8 @@ int main(int argc, char** argv) {
     }
     if (batch_only)
       return WideBatchChecks(*exec);
+    if (copies_only)
+      return CopyReadChecks(*exec);
     if (graph_only) {
       DecodeGraphChecks(*exec);
       return 0;
@@ -1549,6 +1720,9 @@ int main(int argc, char** argv) {
     CheckQ6KUploadAndExecution();
     if (WideChecks(*exec) != 0)
       return 1;
+    if (CopyReadChecks(*exec) != 0)
+      return 1;
+    std::cout << "copy reads match prompt passes\n";
     std::cout << "wide verification matches eight-row passes\n";
     WideBudgetChecks(*exec);
     std::cout << "wide sampling matches complete rows at any budget\n";

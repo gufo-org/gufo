@@ -113,6 +113,21 @@ for prompt rows), so snapshots and batched cycles still hold at most eight
 hidden rows. Seeded sampled requests and batched cycles keep the ordinary
 width, so their proposals and random draws do not depend on scheduling.
 
+With DFlash2, such a request reads longer copies as a prompt instead
+(`Executor::ReadCopies`): one prompt pass over up to 512 copied tokens shares
+every layer's weights among its rows, and the screened head scores each row.
+It starts once a request has copied 24 tokens in runs of at least 32 in the
+mean, at a width that follows that mean. When a token is rejected,
+`Executor::KeepCopies` restores the recurrent state from before the pass and
+runs only the recurrences again over the kept rows; keys and values stay where
+the pass wrote them. The session then holds the same bytes as after a prompt
+pass over the kept tokens (`wide_verification_test --copy-read-only`). Reads
+need the whole shared scratch, so none runs between two layers of another
+request's prompt, and batched cycles and seeded sampled requests keep their
+width. All sessions share their buffers, which `FitCopyRows` reserves only if
+that costs no session: the recurrent state once more and 512 input rows per
+recurrent layer, 208 MiB for 35B-A3B.
+
 The official template defaults to thinking on, `xhigh` effort and preserving
 prior reasoning. Use the [reasoning controls](../../../server/text.md#reasoning)
 for explicit effort/thinking overrides. Native context is 262144. A larger
