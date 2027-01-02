@@ -353,7 +353,7 @@ impl Scheduled {
                 Event::Piece(piece) => {
                     piece_ends.push(piece_ends.last().copied().unwrap_or(0) + piece.text.len());
                     let logprobs = piece_logprobs(piece.logprobs, &self.request.lane);
-                    listener.piece(&piece.text, logprobs.as_deref())
+                    listener.piece_with_held(&piece.text, logprobs.as_deref(), piece.held)
                 }
                 Event::End(_) => true,
             };
@@ -492,6 +492,15 @@ impl Listener for OnlyPieces<'_> {
 
     fn piece(&mut self, text: &[u8], logprobs: Option<&[crate::result::Logprob]>) -> bool {
         self.0.piece(text, logprobs)
+    }
+
+    fn piece_with_held(
+        &mut self,
+        text: &[u8],
+        logprobs: Option<&[crate::result::Logprob]>,
+        held: Option<usize>,
+    ) -> bool {
+        self.0.piece_with_held(text, logprobs, held)
     }
 
     fn progress(&mut self, _: gufo_text_scheduler::Progress) -> bool {

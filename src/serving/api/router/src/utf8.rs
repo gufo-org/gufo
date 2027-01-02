@@ -27,6 +27,11 @@ pub struct Decoder {
 }
 
 impl Decoder {
+    /// Whether the last piece ended inside a character.
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     /// Gives `each` every complete character of the input so far, with its
     /// lengths in the input and in the decoded text. `last` ends the input.
     pub fn push(

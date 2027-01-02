@@ -64,6 +64,15 @@ impl StopFilter {
         (1..=longest).rev().find(|&len| self.pending.ends_with(&sequence[..len])).unwrap_or(0)
     }
 
+    /// Complete characters withheld from the stream as a possible stop prefix.
+    /// A prefix ending inside its first character is Some(0), not None.
+    pub fn held_characters(&self) -> Option<usize> {
+        if self.pending.is_empty() {
+            return None;
+        }
+        Some(self.pending.utf8_chunks().map(|chunk| chunk.valid().chars().count()).sum())
+    }
+
     /// The text still held when generation ended.
     pub fn finish(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.pending)

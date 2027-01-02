@@ -42,15 +42,26 @@ struct Fake {
     released: AtomicUsize,
     /// The scheduler still ran when it did.
     released_early: AtomicBool,
-    token: GufoSchedulerToken,
+    /// What every step decodes.
+    step: Vec<GufoSchedulerToken>,
 }
 
-// SAFETY: the token's pointers are null or static.
+// SAFETY: the tokens' pointers are null or static.
 #[allow(unsafe_code)]
 unsafe impl Sync for Fake {}
 
 impl Fake {
     fn new(refusal: Option<&'static str>, prompt_tokens: usize) -> &'static Self {
+        let token =
+            GufoSchedulerToken { piece: Text::within(b"x"), logprobs: std::ptr::null(), token: 7 };
+        Self::decoding(vec![token], refusal, prompt_tokens)
+    }
+
+    fn decoding(
+        step: Vec<GufoSchedulerToken>,
+        refusal: Option<&'static str>,
+        prompt_tokens: usize,
+    ) -> &'static Self {
         Box::leak(Box::new(Self {
             refusal,
             end_failure: Mutex::default(),
@@ -64,11 +75,7 @@ impl Fake {
             ended: AtomicBool::new(false),
             pairs_begun: AtomicUsize::new(0),
             pairs_finished: Mutex::default(),
-            token: GufoSchedulerToken {
-                piece: Text::within(b"x"),
-                logprobs: std::ptr::null(),
-                token: 7,
-            },
+            step,
         }))
     }
 }
@@ -202,18 +209,20 @@ mod table {
         }
         // SAFETY: `count` rows, writable for the call.
         for row in unsafe { std::slice::from_raw_parts_mut(rows, count) } {
-            row.tokens = &raw const fake.token;
-            row.token_count = 1;
+            row.tokens = fake.step.as_ptr();
+            row.token_count = fake.step.len();
         }
         YES
     }
     unsafe extern "C" fn keep_logprobs(
         _: *mut c_void,
         _: *mut c_void,
-        _: *const c_void,
-        _: *mut *const c_void,
+        logprobs: *const c_void,
+        kept: *mut *const c_void,
         _: *mut usize,
     ) -> i32 {
+        // SAFETY: writable for the call; the logprobs are static.
+        unsafe { *kept = logprobs };
         YES
     }
     unsafe extern "C" fn snapshot(_: *mut c_void, _: bool) -> i32 {
@@ -786,5 +795,55 @@ fn a_backend_that_stops_refuses_new_requests_and_finishes_old_ones() {
         drop(run);
         assert_eq!(fake.released.load(SeqCst), 1);
         assert!(!fake.released_early.load(SeqCst), "its owner goes last");
+    });
+}
+
+/// The text and the held characters of each piece with logprobs.
+#[derive(Default)]
+struct Held(Vec<(Vec<u8>, Option<usize>)>);
+
+impl Listener for Held {
+    fn start(&mut self) -> bool {
+        true
+    }
+    fn piece(&mut self, _: &[u8], _: Option<&[Logprob]>) -> bool {
+        panic!("a piece came without its held characters");
+    }
+    fn piece_with_held(
+        &mut self,
+        text: &[u8],
+        logprobs: Option<&[Logprob]>,
+        held: Option<usize>,
+    ) -> bool {
+        assert!(logprobs.is_some());
+        self.0.push((text.to_vec(), held));
+        true
+    }
+    fn progress(&mut self, _: Progress) -> bool {
+        true
+    }
+}
+
+/// The offsets of Completions count the text that a possible stop sequence
+/// holds back, also between the tokens of one step.
+#[test]
+fn a_listener_hears_how_many_characters_a_stop_sequence_holds() {
+    within_seconds(20, || {
+        // Leaked like the fake, whose lane keeps them.
+        let logprobs: &'static _ =
+            Box::leak(Box::new(GufoTextModelLogprobs { entries: std::ptr::null(), count: 0 }));
+        let step = [&b"New"[..], b" York", b" City"].map(|piece| GufoSchedulerToken {
+            piece: Text::within(piece),
+            logprobs: std::ptr::from_ref(logprobs).cast(),
+            token: 7,
+        });
+        let serving = Serving::new(Fake::decoding(step.to_vec(), None, PROMPT), Setup::default());
+        let run = completion(&[b"Yorkshire"], |completion| {
+            serving.backend().source().start_completion(CALLER, completion, SHORT)
+        });
+        let mut held = Held::default();
+        run.unwrap().run(Some(&mut held)).unwrap();
+        let expected: [(&[u8], _); 3] = [(b"New", None), (b" ", Some(4)), (b"York City", None)];
+        assert_eq!(held.0, expected.map(|(text, held)| (text.to_vec(), held)));
     });
 }

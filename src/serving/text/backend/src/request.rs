@@ -16,6 +16,15 @@ pub trait Listener {
     fn start(&mut self) -> bool;
     /// `logprobs`: the chosen token first, then the alternatives.
     fn piece(&mut self, text: &[u8], logprobs: Option<&[Logprob]>) -> bool;
+    /// Like `piece`, with the number of characters still held by the stop filter.
+    fn piece_with_held(
+        &mut self,
+        text: &[u8],
+        logprobs: Option<&[Logprob]>,
+        _held: Option<usize>,
+    ) -> bool {
+        self.piece(text, logprobs)
+    }
     fn progress(&mut self, progress: Progress) -> bool;
 }
 

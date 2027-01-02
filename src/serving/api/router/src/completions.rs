@@ -67,6 +67,8 @@ struct Chunks<'r, 'w> {
     logprobs: bool,
     /// The probabilities of the next chunk.
     pending: Option<Vec<u8>>,
+    /// Complete characters held before the next token, not yet in the emitted text.
+    held: usize,
     /// Characters sent so far.
     offset: usize,
     /// The reply has begun, so an error becomes part of it.
@@ -103,7 +105,8 @@ impl Chunks<'_, '_> {
 
     fn add(&mut self, piece: &[u8], values: Option<&[Logprob]>) -> Result<bool, Raised> {
         if let Some(values) = values.filter(|_| self.logprobs) {
-            self.pending = Some(logprobs::completion(std::iter::once(values), self.offset)?);
+            let offset = self.offset + self.held;
+            self.pending = Some(logprobs::completion(std::iter::once(values), offset)?);
         }
         let text = self.decoder.text(piece, false)?;
         self.offset += characters(&text);
@@ -127,7 +130,19 @@ impl Listener for Chunks<'_, '_> {
     }
 
     fn piece(&mut self, text: &[u8], logprobs: Option<&[Logprob]>) -> bool {
+        self.piece_with_held(text, logprobs, None)
+    }
+
+    fn piece_with_held(
+        &mut self,
+        text: &[u8],
+        logprobs: Option<&[Logprob]>,
+        held: Option<usize>,
+    ) -> bool {
         let sent = self.add(text, logprobs);
+        // A stop prefix starts on a character boundary. Any unfinished bytes
+        // before it will decode as one replacement character when released.
+        self.held = held.map_or(0, |n| n + usize::from(self.decoder.has_pending()));
         self.keep(sent)
     }
 
@@ -197,6 +212,7 @@ fn streamed(
         decoder: Decoder::default(),
         logprobs: request.streaming.logprobs.is_some(),
         pending: None,
+        held: 0,
         offset: 0,
         started: request.streaming.return_progress,
         connected: true,
@@ -278,5 +294,136 @@ pub fn completions<'a>(host: &'a Host, call: &'a Call<'a>) -> Result<Answered<'a
     match whole(&generation, &request) {
         Ok((body, facts)) => Ok(facts.answer(body)),
         Err(stop) => stopped(stop),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gufo_text_scheduler::StopFilter;
+
+    fn check(
+        stop: &str,
+        pieces: &[&[u8]],
+        tokens: &[&str],
+        offsets: &[usize],
+        text: &str,
+        hit: bool,
+    ) {
+        assert_eq!(pieces.len(), tokens.len());
+        assert_eq!(tokens.len(), offsets.len());
+        let mut filter = StopFilter::new(vec![stop.as_bytes().to_vec()]);
+        let mut frames = Vec::new();
+        let mut chunks = Chunks {
+            start: br#"data: {"id":"test""#.to_vec(),
+            write: &mut |frame| {
+                frames.push(String::from_utf8(frame.to_vec()).unwrap());
+                true
+            },
+            decoder: Decoder::default(),
+            logprobs: true,
+            held: 0,
+            pending: None,
+            offset: 0,
+            started: false,
+            connected: true,
+            failure: None,
+        };
+        for (piece, token) in pieces.iter().zip(tokens) {
+            let row = [
+                Logprob { token: token.as_bytes().to_vec(), logprob: -0.5, id: 1 },
+                Logprob { token: b"alternative".to_vec(), logprob: -1.5, id: 2 },
+            ];
+            let safe = filter.push(piece);
+            assert!(chunks.piece_with_held(&safe, Some(&row), filter.held_characters()));
+        }
+        let tail = filter.finish();
+        if !tail.is_empty() {
+            assert!(chunks.piece(&tail, None));
+        }
+        assert_eq!(filter.stopped(), hit);
+        assert_eq!(frames.len(), tokens.len() + usize::from(!tail.is_empty()));
+        let mut output = String::new();
+        for frame in &frames {
+            output.push_str(frame.split_once(r#""text":""#).unwrap().1.split('"').next().unwrap());
+        }
+        assert_eq!(output, text);
+        for ((frame, token), offset) in frames.iter().zip(tokens).zip(offsets) {
+            assert!(frame.contains(&format!(r#""tokens":["{token}"]"#)), "{frame}");
+            assert!(frame.contains(r#""token_logprobs":[-0.5]"#), "{frame}");
+            assert!(frame.contains(r#""alternative":-1.5"#), "{frame}");
+            assert!(frame.contains(&format!(r#""text_offset":[{offset}]"#)), "{frame}");
+        }
+        if !tail.is_empty() {
+            assert!(frames.last().unwrap().contains(r#""logprobs":null"#));
+        }
+    }
+
+    #[test]
+    fn offsets_follow_tokens_when_a_stop_prefix_is_held() {
+        let pieces: [&[u8]; 3] = [b"New", b" York", b" City"];
+        let tokens = ["New", " York", " City"];
+        for stop in ["Paris", "Yorkshire", " Yorkshire"] {
+            check(stop, &pieces, &tokens, &[0, 3, 8], "New York City", false);
+        }
+        check("Yorkshire", &pieces[..2], &tokens[..2], &[0, 3], "New York", false);
+        check("York City", &pieces, &tokens, &[0, 3, 8], "New ", true);
+    }
+
+    #[test]
+    fn offsets_follow_decoded_tokens_across_split_utf8() {
+        let pieces: [&[u8]; 3] = [b"\xc3", b"\xa9", b"x"];
+        check("ét", &pieces, &["", "é", "x"], &[0, 0, 1], "éx", false);
+    }
+
+    #[test]
+    fn empty_score_text_does_not_lose_emitted_characters() {
+        check("�y", &["�".as_bytes(), b"x"], &["", "x"], &[0, 1], "�x", false);
+        check("Paris", &["�".as_bytes(), b"x"], &["", "x"], &[0, 1], "�x", false);
+    }
+
+    #[test]
+    fn corrected_scores_do_not_count_visible_characters_twice() {
+        let pieces: [&[u8]; 3] = [b"b\xe2", b"\x82\xac", b"!"];
+        for stop in ["Paris", "€x"] {
+            check(stop, &pieces, &["", "b€", "!"], &[0, 1, 2], "b€!", false);
+        }
+        let pieces: [&[u8]; 3] = [b"\xe2", b"\x82\xac!", b"?"];
+        check("Paris", &pieces, &["", "��!", "?"], &[0, 0, 2], "€!?", false);
+    }
+
+    #[test]
+    fn a_held_prefix_ends_an_incomplete_character() {
+        for stop in ["Paris", "xy"] {
+            check(stop, &[b"\xe2", b"x", b"!"], &["", "x", "!"], &[0, 0, 2], "�x!", false);
+        }
+        let pieces: [&[u8]; 4] = [b"\xe2", b"\xc3", b"\xa9", b"!"];
+        check("ét", &pieces, &["", "", "é", "!"], &[0, 0, 1, 2], "�é!", false);
+    }
+
+    #[test]
+    fn split_characters_advance_only_when_complete() {
+        for stop in [None, Some("Paris"), Some("€x")] {
+            let mut filter = StopFilter::new(stop.iter().map(|s| s.as_bytes().to_vec()).collect());
+            let mut chunks = Chunks {
+                start: br#"data: {"id":"test""#.to_vec(),
+                write: &mut |_| true,
+                decoder: Decoder::default(),
+                logprobs: true,
+                held: 0,
+                pending: None,
+                offset: 0,
+                started: false,
+                connected: true,
+                failure: None,
+            };
+            let pieces: [&[u8]; 3] = [b"b\xe2", b"\x82\xac", b"!"];
+            for (piece, end) in pieces.into_iter().zip([1, 2, 3]) {
+                let row = [Logprob { token: piece.to_vec(), logprob: -0.25, id: 1 }];
+                let safe = filter.push(piece);
+                assert!(chunks.piece_with_held(&safe, Some(&row), filter.held_characters()));
+                assert_eq!(chunks.offset + chunks.held, end, "{stop:?}");
+            }
+        }
     }
 }

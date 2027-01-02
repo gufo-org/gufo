@@ -12,6 +12,8 @@ use std::time::Instant;
 pub struct Piece {
     pub text: Vec<u8>,
     pub logprobs: Logprobs,
+    /// Characters still held after this piece, for the next token's offset.
+    pub held: Option<usize>,
     pub cost: usize,
 }
 
@@ -74,7 +76,8 @@ impl Job {
         // An empty piece still takes a place in the queue: at no cost, any
         // number could wait for a slow consumer.
         let cost = text.len().max(1) + logprob_bytes;
-        let piece = Piece { text: text.to_vec(), logprobs, cost };
+        let held = if logprobs.is_none() { None } else { self.stops.held_characters() };
+        let piece = Piece { text: text.to_vec(), logprobs, held, cost };
         let common = &request.common;
         let limit = common.options.max_buffered_output_bytes_per_request;
         let refused = {
