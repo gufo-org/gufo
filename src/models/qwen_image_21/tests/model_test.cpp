@@ -785,5 +785,29 @@ int main(int argc, char** argv) {
   const auto refused = gufo::test::HandleImageRoute(http, exhausted);
   assert(refused.status == 503 &&
          refused.body.find("insufficient_gpu_memory") != std::string::npos);
+  // First-Block Cache configuration validation.
+  ValidateStepCache(StepCacheConfig{});
+  assert(!StepCacheConfig{}.Enabled());
+  ValidateStepCache(StepCacheConfig{.threshold = 0.12F,
+                                    .warmup_steps = 1,
+                                    .cooldown_steps = 1,
+                                    .max_consecutive_skips = 3});
+  assert(StepCacheConfig{.threshold = 0.12F}.Enabled());
+  for (const auto& invalid :
+       {StepCacheConfig{.threshold = -0.01F},
+        StepCacheConfig{.threshold = 1.01F}, StepCacheConfig{.threshold = NAN},
+        StepCacheConfig{.threshold = INFINITY},
+        StepCacheConfig{.threshold = 0.1F, .warmup_steps = 0},
+        StepCacheConfig{.threshold = 0.1F, .cooldown_steps = 0},
+        StepCacheConfig{.threshold = 0.1F, .max_consecutive_skips = -1},
+        StepCacheConfig{.threshold = 0.1F, .max_consecutive_skips = 101}}) {
+    bool rejected = false;
+    try {
+      ValidateStepCache(invalid);
+    } catch (const std::invalid_argument&) {
+      rejected = true;
+    }
+    assert(rejected);
+  }
   std::cout << "Qwen-Image image and schedule contracts passed\n";
 }

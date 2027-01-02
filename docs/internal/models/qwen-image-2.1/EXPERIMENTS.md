@@ -37,7 +37,8 @@
 | Softmax and value products of attention in separate waves, joined through LDS | Rejected; byte-identical, 4-7% slower. |
 | Vision-encoder products in kernels of our own | Not used; 40 ms of an 18 s edit with a new reference. hipBLASLt adds the products in an order that depends on the shape, so that images would change. |
 | Larger convolution chunks or hipBLASLt workspace | Rejected; no useful end-to-end gain. |
-| Strassen products, step caching, INT8 projections | Not used; they change results beyond rounding. INT8 matrix instructions are 6% faster than BF16 at sustained power, and one Strassen-Winograd level gains nothing after its additions. |
+| Strassen products, always-on step caching, INT8 projections | Not used by default; they change results beyond rounding. INT8 matrix instructions are 6% faster than BF16 at sustained power, and one Strassen-Winograd level gains nothing after its additions. |
+| Opt-in First-Block Cache (`--cache-threshold`, `--cache-max-skips`) | Retained as opt-in (default `0`, disabled). Runs block 0 on intermediate steps and skips blocks 1–31 when the relative L1 change in block 0's residual stays below threshold, reusing the cached residual of blocks 1–31 with separate per-branch state for CFG. Default `0` executes no extra GPU work and stays byte-identical; `--cache-threshold=0.05` gives ~1.4× speedup (PSNR 25.8–51.7 dB, SSIM 0.981–0.997) and `0.08` gives ~2.0–2.2× speedup on 40-step base with zero extra GPU memory. See [benchmarks](BENCHMARKS.md#first-block-cache) and [quality](QUALITY.md#first-block-cache). |
 | Winograd convolutions in the VAE decoder | Not used; lossy, for at most 0.2 s of a 13.3 s image. |
 | Projections on the NPU next to the GPU | Not used; its block floating point loses about 1% per product, and native BF16 there would add at most 3%. |
 | 2× upsampling as one convolution with summed FP16 weights | Rejected; lossy, for 65 ms per 1024×1024 image. |

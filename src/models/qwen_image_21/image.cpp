@@ -187,6 +187,19 @@ Image ResizeImage(const Image& image, int width, int height) {
   return output;
 }
 
+void ValidateStepCache(const StepCacheConfig& config) {
+  if (!std::isfinite(config.threshold) || config.threshold < 0.0F ||
+      config.threshold > 1.0F)
+    throw std::invalid_argument(
+        "cache threshold must be finite and between 0 and 1");
+  if (config.warmup_steps < 1 || config.cooldown_steps < 1)
+    throw std::invalid_argument(
+        "cache warmup and cooldown steps must be at least 1");
+  if (config.max_consecutive_skips < 0 || config.max_consecutive_skips > 100)
+    throw std::invalid_argument(
+        "cache max consecutive skips must be between 0 and 100");
+}
+
 void ValidateRequest(const Request& request) {
   if (request.prompt.size() > (64U << 10U))
     throw std::invalid_argument("image prompt exceeds 64 KiB");

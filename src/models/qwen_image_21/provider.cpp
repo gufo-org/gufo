@@ -94,6 +94,21 @@ std::unique_ptr<ext::ImageRunner> CreateQwenImage21Runner(
   auto model = std::make_unique<Model>(model_root);
   return std::make_unique<QwenImage21RunnerImpl>(std::move(model));
 }
+
+std::unique_ptr<ext::ImageRunner> CreateQwenImage21RunnerWithOptions(
+    const ext::ImageRunnerOptions& options, std::string* error) {
+  (void)error;
+  StepCacheConfig cache;
+  if (const auto* threshold =
+          ext::FindOption<double>(options.options, "--cache-threshold"))
+    cache.threshold = static_cast<float>(*threshold);
+  if (const auto* max_skips =
+          ext::FindOption<std::int64_t>(options.options, "--cache-max-skips"))
+    cache.max_consecutive_skips = static_cast<int>(*max_skips);
+  ValidateStepCache(cache);
+  auto model = std::make_unique<Model>(options.model_root, cache);
+  return std::make_unique<QwenImage21RunnerImpl>(std::move(model));
+}
 #endif
 
 }  // namespace gufo::models::qwen_image_21
@@ -108,6 +123,7 @@ void qwen_image_21_provider_register(gufo::ext::Registry& registry) {
       .probe = &ProbeQwenImage21,
       .resolve = &ResolveQwenImage21Artifacts,
       .create = &CreateQwenImage21Runner,
+      .create_with_options = &CreateQwenImage21RunnerWithOptions,
   });
 #endif
 }

@@ -910,6 +910,43 @@ void LoraMerge() {
   }
   (void)hipblasDestroy(blas);
 }
+
+void RelativeL1() {
+  std::mt19937 rng(103);
+  for (const std::size_t count : {std::size_t{1}, std::size_t{257},
+                                  std::size_t{65536}, std::size_t{262144}}) {
+    const auto a = Random(rng, count);
+    const auto b = Random(rng, count);
+    double expected_diff = 0.0, expected_ref = 0.0;
+    for (std::size_t i = 0; i < count; ++i) {
+      expected_diff += std::abs(double(Float(a[i])) - double(Float(b[i])));
+      expected_ref += std::abs(double(Float(b[i])));
+    }
+    const int blocks =
+        static_cast<int>(std::min<std::size_t>(256, (count + 255) / 256));
+    const Device<std::uint16_t> da(a), db(b);
+    const Device<double> partials(static_cast<std::size_t>(blocks) * 2);
+    image::RelativeL1Partials(da.data, db.data, partials.data, count, blocks,
+                              nullptr);
+    image::Check(hipGetLastError());
+    const auto host = partials.Read(static_cast<std::size_t>(blocks) * 2);
+    double diff = 0.0, ref = 0.0;
+    for (int i = 0; i < blocks; ++i) {
+      diff += host[static_cast<std::size_t>(i) * 2];
+      ref += host[static_cast<std::size_t>(i) * 2 + 1];
+    }
+    assert(std::abs(diff - expected_diff) <= 1e-11 * (expected_diff + 1.0));
+    assert(std::abs(ref - expected_ref) <= 1e-11 * (expected_ref + 1.0));
+    // Identical tensors produce exact zero diff.
+    image::RelativeL1Partials(da.data, da.data, partials.data, count, blocks,
+                              nullptr);
+    const auto same = partials.Read(static_cast<std::size_t>(blocks) * 2);
+    double same_diff = 0.0;
+    for (int i = 0; i < blocks; ++i)
+      same_diff += same[static_cast<std::size_t>(i) * 2];
+    assert(same_diff == 0.0);
+  }
+}
 }  // namespace
 
 int main() {
@@ -929,6 +966,7 @@ int main() {
   ConvolutionLayout();
   Convolution();
   LoraMerge();
+  RelativeL1();
   std::cout << "Qwen-Image exact layouts and attention/projection FP64 oracles "
                "passed\n";
 }

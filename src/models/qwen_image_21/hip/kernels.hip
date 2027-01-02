@@ -356,6 +356,8 @@ __global__ void Elementwise(const B* x, const B* other, B* y, std::size_t n,
   // Image to image start: sigma * noise + (1 - sigma) * image in FP32.
   if (op == 8)
     value = scalar * a + (1.0F - scalar) * float(other[i]);
+  if (op == 9)
+    value = a - float(other[i]);
   y[i] = Bf16(value);
 }
 
@@ -566,6 +568,38 @@ __global__ void Dora(float* w, const float* delta, const float* magnitude,
   }
 }
 
+__global__ void RelativeL1Kernel(const B* current, const B* reference,
+                                 double* partials, std::size_t n) {
+  __shared__ double diff_shared[256];
+  __shared__ double ref_shared[256];
+  double diff_sum = 0.0;
+  double ref_sum = 0.0;
+  const std::size_t stride = static_cast<std::size_t>(gridDim.x) * blockDim.x;
+  for (std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x +
+                       threadIdx.x;
+       i < n; i += stride) {
+    const double cur = static_cast<double>(float(current[i]));
+    const double ref = static_cast<double>(float(reference[i]));
+    diff_sum += fabs(cur - ref);
+    ref_sum += fabs(ref);
+  }
+  const int tid = threadIdx.x;
+  diff_shared[tid] = diff_sum;
+  ref_shared[tid] = ref_sum;
+  __syncthreads();
+  for (int step = 128; step > 0; step /= 2) {
+    if (tid < step) {
+      diff_shared[tid] += diff_shared[tid + step];
+      ref_shared[tid] += ref_shared[tid + step];
+    }
+    __syncthreads();
+  }
+  if (tid == 0) {
+    partials[blockIdx.x * 2] = diff_shared[0];
+    partials[blockIdx.x * 2 + 1] = ref_shared[0];
+  }
+}
+
 void BlasCheck(hipblasStatus_t status) {
   if (status != HIPBLAS_STATUS_SUCCESS)
     throw std::runtime_error("Qwen-Image hipBLAS failed: " +
@@ -654,6 +688,14 @@ void LoraDiff(float* weight, const float* diff, std::size_t count, float scale,
 void LoraDora(float* weight, const float* delta, const float* magnitude,
               int rows, int cols, float strength, hipStream_t stream) {
   Dora<<<rows, 256, 0, stream>>>(weight, delta, magnitude, cols, strength);
+}
+
+void RelativeL1Partials(const std::uint16_t* current,
+                        const std::uint16_t* reference, double* partials,
+                        std::size_t count, int blocks, hipStream_t stream) {
+  RelativeL1Kernel<<<blocks, 256, 0, stream>>>(
+      reinterpret_cast<const B*>(current),
+      reinterpret_cast<const B*>(reference), partials, count);
 }
 
 void Check(hipError_t status) {
@@ -1455,6 +1497,48 @@ Matrix Runtime::Add(const Matrix& a, const Matrix& b) {
                                                      a.size(), 5, 0);
   Check(hipGetLastError());
   return out;
+}
+
+Matrix Runtime::Subtract(const Matrix& a, const Matrix& b) {
+  if (a.rows != b.rows || a.cols != b.cols || a.packed || b.packed)
+    throw std::logic_error("subtract shape");
+  auto out = New(a.rows, a.cols);
+  Elementwise<<<Blocks(a.size()), 256, 0, stream_>>>(Ptr(a), Ptr(b), Ptr(out),
+                                                     a.size(), 9, 0);
+  Check(hipGetLastError());
+  return out;
+}
+
+float Runtime::RelativeL1Distance(const Matrix& current,
+                                  const Matrix& reference) {
+  if (current.rows != reference.rows || current.cols != reference.cols ||
+      current.packed || reference.packed)
+    throw std::logic_error("relative L1 shape");
+  const std::size_t count = current.size();
+  if (count == 0)
+    return 0.0F;
+  constexpr int kMaxBlocks = 256;
+  const int blocks =
+      static_cast<int>(std::min<std::size_t>(kMaxBlocks, (count + 255) / 256));
+  auto partials = Raw(static_cast<std::size_t>(blocks) * 2 * sizeof(double));
+  RelativeL1Partials(current.data, reference.data,
+                     reinterpret_cast<double*>(partials.data), count, blocks,
+                     stream_);
+  Check(hipGetLastError());
+  std::vector<double> host(static_cast<std::size_t>(blocks) * 2);
+  Check(hipMemcpyAsync(host.data(), partials.data,
+                       host.size() * sizeof(double), hipMemcpyDeviceToHost,
+                       stream_));
+  Synchronize();
+  double diff_sum = 0.0;
+  double ref_sum = 0.0;
+  for (int i = 0; i < blocks; ++i) {
+    diff_sum += host[static_cast<std::size_t>(i) * 2];
+    ref_sum += host[static_cast<std::size_t>(i) * 2 + 1];
+  }
+  if (ref_sum == 0.0)
+    return diff_sum == 0.0 ? 0.0F : std::numeric_limits<float>::infinity();
+  return static_cast<float>(diff_sum / ref_sum);
 }
 
 Matrix Runtime::ModulationFactors(const Matrix& mod, bool gates) {

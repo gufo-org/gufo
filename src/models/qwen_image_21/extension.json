@@ -25,6 +25,30 @@
       "entry": "qwen_image_21_provider_register"
     }
   ],
+  "options": [
+    {
+      "name": "--cache-threshold",
+      "type": "number",
+      "commands": [
+        "serve image"
+      ],
+      "providers": [
+        "qwen-image-21"
+      ],
+      "help": "First-Block Cache relative L1 threshold for skipping transformer blocks 1-31 on multi-step generation (0 disables; 0.05 high-fi ~1.4x, 0.08 balanced ~2.1x, 0.12 fast ~2.8x, 0.16 aggressive ~3.5x; range 0-1)"
+    },
+    {
+      "name": "--cache-max-skips",
+      "type": "integer",
+      "commands": [
+        "serve image"
+      ],
+      "providers": [
+        "qwen-image-21"
+      ],
+      "help": "Maximum consecutive steps skipped by First-Block Cache (0 = unlimited)"
+    }
+  ],
   "models": [
     {
       "id": "qwen-image-2.1",
