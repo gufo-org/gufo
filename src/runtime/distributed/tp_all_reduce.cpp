@@ -31,7 +31,8 @@ TpAllReduce MakeTpAllReduce(std::shared_ptr<TpCommunicator> communicator) {
     if (!communicator->QueuePartial(bytes, &queued, error))
       return false;
     StagePartial(data, queued.send, bytes / sizeof(float), queued.arrivals,
-                 queued.ready, queued.arrived, queued.value, stream);
+                 queued.ready, queued.arrived, queued.value, stream,
+                 queued.after);
     started->push_back({queued, data, bytes});
     return true;
   };
@@ -77,7 +78,6 @@ namespace {
 // 16-byte vectors.
 bool PlanExchangeColumns(const void* own, std::span<const GatherBlock> blocks,
                          std::size_t bytes, std::uint32_t rank,
-                         const TpCommunicator::QueuedPartial& queued,
                          ExchangeColumnsJob* job) {
   constexpr std::size_t kMaxBytes = std::size_t{512} << 10;
   constexpr std::size_t kVector = sizeof(float4);
@@ -85,19 +85,11 @@ bool PlanExchangeColumns(const void* own, std::span<const GatherBlock> blocks,
     return reinterpret_cast<std::uintptr_t>(p) % kVector == 0;
   };
   if (bytes > kMaxBytes || blocks.size() > kExchangeColumnsBlocks ||
-      !aligned(own) || !aligned(queued.send) || !aligned(queued.peer)) {
+      !aligned(own)) {
     return false;
   }
   *job = {
       .own = static_cast<const float4*>(own),
-      .send = reinterpret_cast<float4*>(queued.send),
-      .peer = reinterpret_cast<const float4*>(queued.peer),
-      .arrivals = queued.arrivals,
-      .ready = queued.ready,
-      .arrived = queued.arrived,
-      .value = queued.value,
-      .wait_ticks = queued.wait_ticks,
-      .timed_out = queued.timed_out,
       .vectors = static_cast<std::uint32_t>(bytes / kVector),
       .count = static_cast<std::uint32_t>(blocks.size()),
       .rank = rank,
@@ -127,6 +119,8 @@ bool PlanExchangeColumns(const void* own, std::span<const GatherBlock> blocks,
 
 }  // namespace
 
+static_assert(kGatherAddRows == kExchangeAddRows);
+
 bool QueueGather(TpCommunicator& communicator, const void* own,
                  std::span<const GatherBlock> blocks, hipStream_t stream,
                  std::string* error, GatherStep* step) {
@@ -148,13 +142,37 @@ bool QueueGather(TpCommunicator& communicator, const void* own,
     return false;
   }
   TpCommunicator::QueuedPartial queued;
-  if (!communicator.QueuePartial(bytes, &queued, error)) {
+  ExchangeColumnsJob job;
+  const bool columns =
+      PlanExchangeColumns(own, blocks, bytes, rank, &job) &&
+      MarkedBytes(job.vectors) <= communicator.MaxPartialBytes();
+  if (step != nullptr && step->add != nullptr &&
+      (!columns || blocks.size() != 1 || blocks[0].cols0 == 0 ||
+       blocks[0].cols1 == 0 || blocks[0].element_bytes != sizeof(float))) {
+    if (error != nullptr) {
+      *error = "TP gather of sums does not fit one launch";
+    }
     return false;
   }
-  if (ExchangeColumnsJob job;
-      PlanExchangeColumns(own, blocks, bytes, rank, queued, &job)) {
+  if (!communicator.QueuePartial(columns ? MarkedBytes(job.vectors) : bytes,
+                                 &queued, error)) {
+    return false;
+  }
+  if (columns) {
+    job.send = reinterpret_cast<float4*>(queued.send);
+    job.peer = reinterpret_cast<const float4*>(queued.peer);
+    job.arrivals = queued.arrivals;
+    job.ready = queued.ready;
+    job.arrived = queued.arrived;
+    job.value = queued.value;
+    job.after = queued.after;
+    job.wait_ticks = queued.wait_ticks;
+    job.timed_out = queued.timed_out;
+    job.early = queued.lands_early ? 1 : 0;
+    job.lanes = SplitLanes(queued.length, queued.lanes);
     if (step != nullptr) {
       job.done = step->done;
+      job.add = step->add;
       step->counted = step->done != nullptr;
     }
     ExchangeColumns(job, stream);
@@ -162,7 +180,7 @@ bool QueueGather(TpCommunicator& communicator, const void* own,
   }
   StagePartial(static_cast<const float*>(own), queued.send,
                bytes / sizeof(float), queued.arrivals, queued.ready,
-               queued.arrived, queued.value, stream);
+               queued.arrived, queued.value, stream, queued.after);
   WaitValue(queued.arrived, queued.value, queued.wait_ticks, queued.timed_out,
             stream);
   const auto* mine = static_cast<const char*>(own);
@@ -210,11 +228,12 @@ bool StartGather(TpCommunicator& communicator, const void* own,
             (rank == 0 ? 0 : block.cols0) * block.element_bytes,
         q.send, block.rows, rank == 0 ? block.cols0 : block.cols1,
         block.out_stride != 0 ? block.out_stride : block.cols0 + block.cols1,
-        block.element_bytes, q.arrivals, q.ready, q.arrived, q.value, stream);
+        block.element_bytes, q.arrivals, q.ready, q.arrived, q.value, stream,
+        q.after);
     return true;
   }
   StagePartial(static_cast<const float*>(own), q.send, bytes / sizeof(float),
-               q.arrivals, q.ready, q.arrived, q.value, stream);
+               q.arrivals, q.ready, q.arrived, q.value, stream, q.after);
   return true;
 }
 
@@ -255,12 +274,12 @@ bool StartCross(TpCommunicator& communicator, const void* send,
   if (gather.send_stride != 0) {
     StageColumns(send, q.send, gather.rows[rank], gather.cols[rank],
                  gather.send_stride, gather.element_bytes, q.arrivals, q.ready,
-                 q.arrived, q.value, stream);
+                 q.arrived, q.value, stream, q.after);
     return true;
   }
   StagePartial(static_cast<const float*>(send), q.send,
                sent[rank] / sizeof(float), q.arrivals, q.ready, q.arrived,
-               q.value, stream);
+               q.value, stream, q.after);
   return true;
 }
 
@@ -314,7 +333,7 @@ bool StartRows(TpCommunicator& communicator, std::span<const RowArray> arrays,
         own * vectors};
     send += own * vectors;
   }
-  StageRows(spans, q.arrivals, q.ready, q.arrived, q.value, stream);
+  StageRows(spans, q.arrivals, q.ready, q.arrived, q.value, stream, q.after);
   return true;
 }
 

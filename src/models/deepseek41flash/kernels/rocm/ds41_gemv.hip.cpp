@@ -20,6 +20,7 @@
 #include "ds41_gemv_tasks.hpp"
 #include "ds41_launch.hpp"
 #include "ds41_v41.h"
+#include "ds41_wave.hpp"
 
 namespace {
 
@@ -198,9 +199,9 @@ __device__ __forceinline__ void gemv_rows(
   for (int c = 0; c < kCols * kParts; ++c) {
 #pragma unroll
     for (int offset = F::kTasks / 2; offset > 0; offset >>= 1) {
-      acc[c] += __shfl_xor(acc[c], offset, kWave);
+      acc[c] += ds41_xor_lane(acc[c], offset);
       if constexpr (kSwiGLU)
-        acc_up[c] += __shfl_xor(acc_up[c], offset, kWave);
+        acc_up[c] += ds41_xor_lane(acc_up[c], offset);
     }
   }
   if constexpr (S > 1) {
@@ -1104,8 +1105,8 @@ __global__ void __launch_bounds__(256)
     v[e] = (float)h[e];
     amax = fmaxf(amax, fabsf(v[e]));
   }
-  amax = fmaxf(amax, __shfl_xor(amax, 1, kWave));
-  amax = fmaxf(amax, __shfl_xor(amax, 2, kWave));
+  amax = fmaxf(amax, ds41_xor_lane(amax, 1));
+  amax = fmaxf(amax, ds41_xor_lane(amax, 2));
   const __half hs = __float2half(amax * (1.0f / 7.0f));
   const float sf = __half2float(hs);
   const float inv = sf > 0.0f ? 1.0f / sf : 0.0f;
@@ -1219,9 +1220,7 @@ __global__ void __launch_bounds__(256) markov_q4_screen_kernel(
       qdot = __builtin_fmaf(UByteD<2>(hi), xv[6], qdot);
       qdot = __builtin_fmaf(UByteD<3>(hi), xv[7], qdot);
       float bias = scale * qdot;
-#pragma unroll
-      for (int off = 16; off > 0; off >>= 1)
-        bias += __shfl_xor(bias, off, kWave);
+      bias = ds41_wave_sum(bias);
       if (r >= vocab)
         continue;
       const float score = lg[u] + bias;
@@ -1355,9 +1354,7 @@ __global__ void __launch_bounds__(256) markov_q4_screen_batch_kernel(
         qdot = __builtin_fmaf(w6, xp[6], qdot);
         qdot = __builtin_fmaf(w7, xp[7], qdot);
         float bias = scale * qdot;
-#pragma unroll
-        for (int off = 16; off > 0; off >>= 1)
-          bias += __shfl_xor(bias, off, kWave);
+        bias = ds41_wave_sum(bias);
         const float lg = approx_logits[(uint64_t)desc.logit_row[q] * vocab + r];
         const float score = lg + bias;
         if (score >= s1[q] && isfinite(score)) {
@@ -1439,9 +1436,7 @@ __global__ void __launch_bounds__(256)
   }
   acc = __builtin_fmaf((float)w2[(uint64_t)tok * 256 + threadIdx.x],
                        markov_x[threadIdx.x], acc);
-#pragma unroll
-  for (int off = 16; off > 0; off >>= 1)
-    acc += __shfl_xor(acc, off, kWave);
+  acc = ds41_wave_sum(acc);
   __shared__ float partial[kWaves];
   if (threadIdx.x % kWave == 0)
     partial[threadIdx.x / kWave] = acc;

@@ -28,6 +28,18 @@ __device__ __forceinline__ void SpinUntil(const std::uint64_t* flag,
   }
 }
 
+// Waits until the exchange window to stage into is free: `arrived` has reached
+// `after`, or the communicator has failed and ends every wait. Returns whether
+// it has failed.
+__device__ __forceinline__ bool WindowFailed(const std::uint64_t* arrived,
+                                             std::uint64_t after) {
+  while (__hip_atomic_load(arrived, __ATOMIC_ACQUIRE,
+                           __HIP_MEMORY_SCOPE_SYSTEM) < after) {
+    __builtin_amdgcn_s_sleep(1);
+  }
+  return Failed(arrived);
+}
+
 // Publishes `value` once every block has staged its part: a thread's copies
 // reach the system scope before its block is counted, so the host that reads
 // `value` also sees the whole partial.
@@ -54,10 +66,11 @@ __global__ void StagePartialKernel(const float* __restrict__ partial,
                                    std::uint32_t* arrivals,
                                    std::uint64_t* ready,
                                    const std::uint64_t* arrived,
-                                   std::uint64_t value, bool vectorized) {
+                                   std::uint64_t value, std::uint64_t after,
+                                   bool vectorized) {
   __shared__ bool failed;
   if (threadIdx.x == 0) {
-    failed = Failed(arrived);
+    failed = WindowFailed(arrived, after);
   }
   __syncthreads();
   if (failed) {
@@ -96,13 +109,16 @@ __device__ __forceinline__ void CopyColumns(const T* from, T* to,
 }
 
 template<typename T>
-__global__ void StageColumnsKernel(
-    const T* __restrict__ from, T* __restrict__ send, std::uint32_t count,
-    std::uint32_t cols, std::uint32_t from_line, std::uint32_t* arrivals,
-    std::uint64_t* ready, const std::uint64_t* arrived, std::uint64_t value) {
+__global__ void StageColumnsKernel(const T* __restrict__ from,
+                                   T* __restrict__ send, std::uint32_t count,
+                                   std::uint32_t cols, std::uint32_t from_line,
+                                   std::uint32_t* arrivals,
+                                   std::uint64_t* ready,
+                                   const std::uint64_t* arrived,
+                                   std::uint64_t value, std::uint64_t after) {
   __shared__ bool failed;
   if (threadIdx.x == 0) {
-    failed = Failed(arrived);
+    failed = WindowFailed(arrived, after);
   }
   __syncthreads();
   if (failed) {
@@ -155,10 +171,10 @@ __device__ __forceinline__ void CopySpans(const RowSpans& spans) {
 __global__ void StageRowsKernel(RowSpans spans, std::uint32_t* arrivals,
                                 std::uint64_t* ready,
                                 const std::uint64_t* arrived,
-                                std::uint64_t value) {
+                                std::uint64_t value, std::uint64_t after) {
   __shared__ bool failed;
   if (threadIdx.x == 0) {
-    failed = Failed(arrived);
+    failed = WindowFailed(arrived, after);
   }
   __syncthreads();
   if (failed) {
@@ -186,11 +202,81 @@ __global__ void WaitValueKernel(const std::uint64_t* flag, std::uint64_t value,
   SpinUntil(flag, value, ticks, timed_out);
 }
 
-// StagePartial, WaitValue and GatherColumns in one launch, whose blocks all fit
-// the device at once: each waits for the ones that still stage. The low half
-// of `arrivals` counts the blocks that have staged, the high half those that
-// have stored their rows; the last of these clears it.
 constexpr unsigned kExchangeThreads = 1024;
+
+using MarkedVector = std::uint32_t __attribute__((ext_vector_type(4)));
+
+// One of 2^24 - 2 NaNs in turn.
+__device__ __forceinline__ std::uint32_t ExchangeMark(std::uint64_t value) {
+  const auto n = static_cast<std::uint32_t>(value % 0xFFFFFEU) + 1;
+  const std::uint32_t sign = n >> 23U;
+  return sign << 31U | 0x7F800000U |
+         ((n & 0x7FFFFFU) == 0 ? 0x7FFFFFU : n & 0x7FFFFFU);
+}
+
+// Stores up to three floats of a region, from its float `at`, in their rows.
+__device__ __forceinline__ void PlaceFloats(const ExchangeColumnsJob& job,
+                                            std::uint32_t at,
+                                            const float (&floats)[3]) {
+  for (std::uint32_t b = 0; b < job.count; ++b) {
+    const auto& block = job.blocks[b];
+    const bool second = job.rank == 0;  // the peer's columns are the second
+    const std::uint32_t offset = 4 * (second ? block.offset1 : block.offset0);
+    const std::uint32_t cols = 4 * (second ? block.cols1 : block.cols0);
+    const std::uint32_t count = block.rows * cols;
+    if (cols == 0 || at + 2 < offset || at >= offset + count) {
+      continue;
+    }
+    const std::uint32_t line = 4 * (block.cols0 + block.cols1);
+    float* const out =
+        reinterpret_cast<float*>(block.out) + (second ? 4 * block.cols0 : 0);
+    const std::uint32_t from = at < offset ? 0 : at - offset;
+    const std::uint32_t skip = at < offset ? offset - at : 0;
+    std::uint32_t row = from / cols, column = from - row * cols;
+    for (std::uint32_t i = skip; i < 3 && row < block.rows; ++i) {
+      out[static_cast<std::size_t>(row) * line + column] = floats[i];
+      if (++column == cols) {
+        column = 0;
+        ++row;
+      }
+    }
+  }
+}
+
+// Where a region's marked vector `m` lies in its message, for a wave whose
+// vectors all lie in one frame.
+__device__ __forceinline__ std::uint32_t LanePlace(const LaneFrames& lanes,
+                                                   std::uint32_t m) {
+  constexpr std::uint32_t kFrame = kWindowLengthAlign / sizeof(MarkedVector);
+  static_assert(kFrame == 256);
+  return lanes.Place(__builtin_amdgcn_readfirstlane(m / kFrame)) * kFrame +
+         m % kFrame;
+}
+
+// The floats of a Vector of a summed row: `own` and the kExchangeAddRows rows
+// from `add`, `stride` floats apart, in turn. All load before the first add.
+template<typename Vector>
+__device__ __forceinline__ Vector SumAt(const float* own, const float* add,
+                                        std::uint32_t stride) {
+#pragma clang fp reassociate(off)
+  Vector sum = *reinterpret_cast<const Vector*>(own);
+  Vector v[kExchangeAddRows];
+#pragma unroll
+  for (std::uint32_t r = 0; r < kExchangeAddRows; ++r) {
+    v[r] = *reinterpret_cast<const Vector*>(add + static_cast<std::size_t>(r) *
+                                                      stride);
+  }
+#pragma unroll
+  for (std::uint32_t r = 0; r < kExchangeAddRows; ++r) {
+    sum += v[r];
+  }
+  return sum;
+}
+
+// With kAdd, the region is a sum (ExchangeColumnsJob::add). Each thread adds
+// the floats it sends, and again those it stores: a launch that only adds them
+// for this one costs more.
+template<bool kAdd>
 __global__ void __launch_bounds__(kExchangeThreads)
     ExchangeColumnsKernel(ExchangeColumnsJob job) {
   constexpr std::uint32_t kStored = 1U << 16U;
@@ -199,13 +285,67 @@ __global__ void __launch_bounds__(kExchangeThreads)
   const std::uint32_t blocks = gridDim.x;
   const std::uint32_t first = blockIdx.x * kExchangeThreads + thread;
   const std::uint32_t stride = blocks * kExchangeThreads;
+  const std::uint32_t mark = ExchangeMark(job.value);
+  const auto arrived = [&] {
+    return __hip_atomic_load(job.arrived, __ATOMIC_ACQUIRE,
+                             __HIP_MEMORY_SCOPE_SYSTEM);
+  };
+  // The flag comes from host memory: this rank's first rows load meanwhile.
+  std::uint64_t seen = 0;
   if (thread == 0) {
-    failed = Failed(job.arrived);
+    seen = __hip_atomic_load(job.arrived, __ATOMIC_RELAXED,
+                             __HIP_MEMORY_SCOPE_SYSTEM);
+  }
+  const float* const own = reinterpret_cast<const float*>(job.own);
+  const std::uint32_t own_cols =
+      4 * (job.rank == 0 ? job.blocks[0].cols0 : job.blocks[0].cols1);
+  // The peer reads only this rank's floats; a sum has nothing past them.
+  const std::uint32_t floats =
+      kAdd ? job.blocks[0].rows * own_cols : 4 * job.vectors;
+  // The rows that join float `i` of the one block's row `row`.
+  const auto added = [&](std::uint32_t row, std::uint32_t i) {
+    return job.add +
+           static_cast<std::size_t>(row) * kExchangeAddRows * own_cols + i;
+  };
+  const auto load = [&](std::uint32_t m) {
+    const std::uint32_t at = 3 * m;
+    if constexpr (kAdd) {
+      const std::uint32_t row = at / own_cols, i = at - row * own_cols;
+      if (i + 2 < own_cols) {
+        return at < floats ? SumAt<float3>(own + at, added(row, i), own_cols)
+                           : float3{0.0f, 0.0f, 0.0f};
+      }
+      // The vector goes on in the next row, or past the last.
+      float out[3];
+#pragma unroll
+      for (std::uint32_t k = 0; k < 3; ++k) {
+        const std::uint32_t to = at + k, r = to / own_cols;
+        out[k] =
+            to < floats
+                ? SumAt<float>(own + to, added(r, to - r * own_cols), own_cols)
+                : 0.0f;
+      }
+      return float3{out[0], out[1], out[2]};
+    }
+    return at + 2 < floats ? *reinterpret_cast<const float3*>(own + at)
+           : at < floats
+               ? float3{own[at], at + 1 < floats ? own[at + 1] : 0.0f, 0.0f}
+               : float3{0.0f, 0.0f, 0.0f};
+  };
+  float3 v = load(first);
+  if (thread == 0) {
+    failed = seen < job.after ? WindowFailed(job.arrived, job.after)
+                              : seen == kArrivedFailed;
   }
   __syncthreads();
   if (!failed) {
-    for (std::uint32_t i = first; i < job.vectors; i += stride) {
-      job.send[i] = job.own[i];
+    for (std::uint32_t m = first; m * 3 < floats;) {
+      const MarkedVector sent = {__float_as_uint(v.x), __float_as_uint(v.y),
+                                 __float_as_uint(v.z), mark};
+      reinterpret_cast<MarkedVector*>(job.send)[LanePlace(job.lanes, m)] = sent;
+      m += stride;
+      if (m * 3 < floats)
+        v = load(m);
     }
     __threadfence_system();
     __syncthreads();
@@ -220,26 +360,78 @@ __global__ void __launch_bounds__(kExchangeThreads)
       __hip_atomic_store(job.ready, job.value, __ATOMIC_RELEASE,
                          __HIP_MEMORY_SCOPE_SYSTEM);
     }
-    SpinUntil(job.arrived, job.value, job.wait_ticks, job.timed_out);
   }
-  __syncthreads();
-  // Every wave drops what its caches hold from before the peer's data landed.
-  __threadfence_system();
+  // This rank's columns, while the peer's are on the way.
+  std::uint32_t theirs = 0;
   for (std::uint32_t b = 0; b < job.count; ++b) {
     const auto& block = job.blocks[b];
-    const float4* columns0 =
-        (job.rank == 0 ? job.own : job.peer) + block.offset0;
-    const float4* columns1 =
-        (job.rank == 0 ? job.peer : job.own) + block.offset1;
+    const bool rank0 = job.rank == 0;
+    const std::uint32_t cols = rank0 ? block.cols0 : block.cols1;
     const std::uint32_t line = block.cols0 + block.cols1;
-    const std::uint32_t count = block.rows * line;
-    for (std::uint32_t i = first; i < count; i += stride) {
-      const std::uint32_t row = i / line;
-      const std::uint32_t column = i - row * line;
-      block.out[i] = column < block.cols0
-                         ? columns0[row * block.cols0 + column]
-                         : columns1[row * block.cols1 + (column - block.cols0)];
+    const float4* const own = job.own + (rank0 ? block.offset0 : block.offset1);
+    for (std::uint32_t i = first; i < block.rows * cols; i += stride) {
+      const std::uint32_t row = i / cols;
+      const std::uint32_t column = i - row * cols;
+      float4 mine;
+      if constexpr (kAdd) {
+        mine = SumAt<float4>(reinterpret_cast<const float*>(own + i),
+                             added(row, 4 * column), own_cols);
+      } else {
+        mine = own[i];
+      }
+      block.out[row * line + (rank0 ? 0 : block.cols0) + column] = mine;
     }
+    theirs = max(theirs, (rank0 ? block.offset1 : block.offset0) +
+                             block.rows * (line - cols));
+  }
+  if (!job.early) {
+    if (thread == 0) {
+      SpinUntil(job.arrived, job.value, job.wait_ticks, job.timed_out);
+    }
+    __syncthreads();
+    // Every wave drops what its caches hold from before the data landed.
+    __threadfence_system();
+  }
+  const auto* const peer =
+      reinterpret_cast<const volatile MarkedVector*>(job.peer);
+  /* A vector once it holds the mark, or whatever it holds once the exchange is
+   * over: at its end, a failure or a timeout. */
+  const auto take = [&](std::uint32_t m) {
+    m = LanePlace(job.lanes, m);
+    std::uint64_t start = 0;
+    for (std::uint32_t looks = 1;; ++looks) {
+      const MarkedVector v = peer[m];
+      if (v.w == mark) {
+        return v;
+      }
+      if (looks % 8 == 0 && arrived() >= job.value) {
+        const MarkedVector last = peer[m];
+        return last;
+      }
+      if (looks % 4096 == 0) {
+        const std::uint64_t now = wall_clock64();
+        start = start == 0 ? now : start;
+        if (now - start > job.wait_ticks) {
+          __hip_atomic_store(job.timed_out, 1u, __ATOMIC_RELAXED,
+                             __HIP_MEMORY_SCOPE_SYSTEM);
+          const MarkedVector last = peer[m];
+          return last;
+        }
+      }
+      __builtin_amdgcn_s_sleep(1);
+    }
+  };
+  const std::uint32_t messages = (4 * theirs + 2) / 3;
+  // Until the wave's first vector is there, one lane looks for it.
+  if (thread % 32 == 0 && first < messages) {
+    (void)take(first);
+  }
+  __asm__ volatile("" ::: "memory");
+  for (std::uint32_t m = first; m < messages; m += stride) {
+    const MarkedVector v = take(m);
+    const float floats[3] = {__uint_as_float(v.x), __uint_as_float(v.y),
+                             __uint_as_float(v.z)};
+    PlaceFloats(job, 3 * m, floats);
   }
   if (blocks == 1 && job.done == nullptr) {
     return;
@@ -319,10 +511,12 @@ __global__ void GatherColumnVectorsKernel(
 void ExchangeColumns(const ExchangeColumnsJob& job, hipStream_t stream) {
   // 64 KiB, a token's largest exchange, take one block as long as two.
   constexpr std::uint32_t kBlockVectors = (64U << 10U) / sizeof(float4);
-  hipLaunchKernelGGL(
-      ExchangeColumnsKernel,
-      dim3((std::max(job.vectors, 1U) + kBlockVectors - 1) / kBlockVectors),
-      dim3(kExchangeThreads), 0, stream, job);
+  const auto vectors = static_cast<std::uint32_t>(
+      MarkedBytes(std::max(job.vectors, 1U)) / sizeof(float4));
+  const dim3 blocks((vectors + kBlockVectors - 1) / kBlockVectors);
+  hipLaunchKernelGGL(job.add != nullptr ? ExchangeColumnsKernel<true>
+                                        : ExchangeColumnsKernel<false>,
+                     blocks, dim3(kExchangeThreads), 0, stream, job);
 }
 
 void GatherColumns(const void* own, const void* peer, void* out,
@@ -390,9 +584,9 @@ void GatherColumns(const void* own, const void* peer, void* out,
 
 void StageRows(const RowSpans& spans, std::uint32_t* arrivals,
                std::uint64_t* ready, const std::uint64_t* arrived,
-               std::uint64_t value, hipStream_t stream) {
+               std::uint64_t value, hipStream_t stream, std::uint64_t after) {
   hipLaunchKernelGGL(StageRowsKernel, dim3(SpanBlocks(spans)), dim3(kThreads),
-                     0, stream, spans, arrivals, ready, arrived, value);
+                     0, stream, spans, arrivals, ready, arrived, value, after);
 }
 
 void CopyRows(const RowSpans& spans, hipStream_t stream) {
@@ -414,7 +608,7 @@ void AddPeerPartial(const float* peer, float* data, std::size_t count,
 void StagePartial(const float* partial, float* send, std::size_t count,
                   std::uint32_t* arrivals, std::uint64_t* ready,
                   const std::uint64_t* arrived, std::uint64_t value,
-                  hipStream_t stream) {
+                  hipStream_t stream, std::uint64_t after) {
   const bool vectorized = ((reinterpret_cast<std::uintptr_t>(partial) |
                             reinterpret_cast<std::uintptr_t>(send)) &
                            15U) == 0;
@@ -424,14 +618,15 @@ void StagePartial(const float* partial, float* send, std::size_t count,
       std::min<std::size_t>(1024, (threads + kThreads - 1) / kThreads));
   hipLaunchKernelGGL(StagePartialKernel, dim3(blocks), dim3(kThreads), 0,
                      stream, partial, send, count, arrivals, ready, arrived,
-                     value, vectorized);
+                     value, after, vectorized);
 }
 
 void StageColumns(const void* columns, float* send, std::size_t rows,
                   std::size_t cols, std::size_t stride,
                   std::size_t element_bytes, std::uint32_t* arrivals,
                   std::uint64_t* ready, const std::uint64_t* arrived,
-                  std::uint64_t value, hipStream_t stream) {
+                  std::uint64_t value, hipStream_t stream,
+                  std::uint64_t after) {
   const std::size_t units = element_bytes / 2;
   WithColumnType(columns, send, cols * units, stride * units,
                  [&]<typename T>(std::size_t unit) {
@@ -444,7 +639,7 @@ void StageColumns(const void* columns, float* send, std::size_t rows,
                        static_cast<std::uint32_t>(rows * width),
                        static_cast<std::uint32_t>(width),
                        static_cast<std::uint32_t>(stride * units / unit),
-                       arrivals, ready, arrived, value);
+                       arrivals, ready, arrived, value, after);
                  });
 }
 

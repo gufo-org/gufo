@@ -1706,9 +1706,32 @@ bool PackedRowsCase(int M, int K, int n, std::mt19937& rng) {
     const auto a = Host(y[0][way], n_out), b = Host(y[1][way], n_out);
     const bool same =
         std::memcmp(a.data(), b.data(), n_out * sizeof(float)) == 0 &&
-        std::any_of(a.begin(), a.end(), [](float v) { return v != 0.0f; });
+        std::any_of(a.begin(), a.end(), [](float v) { return v != 0.0f; }) &&
+        /* The grouped launch gives each slot the ungrouped one's values. */
+        (way != 1 || a == Host(y[0][0], n_out));
     ways += same ? " exact" : " DIFF";
     ok = same;
+  }
+  /* One row fewer takes the kernel for any shape, with the same values. */
+  for (int i = 0; ok && i < 2; ++i) {
+    const int fewer = M - 1;
+    float* any = nullptr;
+    ok = Alloc(&any, sizeof(float) * fewer * slots) == hipSuccess &&
+         (pair ? ds41_v41_gemv_experts_swiglu(
+                     types[i], w[i][0], w[i][1], bytes[i], dids, slots, dx, K,
+                     kUsed, droute, kLimit, any, fewer, K)
+               : ds41_v41_gemv_experts(types[i], w[i][0], bytes[i], dids, slots,
+                                       dx, K, 1, any, fewer, K)) == 0;
+    if (ok) {
+      const auto a = Host(any, static_cast<std::size_t>(fewer) * slots),
+                 b = Host(y[i][0], n_out);
+      for (uint32_t s = 0; ok && s < slots; ++s)
+        ok = std::memcmp(a.data() + static_cast<std::size_t>(s) * fewer,
+                         b.data() + static_cast<std::size_t>(s) * M,
+                         fewer * sizeof(float)) == 0;
+    }
+    ways += ok ? " any-shape" : " any-shape DIFF";
+    (void)hipFree(any);
   }
   std::printf("packed rows M=%d K=%d n=%d:%s\n", M, K, n, ways.c_str());
   for (void* p : {w[0][0], w[0][1], w[1][0], w[1][1], static_cast<void*>(dx),

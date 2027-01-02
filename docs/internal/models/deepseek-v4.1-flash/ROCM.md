@@ -152,9 +152,19 @@ the kernel paces itself by it. `ReadOn` in `v41_decode.cpp` lists those
 matvecs in launch order: a counted matvec that is missing from the list, or out
 of place, puts the kernel off its position for the rest of the layer. The list
 goes on with the experts that the layer's input suggests, before the router
-has chosen (`ds41_v41_guess_routes`). The drafter keeps a list of its own, and
+has chosen (`ds41_v41_guess_routes`, which a pair runs while that input crosses
+the link). The drafter keeps a list of its own, and
 the end of each pass reads ahead for the next one: a verification for the
 drafter's first stage, the drafter for the verification's first layer.
+The read-ahead's launch can share the matvecs' hardware queue, ahead of them.
+It looks every 11 us whether other work is queued behind it, and then ends.
+
+**Router screen.** For up to eight rows the router, the routes and the experts'
+plan are one launch (`kernels/rocm/ds41_router_screen.hip.cpp`). It reads a
+four-bit sketch of the BF16 router first, which bounds every expert's score, and
+then the BF16 rows of only those experts that can still be among the routed
+ones. Routes and weights are the whole router's, bit for bit. A trace takes every
+logit and reads the whole router.
 
 **Packed `Q8_0`.** The loader packs a `Q8_0` matrix whose values came from FP8
 weights into 28 bytes per 32 values (`DS41_V41_Q8_LEVELS`,
@@ -247,16 +257,37 @@ take every token in every call, so their exchanges pair one for one.
 (4,096); `o_b`, the shared and routed down projections 2,560 of 5,120; routed
 and shared gate and up 1,152 of 2,304 rows; the head 64,768 and 64,512 of the
 vocabulary. Both ranks hold the rest whole (embeddings, `q_a`, KV, router, HC
-mix, Engram). In decode both compute it; in prefill they divide the token rows
+mix, Engram). In decode they divide the rows of `q_a`, KV and the HC mix and
+both compute the others; in prefill they divide the token rows
 of most of it instead (below). After each split product the ranks
 exchange their column blocks (`GatherColumns`), so both hold the full result
 with the same arithmetic as one host; in a prefill pass that divides the mHC
-state, attention outputs and routed sums go only to the rank that keeps the row. A decode layer has four exchanges (oa,
-attention output, shared and routed mid in one region, sd): 161 per token. The
-hyper-connection mix and the [read-ahead](#decode) run while they cross the
+state, attention outputs and routed sums go only to the rank that keeps the row.
+A decode layer has five exchanges (`q_a` and KV, oa with the attention's mix
+rows, attention output, shared and routed mid with the experts' mix rows, sd):
+201 per token. The [read-ahead](#decode) runs while they cross the
 link, and the launch behind one waits for its rows on the device. Each rank
 picks its best token from its half of the head, and the ranks exchange those
-picks instead of the logits. Prefill runs 8,192-row passes (the RAM cache's grid
+picks instead of the logits.
+
+A small exchange is read as it lands. The driver reports a message about 20 us
+after its data is in memory, so each 16 bytes of it carry three floats and a
+mark of the exchange's number, and the kernel that joins the rows
+(`ExchangeColumns`) takes every vector as soon as it holds the mark. The report
+only releases what never comes, after a failure.
+
+The driver gives each of the link's lanes (`rdma_lanes=` in the log) one
+contiguous share of a message's 4 KiB frames, and all messages of a pass have
+the length of its longest. So the frames of the payload go to the lanes in turn
+(`SplitLanes`): in message order, a short payload would cross on one lane.
+
+In a pass of two rows or more, the rank that computes all shared gate and up
+rows also runs the whole shared down projection, before the mid exchange
+(`ds41_tp::shared_down_rank`). The other rank gets its half of those output rows
+in place of the shared SwiGLU rows. Holding the matrices whole takes 0.25 GB
+of `Q8_0` more on that rank; without room for them each rank keeps its half.
+
+Prefill runs 8,192-row passes (the RAM cache's grid
 checkpoints keep to their ends and halves) and overlaps each gather with the
 other half of its rows; the routed mid gather goes in parts of the
 expert-sorted rows, each part's gate/up and down running beside the other

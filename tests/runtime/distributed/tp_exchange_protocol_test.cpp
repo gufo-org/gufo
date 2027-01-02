@@ -5,11 +5,13 @@
 
 #include "src/runtime/distributed/tp_exchange_protocol.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <iostream>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -155,6 +157,42 @@ void WindowEarlyMessageIsChecked() {
   Require(error.find("identity") != std::string::npos, error);
 }
 
+// Every frame has one place, and any first frames of a message are spread as
+// evenly over the lanes' shares as they can be.
+void CheckLanes() {
+  using gufo::distributed::kWindowLengthAlign;
+  using gufo::distributed::SplitLanes;
+  Require(SplitLanes(64 * 1024, 0).lanes == 1 &&
+              SplitLanes(64 * 1024, 1).lanes == 1 &&
+              SplitLanes(kWindowLengthAlign + 32, 2).lanes == 1 &&
+              SplitLanes(64 * 1024, 5).lanes == gufo::distributed::kMaxLanes,
+          "lanes in use");
+  for (std::uint32_t lanes = 2; lanes <= 4; ++lanes) {
+    for (std::uint32_t frames = 1; frames <= 80; ++frames) {
+      const auto split = SplitLanes(frames * kWindowLengthAlign, lanes);
+      // The driver's shares: lane i starts at ceil(frames * i / lanes).
+      const auto lane_of = [&](std::uint32_t place) {
+        std::uint32_t lane = 0;
+        while ((frames * (lane + 1) + lanes - 1) / lanes <= place) {
+          ++lane;
+        }
+        return lane;
+      };
+      std::vector<bool> taken(frames);
+      std::vector<std::uint32_t> held(lanes);
+      for (std::uint32_t frame = 0; frame < frames; ++frame) {
+        const std::uint32_t place = split.Place(frame);
+        Require(place < frames && !taken[place], "a frame's place");
+        taken[place] = true;
+        ++held[lane_of(place)];
+        Require(
+            *std::max_element(held.begin(), held.end()) == frame / lanes + 1,
+            "frames gather in one lane");
+      }
+    }
+  }
+}
+
 void WindowRejectsWrongIdentitySizeAndOrder() {
   std::string error;
   ExchangeSequence wrong_scope(Placement::kWindowSend);
@@ -168,14 +206,15 @@ void WindowRejectsWrongIdentitySizeAndOrder() {
           "a short message was accepted");
   // 60 and 64 bytes pad to the same length: only the immediate tells them
   // apart. Every small message travels at one length, larger ones at their
-  // size rounded to 32 bytes.
+  // size rounded to whole frames of the link.
   using gufo::distributed::kSmallMessageBytes;
   using gufo::distributed::PaddedLength;
   Require(PaddedLength(60) == PaddedLength(64) &&
               PaddedLength(64) == kSmallMessageBytes &&
               PaddedLength(kSmallMessageBytes) == kSmallMessageBytes &&
-              PaddedLength(kSmallMessageBytes + 1) == kSmallMessageBytes + 32,
+              PaddedLength(kSmallMessageBytes + 1) == kSmallMessageBytes + 4096,
           "padding changed");
+  CheckLanes();
   // A scope's small messages share the longest length so far; a larger one
   // keeps its own, and a new scope starts small again.
   using gufo::distributed::kUniformMessageBytes;

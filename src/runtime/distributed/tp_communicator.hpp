@@ -98,6 +98,17 @@ public:
     std::uint32_t* arrivals{nullptr};  ///< StagePartial's block counter
     std::uint32_t* timed_out{nullptr};
     std::uint64_t wait_ticks{0};
+    /// The value of `arrived` from which on `send` is free, for a stage that
+    /// may run before the exchanges ahead of it are done (`lands_early`).
+    std::uint64_t after{0};
+    /// Whether `peer` fills while its message is on the way, each aligned 16
+    /// bytes at once: a kernel may take marked data before `arrived` says so.
+    bool lands_early{false};
+    /// The bytes of the message that starts with the partial, and the lanes of
+    /// the link that share it (SplitLanes): the partial's frames may lie
+    /// anywhere in it, in the same places on both ranks.
+    std::size_t length{0};
+    std::uint32_t lanes{1};
   };
   /// Queues an exchange of `bytes` without blocking the caller: a background
   /// thread sends this rank's partial once the stream publishes it and

@@ -102,6 +102,22 @@ std::optional<RdmaCable> ParseRdmaCable(std::string_view node_desc) {
   return cable;
 }
 
+namespace {
+std::uint32_t CountLanes(std::span<const RdmaDeviceEntry> rank0,
+                         std::span<const RdmaDeviceEntry> rank1) {
+  std::uint32_t lanes = 0;
+  for (const auto& device0 : rank0) {
+    const auto cable0 = ParseRdmaCable(device0.node_desc);
+    for (const auto& device1 : rank1) {
+      const auto cable1 = ParseRdmaCable(device1.node_desc);
+      lanes += device0.active && device1.active && cable0.has_value() &&
+               cable1.has_value() && SameCable(*cable0, *cable1);
+    }
+  }
+  return lanes;
+}
+}  // namespace
+
 std::optional<RdmaDeviceChoice> SelectRdmaDevices(
     std::span<const RdmaDeviceEntry> rank0,
     std::span<const RdmaDeviceEntry> rank1,
@@ -109,12 +125,14 @@ std::optional<RdmaDeviceChoice> SelectRdmaDevices(
   const RdmaDeviceEntry* named0 = Find(rank0, names[0]);
   const RdmaDeviceEntry* named1 = Find(rank1, names[1]);
   std::string named_apart;
+  const std::uint32_t lanes = CountLanes(rank0, rank1);
   if (named0 != nullptr && named1 != nullptr) {
     const auto cable0 = ParseRdmaCable(named0->node_desc);
     const auto cable1 = ParseRdmaCable(named1->node_desc);
     if (!cable0.has_value() || !cable1.has_value() ||
         SameCable(*cable0, *cable1)) {
-      return RdmaDeviceChoice{.device = names, .by_cable = false};
+      return RdmaDeviceChoice{
+          .device = names, .by_cable = false, .lanes = lanes};
     }
     named_apart = "; the named devices " + names[0] + " and " + names[1] +
                   " are on different cables";
@@ -146,7 +164,8 @@ std::optional<RdmaDeviceChoice> SelectRdmaDevices(
   if (best.has_value()) {
     return RdmaDeviceChoice{.device = {rank0[std::get<3>(*best)].name,
                                        rank1[std::get<4>(*best)].name},
-                            .by_cable = true};
+                            .by_cable = true,
+                            .lanes = lanes};
   }
   std::string missing;
   for (std::uint32_t rank = 0; rank < 2; ++rank) {

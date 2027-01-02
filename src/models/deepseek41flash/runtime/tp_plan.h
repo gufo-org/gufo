@@ -61,6 +61,12 @@ struct ds41_tp_split {
    * gate and up when both ranks take half (ds41_tp_rows may move some). */
   static constexpr uint64_t kFfRows = 2304;
   static constexpr uint64_t kHalfFfRows = kFfRows / 2;
+  /* The weights that both ranks hold whole, but of which a decode pass reads
+   * only some rows on each: rank 0 takes these of attn_q_a, and rank 1 the
+   * other 256 and attn_kv's 512; and these of the 24 rows of each state
+   * mix. */
+  static constexpr uint32_t kInputRows = 768;
+  static constexpr uint32_t kMixRows = 12;
   /* The output head: 129280 = 64768 + 64512 vocabulary rows, 256-aligned. */
   static constexpr uint64_t kVocabRows = 64768;
 };

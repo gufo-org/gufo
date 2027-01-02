@@ -44,10 +44,12 @@
 #include <cstdint>
 #include <cstdio>
 
+#include "ds41_dither.hpp"
 #include "ds41_draw.hpp"
 #include "ds41_gemv_formats.hpp"
 #include "ds41_launch.hpp"
 #include "ds41_v41.h"
+#include "ds41_wave.hpp"
 
 namespace {
 
@@ -87,22 +89,6 @@ struct View {
   }
 };
 
-/* Column j's dither bits (MurmurHash3's finalizer): the upper half is u_j, the
- * lower half v_j. */
-__device__ __forceinline__ uint32_t dither_bits(uint32_t column) {
-  uint32_t h = (column + 1) * 0x9E3779B9u;
-  h ^= h >> 16;
-  h *= 0x85EBCA6Bu;
-  h ^= h >> 13;
-  h *= 0xC2B2AE35u;
-  return h;
-}
-__device__ __forceinline__ float dither(uint32_t column) {
-  return ((float)(dither_bits(column) >> 16) + 0.5f) * 0x1p-16f;
-}
-__device__ __forceinline__ float input_dither(uint32_t column) {
-  return ((float)(dither_bits(column) & 0xFFFFu) + 0.5f) * 0x1p-16f;
-}
 __device__ __forceinline__ float scale_of(uint32_t base, uint32_t code) {
   return __uint_as_float(base + (code << kScaleShift));
 }
@@ -175,7 +161,7 @@ __global__ void __launch_bounds__(256)
         top <= base ? 0u
                     : (top - base + (1u << kScaleShift) - 1u) >> kScaleShift;
     const float at = 1.5f * (v / scale_of(base, code) + 1.0f) +
-                     dither(blk * 256 + (uint32_t)t);
+                     ds41_weight_dither(blk * 256 + (uint32_t)t);
     const uint32_t c = (uint32_t)min(max((int)floorf(at), 0), 3);
     atomicOr(&words[t / 16], c << (8 * (t % 4) + 2 * (t % 16 / 4)));
     __syncthreads();
@@ -243,10 +229,10 @@ __global__ void __launch_bounds__(256)
   for (int j = 0; j < kBlock; ++j) {
     const uint32_t column = b * kBlock + j;
     const int q =
-        min(max((int)floorf(v[j] / d + input_dither(column)), -127), 127);
+        min(max((int)floorf(v[j] / d + ds41_input_dither(column)), -127), 127);
     const int word = 4 * (j / 16) + j % 16 / 4;
     codes[word] |= ((uint32_t)q & 0xFFu) << (8 * (j % 4));
-    dithered += (double)q * (1.0 + (double)dither(column));
+    dithered += (double)q * (1.0 + (double)ds41_weight_dither(column));
   }
   const int at = 8 * (b % 2);
 #pragma unroll
@@ -381,7 +367,7 @@ __device__ __forceinline__ float exact_logits(const uint8_t* __restrict__ w,
   }
 #pragma unroll
   for (int o = 4; o > 0; o >>= 1)
-    acc += __shfl_xor(acc, o, 32);
+    acc += ds41_xor_lane(acc, o);
   partial[slice][lane] = acc;
   __syncthreads();
   if (slice != 0)
@@ -509,7 +495,6 @@ __global__ void __launch_bounds__(256)
     draw_rows_kernel(const float* __restrict__ logits, uint32_t n,
                      ds41_v41_draws draws, int32_t* __restrict__ tokens) {
   __shared__ unsigned long long best;
-  __shared__ bool last;
   const uint32_t t = blockIdx.y;
   if (threadIdx.x == 0)
     best = 0;

@@ -217,11 +217,13 @@ src/platform/os/gpu_budget.hpp
 src/platform/os/library.hpp
 src/platform/os/mapped_file.hpp
 src/platform/os/mapped_prefetch.hpp
+src/platform/os/net.hpp
 src/platform/os/os_info.hpp
 src/platform/os/pages.hpp
 src/platform/os/prefault.hpp
 src/platform/os/process.hpp
 src/platform/os/publish.hpp
+src/platform/os/rdma.hpp
 src/platform/os/rocblas_kernels.hpp
 src/platform/os/storage_medium.hpp
 src/runtime/cache/adapter.hpp
@@ -244,6 +246,7 @@ src/runtime/distributed/pair_communicator.hpp
 src/runtime/distributed/tp_all_reduce.hpp
 src/runtime/distributed/tp_communicator.hpp
 src/runtime/distributed/tp_exchange_kernels.hpp
+src/runtime/distributed/tp_exchange_protocol.hpp
 src/runtime/hip/address_space.hpp
 src/runtime/hip/admission_memory.hpp
 src/runtime/hip/admission_query.hpp

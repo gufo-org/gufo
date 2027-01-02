@@ -16,6 +16,12 @@ struct ds41_tp {
   uint32_t rank = 0;
   /* The split of the experts' rows, chosen while loading. */
   ds41_tp_rows rows;
+  /* The rank that holds the shared expert's whole down projection, or -1. It
+   * computes all of the expert's gate and up, and in a pass of several tokens
+   * the other rank reads more of the routed experts than it does: it then runs
+   * that projection ahead of the exchange of the SwiGLU rows, which takes the
+   * other rank's output rows along in place of the shared SwiGLU rows. */
+  int shared_down_rank = -1;
   /* Rank 0's columns of each token's Engram rows (ds41_tp_engram_columns). */
   uint32_t engram_columns = 0;
   /* The same in a pass of a few tokens (ds41_tp_engram_decode_columns). */

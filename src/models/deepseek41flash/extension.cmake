@@ -96,6 +96,7 @@ if(TARGET gufo_deepseek41flash_hip)
       kernels/rocm/ds41_expert_load.hip.cpp
       kernels/rocm/ds41_gemv.hip.cpp
       kernels/rocm/ds41_head_screen.hip.cpp
+      kernels/rocm/ds41_router_screen.hip.cpp
       kernels/rocm/ds41_v41.hip.cpp
       vision/encoder.hip
       vision/lt_gemm.hip

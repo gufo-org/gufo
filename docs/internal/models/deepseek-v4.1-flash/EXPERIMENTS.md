@@ -230,6 +230,18 @@ may differ from later ones.
 | Prefill and decode | All prefill and decode changes of December 28 and 29 for a pair together, including the gap between attention's rows and the BF16 matvecs beside `q_b` | Same greedy text as main. Pair, `UD-Q2_K_XL`, 262,144-token context, plain, two alternated starts per build, both GPUs idle at rest, medians and range in tok/s. Prefill: 2,554 tokens 1,727 (1,713-1,739) → 2,058 (2,031-2,075), 7,676 tokens 2,074 (2,064-2,085) → 2,506 (2,492-2,527), 25,253 tokens 2,065 (2,057-2,068) → 2,522 (2,510-2,538), 99,574 tokens 1,993 → 2,421 (2,416-2,425), 233,380 tokens 1,824 → 2,316 (2,309-2,324). Decode: 25,253 tokens 31.1 (30.8-32.0) → 32.1 (31.4-32.7), 99,574 tokens 28.8 → 31.3 (31.2-31.4), 233,380 tokens 27.8 → 30.9 (30.6-31.3); at shorter lengths within 1%. Main's two longest prompts are one request each: an hourly backup on one host voided the other start's. Repeated on December 30 with the fixes for short passes and divided index scores, 7,379 tokens, four alternated starts of ten requests per build: prefill 2,086 (2,052-2,118) → 2,561 (2,517-2,609), plain decode 31.6 (30.4-32.0) → 32.1 (31.3-32.4) |
 | Decode | The same changes by kind of text, with the 24-token rule for copies | Same greedy text as main. Pair, `UD-Q2_K_XL`, December 30, 139,264-token context, one start per build and mode, four texts of 450 tokens per cell, tok/s without and with DSpark. Prose: short 32.1 → 32.4 and 39.0 → 39.4, 26K context 30.8 → 31.8 and 38.4 → 40.1, 78K 29.7 → 31.7 and 35.3 → 37.6. Code: short 32.3 → 32.6 and 63.1 → 63.9, 23K 31.3 → 32.2 and 52.4 → 55.4, 79K 30.7 → 32.3 and 48.6 → 53.1. Repetitive: short 66.2 → 66.6 and 102.3 → 101.3, 24K 100.4 → 106.3 and 110.0 → 116.2, 79K 91.9 → 104.2 and 97.9 → 111.7. Short chat 32.1 → 32.5 and 42.9 → 42.6, short JSON 32.6 → 32.8 and 69.7 → 71.2. Differences of about 2% are within the noise |
 | Decode | The shared expert's gate and up split 1,152 + 1,152 rows (was 1,280 + 1,024): rank 0's larger share made it ~12 us late at every gate/up exchange (shared GEMV 66.8 against 54.4 us). The dense FP16 kernel runs the ranks' 1,152 prefill rows with a 128-row last block, whose other waves store nothing | Hashes unchanged (12 AR and DSpark replies, long greedy replies equal one host's). Alternated, 12 prompts: AR 26.82 / 26.70 / 26.86 → 27.03 / 26.95 / 27.04 tok/s (medians, +0.6%); DSpark 44.54 → 44.65 (+1.1% per prompt); warm prefill unchanged |
+| Link | A small exchange is read as it lands. The driver reports a message about 20 us after its data is in memory, so every 16 bytes carry three floats and a mark of the exchange's number, and the kernel that joins the rows takes each vector as soon as it holds the mark. The report only releases what never comes. The marks are a third more bytes on the link | December 31, unequal pair, `UD-Q4_K_XL`, the same process with the early reads off and on, code and chat: DSpark +4.3% greedy (± 1.0), +2.8% at default sampling (± 0.6); plain, greedy, +2.5% (± 0.1). A build that checked every vector again after the report found none torn. Same text. With the reads off the exchanges still carry the marks, so this overstates the gain over main; the last row of this group has the total |
+| Decode | A pair divides the rows of `q_a` and KV and of the hyper-connection mixes, which both ranks computed whole, for up to eight rows: one more exchange a layer, and the mix rows travel behind `o_a`'s and the experts' rows. In passes of two rows and more, the rank with the whole shared gate and up also runs the whole shared down projection ahead of the exchange and sends the other its half of the output, because that rank then waits for the other's routed rows | Same bits (`deepseek41flash.hc_state_pass`) and text. With the router screen and the row below, December 31, unequal pair, `UD-Q4_K_XL`: DSpark 51.4 → 52.5 tok/s greedy, 51.5 → 52.3 at default sampling |
+| Decode | The BF16 router reads a four-bit sketch of itself first and then only the rows of the experts that can still be routed, for up to eight rows. Wave sums take register moves (`v_permlanex16`, DPP) instead of `ds_bpermute`, but for the grouped expert kernels, where the compiler then took 70 to 160 registers more and spilled in some | Same routes and weights (`RouterSketchCase`). Measured with the row above |
+| Decode | The grouped gate and up of a verification launch the workgroups of six experts, which take the tiles of the pass's experts in turn. A launch had a workgroup for every routed slot and tile, a third of them without an expert of their own; each still reserved 41.6 KB of LDS, of which a WGP has room for three | December 31, unequal pair, `UD-Q4_K_XL`, median pass time by width weighted as in one set of replies: +1.0% with DSpark. Same text |
+| Link | A small exchange's 4 KiB frames go to the link's lanes in turn. The driver gives each lane one contiguous share of a message, and all messages of a pass have the length of its longest, so a short one lay in the first lane's share and took up to as long as the longest. The kernel also loads this rank's first rows while it asks host memory whether the window is free | As above: +1.2% (0.4% at one row, 1.6% at six), repeated within 0.1%. Same text. The layout is a new protocol version: two builds that differ in it do not pair |
+| Decode | The decoder's, sessions' and drafter's pinned host buffers are pinned anonymous pages (`HostAllocations`), which memory compaction cannot move: moving registered pages takes the process's GPU queues off the hardware meanwhile. The rows of a long prompt, allocated for each one, stay `hipHostMalloc` memory: the pinned pages cost 3 ms a prompt | As for NemoChonk's buffers before |
+| Link and decode | The changes of December 31 for a pair together: the six rows above, from the exchange that is read as it lands | Same text as main in all 12 prompts, with DSpark and plain, greedy and at default sampling. Unequal pair, `UD-Q4_K_XL`, 524,288-token context, code, chat, story, JSON and reasoning. Median gain of a prompt (range), one start per build: DSpark +4.9% greedy (2.4 to 8.9), +5.0% at default sampling (4.7 to 5.8); plain +4.6% greedy (4.0 to 10.1), +4.7% at default sampling (4.3 to 14.2). All prompts' tokens over their time: DSpark 51.4 → 53.9 and 51.3 → 53.9 tok/s, in the other of two starts 51.6 → 53.9 and 51.4 → 53.8; plain 36.4 → 38.3 and 36.3 → 38.4. Prompts, median of 24 fresh ones in two starts each: 2,306 tokens 1,129 → 1,135 ms; 13,755 tokens -0.2% (12 each) |
+| Decode | The routed down projection of a verification has a kernel of its own, as its gate and up do: a workgroup keeps 16 rows of an expert in LDS while the expert's tokens take turns, and six experts' workgroups take the tiles of all. Each token's rows used to read its activations from memory again for every four rows, about 1 us a routed slot beside the weights | January 2, standalone, same bits, 2-6 tokens: 136-400 → 134-400 us on the 128 GiB host and 132-387 → 130-386 on the other, up to 4% less. Unequal pair, `UD-Q4_K_XL`, DSpark, five replies of 300 tokens, two alternated starts each: 51.0 and 50.8 → 51.9 and 52.1 tok/s (+2.1%), every reply faster, same text. One host, `UD-IQ2_XXS`, DSpark, one start each: 41.1 → 41.9 greedy and 39.7 → 40.2 at default sampling, same text in 12 of 12. In workgroups of 8 rows it is 1-2% faster standalone and 0.6% slower on the pair (six switches in a running server); with 32 rows 12% slower standalone. Fetching the next token's activations during the one before: no gain. One row does not use it |
+| Decode | The screened router is one launch: bounds, threshold, the rows that remain, routes and the experts' plan. They were two launches for one token, of 21 KB of code, and four for more, of 35 to 43 KB; the one has 11.6 KB. Each launch began with a wait and with code that was in no cache: running the same code twice in a row took the routes of one token from 12 to 4 us. A token's rows are now left out for that token alone, not only when no token of its launch needs them. Two details cost as much as the launches: loads that only some threads make went through scratch memory one after another, and arguments used behind the wait were read from memory again, since the wait empties the scalar cache | January 2, same routes, weights, ranks and plans (`RouterSketchCase`, 269 to 512 experts). Unequal pair, `UD-Q4_K_XL`, 300-token replies, one start per build, median of five: plain 39.0 → 39.5 tok/s (+1.2%), DSpark 54.6 → 55.0 (+0.7%). A build of the same kernel with 14.6 KB of code: +0.7% in each of two pairs of starts, both modes. Same text on the pair, on one host (`UD-IQ2_XXS`, 12 of 12 with DSpark) and on one that streams its experts (8 of 8), both at the same speed as before |
+| Decode | The exchange that joins a pair's FFN output also adds each rank's routed rows to its shared ones, for up to six rows: one launch less a layer. The routed down projection of one token works on 32 rows a workgroup, a wave per eighth of each block: a wave then has the same activations in every lane, which come by scalar loads and no longer queue behind the weights, and each wave reads a stretch of lines of its own | January 2, same bits (`distributed_tp_queue_gather_test`, `mmq_typed_test`). Unequal pair, `UD-Q4_K_XL`, five replies of 300 tokens, two alternated starts each, medians: plain 39.40 and 39.47 → 39.67 and 39.63 tok/s (+0.5%), DSpark 55.09 and 55.11 → 55.02 and 55.09. Same text |
+| Decode | The same form for the routed down projection of several tokens, in place of workgroups of 16 rows with the activations in LDS; and the guess of a layer's experts runs while the layer's input crosses the link, where it ran beside the attention and held up `o_a` | January 2, same bits (`mmq_typed_test`, now also against the kernel for any shape), as above: DSpark 55.22 and 55.24 → 55.69 and 55.79 tok/s (+0.9%), plain 39.58 and 39.66 → 39.75 and 39.74 (+0.3%). Same text. By the time of a verification, switched in a running server: the kernel +1.0%, the guess's place +0.4 to +0.6%. Two guesses more than tokens stay: one more 0.0%, three more -0.2%. The guess beside `o_a`'s exchange: -0.5%; none: -4% |
+| Decode | The read-ahead's wait loop takes what ends it from one lane (`readfirstlane`) and looks for it as rarely as at its queue. Values of each lane had made the compiler keep the whole loop's state per lane: 211 instructions, 23 vector registers and spills instead of 126 and 5 | January 1, unequal pair, `UD-Q4_K_XL`, greedy, same text: plain 37.0 → 38.0 tok/s (38.2 without the check for work queued behind the launch), DSpark 53.1 → 53.8 (54.3). 500 plain requests of 48 tokens while another process made and destroyed GPU queues: median 37.4, slowest 31.8 tok/s, none stalled |
 | Link | Each rank moves its process, at communicator setup, off the CPUs that take its verbs devices' interrupts (`effective_affinity_list` of the PCI function's `msi_irqs`) and their SMT siblings: a Gufo thread on such a CPU delayed the driver's completion work by a scheduler slice, a 1-3 ms stall | AR median 24.12 → 26.27, DSpark 39.24 → 41.43 tok/s (12 prompts each, identical hashes), prefill unchanged in 4 alternated servers; sends over 1 ms 1.4 → 0.5 per token, `tx_wr` p99 2.05 → 0.48 ms. The worker thread alone: 24.41, no gain. An outside `taskset` to the same CPUs: 25.13 |
 | Link | Control and cache-notice frames over the RDMA queue pair by default (`--tp-transport rdma`) | December 18: +0.5% plain, +0.6% DSpark. December 19, alternated tcp/rdma/tcp/rdma, 4 warm greedy requests per start: plain 26.53 / 25.26 / 24.94 / 25.88, DSpark 41.12 / 42.06 / 42.57 / 41.54 tok/s, within the 5% spread between starts. One TCP start ran at 20.66-21.35 tok/s throughout, the control link's stall; no RDMA start did. Hashes equal on all |
 | Link | Rank 0 decides the control transport while the ranks pair, from both ranks' `--tp-transport`, `--tp-rdma-device` and devices: RDMA whenever the devices select a pair, named or by cable | December 20, no device named, alternated main/candidate, 5 greedy requests per start: main pairs on tcp, 26.27 / 26.65 / 26.15 / 26.92 / 26.45 and 26.82 / 26.86 / 26.44 / 27.11 / 26.82 tok/s; the candidate on rdma by cable, 26.75 / 27.15 / 26.52 / 26.78 / 26.74 and 26.92 / 26.94 / 26.12 / 26.80 / 26.77. Named on both, on rank 0 only, on rank 1 only, and `--tp-transport rdma` without names: rdma, 26.5-27.3 tok/s after the warm-up request. `--tp-transport tcp` on rank 0, or on rank 1 with devices named: tcp, 26.5-27.1. rdma on one rank and tcp on the other: both ranks fail at pairing. Hashes equal main on all |
@@ -304,6 +316,60 @@ Rejected or not taken:
 - **Weight prefetch at fixed places**, during an exchange or beside given small
   kernels: no gain, or a loss from the events that started it. The paced
   read-ahead above replaced it.
+- **Drafting policy on a pair** (December 31, `UD-Q4_K_XL`, 32 recorded replies,
+  every block drafted with 3, 4 and 5 rows and at five temperatures, replayed
+  offline; the replay gives the measured speed within 1%). Knowing every
+  acceptance in advance would gain 16%, but nothing measurable comes near it:
+  always five drafts -0.7 to +0.5%, a drafter temperature of 0.85 times the
+  request's +0.7% at best, acceptance fitted to the top score, the position, the
+  neighbours and the last blocks +0.4% at most, drafts continued from a match in
+  the text -1.2 to -0.2%. A second block behind the first gains 1.3% at most, if
+  it were as good as the first. None was built.
+- **More even ranks in decode** (December 31, unequal pair, pass times as
+  above). 262,080 exchanges were timed on each GPU. A layer of a one-row
+  pass takes 657 us: about 89 us are the latency of its five exchanges (6-8 us
+  of each in the driver's send call), and one rank waits 9 us for the other at
+  each. At six rows the 192 GiB rank needs 782 us for its rows of the experts'
+  gate and up and the other 616, because the shared expert, which evens them out
+  at one row, is then read once for six. The smaller host has no memory for more
+  rows. Tried against that:
+  - The least used experts whole on the larger rank and the others split more
+    evenly: -0.8% at best (55 of 384 whole, 1,408 + 896 rows of the others). A
+    longer middle message and a second launch cost 2.3% before the split gains
+    anything.
+  - 128 more rows of the down projections on the larger rank: 0.0 to +0.5% in
+    two starts, within their spread. 256 more of `o_b`: -0.8% in one start. Four
+    more of the hyper-connection mixes on top of the first: -0.2 to -0.4%.
+- **Shorter or fewer waits in a small exchange** (December 31, as above). The
+  middle exchange in two messages of half the length: -2.1%; the second
+  probably waits for a new receive credit. Messages 25% and 50% longer: -1.0% and
+  -1.8%, before their frames went to all lanes. The exchanges behind step
+  counters instead of the stream's barrier: -0.1%. All of a thread's vectors in
+  one wait for memory: -0.2%, and -2.2% while lanes without a vector loaded one
+  anyway: reads of the uncached window are that expensive. The read-ahead held
+  back while a rank stages its rows: 0.0%.
+- **Small exchanges without marks** (December 31, as above): four floats a vector
+  instead of three and a mark, in a window that was empty before, so that a
+  vector is there once it is not zero. While an exchange waits for the peer, it
+  empties the windows of the two before it. -0.2% in two starts: the message is
+  a quarter shorter, but three times a pass another kind of exchange leaves
+  windows that three exchanges then have to wait out. "Empty" has to be zero:
+  the driver fills a receive that it reserved for another length with zeros,
+  which overwrote a NaN in the same place and were taken for data. A build that
+  checked every vector against the finished message found none wrong in 360,070
+  exchanges.
+- **No draft where the last block already looked weak** (December 31, replay of
+  32 recorded replies): 23% of the drafter's passes end in a pass without
+  drafts, 2.1% of the time if they were known in advance. What the last block
+  says of the next token is there for one pass in five and saves 0.07% at best;
+  leaving out drafts after such passes costs 0.4% or more.
+- **The routed down projection's launch without empty workgroups**, with the
+  kernel it had until January 2: -1.1% with six experts' workgroups, -1.3% with
+  somewhat fewer than the distinct experts of most passes, both against the
+  retained gate and up launch.
+- **Sending before posting the next receives**: 0.0% (± 0.3) greedy and +0.5%
+  (± 0.2) at default sampling, for a weaker guarantee that the peer's message
+  finds a receive. **Touching both USB4 controllers, or more often**: no gain.
 - **Exchanges launched without the stream's barrier**, behind the matvec that
   fills their rows: 12 us less per layer, but one request in eleven then ran at
   25-27 tok/s throughout, with ~690 us lost at an exchange of every layer. That
@@ -315,6 +381,111 @@ Rejected or not taken:
 - **Predicted experts.** Reading the experts that the layer is likely to route
   to before the router has run: with a perfect guess 4 us less per layer, with
   72% of them right nothing, with 41% slower.
+- **Fewer exchanges in a layer** (January 1, unequal pair, `UD-Q4_K_XL`).
+  Dividing `o_b` and the down projections by columns instead of rows would
+  remove two of a layer's five exchanges, double the size of the two behind
+  them, and sum in another order than one host does. Two builds with the same
+  wrong values on purpose, and so the same text, bound the gain: 27.43 → 27.12 ms
+  a token in plain decode with both exchanges left out, 1.1%. The read-ahead
+  already fills an exchange's time with reads. Not built.
+- **32 rows of a packed matrix side by side** (January 1, as above, same bits
+  and text): 256 values of each row in turn for `q_b`, `o_a` and `o_b`, so that
+  a wave of 32 rows reads one stretch. Standalone with weights from DRAM, two to
+  eight rows took 1-4% less (`o_a` up to 13% less on the 192 GiB host) and one
+  row of `o_b` 5% more. On the pair, by one start per build against one or two:
+  DSpark +0.7% greedy and +0.8% at default sampling, plain -0.6% and -0.5%; with
+  one row in the kernel for several, DSpark -0.2% and 0.0%, plain -0.9% and
+  -0.7%; only `q_b` stored so, DSpark -0.2% and -0.1%, plain -0.9% and -0.5%.
+- **Packed `Q8_0` in 27 bytes a block instead of 28** (December 31, as above,
+  two alternated starts, same text): 44 codes a value are enough, so two values
+  take 13 bits with their signs. Plain decode +1.0% (38.1 → 38.5 tok/s), DSpark
+  -1.0% greedy and -0.6% at default sampling. The shorter block takes 177 vector
+  instructions and three loads instead of 165 and two. For scale, 28 bytes
+  against the file's 34 are +8.8% in plain decode (35.0 → 38.1).
+- **Dual-issued FMAs in the matvecs of several rows** (December 31,
+  microbenchmark): two sums that share a weight read five registers, and in the
+  best layout of register banks take 0.91 (four rows) and 0.85 (six) of the
+  clocks of single FMAs, 1.2 times as many in a bad one. The compiler pairs a
+  quarter of them by itself. Not tried in a kernel: see the next entry.
+- **What a cheaper `Q8_0` decoder could gain on a pair** (January 1, as above,
+  same text): 40 instructions without a use, added to the 165 that decode a
+  block in the matvecs of two and more rows, cost DSpark 0.3% greedy and nothing
+  at default sampling (-0.3% and +0.1%, one start per build). Leaving out as many
+  would not show either.
+- **How far decode is from the memory's limit** (January 1, as above; DRAM
+  traffic from the driver's `gpu_metrics`, mean of 12 s inside one reply):
+  - The best plain reads reach 254 GB/s on the 192 GiB host and 245 on the
+    other. Plain decode reads 215 and 206 GB/s, DSpark 205 and 176.
+  - A token of plain decode reads 5.6 and 5.5 GB, with the read-ahead and
+    without it: nothing is read twice. At the full rate that takes 22 ms of
+    the 26.5.
+  - A matvec reads at the full rate once it runs, and loses 7-10 us per launch
+    to its start, its end and the gap to the next one (smaller host: `q_b`,
+    `o_b` and the shared down projection at 0.5 to 4 times their rows). Weights
+    already in the cache save 3.5-3.9 us per MB when they are three of every
+    five chunks, at the matrix's start or its end, and less in one piece. A
+    layer of the smaller host has eight such launches, about 60 us of its 625.
+  - The routed gate and up read 242 and 228 GB/s, standalone with 2-6 tokens.
+  - With DSpark the smaller host also waits for the draft and, from three rows
+    on, for the other host's gate and up.
+- **The read-ahead's settings again, switched while a server runs** (January 1,
+  as above, each setting between two replies with the retained one, same text;
+  such a comparison repeats within 0.3%). Without the read-ahead: plain -8.9%,
+  DSpark -7.9%. Four or all of five chunks: plain -1.0% and -1.5%, DSpark -1.4%
+  (four). Leads of 20 and 28 MiB: plain -0.3% and 0.0%, DSpark -0.6% and -0.3%.
+  8 and 20 workgroups: plain -0.5% and -0.4%. Two to four of the workgroups
+  reading on beside a matvec: -0.1 to +0.4%, all twelve: -3.5%. Matvecs up to 16
+  MB read whole: plain -1.1%, DSpark -1.4%. Reading on through the first 2 MB of
+  a matvec: plain +0.3% (seven pairs, 0.0 to +0.8), DSpark +0.1%. The shared
+  down projection read by the launch behind the routed gate and up: plain +0.4%
+  (three pairs), DSpark -0.5% (one pair). Launches of the read-ahead that may
+  overlap: -33%. None kept.
+- **Memory latency on the two hosts** (January 1 and 2, one wave that reads a
+  word at a time): 0.28 us on the 192 GiB host and 0.56 us on the other under
+  Linux 7.3.9, while their CPUs see 161 and 151 ns. After a restart of the
+  second with Linux 7.4.0, without `amdgpu.gttsize`, it also has 0.28 us. The
+  same build then decodes a 400-token story at 38.8-39.0 tok/s plain (37.6-37.8
+  before) and 46.3-46.5 with DSpark (44.2-45.0 before). Which of the kernel, the
+  option and the restart did it is not separated. It is not the IOMMU alone: it
+  is still active (`iommu=pt`, identity domains).
+  The read-ahead's best settings are the same at the lower latency: the first 2
+  MB of a matvec -0.4 and -0.1% plain, leads of 20 and 28 MiB -0.7 and -0.2%,
+  two workgroups beside a matvec +0.6 and +0.3% plain but -1.1 to -2.4% with
+  DSpark (three pairs).
+- **Other splits at the lower memory latency** (January 2, as above, plain):
+  4, 8 and 16 of the hyper-connection mixes' 24 rows on the 192 GiB host instead
+  of 12: -0.3, +0.1 and +0.2%, 2 rows -1.8%; 128 rows of `q_a` more or less:
+  -0.2%; 2,304 of `o_b`'s rows there instead of 2,560: -0.8% (two starts).
+- **Unfragmented memory for what is allocated last** (January 2): memory from
+  small free blocks has twice the latency (0.56 us) and the same read rate. 8 GiB
+  held while the experts load and freed for the scratch, caches and sketches
+  after them: 39.0-39.1 tok/s plain with it and without.
+- **More of `o_b` on the smaller host in passes of several tokens** (January 2,
+  as above). 128 to 640 rows more, switched in a running server: -0.6 to +0.6%
+  by tok/s, +0.2 to +0.4% by the time of a verification. Built without the
+  switch, for 256 rows: 43.63-43.89 ms a verification against 43.59-43.70, and
+  the same tok/s. Each stretch between two exchanges waits for its own slower
+  rank, and in this one the smaller host is only about 6 us ahead.
+- **The scalar activations and stretched reads in the routed gate and up of one
+  token**: 0.2% slower than in the down projection alone. That kernel already
+  reads at 242 and 228 GB/s.
+- **A better choice of how many drafts to verify** (January 2, unequal pair,
+  `UD-Q4_K_XL`, 32 replies of 250 tokens: code, JSON, chat, stories and
+  reasoning, greedy and at default sampling, every draft verified; then policies
+  replayed on the record). The acceptance estimate still fits: drafts given 0.65,
+  0.75, 0.85 and 0.93 were accepted 0.62, 0.75, 0.85 and 0.94 of the time (5,210
+  drafts). Fitted anew, six-fold: 0.0%; corrected during a reply: -0.3 to +0.1%.
+  Knowing every outcome ahead would give 14%. Drafts that the policy then drops
+  whole take 1.1% of the time, and the round before hardly predicts them.
+- **Blocks of six and seven drafts** (January 2, as above). The drafter was
+  trained for five but goes on well: with code and JSON, drafts 1 to 7 are
+  accepted 90, 90, 89, 85, 86, 78 and 70% of the time once reached, and the first
+  five lose nothing. Replayed with the times of the longer draft (5.0 ms instead
+  of 4.2) and verification, where the last rounds went well: code +0.5%, JSON
+  -0.5 to +1.2%, the rest 0.0%. Not built.
+- **Copies of the most used experts' gate and up rows on the smaller host**, to
+  even out passes of three rows and more: not built. It has 4.8 GiB left with the
+  pair loaded and keeps 4 free; a useful set takes about 4.
 - **The routed down projection unordered behind the shared one**: 665 → 670
   and 644 → 649 us per layer on the two hosts.
 - **Keeping the link's interrupt CPUs out of deep idle.** They wake about 5,900
@@ -489,12 +660,29 @@ Rejected or not taken:
   standalone, same bits): `IQ2_S` 129 → 115 us, `IQ3_XXS` 130 → 129, `IQ2_XXS`
   100 → 112, `IQ2_XS` 103 → 113. `IQ2_S` alone would save 0.14 ms of a step, less
   than a series on the pair resolves.
+- **Other forms of the screened router** (January 2, unequal pair, `UD-Q4_K_XL`,
+  switched in a running server, same text). A kernel that runs its code once on
+  nothing while it waits, so that the code is in the cache: plain -1.1 to -1.5%,
+  DSpark -2%. Reading the code as data while it waits: -0.4 to +0.1% without it,
+  within the noise. One launch for router, routes and plan behind the separate
+  bounds: no gain. Kernels of 36 to 60 KB that held several of these variants
+  slowed even the path that used none of them by over 4%.
+- **Rows in registers in the grouped down kernel** (January 2,
+  standalone, same bits): five forms, the best 2-5% slower than rows in LDS. The
+  first spilled 230 to 325 registers, because the compiler decoded all nine
+  blocks ahead of the loop over the tokens.
+- **Another division of the experts' rows for DSpark** (January 2, traced): the
+  128 GiB rank waits for the other's routed gate and up, beyond the 18 us of an
+  exchange, 13 us a layer with one row and 25, 95, 155, 180 and 190 us with two
+  to six. Even work there would give DSpark up to 4%. That rank's memory fixes
+  the share, since 128 rows more of all experts take 10.3 GB; the down rows are
+  even already, and trading gate and up rows for down rows moves the wait to
+  another exchange. Not built.
 - **Built or planned, not judged** (December 30): the read-ahead only for some
   numbers of rows, since DSpark without it gained about 2% on short code and
   JSON and lost 2-3% on long prose in two starts each; the BF16 index weights on
-  the read-ahead's list; the read-ahead beside routed `IQ2` gate and up; the slot
-  sum inside the exchange's launch; loads of IQ and `Q6_K` weights that leave the
-  last level cache alone; the hyper-connection mix divided between the ranks.
+  the read-ahead's list; the read-ahead beside routed `IQ2` gate and up; loads
+  of IQ and `Q6_K` weights that leave the last level cache alone; the hyper-connection mix divided between the ranks.
   Each but the first was estimated at 0.1-0.3 ms of a 31 ms step. The index
   weights gave +0.6% in earlier series, which does not settle it; the others were
   not measured on a pair.

@@ -34,7 +34,8 @@
       "ds41_decoder_create": [2, "the routes of a trace, made only when one is requested; a streaming decoder's routes as the host reads them, a few KiB"],
       "ds41_decoder_map_wide": [2, "held only while a long prompt runs"],
       "ds41_engine_prepare_head_sketch": [2, "the sketch, in the resident weights; and 128 KiB for its screen"],
-      "ds41_engine_prepare_route_guesses": [1, "announce_need gets its bytes with the resident weights"]
+      "ds41_engine_prepare_route_guesses": [1, "announce_need gets its bytes with the resident weights"],
+      "ds41_engine_prepare_router_sketches": [1, "announce_need gets its bytes with the resident weights"]
     },
     "runtime/v41_dspark.cpp": {
       "half_to_float": [1, "the counted path itself: it adds up instead when asked to count"],

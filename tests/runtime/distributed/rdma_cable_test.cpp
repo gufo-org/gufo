@@ -95,6 +95,10 @@ void TestSelect() {
   RequireChoice(Choose(anvil, mixer, {"usb4_rdma5", "usb4_rdma0"}, "matched"),
                 "usb4_rdma5", "usb4_rdma0", false,
                 "names on one cable are kept");
+  Require(
+      Choose(anvil, mixer, {"usb4_rdma5", "usb4_rdma0"}, "named").lanes == 4 &&
+          Choose(anvil, mixer, {"", ""}, "unnamed").lanes == 4,
+      "two cables of two lanes");
   RequireChoice(Choose(anvil, mixer, {"", ""}, "no names"), "usb4_rdma0",
                 "usb4_rdma5", true,
                 "without names: rank 0's first device and its cable partner");
@@ -118,12 +122,16 @@ void TestSelect() {
   down[0].active = false;
   RequireChoice(Choose(down, mixer, {"usb4_rdma0", ""}, "down"), "usb4_rdma5",
                 "usb4_rdma0", true, "a device whose port is down is skipped");
+  Require(Choose(down, mixer, {"", ""}, "one lane down").lanes == 3,
+          "a lane that is down carries nothing");
 
   // Devices of another driver: the names are used as given.
   const std::vector<RdmaDeviceEntry> roce0 = {{"mlx5_0", "", true}};
   const std::vector<RdmaDeviceEntry> roce1 = {{"mlx5_1", "host1 HCA-1", true}};
   RequireChoice(Choose(roce0, roce1, {"mlx5_0", "mlx5_1"}, "roce"), "mlx5_0",
                 "mlx5_1", false, "names without cable identity");
+  Require(Choose(roce0, roce1, {"mlx5_0", "mlx5_1"}, "roce").lanes == 0,
+          "no lanes without cable identity");
   std::string error;
   Require(!SelectRdmaDevices(roce0, roce1, {"", ""}, &error).has_value() &&
               Contains(error, "no RDMA device pair shares a cable") &&

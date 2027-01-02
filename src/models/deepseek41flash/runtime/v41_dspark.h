@@ -226,6 +226,10 @@ bool ds41_engine_prepare_head_sketch(ds41_engine* engine);
  * Decoding goes on without it. */
 uint64_t ds41_engine_route_guess_bytes(const ds41_engine* engine);
 void ds41_engine_prepare_route_guesses(ds41_engine* engine);
+/* The BF16 routers' sketches, with which a few tokens' router launches read the
+ * rows of the likely experts only. Decoding goes on without them. */
+uint64_t ds41_engine_router_sketch_bytes(const ds41_engine* engine);
+void ds41_engine_prepare_router_sketches(ds41_engine* engine);
 /* Device features [rows][3 * dim] of positions [*pos0, *pos0 + *rows). */
 const float* ds41_decoder_features(const ds41_decoder* d, uint32_t* pos0,
                                    uint32_t* rows);

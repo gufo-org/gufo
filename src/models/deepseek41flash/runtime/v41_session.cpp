@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <gufo/ext/experimental/host_allocations.hpp>
 #include <limits>
 #include <span>
 #include <string>
@@ -39,7 +40,9 @@ struct ds41_session {
   ds41_decoder* decoder = nullptr;
   int context = 0;
   std::vector<int> tokens;
-  mutable std::vector<float> logits;
+  /* Pinned: the GPU copies the rows below and `logits`, the frontier's. */
+  gufo::hip::HostAllocations host;
+  std::span<float> logits;
   /* When true, the session's frontier logits are still on the device at row
    * `logits_row` of the last evaluation; materialized lazily on host reads or
    * before another session overwrites the shared logits buffer. */
@@ -135,8 +138,7 @@ struct ds41_session {
     uint32_t probe =
         kProbeFirst;  // plain steps before a one-draft cycle re-measures
   } policy;
-  std::vector<float> spec_logits;
-  bool spec_pinned = false;
+  std::span<float> spec_logits;  // [kVerifyRows], in `host`
   struct {
     uint64_t drafted = 0, accepted = 0, support_drafted = 0,
              support_accepted = 0, positional = 0;
@@ -386,14 +388,16 @@ int ds41_session_create(ds41_session** out, ds41_engine* engine,
     delete s;
     return 1;
   }
-  s->logits.resize(vocab(s));
-  s->spec_logits.resize((uint64_t)ds41_session::kVerifyRows * vocab(s));
-  /* Pinned, so the evaluations' logits download by DMA, not staged copies. */
-  s->spec_pinned = hipHostRegister(s->spec_logits.data(),
-                                   s->spec_logits.size() * sizeof(float),
-                                   hipHostRegisterDefault) == hipSuccess;
-  if (!s->spec_pinned)
+  float* rows = nullptr;
+  const uint64_t row = vocab(s);
+  if (s->host.Allocate(&rows, (1 + ds41_session::kVerifyRows) * row *
+                                  sizeof(float)) != hipSuccess) {
     (void)hipGetLastError();
+    ds41_session_free(s);
+    return 1;
+  }
+  s->logits = {rows, row};
+  s->spec_logits = {rows + row, ds41_session::kVerifyRows * row};
   *out = s;
   return 0;
 }
@@ -406,8 +410,6 @@ void ds41_session_free(ds41_session* s) {
   if (s->tp_ring)
     (void)hipFree(s->tp_ring);
   ds41_decoder_destroy(s->decoder);
-  if (s->spec_pinned)
-    (void)hipHostUnregister(s->spec_logits.data());
   delete s;
 }
 

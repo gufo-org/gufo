@@ -137,12 +137,15 @@ src/platform/npu/npu.hpp
 src/platform/npu/q8_gemm.hpp
 src/platform/os/cpu_topology.hpp
 src/platform/os/gpu_budget.hpp
+src/platform/os/net.hpp
+src/platform/os/rdma.hpp
 src/platform/os/rocblas_kernels.hpp
 src/platform/os/storage_medium.hpp
 src/runtime/distributed/pair_communicator.hpp
 src/runtime/distributed/tp_all_reduce.hpp
 src/runtime/distributed/tp_communicator.hpp
 src/runtime/distributed/tp_exchange_kernels.hpp
+src/runtime/distributed/tp_exchange_protocol.hpp
 src/runtime/hip/address_space.hpp
 src/runtime/hip/admission_memory.hpp
 src/runtime/hip/admission_query.hpp

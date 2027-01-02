@@ -191,9 +191,9 @@ bool DeferredCase(uint32_t n, bool summed, std::mt19937& rng) {
   return ok && same;
 }
 
-/* Tokens in one launch against one launch per token: identical mixes, pre,
- * post and comb. */
-bool MixCase(uint32_t n, std::mt19937& rng) {
+/* Tokens in one launch, and in one per rank for `first` of the mixes and the
+ * rest, against one launch per token: identical mixes, pre, post and comb. */
+bool MixCase(uint32_t n, uint32_t first, std::mt19937& rng) {
   const float eps = 1e-6f, hc_eps = 1e-6f;
   const uint32_t iters = 20;
   auto* h = Device(Random((std::size_t)n * kHc * kDim, -2.0f, 2.0f, rng));
@@ -220,10 +220,45 @@ bool MixCase(uint32_t n, std::mt19937& rng) {
                        kDim, eps, iters, hc_eps, n, nullptr, 1) == 0 &&
        hipDeviceSynchronize() == hipSuccess;
   bool same = ok;
-  for (int i = 0; i < 4 && ok; i++) {
-    const auto a = Host(want[i], sizes[i]), b = Host(got[i], sizes[i]);
-    same =
-        same && std::memcmp(a.data(), b.data(), sizes[i] * sizeof(float)) == 0;
+  const auto compare = [&] {
+    for (int i = 0; i < 4 && ok; i++) {
+      const auto a = Host(want[i], sizes[i]), b = Host(got[i], sizes[i]);
+      same = same &&
+             std::memcmp(a.data(), b.data(), sizes[i] * sizeof(float)) == 0;
+    }
+  };
+  compare();
+  if (n <= 16) {
+    const uint32_t width = kHc * kDim, rest = kMix - first;
+    float* const parts[2] = {Device(std::vector<float>((std::size_t)n * first)),
+                             Device(std::vector<float>((std::size_t)n * rest))};
+    ok = ok &&
+         ds41_v41_hc_mix_rows(fn, h, parts[0], first, width, eps, n, nullptr) ==
+             0 &&
+         hipDeviceSynchronize() == hipSuccess &&
+         ds41_v41_hc_mix_rows(fn + (std::size_t)first * width, h, parts[1],
+                              rest, width, eps, n, nullptr) == 0 &&
+         hipDeviceSynchronize() == hipSuccess;
+    const auto a = Host(parts[0], (std::size_t)n * first),
+               b = Host(parts[1], (std::size_t)n * rest);
+    std::vector<float> joined;
+    for (uint32_t t = 0; t < n; t++) {
+      joined.insert(joined.end(), a.begin() + t * first,
+                    a.begin() + (t + 1) * first);
+      joined.insert(joined.end(), b.begin() + t * rest,
+                    b.begin() + (t + 1) * rest);
+    }
+    for (int i = 0; i < 4; i++) {
+      (void)hipFree(got[i]);
+      got[i] = Device(i ? std::vector<float>(sizes[i]) : joined);
+    }
+    ok = ok &&
+         ds41_v41_hc_mix_finish(got[0], scale, base, got[1], got[2], got[3],
+                                kHc, iters, hc_eps, n, nullptr) == 0 &&
+         hipDeviceSynchronize() == hipSuccess;
+    compare();
+    for (float* p : parts)
+      (void)hipFree(p);
   }
   std::printf("hc mix n=%u against one token per launch: %s\n", n,
               !ok    ? "launch failed"
@@ -469,6 +504,120 @@ bool RouteGuessCase(std::mt19937& rng) {
   return ok;
 }
 
+// The router behind its sketch routes as the whole router does, bit for bit,
+// and plans the same experts, but reads fewer rows: those it leaves out have no
+// logit. Two experts with the same row and bias tie. In turn, chained by a
+// ticket and with ranked rows that land: the kernel leaves the sketch's words
+// ready for its next launch.
+bool RouterSketchCase(uint32_t n, uint32_t experts, std::mt19937& rng) {
+  constexpr uint32_t kTop = 6, kRanks = 12, kRounds = 8;
+  constexpr std::size_t kPlan =
+      DS41_V41_EXPERT_PLAN_INTS(DS41_V41_ROUTER_SKETCH_TOKENS * kTop);
+  auto w = Random((std::size_t)experts * kDim, -0.5f, 0.5f, rng);
+  auto bias = Random(experts, -0.2f, 0.2f, rng);
+  const uint32_t twin = experts - 5;
+  std::copy_n(w.begin() + 7 * (std::size_t)kDim, kDim,
+              w.begin() + twin * (std::size_t)kDim);
+  bias[7] = bias[twin] = 0.3f;
+  // A block of zeros, and one whose largest weight stands alone.
+  std::fill_n(w.begin() + 9 * (std::size_t)kDim + 64, 32, 0.0f);
+  w[11 * (std::size_t)kDim + 5] = 3.0f;
+  std::vector<uint16_t> narrow(w.size());
+  for (std::size_t i = 0; i < w.size(); ++i) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &w[i], 4);
+    narrow[i] = static_cast<uint16_t>(bits >> 16);
+  }
+  const uint64_t bytes = ds41_v41_router_sketch_bytes(experts, kDim);
+  uint16_t* d_w = nullptr;
+  void* sketch = nullptr;
+  int32_t *d_ids = nullptr, *d_plan = nullptr, *ranked = nullptr;
+  uint32_t* landed = nullptr;
+  ds41_v41_ticket ticket{};
+  bool ok = bytes != 0 &&
+            ds41_v41_router_sketch_bytes(experts, kDim - 256) == 0 &&
+            hipMalloc(&d_w, narrow.size() * sizeof(uint16_t)) == hipSuccess &&
+            hipMemcpy(d_w, narrow.data(), narrow.size() * sizeof(uint16_t),
+                      hipMemcpyHostToDevice) == hipSuccess &&
+            hipMalloc(&sketch, bytes) == hipSuccess &&
+            hipMalloc(&d_ids, (std::size_t)n * kTop * sizeof(int32_t)) ==
+                hipSuccess &&
+            hipMalloc(&d_plan, kPlan * sizeof(int32_t)) == hipSuccess &&
+            hipHostMalloc(&ranked, (std::size_t)n * kRanks * sizeof(int32_t),
+                          hipHostMallocCoherent) == hipSuccess &&
+            hipHostMalloc(&landed, sizeof(uint32_t), hipHostMallocCoherent) ==
+                hipSuccess &&
+            hipMalloc(&ticket.done, sizeof(uint32_t)) == hipSuccess &&
+            hipMemset(ticket.done, 0, sizeof(uint32_t)) == hipSuccess &&
+            ds41_v41_router_sketch(d_w, experts, kDim, sketch) == 0;
+  auto* d_bias = Device(bias);
+  auto* d_logits = Device(std::vector<float>((std::size_t)n * experts));
+  auto* d_weights = Device(std::vector<float>((std::size_t)n * kTop));
+  struct Routed {
+    std::vector<float> logits, weights;
+    std::vector<int32_t> ids, ranked, plan;
+  };
+  const auto run = [&](const float* x, void* with, ds41_v41_ticket* on,
+                       bool ranks) {
+    Routed r;
+    if (!ok)
+      return r;
+    r.ids.resize((std::size_t)n * kTop);
+    r.plan.resize(kPlan);
+    *landed = 0;
+    ok = hipMemset(d_plan, 0x55, kPlan * sizeof(int32_t)) == hipSuccess &&
+         ds41_v41_router_bf16_route(
+             d_w, x, d_logits, d_bias, d_ids, d_weights, experts, kDim, kTop,
+             2.5f, n, nullptr, ranks ? ranked : nullptr, ranks ? kRanks : 0, on,
+             nullptr, ranks ? landed : nullptr, with, d_plan) == 0 &&
+         hipDeviceSynchronize() == hipSuccess &&
+         hipMemcpy(r.ids.data(), d_ids, r.ids.size() * sizeof(int32_t),
+                   hipMemcpyDeviceToHost) == hipSuccess &&
+         hipMemcpy(r.plan.data(), d_plan, r.plan.size() * sizeof(int32_t),
+                   hipMemcpyDeviceToHost) == hipSuccess &&
+         *landed == (ranks ? n : 0);
+    if (ranks)
+      r.ranked.assign(ranked, ranked + (std::size_t)n * kRanks);
+    r.logits = Host(d_logits, (std::size_t)n * experts);
+    r.weights = Host(d_weights, (std::size_t)n * kTop);
+    return r;
+  };
+  std::size_t left_out = 0, logits = 0, ties = 0;
+  for (uint32_t round = 0; round < kRounds && ok; ++round) {
+    auto* d_x = Device(Random((std::size_t)n * kDim, -1.0f, 1.0f, rng));
+    for (const bool ranks : {false, true})
+      for (ds41_v41_ticket* on : {&ticket, (ds41_v41_ticket*)nullptr}) {
+        const Routed want = run(d_x, nullptr, on, ranks),
+                     got = run(d_x, sketch, on, ranks);
+        ok = ok && want.ids == got.ids && want.ranked == got.ranked &&
+             want.plan == got.plan &&
+             std::memcmp(want.weights.data(), got.weights.data(),
+                         want.weights.size() * sizeof(float)) == 0;
+        logits += want.logits.size();
+        ties += std::count(want.ids.begin(), want.ids.end(), (int32_t)twin);
+        for (std::size_t i = 0; i < want.logits.size() && ok; ++i) {
+          const bool out = got.logits[i] == -INFINITY;
+          left_out += out;
+          ok = out || got.logits[i] == want.logits[i];
+        }
+      }
+    (void)hipFree(d_x);
+  }
+  ok = ok && 2 * left_out > logits;
+  std::printf(
+      "router sketch n=%u of %u: %s, %.0f rows a token left out, "
+      "%zu ties routed\n",
+      n, experts, ok ? "identical routes and plans" : "FAIL",
+      (double)left_out / (double)logits * experts, ties);
+  (void)hipHostFree(ranked);
+  (void)hipHostFree(landed);
+  for (void* p :
+       {(void*)d_w, sketch, (void*)d_ids, (void*)d_plan, (void*)ticket.done,
+        (void*)d_bias, (void*)d_logits, (void*)d_weights})
+    (void)hipFree(p);
+  return ok;
+}
+
 bool RouterFusedCase(uint32_t n, std::mt19937& rng) {
   constexpr uint32_t kExperts = 384, kTop = 6;
   const float scale = 2.5f;
@@ -682,6 +831,60 @@ void Bench(uint32_t n, std::mt19937& rng) {
   (void)hipFree(half);
 }
 
+// The rows of attn_q_a and attn_kv that each rank of a pair computes, against
+// the launch of both whole matrices: every row bit for bit.
+bool DividedInputsCase(int type, uint32_t n, std::mt19937& rng) {
+  constexpr uint32_t kQa = 1024, kKv = 512, kFirst = 768, kSlices = 8;
+  const std::size_t block = type == 8 ? 34 : 210;  // Q8_0 or Q6_K
+  const std::size_t values = type == 8 ? 32 : 256;
+  const std::size_t row = kDim / values * block;
+  std::vector<uint8_t> w((kQa + kKv) * row);
+  for (auto& b : w)
+    b = static_cast<uint8_t>(rng());
+  // The blocks' FP16 scales, the first or the last two bytes: 1/256 to 1/128.
+  for (std::size_t at = type == 8 ? 0 : block - 2; at < w.size(); at += block) {
+    const auto scale = static_cast<uint16_t>(0x1c00 | (rng() & 0x3ff));
+    std::memcpy(&w[at], &scale, 2);
+  }
+  uint8_t* d_w = nullptr;
+  bool ok =
+      hipMalloc(&d_w, w.size()) == hipSuccess &&
+      hipMemcpy(d_w, w.data(), w.size(), hipMemcpyHostToDevice) == hipSuccess;
+  auto* x = Device(Random((std::size_t)n * kDim, -2.0f, 2.0f, rng));
+  const std::vector<float> none((std::size_t)n * (kQa + kKv));
+  float *whole = Device(none), *rank0 = Device(none), *rank1 = Device(none);
+  float* const whole_kv = whole + (std::size_t)n * kQa;
+  float* const rank1_kv = rank1 + (std::size_t)n * (kQa - kFirst);
+  const uint8_t* const kv = d_w + kQa * row;
+  ok = ok &&
+       ds41_v41_gemv_pair(type, d_w, whole, kQa, kv, whole_kv, kKv, x, kDim,
+                          kSlices, n) == 0 &&
+       ds41_v41_gemv(type, d_w, x, rank0, kFirst, kDim, 0, kSlices, n, kDim,
+                     kFirst) == 0 &&
+       ds41_v41_gemv_pair(type, d_w + kFirst * row, rank1, kQa - kFirst, kv,
+                          rank1_kv, kKv, x, kDim, kSlices, n) == 0 &&
+       hipDeviceSynchronize() == hipSuccess;
+  const auto want = Host(whole, none.size()), a = Host(rank0, none.size()),
+             b = Host(rank1, none.size());
+  for (uint32_t t = 0; t < n && ok; ++t) {
+    const float* const qa = &want[(std::size_t)t * kQa];
+    ok = std::memcmp(qa, &a[(std::size_t)t * kFirst], kFirst * sizeof(float)) ==
+             0 &&
+         std::memcmp(qa + kFirst, &b[(std::size_t)t * (kQa - kFirst)],
+                     (kQa - kFirst) * sizeof(float)) == 0;
+  }
+  ok = ok && std::isfinite(want[0]) && want[0] != 0.0f &&
+       std::memcmp(&want[(std::size_t)n * kQa],
+                   &b[(std::size_t)n * (kQa - kFirst)],
+                   (std::size_t)n * kKv * sizeof(float)) == 0;
+  std::printf("divided inputs type=%d n=%u: %s\n", type, n,
+              ok ? "identical" : "FAIL");
+  (void)hipFree(d_w);
+  for (float* p : {x, whole, rank0, rank1})
+    (void)hipFree(p);
+  return ok;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -705,7 +908,7 @@ int main(int argc, char** argv) {
       ok = DeferredCase(n, summed, rng) && ok;
   ok = HeldMixCase(rng) && ok;
   for (uint32_t n : {2u, 5u, 6u, 9u, 16u, 17u, 20u, 40u})
-    ok = MixCase(n, rng) && ok;
+    ok = MixCase(n, n % 2 ? 12 : 8, rng) && ok;
   for (uint32_t n : {1u, 5u, 16u})
     ok = OverlappedMixCase(n, rng) && ok;
   /* Up to 16 tokens take the split kernels, more the one-block form. */
@@ -713,7 +916,15 @@ int main(int argc, char** argv) {
     for (int rows : {0, 6})
       ok = ExpandCollapseCase(n, rows, rng) && ok;
   ok = RouteGuessCase(rng) && ok;
+  for (const uint32_t n : {1u, 2u, 3u, 5u, 8u})
+    ok = RouterSketchCase(n, 384, rng) && ok;
+  // Not a whole number of its workgroups, and the most there can be.
+  for (const uint32_t experts : {269u, 512u})
+    ok = RouterSketchCase(4, experts, rng) && ok;
   for (uint32_t n : {1u, 2u, 3u, 4u, 5u, 8u, 13u, 16u, 32u})
     ok = RouterFusedCase(n, rng) && ok;
+  for (const int type : {8, 14})
+    for (uint32_t n : {1u, 2u, 5u, 6u})
+      ok = DividedInputsCase(type, n, rng) && ok;
   return ok ? 0 : 1;
 }

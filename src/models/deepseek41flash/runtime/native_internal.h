@@ -53,6 +53,9 @@ struct ds41_engine {
    * (ds41_engine_prepare_route_guesses). */
   void* route_sketches;
   int32_t* route_guesses;
+  /* The routers' sketches, one after the other by layer, or NULL
+   * (ds41_engine_prepare_router_sketches). */
+  uint8_t* router_sketches;
 };
 
 /* Maps the GGUF at `path` (the first shard of a split build) and parses its

@@ -1052,9 +1052,10 @@ static bool pack_q8_matrices(const ds41_model* m, ds41_weights* w) {
   const double t0 = ds41_now_seconds();
   uint64_t before = 0, after = 0;
   for (ds41_layer_weights& l : w->layer) {
+    ds41_tensor* const peer = &w->shared_down_peer[&l - w->layer];
     for (ds41_tensor* t : {l.attn_q_a, l.attn_kv, l.attn_q_b, l.attn_output_a, l.attn_output_b,
-                           l.engram_kv, l.ffn_gate_shexp, l.ffn_up_shexp, l.ffn_down_shexp}) {
-      if (!t || t->type != DS41_TENSOR_Q8_0) continue;
+                           l.engram_kv, l.ffn_gate_shexp, l.ffn_up_shexp, l.ffn_down_shexp, peer}) {
+      if (!t || t->type != DS41_TENSOR_Q8_0 || t->bytes == 0) continue;
       const uint64_t k = t->dim[0], rows = t->elements / k;
       if (rows == 0) continue;  // a TP2 rank may take none of the shared expert
       /* The shapes that ds41_v41_gemv and ds41_v41_dense_f16 compute at every
@@ -1250,15 +1251,30 @@ static void weights_take_rank(ds41_weights* w, uint32_t rank) {
   ds41_tensor_take_rank_rows(w->output, rank, split::kVocabRows);
 }
 
+/* `whole_shared_down`: that matrix waits for split_shared_down. */
 static void weights_take_ff_rows(ds41_weights* w, uint32_t rank,
-                                 const ds41_tp_rows& rows) {
+                                 const ds41_tp_rows& rows,
+                                 bool whole_shared_down) {
   for (ds41_layer_weights& l : w->layer) {
     ds41_tensor_take_rank_rows(l.ffn_gate_exps, rank, rows.routed);
     ds41_tensor_take_rank_rows(l.ffn_up_exps, rank, rows.routed);
     ds41_tensor_take_rank_rows(l.ffn_gate_shexp, rank, rows.shared);
     ds41_tensor_take_rank_rows(l.ffn_up_shexp, rank, rows.shared);
     ds41_tensor_take_rank_rows(l.ffn_down_exps, rank, rows.down);
-    ds41_tensor_take_rank_rows(l.ffn_down_shexp, rank, rows.down);
+    if (!whole_shared_down)
+      ds41_tensor_take_rank_rows(l.ffn_down_shexp, rank, rows.down);
+  }
+}
+
+/* Once the rank that holds the shared expert's down projections has loaded them
+ * whole: describes the other rank's rows and its own as two matrices. */
+static void split_shared_down(ds41_weights* w, uint32_t rank,
+                              const ds41_tp_rows& rows) {
+  for (uint32_t il = 0; il < DS41_N_LAYER; il++) {
+    ds41_tensor* const own = w->layer[il].ffn_down_shexp;
+    w->shared_down_peer[il] = *own;
+    ds41_tensor_take_rank_rows(&w->shared_down_peer[il], 1 - rank, rows.down);
+    ds41_tensor_take_rank_rows(own, rank, rows.down);
   }
 }
 
@@ -2263,12 +2279,29 @@ static bool plan_tp_ranks(ds41_engine* e, const ds41_engine_options* opt,
                      DS41_N_EMBD,
        .shared_token = packed(l0.ffn_gate_shexp, shared) / ds41_tp_split::kFfRows});
   const ds41_tp_rows& rows = e->tp->rows;
-  weights_take_ff_rows(w, e->tp->rank, rows);
+  if (rows.shared == 0 || rows.shared == ds41_tp_split::kFfRows) {
+    const uint32_t holder = rows.shared == 0 ? 1 : 0;
+    /* What the split left of its room, for the other rank's rows. */
+    const auto moved = [&](uint64_t rank0, uint64_t half, uint64_t row_bytes) {
+      const int64_t to0 = ((int64_t)rank0 - (int64_t)half) * (int64_t)row_bytes;
+      return holder == 0 ? -to0 : to0;
+    };
+    const int64_t left =
+        room[holder].headroom +
+        moved(rows.routed, ds41_tp_split::kHalfFfRows,
+              routed / ds41_tp_split::kFfRows) +
+        moved(rows.down, DS41_N_EMBD / 2, (down + shared_down) / DS41_N_EMBD);
+    if (left >= (int64_t)shared_down / 2)
+      e->tp->shared_down_rank = (int)holder;
+  }
+  weights_take_ff_rows(w, e->tp->rank, rows,
+                       e->tp->shared_down_rank == (int)e->tp->rank);
   /* One token's largest exchange but its logits: the SwiGLU rows. */
   const auto swiglu_bytes = [](uint64_t shared_rows, uint64_t routed_rows) {
-    return gufo::distributed::GatherBlockBytes(1, shared_rows, sizeof(float)) +
-           gufo::distributed::GatherBlockBytes(DS41_N_EXPERT_USED, routed_rows,
-                                               sizeof(float));
+    return gufo::distributed::GatherMessageBytes(
+        gufo::distributed::GatherBlockBytes(1, shared_rows, sizeof(float)) +
+        gufo::distributed::GatherBlockBytes(DS41_N_EXPERT_USED, routed_rows,
+                                            sizeof(float)));
   };
   e->tp->communicator->SetSmallExchangeBytes(
       std::max(swiglu_bytes(rows.shared, rows.routed),
@@ -2278,14 +2311,15 @@ static bool plan_tp_ranks(ds41_engine* e, const ds41_engine_options* opt,
       gufo::server::LogLevel::kInfo, "ds41",
       "event=tp_rank_weights rank=%u heads=%u..%u routed_rows=%" PRIu64
       "+%" PRIu64 " shared_rows=%" PRIu64 "+%" PRIu64
-      " down_rows=%" PRIu64 "+%" PRIu64 " engram_columns=%u+%u headroom_rank0=%" PRId64
+      " down_rows=%" PRIu64 "+%" PRIu64
+      " shared_down_rank=%d engram_columns=%u+%u headroom_rank0=%" PRId64
       " headroom_rank1=%" PRId64 " engram_reads_rank0=%" PRIu64
       " engram_reads_rank1=%" PRIu64,
       e->tp->rank, ds41_tp_head0(e->tp),
       ds41_tp_head0(e->tp) + ds41_tp_split::kHeads - 1, rows.routed,
       ds41_tp_split::kFfRows - rows.routed, rows.shared,
       ds41_tp_split::kFfRows - rows.shared, rows.down,
-      DS41_N_EMBD - rows.down, e->tp->engram_columns,
+      DS41_N_EMBD - rows.down, e->tp->shared_down_rank, e->tp->engram_columns,
       DS41_ENGRAM_COLS - e->tp->engram_columns, room[0].headroom,
       room[1].headroom, offer0.engram_reads, offer1.engram_reads);
   return true;
@@ -2420,7 +2454,8 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
     const std::vector<uint16_t> routers = ds41_narrow_f32_routers(e->weights, e->model);
     uint64_t available = ds41_expert_available_memory();
     const uint64_t guess_bytes = ds41_engine_route_guess_bytes(e);
-    const uint64_t other_bytes = ds41_engine_head_sketch_bytes(e) + guess_bytes;
+    const uint64_t other_bytes = ds41_engine_head_sketch_bytes(e) + guess_bytes +
+                                 ds41_engine_router_sketch_bytes(e);
     if (e->tp) e->prefill_batch = DS41_TP_PREFILL_BATCH;
     if (e->tp && !plan_tp_ranks(e, opt, available, other_bytes)) {
       ds41_engine_close(e);
@@ -2499,6 +2534,8 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
       *out = NULL;
       return 1;
     }
+    if (e->tp && e->tp->shared_down_rank == (int)e->tp->rank)
+      split_shared_down(e->weights, e->tp->rank, e->tp->rows);
     if (!pack_q8_matrices(e->model, e->weights)) {
       fprintf(stderr, "ds41: failed to pack the Q8_0 matrices\n");
       ds41_engine_close(e);
@@ -2515,6 +2552,7 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
       return 1;
     }
     ds41_engine_prepare_route_guesses(e);
+    ds41_engine_prepare_router_sketches(e);
     if (!drafts) {
       fprintf(stderr, "ds41: DSpark drafter upload failed\n");
       ds41_engine_close(e);
@@ -2638,6 +2676,8 @@ void ds41_engine_close(ds41_engine* e) {
   }
   if (e->route_sketches)
     (void)hipFree(e->route_sketches);
+  if (e->router_sketches)
+    (void)hipFree(e->router_sketches);
   if (e->weights && e->weights->router_bf16)
     (void)hipFree(e->weights->router_bf16);
   ds41_expert_store_log(e->expert_store);

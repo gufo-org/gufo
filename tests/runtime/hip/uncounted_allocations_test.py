@@ -23,7 +23,7 @@ LISTS = [Path(argument) for argument in sys.argv[1:]]
 CALL = re.compile(
     r"\b(?:hipMalloc\w*|hipHostMalloc|hipHostAlloc|hipHostRegister|"
     r"hipExtMallocWithFlags|hipMemCreate|hipMemAlloc\w*|AllocateDevice\w*|AllocDevice|Allocate\w*Managed)\s*\(|"
-    r"\b(?:\w*allocations_|\w*storage_|host_)\s*\.\s*Allocate\s*\(|"
+    r"\b(?:\w*allocations_|\w*storage_|\w*host_?)\s*\.\s*Allocate\s*\(|"
     r"(?<![.\w])Alloc<[^;()]*>\s*\(")
 NAME = (r"(?![\s/#}]|(?:return|using|if|for|while|switch|else|static_assert)\b)"
         r"[^;=(]*?([A-Za-z_~]\w*)\s*\(")

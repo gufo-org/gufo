@@ -538,6 +538,20 @@ int ds41_v41_hc_mix(const float* fn, const float* h, const float* scale,
                     uint32_t iters, float hc_eps, uint32_t n,
                     hipStream_t stream, int unordered,
                     const ds41_v41_ticket* after = nullptr);
+/* An unordered hc_mix of up to 16 tokens in two halves, for ranks that divide
+ * the rows of `fn` ([rows, width]): each writes its rows' mixes, packed per
+ * token, and once all of a token's mixes are together the finish makes `pre`,
+ * `post` and `comb` of them, bit for bit those of hc_mix. The rows share the
+ * null stream's partial sums, as above. The finish is an ordinary launch, or
+ * behind `after` an unordered one. */
+int ds41_v41_hc_mix_rows(const float* fn, const float* h, float* out,
+                         uint32_t rows, uint32_t width, float eps, uint32_t n,
+                         const ds41_v41_ticket* after);
+int ds41_v41_hc_mix_finish(const float* mixes, const float* scale,
+                           const float* base, float* pre, float* post,
+                           float* comb, uint32_t hc, uint32_t iters,
+                           float hc_eps, uint32_t n,
+                           const ds41_v41_ticket* after);
 /* x[t, i] = sum_c pre[t, c] * h[t, c, i]; out[t] = weight * RMSNorm(x[t]). */
 int ds41_v41_hc_collapse_norm(const float* h, const float* pre,
                               const float* weight, float* out, uint32_t hc,
@@ -756,14 +770,29 @@ int ds41_v41_route(const float* logits, const float* bias, int32_t* ids,
  * the device for `after`, if set. With `landed`, `ranked` and it are host
  * memory the device writes coherently: each token adds one to it once its
  * ranked row is there, so the host reads the routes without waiting for the
- * kernel to retire. */
+ * kernel to retire.
+ *
+ * With `sketch`, for n <= DS41_V41_ROUTER_SKETCH_TOKENS, only the rows of the
+ * experts that can still be routed are read: ids, weights and ranked are the
+ * same, and the other experts' logits -INFINITY. The meter then counts the
+ * sketch's bytes. With `plan` (not on a stream), ds41_v41_expert_plan's groups
+ * of the n * k routes are left there too. */
 #define DS41_V41_ROUTER_FUSED_MAX_TOKENS 32
+#define DS41_V41_ROUTER_SKETCH_TOKENS 8
 int ds41_v41_router_bf16_route(
     const uint16_t* w, const float* x, float* logits, const float* bias,
     int32_t* ids, float* weights, uint32_t n_experts, uint32_t dim, uint32_t k,
     float route_scale, uint32_t n, hipStream_t stream, int32_t* ranked,
     uint32_t ranks, ds41_v41_ticket* ticket = nullptr,
-    const ds41_v41_ticket* after = nullptr, uint32_t* landed = nullptr);
+    const ds41_v41_ticket* after = nullptr, uint32_t* landed = nullptr,
+    void* sketch = nullptr, int32_t* plan = nullptr);
+/* One layer's router in four bits a weight, with room for the launches that
+ * use it. Its bytes, 0 for a shape without one; its first bytes, which a launch
+ * reads whole; and the sketch of the BF16 rows w. */
+uint64_t ds41_v41_router_sketch_bytes(uint32_t n_experts, uint32_t dim);
+uint64_t ds41_v41_router_sketch_read(uint32_t n_experts);
+int ds41_v41_router_sketch(const uint16_t* w, uint32_t n_experts, uint32_t dim,
+                           void* sketch);
 
 /* out[s, i] = weight[s] * silu(min(gate, limit)) * clamp(up, -limit, limit);
  * weight may be NULL. */
