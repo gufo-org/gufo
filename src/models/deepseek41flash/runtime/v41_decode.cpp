@@ -2081,6 +2081,20 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
   if (mix_rows ? !start_mix_rows(d, mix_rows, nullptr)
                : !mix_in_exchange(d, n) && !start_mix(d, ready))
     return false;
+  /* While the inputs cross the link, which leaves the GPU and DRAM idle: the
+   * experts that the read-ahead takes for this layer (ReadOn::add_layer).
+   * Beside the attention, the guess of several tokens held up o_a. */
+  if (const uint32_t guesses = joint ? 0 : route_guesses(d, n)) {
+    const ds41_engine* e = d->engine;
+    const uint32_t experts = e->weights->n_expert;
+    const uint64_t sketch = ds41_v41_route_sketch_bytes(experts, kDim);
+    if (ds41_v41_guess_routes(
+            static_cast<const char*>(e->route_sketches) + il * sketch, d->xn, n,
+            f32(d, l->ffn_exp_probs_b),
+            e->route_guesses + (uint64_t)il * DS41_V41_ROUTE_GUESSES, guesses,
+            experts, kDim, ready))
+      return false;
+  }
   /* A single batch on the matrix cores also gets qr as FP16 rows for q_b
    * (rounded as the dense kernel would stage them), in o: idle until the
    * attention writes it. */
@@ -2380,20 +2394,6 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
     return false;
   const ds41_v41_ticket* const attended =
       steps && steps->count != counted ? steps : nullptr;
-  /* Beside the attention, which leaves DRAM idle: the experts that the
-   * read-ahead takes for this layer (ReadOn::add_layer). */
-  const uint32_t guesses = joint ? 0 : route_guesses(d, n);
-  if (const ds41_engine* e = d->engine; guesses) {
-    const uint32_t experts = e->weights->n_expert;
-    const uint64_t sketch = ds41_v41_route_sketch_bytes(experts, kDim);
-    if (ds41_v41_guess_routes(
-            static_cast<const char*>(e->route_sketches) + il * sketch, d->xn, n,
-            f32(d, l->ffn_exp_probs_b),
-            e->route_guesses + (uint64_t)il * DS41_V41_ROUTE_GUESSES, guesses,
-            experts, kDim, normed))
-      return false;
-  }
-
   /* Grouped LoRA output: group g maps head slice g of every token. A TP2
    * rank holds the groups of its heads: it writes their rows of oa packed in
    * its scratch and gathers the full oa, then o_b's output rows likewise. */

@@ -1514,8 +1514,7 @@ struct SharedRow<DS41_V41_MXFP4_ROWS, kBlocks> {
   }
 };
 
-/* acc plus an MXFP4 block times its 32 activations, kStride apart in fours. */
-template<int kStride>
+/* acc plus an MXFP4 block times its 32 activations, kWave apart in fours. */
 __device__ __forceinline__ float AddSharedBlock(float acc,
                                                 const Format<39>::Raw& raw,
                                                 const float4* x) {
@@ -1530,7 +1529,7 @@ __device__ __forceinline__ float AddSharedBlock(float acc,
       Mxfp4Group<true>(raw.q[2 * (l - 2)], raw.q[2 * (l - 2) + 1], w);
 #pragma unroll
     for (int h = 0; h < 2; ++h) {
-      const float4 v = x[(2 * l + h) * kStride];
+      const float4 v = x[(2 * l + h) * kWave];
       dot = __builtin_fmaf(w[4 * h], v.x, dot);
       dot = __builtin_fmaf(w[4 * h + 1], v.y, dot);
       dot = __builtin_fmaf(w[4 * h + 2], v.z, dot);
@@ -1616,9 +1615,9 @@ __global__ void __launch_bounds__(kWave* kWaves)
     float acc = 0.0f;
     for (uint32_t s = 0; s < kSteps; ++s) {
 #pragma clang fp reassociate(off)
-      const float p = AddSharedBlock<kWave>(
-          0.0f, row.Block(s * kPairBlocks + lane / 8, lane % 8),
-          xs + s * 256 + lane);
+      const float p =
+          AddSharedBlock(0.0f, row.Block(s * kPairBlocks + lane / 8, lane % 8),
+                         xs + s * 256 + lane);
       const float p1 = XorLane<8>(p);
       acc += p;
       acc += p1;
@@ -1648,9 +1647,73 @@ __global__ void __launch_bounds__(kWave* kWaves)
 /* The down projection (k = kDownK), whose slots have activations of their own.
  * A wave takes one sub-block t of kDownRows rows, a lane each: its activations
  * are uniform and come through scalar loads, which do not queue behind the
- * weights. It works on kDownSide blocks side by side, since each product of a
- * block waits for the one before it. */
-constexpr uint32_t kDownK = 2304, kDownRows = kWave, kDownSide = 3;
+ * weights. */
+constexpr uint32_t kDownK = 2304, kDownRows = kWave;
+template<int kType>
+struct DownTile {
+  static constexpr uint32_t kBlocks = kDownK / 256;
+  using Row = SharedRow<kType, kBlocks>;
+  static constexpr uint32_t kBytes = kDownRows * Row::kBytes;
+  uint4 rows[(kBytes / kLine + 2) * (kLine / 16)];
+  float sums[kWaves / 2][kWave];
+};
+
+/* The products of a tile's rows, for sub-block `t` of their wave, with the
+ * activations `x` of that sub-block. It works on kSide blocks side by side,
+ * since each product of a block waits for the one before it. */
+template<int kType>
+__device__ __forceinline__ float DownRow(
+    const typename DownTile<kType>::Row& row, const float* x, uint32_t t) {
+#pragma clang fp reassociate(off)
+  constexpr uint32_t kBlocks = DownTile<kType>::kBlocks, kSide = 3;
+  static_assert(kBlocks % kSide == 0);
+  float acc = 0.0f;
+  for (uint32_t b = 0; b < kBlocks; b += kSide) {
+    Format<39>::Raw raw[kSide];
+    float dot[kSide] = {};
+#pragma unroll
+    for (uint32_t s = 0; s < kSide; ++s)
+      raw[s] = row.Block(b + s, t);
+#pragma unroll
+    for (uint32_t l = 0; l < 4; ++l) {
+      float v[kSide][8];
+#pragma unroll
+      for (uint32_t s = 0; s < kSide; ++s) {
+        const uint32_t* const q = raw[s].q + 2 * (l % 2);
+        if (l < 2)
+          Mxfp4Group<false>(q[0], q[1], v[s]);
+        else
+          Mxfp4Group<true>(q[0], q[1], v[s]);
+      }
+#pragma unroll
+      for (uint32_t i = 0; i < 8; ++i)
+#pragma unroll
+        for (uint32_t s = 0; s < kSide; ++s)
+          dot[s] =
+              __builtin_fmaf(v[s][i], x[(b + s) * 256 + 8 * l + i], dot[s]);
+    }
+#pragma unroll
+    for (uint32_t s = 0; s < kSide; ++s)
+      acc = __builtin_fmaf(raw[s].scale, dot[s], acc);
+  }
+  return acc;
+}
+
+/* Joins the waves' sub-blocks in wave 0: partner offset 4, then 2, then 1. */
+__device__ __forceinline__ float JoinDown(float acc, float (*sums)[kWave],
+                                          uint32_t t, uint32_t lane) {
+#pragma unroll
+  for (uint32_t o = kWaves / 2; o > 0; o >>= 1) {
+    if (t >= o && t < 2 * o)
+      sums[t - o][lane] = acc;
+    __syncthreads();
+    if (t < o)
+      acc += sums[t][lane];
+    __syncthreads();
+  }
+  return acc;
+}
+
 template<int kType, bool kTable>
 __global__ void __launch_bounds__(kWave* kWaves)
     expert_down_kernel(const uint8_t* __restrict__ w,
@@ -1661,14 +1724,8 @@ __global__ void __launch_bounds__(kWave* kWaves)
                        uint32_t slots_per_x, int zero_dropped,
                        const uint32_t* done, uint32_t count,
                        ds41_read_meter meter) {
-#pragma clang fp reassociate(off)
-  constexpr uint32_t kBlocks = kDownK / 256;
-  static_assert(kBlocks % kDownSide == 0);
-  using Row = SharedRow<kType, kBlocks>;
-  constexpr uint32_t kRowBytes = Row::kBytes;
-  constexpr uint32_t kBytes = kDownRows * kRowBytes;
-  __shared__ uint4 rows[(kBytes / kLine + 2) * (kLine / 16)];
-  __shared__ float red[kWaves / 2][kWave];
+  using Tile = DownTile<kType>;
+  __shared__ Tile tile;
   const uint32_t slot = blockIdx.y;
   const int32_t id = SlotExpert(ids, slot, done, count);
   ds41_meter_add(meter);
@@ -1681,55 +1738,18 @@ __global__ void __launch_bounds__(kWave* kWaves)
     return;
   }
   x = ds41_settled(x) + (uint64_t)(slot / slots_per_x) * x_slot + 32 * t;
-  Row row(rows,
-          lane * kRowBytes + ShareStretches<kWave * kWaves, kBytes>(
+  typename Tile::Row row(tile.rows,
+                         lane * Tile::Row::kBytes +
+                             ShareStretches<kWave * kWaves, Tile::kBytes>(
                                  (kTable ? table_row(w_table, id)
                                          : w + (uint64_t)id * expert_bytes) +
-                                     (uint64_t)blockIdx.x * kBytes,
-                                 rows));
+                                     (uint64_t)blockIdx.x * Tile::kBytes,
+                                 tile.rows));
   __syncthreads();
   row.Start(t);
-  float acc = 0.0f;
-  for (uint32_t b = 0; b < kBlocks; b += kDownSide) {
-    Format<39>::Raw raw[kDownSide];
-    float dot[kDownSide] = {};
-#pragma unroll
-    for (uint32_t s = 0; s < kDownSide; ++s)
-      raw[s] = row.Block(b + s, t);
-#pragma unroll
-    for (uint32_t l = 0; l < 4; ++l) {
-      float v[kDownSide][8];
-#pragma unroll
-      for (uint32_t s = 0; s < kDownSide; ++s) {
-        const uint32_t* const q = raw[s].q + 2 * (l % 2);
-        if (l < 2)
-          Mxfp4Group<false>(q[0], q[1], v[s]);
-        else
-          Mxfp4Group<true>(q[0], q[1], v[s]);
-      }
-#pragma unroll
-      for (uint32_t i = 0; i < 8; ++i)
-#pragma unroll
-        for (uint32_t s = 0; s < kDownSide; ++s)
-          dot[s] =
-              __builtin_fmaf(v[s][i], x[(b + s) * 256 + 8 * l + i], dot[s]);
-    }
-#pragma unroll
-    for (uint32_t s = 0; s < kDownSide; ++s)
-      acc = __builtin_fmaf(raw[s].scale, dot[s], acc);
-  }
-  /* Xor tree over the sub-blocks: partner offset 4, then 2, then 1. */
-#pragma unroll
-  for (uint32_t o = kWaves / 2; o > 0; o >>= 1) {
-    if (t >= o && t < 2 * o)
-      red[t - o][lane] = acc;
-    __syncthreads();
-    if (t < o)
-      acc += red[t][lane];
-    __syncthreads();
-  }
+  const float sum = JoinDown(DownRow<kType>(row, x, t), tile.sums, t, lane);
   if (t == 0)
-    *y = acc;
+    *y = sum;
 }
 
 /* ds41_v41_expert_plan, in one workgroup of kPlanSlots threads. */
@@ -1859,7 +1879,7 @@ __global__ void __launch_bounds__(kWave* kWaves)
         float acc = 0.0f;
         for (uint32_t s = 0; s < kSteps; ++s) {
 #pragma clang fp reassociate(off)
-          const float p = AddSharedBlock<kWave>(
+          const float p = AddSharedBlock(
               0.0f, row.Block(s * kPairBlocks + lane / 8, lane % 8),
               xs + s * 256 + lane);
           const float p1 = XorLane<8>(p);
@@ -1890,12 +1910,10 @@ __global__ void __launch_bounds__(kWave* kWaves)
   }
 }
 
-/* expert_down_kernel for a plan's groups, in workgroups of 16 rows, as
- * expert_group_pair_kernel: the rows stay in LDS while the group's slots take
- * turns. */
-constexpr uint32_t kGroupDownWaves = 4, kGroupDownRows = 4 * kGroupDownWaves;
+/* expert_down_kernel for a plan's groups, as expert_group_pair_kernel: the rows
+ * stay in LDS while the group's slots take turns. */
 template<int kType, bool kTable>
-__global__ void __launch_bounds__(kWave* kGroupDownWaves)
+__global__ void __launch_bounds__(kWave* kWaves)
     expert_group_down_kernel(const uint8_t* __restrict__ w,
                              const uint8_t* const* __restrict__ w_table,
                              const float* __restrict__ x, float* __restrict__ y,
@@ -1906,21 +1924,18 @@ __global__ void __launch_bounds__(kWave* kGroupDownWaves)
                              ds41_read_meter meter) {
   ds41_steps_wait(steps);
   plan = ds41_settled(plan);
-  constexpr uint32_t kBlocks = kDownK / 256;
-  constexpr uint32_t kThreads = kWave * kGroupDownWaves;
-  using Row = SharedRow<kType, kBlocks>;
-  constexpr uint32_t kRowBytes = Row::kBytes;
-  constexpr uint32_t kBytes = kGroupDownRows * kRowBytes;
+  x = ds41_settled(x);
+  using Tile = DownTile<kType>;
   constexpr int kCols = 8;
-  __shared__ uint4 rows[(kBytes / kLine + 2) * (kLine / 16)];
-  __shared__ float4 xs[kDownK / 4];
-  const uint32_t t = threadIdx.x % 8;
-  GroupTiles tiles(plan, groups, m / kGroupDownRows, meter);
+  __shared__ Tile shared;
+  const uint32_t t = __builtin_amdgcn_readfirstlane(threadIdx.x / kWave);
+  const uint32_t lane = threadIdx.x % kWave;
+  GroupTiles tiles(plan, groups, m / kDownRows, meter);
   for (; tiles.more(); tiles.next()) {
-    const uint32_t tile = tiles.at() / tiles.groups();
-    const int32_t* const g =
-        plan + 1 + tiles.at() % tiles.groups() * kPlanGroup;
-    float* const out = y + tile * kGroupDownRows + threadIdx.x / 8;
+    const uint32_t at = __builtin_amdgcn_readfirstlane(tiles.at());
+    const uint32_t tile = at / tiles.groups();
+    const int32_t* const g = plan + 1 + at % tiles.groups() * kPlanGroup;
+    float* const out = y + tile * kDownRows + lane;
     const int32_t id = g[0];
     const int cols = min(g[1], kCols);
     if (id < 0) {
@@ -1929,39 +1944,24 @@ __global__ void __launch_bounds__(kWave* kGroupDownWaves)
           out[(uint64_t)g[2 + c] * m] = 0.0f;
       continue;
     }
-    /* Four i of block b's sub-block t at b * 64 + i * 8 + t. */
-    const auto stage = [&](int c) {
-      const auto* const from = reinterpret_cast<const float4*>(
-          x + (uint64_t)((uint32_t)g[2 + c] / slots_per_x) * x_slot);
-#pragma unroll
-      for (uint32_t i = threadIdx.x; i < kDownK / 4; i += kThreads)
-        xs[i] = from[i / 64 * 64 + i % 8 * 8 + i / 8 % 8];
-    };
-    stage(0);
-    Row row(rows, threadIdx.x / 8 * kRowBytes +
-                      ShareLines<kThreads, kBytes>(
-                          (kTable ? table_row(w_table, id)
-                                  : w + (uint64_t)id * expert_bytes) +
-                              (uint64_t)tile * kBytes,
-                          rows));
+    typename Tile::Row row(shared.rows,
+                           lane * Tile::Row::kBytes +
+                               ShareStretches<kWave * kWaves, Tile::kBytes>(
+                                   (kTable ? table_row(w_table, id)
+                                           : w + (uint64_t)id * expert_bytes) +
+                                       (uint64_t)tile * Tile::kBytes,
+                                   shared.rows));
+    __syncthreads();
+    row.Start(t);
+#pragma unroll 1
     for (int c = 0; c < cols; ++c) {
-      if (c) {
-        __syncthreads();
-        stage(c);
-      }
-      __syncthreads();
-      if (!c)
-        row.Start(t);
-      float acc = 0.0f;
-      for (uint32_t b = 0; b < kBlocks; ++b)
-        acc = AddSharedBlock<8>(acc, row.Block(b, t), xs + b * 64 + t);
-#pragma unroll
-      for (int o = 4; o > 0; o >>= 1)
-        acc += ds41_xor_lane(acc, o);
+      const float* const from =
+          x + (uint64_t)((uint32_t)g[2 + c] / slots_per_x) * x_slot + 32 * t;
+      const float sum =
+          JoinDown(DownRow<kType>(row, from, t), shared.sums, t, lane);
       if (t == 0)
-        out[(uint64_t)g[2 + c] * m] = acc;
+        out[(uint64_t)g[2 + c] * m] = sum;
     }
-    __syncthreads();  // the next tile takes the rows' and activations' place
   }
 }
 
@@ -2011,20 +2011,20 @@ bool launch_group_down(const void* w, const void* w_up,
                        uint32_t x_slot, uint32_t slots_per_x, float* y,
                        uint32_t m, uint32_t k, int zero_dropped,
                        bool /*unordered*/, const ds41_v41_ticket* after) {
-  if (w_up || cols > 8 || k != kDownK || m % kGroupDownRows != 0)
+  if (w_up || cols > 8 || k != kDownK || m % kDownRows != 0)
     return false;
   const auto* table = reinterpret_cast<const uint8_t* const*>(w_table);
-  const uint32_t tiles = m / kGroupDownRows;
+  const uint32_t tiles = m / kDownRows;
   const dim3 blocks(std::min(groups, kLaunchGroups) * tiles);
   const ds41_read_meter meter = ds41_meter_launch(
       (uint64_t)groups * tiles,
-      (uint64_t)kGroupDownRows * RowReader<kType>::Bytes(kDownK / 256));
+      (uint64_t)kDownRows * RowReader<kType>::Bytes(kDownK / 256));
   const auto start = [&](auto kernel, auto... args) {
     if (after)
-      (void)ds41_launch_unordered(kernel, blocks, dim3(kWave * kGroupDownWaves),
+      (void)ds41_launch_unordered(kernel, blocks, dim3(kWave * kWaves),
                                   args...);
     else
-      kernel<<<blocks, kWave * kGroupDownWaves>>>(args...);
+      kernel<<<blocks, kWave * kWaves>>>(args...);
   };
   start(table ? expert_group_down_kernel<kType, true>
               : expert_group_down_kernel<kType, false>,
