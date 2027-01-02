@@ -775,7 +775,8 @@ int ds41_v41_route(const float* logits, const float* bias, int32_t* ids,
  * With `sketch`, for n <= DS41_V41_ROUTER_SKETCH_TOKENS, only the rows of the
  * experts that can still be routed are read: ids, weights and ranked are the
  * same, and the other experts' logits -INFINITY. The meter then counts the
- * sketch's bytes. */
+ * sketch's bytes. With `plan` (not on a stream), ds41_v41_expert_plan's groups
+ * of the n * k routes are left there too. */
 #define DS41_V41_ROUTER_FUSED_MAX_TOKENS 32
 #define DS41_V41_ROUTER_SKETCH_TOKENS 8
 int ds41_v41_router_bf16_route(
@@ -784,7 +785,7 @@ int ds41_v41_router_bf16_route(
     float route_scale, uint32_t n, hipStream_t stream, int32_t* ranked,
     uint32_t ranks, ds41_v41_ticket* ticket = nullptr,
     const ds41_v41_ticket* after = nullptr, uint32_t* landed = nullptr,
-    void* sketch = nullptr);
+    void* sketch = nullptr, int32_t* plan = nullptr);
 /* One layer's router in four bits a weight, with room for the launches that
  * use it. Its bytes, 0 for a shape without one; its first bytes, which a launch
  * reads whole; and the sketch of the BF16 rows w. */

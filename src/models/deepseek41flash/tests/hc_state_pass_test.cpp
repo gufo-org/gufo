@@ -505,16 +505,20 @@ bool RouteGuessCase(std::mt19937& rng) {
 }
 
 // The router behind its sketch routes as the whole router does, bit for bit,
-// and reads fewer rows: those it leaves out have no logit. Two experts with the
-// same row and bias tie. In turn, chained by a ticket and with ranked rows: the
-// kernels leave the sketch's words ready for the next launch.
-bool RouterSketchCase(uint32_t n, std::mt19937& rng) {
-  constexpr uint32_t kExperts = 384, kTop = 6, kRanks = 12;
-  auto w = Random((std::size_t)kExperts * kDim, -0.5f, 0.5f, rng);
-  auto bias = Random(kExperts, -0.2f, 0.2f, rng);
+// and plans the same experts, but reads fewer rows: those it leaves out have no
+// logit. Two experts with the same row and bias tie. In turn, chained by a
+// ticket and with ranked rows that land: the kernel leaves the sketch's words
+// ready for its next launch.
+bool RouterSketchCase(uint32_t n, uint32_t experts, std::mt19937& rng) {
+  constexpr uint32_t kTop = 6, kRanks = 12, kRounds = 8;
+  constexpr std::size_t kPlan =
+      DS41_V41_EXPERT_PLAN_INTS(DS41_V41_ROUTER_SKETCH_TOKENS * kTop);
+  auto w = Random((std::size_t)experts * kDim, -0.5f, 0.5f, rng);
+  auto bias = Random(experts, -0.2f, 0.2f, rng);
+  const uint32_t twin = experts - 5;
   std::copy_n(w.begin() + 7 * (std::size_t)kDim, kDim,
-              w.begin() + 300 * (std::size_t)kDim);
-  bias[300] = bias[7];
+              w.begin() + twin * (std::size_t)kDim);
+  bias[7] = bias[twin] = 0.3f;
   // A block of zeros, and one whose largest weight stands alone.
   std::fill_n(w.begin() + 9 * (std::size_t)kDim + 64, 32, 0.0f);
   w[11 * (std::size_t)kDim + 5] = 3.0f;
@@ -524,72 +528,92 @@ bool RouterSketchCase(uint32_t n, std::mt19937& rng) {
     std::memcpy(&bits, &w[i], 4);
     narrow[i] = static_cast<uint16_t>(bits >> 16);
   }
-  const uint64_t bytes = ds41_v41_router_sketch_bytes(kExperts, kDim);
+  const uint64_t bytes = ds41_v41_router_sketch_bytes(experts, kDim);
   uint16_t* d_w = nullptr;
   void* sketch = nullptr;
-  int32_t *d_ids = nullptr, *d_ranked = nullptr;
+  int32_t *d_ids = nullptr, *d_plan = nullptr, *ranked = nullptr;
+  uint32_t* landed = nullptr;
   ds41_v41_ticket ticket{};
   bool ok = bytes != 0 &&
-            ds41_v41_router_sketch_bytes(kExperts, kDim - 256) == 0 &&
+            ds41_v41_router_sketch_bytes(experts, kDim - 256) == 0 &&
             hipMalloc(&d_w, narrow.size() * sizeof(uint16_t)) == hipSuccess &&
             hipMemcpy(d_w, narrow.data(), narrow.size() * sizeof(uint16_t),
                       hipMemcpyHostToDevice) == hipSuccess &&
             hipMalloc(&sketch, bytes) == hipSuccess &&
             hipMalloc(&d_ids, (std::size_t)n * kTop * sizeof(int32_t)) ==
                 hipSuccess &&
-            hipMalloc(&d_ranked, (std::size_t)n * kRanks * sizeof(int32_t)) ==
+            hipMalloc(&d_plan, kPlan * sizeof(int32_t)) == hipSuccess &&
+            hipHostMalloc(&ranked, (std::size_t)n * kRanks * sizeof(int32_t),
+                          hipHostMallocCoherent) == hipSuccess &&
+            hipHostMalloc(&landed, sizeof(uint32_t), hipHostMallocCoherent) ==
                 hipSuccess &&
             hipMalloc(&ticket.done, sizeof(uint32_t)) == hipSuccess &&
             hipMemset(ticket.done, 0, sizeof(uint32_t)) == hipSuccess &&
-            ds41_v41_router_sketch(d_w, kExperts, kDim, sketch) == 0;
-  auto* d_x = Device(Random((std::size_t)n * kDim, -1.0f, 1.0f, rng));
+            ds41_v41_router_sketch(d_w, experts, kDim, sketch) == 0;
   auto* d_bias = Device(bias);
-  auto* d_logits = Device(std::vector<float>((std::size_t)n * kExperts));
+  auto* d_logits = Device(std::vector<float>((std::size_t)n * experts));
   auto* d_weights = Device(std::vector<float>((std::size_t)n * kTop));
   struct Routed {
     std::vector<float> logits, weights;
-    std::vector<int32_t> ids, ranked;
+    std::vector<int32_t> ids, ranked, plan;
   };
-  const auto run = [&](void* with, ds41_v41_ticket* on, bool ranks) {
+  const auto run = [&](const float* x, void* with, ds41_v41_ticket* on,
+                       bool ranks) {
     Routed r;
+    if (!ok)
+      return r;
     r.ids.resize((std::size_t)n * kTop);
-    r.ranked.resize((std::size_t)n * kRanks, -1);
-    ok = ok &&
+    r.plan.resize(kPlan);
+    *landed = 0;
+    ok = hipMemset(d_plan, 0x55, kPlan * sizeof(int32_t)) == hipSuccess &&
          ds41_v41_router_bf16_route(
-             d_w, d_x, d_logits, d_bias, d_ids, d_weights, kExperts, kDim, kTop,
-             2.5f, n, nullptr, ranks ? d_ranked : nullptr, ranks ? kRanks : 0,
-             on, nullptr, nullptr, with) == 0 &&
+             d_w, x, d_logits, d_bias, d_ids, d_weights, experts, kDim, kTop,
+             2.5f, n, nullptr, ranks ? ranked : nullptr, ranks ? kRanks : 0, on,
+             nullptr, ranks ? landed : nullptr, with, d_plan) == 0 &&
          hipDeviceSynchronize() == hipSuccess &&
          hipMemcpy(r.ids.data(), d_ids, r.ids.size() * sizeof(int32_t),
                    hipMemcpyDeviceToHost) == hipSuccess &&
-         (!ranks || hipMemcpy(r.ranked.data(), d_ranked,
-                              r.ranked.size() * sizeof(int32_t),
-                              hipMemcpyDeviceToHost) == hipSuccess);
-    r.logits = Host(d_logits, (std::size_t)n * kExperts);
+         hipMemcpy(r.plan.data(), d_plan, r.plan.size() * sizeof(int32_t),
+                   hipMemcpyDeviceToHost) == hipSuccess &&
+         *landed == (ranks ? n : 0);
+    if (ranks)
+      r.ranked.assign(ranked, ranked + (std::size_t)n * kRanks);
+    r.logits = Host(d_logits, (std::size_t)n * experts);
     r.weights = Host(d_weights, (std::size_t)n * kTop);
     return r;
   };
-  std::size_t left_out = 0;
-  for (const bool ranks : {false, true})
-    for (ds41_v41_ticket* on : {&ticket, (ds41_v41_ticket*)nullptr}) {
-      const Routed want = run(nullptr, on, ranks), got = run(sketch, on, ranks);
-      ok = ok && want.ids == got.ids && want.ranked == got.ranked &&
-           std::memcmp(want.weights.data(), got.weights.data(),
-                       want.weights.size() * sizeof(float)) == 0;
-      for (std::size_t i = 0; i < want.logits.size() && ok; ++i) {
-        const bool out = got.logits[i] == -INFINITY;
-        left_out += out;
-        ok = out || got.logits[i] == want.logits[i];
+  std::size_t left_out = 0, logits = 0, ties = 0;
+  for (uint32_t round = 0; round < kRounds && ok; ++round) {
+    auto* d_x = Device(Random((std::size_t)n * kDim, -1.0f, 1.0f, rng));
+    for (const bool ranks : {false, true})
+      for (ds41_v41_ticket* on : {&ticket, (ds41_v41_ticket*)nullptr}) {
+        const Routed want = run(d_x, nullptr, on, ranks),
+                     got = run(d_x, sketch, on, ranks);
+        ok = ok && want.ids == got.ids && want.ranked == got.ranked &&
+             want.plan == got.plan &&
+             std::memcmp(want.weights.data(), got.weights.data(),
+                         want.weights.size() * sizeof(float)) == 0;
+        logits += want.logits.size();
+        ties += std::count(want.ids.begin(), want.ids.end(), (int32_t)twin);
+        for (std::size_t i = 0; i < want.logits.size() && ok; ++i) {
+          const bool out = got.logits[i] == -INFINITY;
+          left_out += out;
+          ok = out || got.logits[i] == want.logits[i];
+        }
       }
-    }
-  // A row that one of the tokens needs is computed for all of them.
-  ok = ok && left_out > (n == 1 ? 2 * kExperts : 0);
-  std::printf("router sketch n=%u: %s, %.0f of %u rows a token left out\n", n,
-              ok ? "identical routes" : "FAIL", (double)left_out / (4.0 * n),
-              kExperts);
+    (void)hipFree(d_x);
+  }
+  ok = ok && 2 * left_out > logits;
+  std::printf(
+      "router sketch n=%u of %u: %s, %.0f rows a token left out, "
+      "%zu ties routed\n",
+      n, experts, ok ? "identical routes and plans" : "FAIL",
+      (double)left_out / (double)logits * experts, ties);
+  (void)hipHostFree(ranked);
+  (void)hipHostFree(landed);
   for (void* p :
-       {(void*)d_w, sketch, (void*)d_ids, (void*)d_ranked, (void*)ticket.done,
-        (void*)d_x, (void*)d_bias, (void*)d_logits, (void*)d_weights})
+       {(void*)d_w, sketch, (void*)d_ids, (void*)d_plan, (void*)ticket.done,
+        (void*)d_bias, (void*)d_logits, (void*)d_weights})
     (void)hipFree(p);
   return ok;
 }
@@ -893,7 +917,10 @@ int main(int argc, char** argv) {
       ok = ExpandCollapseCase(n, rows, rng) && ok;
   ok = RouteGuessCase(rng) && ok;
   for (const uint32_t n : {1u, 2u, 3u, 5u, 8u})
-    ok = RouterSketchCase(n, rng) && ok;
+    ok = RouterSketchCase(n, 384, rng) && ok;
+  // Not a whole number of its workgroups, and the most there can be.
+  for (const uint32_t experts : {269u, 512u})
+    ok = RouterSketchCase(4, experts, rng) && ok;
   for (uint32_t n : {1u, 2u, 3u, 4u, 5u, 8u, 13u, 16u, 32u})
     ok = RouterFusedCase(n, rng) && ok;
   for (const int type : {8, 14})

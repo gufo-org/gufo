@@ -158,11 +158,12 @@ drafter's first stage, the drafter for the verification's first layer.
 The read-ahead's launch can share the matvecs' hardware queue, ahead of them.
 It looks every 11 us whether other work is queued behind it, and then ends.
 
-**Router screen.** For up to eight rows the BF16 router reads a four-bit sketch
-of itself first (`kernels/rocm/ds41_router_screen.hip.cpp`), which bounds every
-expert's score, and then the BF16 rows of only those experts that can still be
-among the routed ones. Routes and weights are the whole router's, bit for bit.
-A trace takes every logit and reads the whole router.
+**Router screen.** For up to eight rows the router, the routes and the experts'
+plan are one launch (`kernels/rocm/ds41_router_screen.hip.cpp`). It reads a
+four-bit sketch of the BF16 router first, which bounds every expert's score, and
+then the BF16 rows of only those experts that can still be among the routed
+ones. Routes and weights are the whole router's, bit for bit. A trace takes every
+logit and reads the whole router.
 
 **Packed `Q8_0`.** The loader packs a `Q8_0` matrix whose values came from FP8
 weights into 28 bytes per 32 values (`DS41_V41_Q8_LEVELS`,

@@ -3283,10 +3283,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
                  d->route_w, n_expert(d), DS41_N_EMBD, used,
                  DS41_EXPERT_WEIGHT_SCALE, n, stream, ranked, ranks, ticket,
                  input, landing ? landing->count : nullptr,
-                 router_sketch(d, il, n)) == 0 &&
-             (!ticket || !grouped ||
-              ds41_v41_expert_plan(d->route_ids, (uint32_t)rows, d->expert_plan,
-                                   ticket) == 0);
+                 router_sketch(d, il, n),
+                 ticket && grouped ? d->expert_plan : nullptr) == 0;
     };
     if (beside_router ? !shared_moe(d, l, n, nullptr, false, route) : !route())
       return false;

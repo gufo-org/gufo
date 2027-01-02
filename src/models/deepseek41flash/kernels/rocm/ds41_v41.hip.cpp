@@ -4845,19 +4845,7 @@ __global__ void __launch_bounds__(256)
  * k best (larger choice, then lower index) with shuffles, and wave 0 takes
  * the k best of those candidates in the same order, which are the k rounds
  * of a block-wide argmax without their barriers. */
-__device__ __forceinline__ bool route_better(float v, uint32_t a, float bv,
-                                             uint32_t ba) {
-  return v > bv || (v == bv && a < ba);
-}
-constexpr uint32_t kRouteMaxExperts = 512, kRouteMaxK = 16,
-                   kRouteWaves = kRouteMaxExperts / 32;
-/* Shows the host that a token's ranked routes, in its own memory, are whole:
- * by the thread that wrote them. */
-__device__ __forceinline__ void land_routes(uint32_t* landed) {
-  if (landed)
-    __hip_atomic_fetch_add(landed, 1u, __ATOMIC_RELEASE,
-                           __HIP_MEMORY_SCOPE_SYSTEM);
-}
+constexpr uint32_t kRouteWaves = kRouteMaxExperts / 32;
 __global__ void __launch_bounds__(kRouteMaxExperts)
     route_kernel(const float* all_logits, const float* bias, int32_t* all_ids,
                  float* all_weights, uint32_t n_experts, uint32_t k,
@@ -6765,7 +6753,7 @@ __global__ void __launch_bounds__(128) router_bf16_route_single_kernel(
     int32_t* ids, float* weights, uint32_t n_experts, uint32_t dim, uint32_t k,
     float route_scale, int32_t* ranked, uint32_t ranks, uint32_t* done,
     const uint32_t* after, uint32_t count, uint32_t* landed,
-    ds41_read_meter meter, ds41_router_screen::View screen) {
+    ds41_read_meter meter) {
   if (after)
     ds41_ticket_wait(after, count);
   ds41_meter_add(meter);
@@ -6775,11 +6763,7 @@ __global__ void __launch_bounds__(128) router_bf16_route_single_kernel(
   const uint32_t wave = threadIdx.x / warpSize;
   const uint32_t lane = threadIdx.x % warpSize;
   const uint32_t row = blockIdx.x * kWaves + wave;
-  if (row < n_experts && screen.rows &&
-      !ds41_router_screen::contends(screen, 0, row, n_experts)) {
-    if (lane == 0)
-      logits[row] = -INFINITY;  // the least choice: below every contender's
-  } else if (row < n_experts) {
+  if (row < n_experts) {
     typedef uint32_t u32x4 __attribute__((ext_vector_type(4)));
     const u32x4* r = reinterpret_cast<const u32x4*>(w + (uint64_t)row * dim);
     const float4* xt = reinterpret_cast<const float4*>(x);
@@ -6950,8 +6934,7 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
     router_bf16_logits_kernel(const uint16_t* w, const float* x,
                               float* all_logits, uint32_t n_experts,
                               uint32_t dim, uint32_t n_tokens,
-                              ds41_launch_steps steps, ds41_read_meter meter,
-                              ds41_router_screen::View screen) {
+                              ds41_launch_steps steps, ds41_read_meter meter) {
   ds41_steps_wait(steps);
   ds41_meter_add(meter);
   const uint32_t t0 = blockIdx.y * kBatch;
@@ -6960,17 +6943,7 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
   const uint32_t wave = threadIdx.x / warpSize;
   const uint32_t lane = threadIdx.x % warpSize;
   const uint32_t row = blockIdx.x * waves + wave;
-  bool needed = row < n_experts;
-  if (needed && screen.rows) {
-    needed = false;
-    for (uint32_t bt = 0; bt < nt; bt++)
-      needed = needed ||
-               ds41_router_screen::contends(screen, t0 + bt, row, n_experts);
-    if (!needed && lane == 0)
-      for (uint32_t bt = 0; bt < nt; bt++)
-        all_logits[(uint64_t)(t0 + bt) * n_experts + row] = -INFINITY;
-  }
-  if (needed) {
+  if (row < n_experts) {
     typedef uint32_t u32x4 __attribute__((ext_vector_type(4)));
     const u32x4* r = reinterpret_cast<const u32x4*>(w + (uint64_t)row * dim);
     const float4* xt[kBatch];
@@ -7085,78 +7058,66 @@ extern "C" int ds41_v41_router_bf16_route(
     int32_t* ids, float* weights, uint32_t n_experts, uint32_t dim, uint32_t k,
     float route_scale, uint32_t n, hipStream_t stream, int32_t* ranked,
     uint32_t ranks, ds41_v41_ticket* ticket, const ds41_v41_ticket* after,
-    uint32_t* landed, void* sketch) {
+    uint32_t* landed, void* sketch, int32_t* plan) {
   if (n == 0)
     return 0;
   if (n > DS41_V41_ROUTER_FUSED_MAX_TOKENS || n_experts == 0 ||
       n_experts > kRouteMaxExperts || k == 0 || k > kRouteMaxK ||
       (dim % 8) != 0 || (ranked && (ranks <= k || ranks > kRouteMaxK)) ||
       (ticket && stream) || (after && !ticket) || (landed && !ranked) ||
+      (plan && (stream || n * k > DS41_V41_EXPERT_PLAN_SLOTS)) ||
       (sketch && (n > DS41_V41_ROUTER_SKETCH_TOKENS ||
                   ds41_v41_router_sketch_bytes(n_experts, dim) == 0)))
     return 1;
-  ds41_router_screen::View screen{};
-  ds41_v41_ticket bounded{};
-  if (sketch) {
-    screen = ds41_router_screen::View(sketch, n_experts);
-    if (ds41_router_screen_bounds(screen, x, bias, n_experts,
-                                  ranked ? ranks : k, n, stream, ticket, after))
-      return 1;
-    /* The router's rows wait for the bounds instead. */
-    if (ticket) {
-      bounded = *ticket;
-      after = &bounded;
-    }
-  }
-  /* The rows read behind a sketch are not on the meter. */
-  const auto metered = [&](uint64_t groups, uint64_t group_bytes) {
-    return sketch ? ds41_read_meter{} : ds41_meter_launch(groups, group_bytes);
-  };
+  if (sketch)
+    return ds41_router_screen_route(
+        sketch, w, x, bias, n_experts, n,
+        {logits, ids, weights, k, route_scale, ranked, ranks, landed, plan},
+        stream, ticket, after);
   if (n == 1) {
     const uint32_t gx = (n_experts + 3u) / 4u;
-    const ds41_read_meter meter = metered(gx, 4 * dim * sizeof(uint16_t));
+    const ds41_read_meter meter =
+        ds41_meter_launch(gx, 4 * dim * sizeof(uint16_t));
     if (ticket)
       (void)ds41_launch_ticket(
           ticket, 1, router_bf16_route_single_kernel, dim3(gx), dim3(128), w, x,
           logits, bias, ids, weights, n_experts, dim, k, route_scale, ranked,
           ranks, ticket->done, after ? after->done : nullptr,
-          after ? after->count : 0, landed, meter, screen);
+          after ? after->count : 0, landed, meter);
     else
       router_bf16_route_single_kernel<<<gx, 128, 0, stream>>>(
           w, x, logits, bias, ids, weights, n_experts, dim, k, route_scale,
-          ranked, ranks, nullptr, nullptr, 0, landed, meter, screen);
-    return launch_ok("router bf16 route");
-  }
-  const uint32_t threads = (n_experts + 31u) / 32u * 32u;
-  const uint32_t waves = threads / 32u;
-  const uint32_t gx = (n_experts + waves - 1u) / waves;
-  const uint32_t gy = n <= 4 ? 1 : (n + 7u) / 8u;
-  const ds41_read_meter meter =
-      metered((uint64_t)gx * gy, waves * dim * sizeof(uint16_t));
-  if (ticket) {
+          ranked, ranks, nullptr, nullptr, 0, landed, meter);
+  } else {
+    const uint32_t threads = (n_experts + 31u) / 32u * 32u;
+    const uint32_t waves = threads / 32u;
+    const uint32_t gx = (n_experts + waves - 1u) / waves;
+    const uint32_t gy = n <= 4 ? 1 : (n + 7u) / 8u;
+    const ds41_read_meter meter = ds41_meter_launch(
+        (uint64_t)gx * gy, (uint64_t)waves * dim * sizeof(uint16_t));
     const auto kernel =
         n <= 4 ? router_bf16_logits_kernel<4> : router_bf16_logits_kernel<8>;
-    if (!ds41_launch_ticket(
-            ticket, gx * gy, kernel, dim3(gx, gy), dim3(threads), w, x, logits,
-            n_experts, dim, n,
-            ds41_launch_steps{after ? after->done : nullptr,
-                              after ? after->count : 0, ticket->done},
-            meter, screen))
-      return launch_ok("router bf16 logits");
-    (void)ds41_launch_ticket(ticket, n, route_kernel, dim3(n), dim3(threads),
-                             logits, bias, ids, weights, n_experts, k,
-                             route_scale, ranked, ranks, ticket->done,
-                             ticket->count, landed);
-    return launch_ok("router bf16 route");
+    if (ticket) {
+      if (!ds41_launch_ticket(
+              ticket, gx * gy, kernel, dim3(gx, gy), dim3(threads), w, x,
+              logits, n_experts, dim, n,
+              ds41_launch_steps{after ? after->done : nullptr,
+                                after ? after->count : 0, ticket->done},
+              meter))
+        return launch_ok("router bf16 logits");
+      (void)ds41_launch_ticket(ticket, n, route_kernel, dim3(n), dim3(threads),
+                               logits, bias, ids, weights, n_experts, k,
+                               route_scale, ranked, ranks, ticket->done,
+                               ticket->count, landed);
+    } else {
+      kernel<<<dim3(gx, gy), threads, 0, stream>>>(
+          w, x, logits, n_experts, dim, n, ds41_launch_steps{}, meter);
+      route_kernel<<<n, threads, 0, stream>>>(logits, bias, ids, weights,
+                                              n_experts, k, route_scale, ranked,
+                                              ranks, nullptr, 0, landed);
+    }
   }
-  if (n <= 4)
-    router_bf16_logits_kernel<4><<<dim3(gx, gy), threads, 0, stream>>>(
-        w, x, logits, n_experts, dim, n, ds41_launch_steps{}, meter, screen);
-  else
-    router_bf16_logits_kernel<8><<<dim3(gx, gy), threads, 0, stream>>>(
-        w, x, logits, n_experts, dim, n, ds41_launch_steps{}, meter, screen);
-  route_kernel<<<n, threads, 0, stream>>>(logits, bias, ids, weights, n_experts,
-                                          k, route_scale, ranked, ranks,
-                                          nullptr, 0, landed);
-  return launch_ok("router bf16 route");
+  if (const int rc = launch_ok("router bf16 route"))
+    return rc;
+  return plan ? ds41_v41_expert_plan(ids, n * k, plan, ticket) : 0;
 }

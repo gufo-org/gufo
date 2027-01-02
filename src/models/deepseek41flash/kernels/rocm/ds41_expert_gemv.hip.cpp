@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <cstdio>
 
+#include "ds41_expert_plan.hpp"
 #include "ds41_gemv_tasks.hpp"
 #include "ds41_launch.hpp"
 #include "ds41_mxfp4_rows.hpp"
@@ -47,10 +48,6 @@ __device__ __forceinline__ const uint8_t* table_row(const uint8_t* const* table,
   global_byte* p = reinterpret_cast<global_byte* const*>(table)[id];
   return (const uint8_t*)p;
 }
-
-/* An expert id the ungrouped kernel skips: a grouped launch computes the slot.
- */
-constexpr int32_t kSkipSlot = INT32_MIN;
 
 /* Byte n of v as a float in one v_cvt_f32_ubyte<n> (exact). Written as a
  * shift and mask, the compiler folds the IQ1 nibble mask into a bit-field
@@ -1675,79 +1672,12 @@ __global__ void __launch_bounds__(kWave* kDownWaves)
     *y = acc;
 }
 
-/* ds41_v41_expert_plan: one block of kPlanSlots threads groups the slots of
- * `ids` by expert. plan[0] is the group count; group g, at plan + 1 + g *
- * kPlanGroup, holds the expert id, the slot count and the slots in ascending
- * order. The `slots` ints after the groups repeat each slot's expert id when no
- * other slot shares it (or it is dropped) and hold kSkipSlot otherwise; the
- * `slots` ints after those are ds41_v41_plan_experts. */
-constexpr int kPlanCols = DS41_V41_EXPERT_PLAN_COLS;
-constexpr int kPlanGroup = 2 + kPlanCols;
-constexpr int kPlanSlots = DS41_V41_EXPERT_PLAN_SLOTS;
-
-__global__ void expert_plan_kernel(const int32_t* __restrict__ ids,
-                                   uint32_t slots, int32_t* __restrict__ plan,
-                                   uint32_t* done, uint32_t count_before) {
-  if (done)
-    ds41_ticket_wait(done, count_before);
-  __shared__ int32_t sid[kPlanSlots];
-  __shared__ int32_t
-      first_of[kPlanSlots];  // the first slot holding each slot's expert
-  __shared__ int32_t group_of[kPlanSlots];  // the group of each leading slot
-  const uint32_t s = threadIdx.x;
-  if (s < slots)
-    sid[s] =
-        __hip_atomic_load(ids + s, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
-  __syncthreads();
-  int32_t id = 0, col = 0, count = 0, first = (int32_t)s;
-  if (s < slots) {
-    id = sid[s];
-    for (uint32_t o = 0; o < slots; ++o) {
-      const bool same = sid[o] == id;
-      count += same;
-      if (o < s && same) {
-        ++col;
-        if ((int32_t)o < first)
-          first = (int32_t)o;
-      }
-    }
-    first_of[s] = first;
-  }
-  __syncthreads();
-  /* Groups are numbered by their first slot: a leader's group counts the
-   * leaders before it. */
-  if (s < slots && first == (int32_t)s) {
-    int32_t group = 0;
-    for (uint32_t o = 0; o < s; ++o)
-      group += first_of[o] == (int32_t)o;
-    group_of[s] = group;
-  }
-  __syncthreads();
-  if (s >= slots && !done)
-    return;
-  if (s < slots) {
-    int32_t* g = plan + 1 + group_of[first] * kPlanGroup;
-    if (first == (int32_t)s) {
-      g[0] = id;
-      g[1] = count;
-    }
-    if (col < kPlanCols)
-      g[2 + col] = (int32_t)s;
-    plan[1 + slots * kPlanGroup + s] = count == 1 || id < 0 ? id : kSkipSlot;
-    int32_t* const experts = plan + 1 + slots * (kPlanGroup + 1);
-    if (first == (int32_t)s)
-      experts[group_of[s]] = id;
-    int32_t groups = 0;
-    for (uint32_t o = 0; o < slots; ++o)
-      groups += first_of[o] == (int32_t)o;
-    if ((int32_t)s >= groups)
-      experts[s] = -1;
-    if (s == slots - 1)
-      plan[0] = groups;
-  }
-  if (done) {
-    ds41_ticket_post_group(done);
-  }
+/* ds41_v41_expert_plan, in one workgroup of kPlanSlots threads. */
+__global__ void expert_plan_kernel(const int32_t* ids, uint32_t slots,
+                                   int32_t* plan, ds41_launch_steps steps) {
+  ds41_steps_wait(steps);
+  ds41_plan_experts(ids, slots, plan);
+  ds41_steps_post(steps);
 }
 
 /* The tiles of a plan's groups that a workgroup takes in turn. A launch sized
@@ -2794,11 +2724,12 @@ extern "C" int ds41_v41_expert_plan(const int32_t* ids, uint32_t slots,
   if (!ids || !plan || slots == 0 || slots > DS41_V41_EXPERT_PLAN_SLOTS)
     return 1;
   if (ticket)
-    (void)ds41_launch_ticket(ticket, 1, expert_plan_kernel, dim3(1),
-                             dim3(kPlanSlots), ids, slots, plan, ticket->done,
-                             ticket->count);
+    (void)ds41_launch_ticket(
+        ticket, 1, expert_plan_kernel, dim3(1), dim3(kPlanSlots), ids, slots,
+        plan, ds41_launch_steps{ticket->done, ticket->count, ticket->done});
   else
-    expert_plan_kernel<<<1, kPlanSlots>>>(ids, slots, plan, nullptr, 0);
+    expert_plan_kernel<<<1, kPlanSlots>>>(ids, slots, plan,
+                                          ds41_launch_steps{});
   const hipError_t err = hipGetLastError();
   if (err == hipSuccess)
     return 0;
