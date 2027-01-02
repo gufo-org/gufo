@@ -105,13 +105,14 @@ fn platform(inventory: &Inventory) -> Item {
 
 fn gpu(inventory: &Inventory) -> Item {
     let detected = &inventory.gpu.architecture;
-    let needed: &[u8] = b"gufo requires an AMD RDNA 3.5 integrated GPU: gfx1151 (Strix \
-        Halo, Radeon 8060S/8050S; Gorgon Halo, Radeon 8065S) or gfx1150 \
-        (Strix Point or Gorgon Point, Radeon 890M/880M). Detected: ";
+    let needed: &[u8] = b"gufo requires an AMD RDNA 3 or RDNA 3.5 integrated GPU: gfx1151 (Strix \
+        Halo, Radeon 8060S/8050S; Gorgon Halo, Radeon 8065S), gfx1150 \
+        (Strix Point or Gorgon Point, Radeon 890M/880M), or gfx1103 \
+        (Phoenix or Hawk Point, Radeon 780M). Detected: ";
     Item {
         component: "gpu",
         detected: detected.clone(),
-        required: b"gfx1151 or gfx1150".to_vec(),
+        required: b"gfx1151, gfx1150, or gfx1103".to_vec(),
         evidence: inventory.gpu.source,
         remediation: (!inventory.supported_gpu()).then(|| [needed, detected].concat()),
     }

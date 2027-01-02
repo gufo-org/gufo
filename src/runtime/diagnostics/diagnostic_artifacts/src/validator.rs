@@ -153,7 +153,10 @@ impl Validation {
     fn check_architecture(&mut self, object: &Value) -> Checked<()> {
         if object.get("gpuArchitecture").is_some() {
             let arch = string(object, "gpuArchitecture")?;
-            if !arch.is_empty() && !arch::is_rdna35(arch.as_bytes()) {
+            if !arch.is_empty()
+                && !arch::is_rdna35(arch.as_bytes())
+                && !arch::is_rdna3(arch.as_bytes())
+            {
                 self.errors.push(format!("Incompatible GPU architecture: {arch}"));
             }
         }

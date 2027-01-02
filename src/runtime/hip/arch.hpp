@@ -34,6 +34,11 @@ namespace gufo::hip {
 // prevent.
 inline constexpr std::string_view kGfx1150 = "gfx1150";
 inline constexpr std::string_view kGfx1151 = "gfx1151";
+// RDNA 3 integrated APU (Phoenix / Hawk Point, Radeon 780M / 880M). A separate
+// family from the RDNA 3.5 targets above: gfx1103 has a different instruction
+// subset and register file, so it must never fold into IsRdna35 (two
+// architectures stay two cache/fingerprint identities — see the note above).
+inline constexpr std::string_view kGfx1103 = "gfx1103";
 
 // gcnArchName carries feature suffixes ("gfx1150:sramecc+:xnack-"), so match
 // on the prefix rather than the whole string.
@@ -49,6 +54,14 @@ inline constexpr std::string_view kGfx1151 = "gfx1151";
 
 [[nodiscard]] constexpr bool IsStrixHalo(std::string_view arch) noexcept {
   return arch.starts_with(kGfx1151);
+}
+
+// RDNA 3 (gfx1103) — deliberately NOT part of IsRdna35. Same prefix-match
+// convention (gcnArchName feature suffixes), but the families must stay
+// separate: gfx1103 carries its own instruction subset, VGPR budget and
+// memory policy (shared GTT, not the unified memory of the Strix parts).
+[[nodiscard]] constexpr bool IsRdna3(std::string_view arch) noexcept {
+  return arch.starts_with(kGfx1103);
 }
 
 namespace detail {
@@ -201,6 +214,11 @@ enum class Rdna35Product {
 [[nodiscard]] constexpr std::string_view Rdna35MarketingName(
     std::string_view arch, std::string_view gpu_name = {},
     std::string_view cpu_model = {}) noexcept {
+  // gfx1103 (Phoenix/Hawk Point) is a separate family; the inventory names
+  // it by its GPU target alone, and no CPU model or GPU name splits it.
+  if (IsRdna3(arch)) {
+    return "AMD RDNA 3 GPU (gfx1103, Radeon 780M)";
+  }
   switch (Rdna35ProductOf(arch, gpu_name, cpu_model)) {
     case Rdna35Product::kStrixHalo:
       return "AMD Strix Halo GPU (gfx1151, Radeon 8060S/8050S)";
@@ -249,6 +267,32 @@ enum class Rdna35Product {
   }
   if (IsRdna35PciId(pci_id)) {
     return kGfx1151;
+  }
+  return {};
+}
+
+// ---------------------------------------------------------------------------
+// RDNA 3 (gfx1103) — Phoenix (Ryzen 7040) and Hawk Point (Ryzen 8040), both
+// shipping the Radeon 780M. A separate family from RDNA 3.5 above: a
+// different instruction subset and register file, and — unlike the Strix
+// parts — the iGPU borrows ordinary system memory through the GTT instead of
+// a unified LPDDR5X pool, so its memory type is not "Unified".
+[[nodiscard]] constexpr bool IsRdna3PciId(std::string_view pci_id) noexcept {
+  return pci_id.find("1002:1900") != std::string_view::npos;
+}
+
+[[nodiscard]] constexpr std::string_view Rdna3PciArch(
+    std::string_view pci_id) noexcept {
+  if (IsRdna3PciId(pci_id)) {
+    return kGfx1103;
+  }
+  return {};
+}
+
+[[nodiscard]] constexpr std::string_view Rdna3MemoryType(
+    std::string_view arch) noexcept {
+  if (IsRdna3(arch)) {
+    return "Shared System Memory (GTT)";
   }
   return {};
 }

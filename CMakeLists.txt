@@ -150,26 +150,31 @@ endif()
 # 1536 VGPRs per SIMD and gfx1150 1024, so each part needs its own code
 # object. A list of both builds one binary that runs on either: the HIP
 # runtime loads the code object of the GPU it finds.
+# gfx1103 (RDNA 3, Phoenix/Hawk Point, Radeon 780M) is accepted too, but it is
+# a separate family — different instruction subset and register file — so its
+# VGPR budget must be measured against the ROCm occupancy tooling, not assumed
+# from the RDNA 3.5 numbers above.
 option(ENGINE_ENABLE_HIP "Build the RDNA 3.5 HIP backend" ON)
 option(GUFO_CCACHE_HIP "Compile HIP sources through ccache too (Linux; Windows always does)" OFF)
 include(cmake/GufoExtensionDiscovery.cmake)
 gufo_discover_extensions()
 set(CMAKE_HIP_ARCHITECTURES gfx1151 CACHE STRING
-  "HIP architectures: gfx1151 (Strix Halo), gfx1150 (Strix Point), or both")
+  "HIP architectures: gfx1151 (Strix Halo), gfx1150 (Strix Point), gfx1103 (Phoenix/Hawk Point), or a list of them")
 if (ENGINE_ENABLE_HIP)
   set(gufo_hip_architectures_ok TRUE)
   if (CMAKE_HIP_ARCHITECTURES STREQUAL "")
     set(gufo_hip_architectures_ok FALSE)
   endif()
   foreach(gufo_hip_architecture IN LISTS CMAKE_HIP_ARCHITECTURES)
-    if (NOT gufo_hip_architecture MATCHES "^gfx115[01]$")
+    if (NOT gufo_hip_architecture MATCHES "^gfx11(03|5[01])$")
       set(gufo_hip_architectures_ok FALSE)
     endif()
   endforeach()
   if (NOT gufo_hip_architectures_ok)
     message(FATAL_ERROR
       "Gufo kernels require CMAKE_HIP_ARCHITECTURES to list gfx1151 (Strix "
-      "Halo), gfx1150 (Strix Point) or both; got '${CMAKE_HIP_ARCHITECTURES}'")
+      "Halo), gfx1150 (Strix Point), gfx1103 (Phoenix/Hawk Point) or a list "
+      "of them; got '${CMAKE_HIP_ARCHITECTURES}'")
   endif()
 endif()
 # Standard ROCm installations; custom prefixes use CMAKE_PREFIX_PATH. As a

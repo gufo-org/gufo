@@ -312,13 +312,37 @@ def demangle(names):
     return dict(zip(names, out.splitlines()))
 
 
-def waves(vgpr: int) -> int:
-    """Return the VGPR-limited waves per SIMD on gfx1151 (1536 VGPRs, granule 24, maximum 16).
+# VGPR file per SIMD and wave slots per SIMD, per target. Source: the AMD ROCm
+# GPU specification sheet lists the VGPR file per WGP (768 KiB for gfx1151,
+# 512 KiB for gfx1150 and gfx1103); a WGP holds 4 SIMDs and one wave32 VGPR is
+# 128 bytes, so the file holds 1536, respectively 1024 VGPRs per SIMD. RDNA2
+# and later assign at most 16 wavefronts per SIMD (AMD GPUOpen, "Occupancy
+# explained"). The allocation granule of 24 follows the gfx1151 model this
+# tool shipped with; for gfx1150 and gfx1103 it is an assumption until
+# measured on hardware — compare mode only ever compares one target against
+# itself, so a uniform granule keeps the comparison consistent.
+VGPR_FILE_PER_SIMD = {"gfx1103": 1024, "gfx1150": 1024, "gfx1151": 1536}
+WAVE_SLOTS_PER_SIMD = 16
+VGPR_GRANULE = 24
 
-    gfx1150 has 1024 VGPRs per SIMD, so this does not hold for a gfx1150 build.
+
+def waves(vgpr: int, arch: str) -> int:
+    """Return the VGPR-limited waves per SIMD for one target architecture.
+
+    arch may carry feature suffixes ("gfx1103:sramecc+:xnack-"); only the base
+    name selects the model. An unlisted target is a hard error: the register
+    file differs between families (gfx1103 is RDNA3, not RDNA3.5), so
+    borrowing another target's numbers would silently misreport occupancy.
     """
-    granule = -(-max(vgpr, 1) // 24) * 24
-    return min(16, 1536 // granule)
+    base = arch.split(":")[0]
+    file_per_simd = VGPR_FILE_PER_SIMD.get(base)
+    if file_per_simd is None:
+        raise SystemExit(
+            f"waves(): no VGPR occupancy model for '{base}' — measure it on "
+            f"hardware and extend VGPR_FILE_PER_SIMD (known: "
+            f"{', '.join(sorted(VGPR_FILE_PER_SIMD))})")
+    granule = -(-max(vgpr, 1) // VGPR_GRANULE) * VGPR_GRANULE
+    return min(WAVE_SLOTS_PER_SIMD, file_per_simd // granule)
 
 
 def function_name(demangled: str) -> str:
@@ -360,9 +384,9 @@ def compare(base: dict, cand: dict) -> int:
     for base_name, n in sorted(pairs, key=lambda pair: pair[1]):
         b, c = base[base_name], cand[n]
         worse = (c["scratch"] > b["scratch"] or c["vgpr_spill"] > b["vgpr_spill"]
-                 or waves(c["vgpr"]) < waves(b["vgpr"]))
+                 or waves(c["vgpr"], c["arch"]) < waves(b["vgpr"], b["arch"]))
         better = (c["scratch"] < b["scratch"] or c["vgpr_spill"] < b["vgpr_spill"]
-                  or waves(c["vgpr"]) > waves(b["vgpr"]))
+                  or waves(c["vgpr"], c["arch"]) > waves(b["vgpr"], b["arch"]))
         counts["worse" if worse else "better" if better else "same"] += 1
         if worse:
             rows.append((n, b, c))
@@ -372,13 +396,13 @@ def compare(base: dict, cand: dict) -> int:
     grew = 0
     for n, b, c in sorted(rows, key=lambda r: -(r[2]["scratch"] - r[1]["scratch"])):
         grew += c["scratch"] > b["scratch"]
-        print(f"{b['vgpr']:3d} vgpr {b['vgpr_spill']:4d} spill {b['scratch']:4d} B {waves(b['vgpr']):2d}w"
-              f"  ->  {c['vgpr']:3d} vgpr {c['vgpr_spill']:4d} spill {c['scratch']:4d} B {waves(c['vgpr']):2d}w"
+        print(f"{b['vgpr']:3d} vgpr {b['vgpr_spill']:4d} spill {b['scratch']:4d} B {waves(b['vgpr'], b['arch']):2d}w"
+              f"  ->  {c['vgpr']:3d} vgpr {c['vgpr_spill']:4d} spill {c['scratch']:4d} B {waves(c['vgpr'], c['arch']):2d}w"
               f"  {dm[n]}")
     for label, kernels in (("no partner in base", new_scratch), ("only in base", gone_scratch)):
         for n, k in sorted(kernels, key=lambda r: -r[1]["scratch"]):
             print(f"{label}: {k['vgpr']:3d} vgpr {k['vgpr_spill']:4d} spill {k['scratch']:4d} B"
-                  f" {waves(k['vgpr']):2d}w  {dm[n]}")
+                  f" {waves(k['vgpr'], k['arch']):2d}w  {dm[n]}")
     if gone and new and not find_demangler():
         print("note: no c++filt or llvm-cxxfilt, so kernels with changed parameters stay without a partner")
     counts["paired by function name"] = sum(b != c for b, c in pairs)
@@ -396,7 +420,9 @@ def main() -> int:
     ap.add_argument("--report", nargs="?", const="", help="list the kernels that use scratch (optional name filter)")
     ap.add_argument("--bundler", default=None, help="path of clang-offload-bundler, for compressed bundles")
     ap.add_argument("--arch", default="gfx1151",
-                    help="GPU target whose code objects to check (the baseline is gfx1151's)")
+                    help="GPU target whose code objects to check (the committed "
+                         "baseline is gfx1151's; a gfx1150 or gfx1103 build needs "
+                         "its own baseline file)")
     ap.add_argument("--note", default="", help="text that --write-baseline records in the file")
     ap.add_argument("--compare", metavar="BASE_BINARY", help="list the kernels that are worse than in BASE_BINARY")
     args = ap.parse_args()

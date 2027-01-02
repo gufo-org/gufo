@@ -55,6 +55,41 @@ class KernelResourcesTest(unittest.TestCase):
                 RESOURCES.find_bundler("/missing/bundler")
 
 
+class WavesPerSimdTest(unittest.TestCase):
+    """The occupancy model per target: VGPRs per SIMD from the AMD ROCm GPU
+    specification sheet (VGPR file per WGP / 4 SIMDs / 128 bytes per wave32
+    VGPR), 16 wave slots per SIMD on RDNA2 and later."""
+
+    def test_gfx1151_model_is_unchanged(self):
+        # 768 KiB per WGP -> 1536 VGPRs per SIMD; the model the tool shipped with.
+        self.assertEqual(RESOURCES.waves(24, "gfx1151"), 16)
+        self.assertEqual(RESOURCES.waves(96, "gfx1151"), 16)
+        self.assertEqual(RESOURCES.waves(120, "gfx1151"), 12)
+        self.assertEqual(RESOURCES.waves(192, "gfx1151"), 8)
+
+    def test_gfx1150_has_a_smaller_file(self):
+        # 512 KiB per WGP -> 1024 VGPRs per SIMD (Strix Point).
+        self.assertEqual(RESOURCES.waves(24, "gfx1150"), 16)
+        self.assertEqual(RESOURCES.waves(48, "gfx1150"), 16)
+        self.assertEqual(RESOURCES.waves(64, "gfx1150"), 14)
+        self.assertEqual(RESOURCES.waves(120, "gfx1150"), 8)
+
+    def test_gfx1103_shares_the_gfx1150_file_size(self):
+        # 512 KiB per WGP -> 1024 VGPRs per SIMD (RDNA3 Phoenix/Hawk Point).
+        self.assertEqual(RESOURCES.waves(24, "gfx1103"), 16)
+        self.assertEqual(RESOURCES.waves(48, "gfx1103"), 16)
+        self.assertEqual(RESOURCES.waves(64, "gfx1103"), 14)
+        self.assertEqual(RESOURCES.waves(120, "gfx1103"), 8)
+
+    def test_feature_suffix_does_not_change_the_model(self):
+        self.assertEqual(RESOURCES.waves(64, "gfx1103:sramecc+:xnack-"),
+                         RESOURCES.waves(64, "gfx1103"))
+
+    def test_unknown_architecture_is_rejected(self):
+        with self.assertRaisesRegex(SystemExit, "gfx1030"):
+            RESOURCES.waves(64, "gfx1030")
+
+
 def kernel(scratch=0, vgpr=24, vgpr_spill=0):
     return {"arch": "gfx1151", "scratch": scratch, "vgpr": vgpr,
             "vgpr_spill": vgpr_spill, "sgpr_spill": 0}

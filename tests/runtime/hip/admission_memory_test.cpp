@@ -102,7 +102,7 @@ int main() {
          "several bits name no node, even on gfx1151");
   Expect(!DxgiNodeFromMask((1u << 31) | 1u, "gfx1100").has_value(),
          "the highest and lowest bits together name no node");
-  // A zero mask is node 0 on the RDNA 3.5 APUs only.
+  // A zero mask is node 0 on the single-node APUs.
   Expect(DxgiNodeFromMask(0, "gfx1151") == 0u,
          "a zero mask is node 0 on gfx1151");
   Expect(DxgiNodeFromMask(0, "gfx1151:sramecc+:xnack-") == 0u,
@@ -111,6 +111,10 @@ int main() {
          "a zero mask is node 0 on gfx1150");
   Expect(DxgiNodeFromMask(0, "gfx1150:sramecc+:xnack-") == 0u,
          "gfx1150 feature suffixes do not change the arch");
+  Expect(DxgiNodeFromMask(0, "gfx1103") == 0u,
+         "a zero mask is node 0 on gfx1103");
+  Expect(DxgiNodeFromMask(0, "gfx1103:xnack-") == 0u,
+         "gfx1103 feature suffixes do not change the arch");
   Expect(!DxgiNodeFromMask(0, "gfx1100").has_value(),
          "a zero mask on another arch names no node");
   Expect(!DxgiNodeFromMask(0, "gfx115").has_value(),

@@ -15,7 +15,8 @@ namespace gufo::hip {
 /// The DXGI node index of the adapter behind a HIP device, from the device's
 /// luidDeviceNodeMask. One set bit names the node. TheRock 10.0.0 leaves the
 /// mask zero on the RDNA 3.5 APUs, which are single-node parts, so a zero mask
-/// means node 0 there and on no other architecture. The architecture is the
+/// means node 0 there; gfx1103 is a single-node part too and takes the same
+/// reading, pending confirmation on Windows hardware. The architecture is the
 /// part of `gcn_arch_name` before any feature flags, as in "gfx1151:xnack-":
 /// pass the name alone, without the NUL padding that follows it in
 /// hipDeviceProp_t::gcnArchName. Several bits, or a zero mask on another
@@ -25,7 +26,7 @@ namespace gufo::hip {
   if (node_mask == 0) {
     const std::string_view arch =
         gcn_arch_name.substr(0, gcn_arch_name.find(':'));
-    if (arch == kGfx1150 || arch == kGfx1151)
+    if (arch == kGfx1150 || arch == kGfx1151 || arch == kGfx1103)
       return 0u;
     return std::nullopt;
   }

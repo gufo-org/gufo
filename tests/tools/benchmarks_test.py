@@ -868,6 +868,7 @@ class PlatformTest(unittest.TestCase):
         self.assertEqual(bench.platform_for({"cpuModel": GORGON, "gpuArchitecture": "gfx1151"}), "Gorgon Halo")
         self.assertEqual(bench.platform_for({"gpuName": "AMD Radeon 8065S Graphics"}), "Gorgon Halo")
         self.assertEqual(bench.platform_for({"gpuArchitecture": "gfx1150"}), "Strix Point")
+        self.assertEqual(bench.platform_for({"gpuArchitecture": "gfx1103"}), "Phoenix/Hawk Point")
         with self.assertRaisesRegex(bench.PlatformError, "add a rule to PLATFORM_RULES"):
             bench.platform_for({"gpuArchitecture": "gfx1151"})  # gfx1151 alone is ambiguous
         self.assertEqual(bench.platform_slug("Gorgon Halo"), "gorgon-halo")

@@ -142,6 +142,13 @@ class ArtifactTest(unittest.TestCase):
                      'hipblaslt/library/TensileLibrary_gfx1151.yaml'):
             self.assertTrue(artifact.kernel_file(Path('/nix/store/x/lib/' + name)), name)
 
+    def test_kernels_for_the_rdna3_part_are_kept(self):
+        # gfx1103 (Phoenix/Hawk Point) is a supported target of its own family;
+        # its GEMM kernels must survive packaging like the RDNA 3.5 ones.
+        for name in ('rocblas/library/TensileLibrary_gfx1103.co',
+                     'rocblas/library/Kernels_gfx1103-xnack-.hsaco'):
+            self.assertTrue(artifact.kernel_file(Path('/nix/store/x/lib/' + name)), name)
+
     def test_kernels_for_other_architectures_are_dropped(self):
         for name in ('rocblas/library/TensileLibrary_gfx942.co',
                      'rocblas/library/TensileLibrary_gfx1030.hsaco',
