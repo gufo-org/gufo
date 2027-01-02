@@ -1900,6 +1900,81 @@ __global__ void __launch_bounds__(kWave* kWaves)
   }
 }
 
+/* expert_down_kernel for a plan's groups, in workgroups of 16 rows, as
+ * expert_group_pair_kernel: the rows stay in LDS while the group's slots take
+ * turns. */
+constexpr uint32_t kGroupDownWaves = 4, kGroupDownRows = 4 * kGroupDownWaves;
+template<int kType, bool kTable>
+__global__ void __launch_bounds__(kWave* kGroupDownWaves)
+    expert_group_down_kernel(const uint8_t* __restrict__ w,
+                             const uint8_t* const* __restrict__ w_table,
+                             const float* __restrict__ x, float* __restrict__ y,
+                             uint32_t m, const int32_t* __restrict__ plan,
+                             uint64_t expert_bytes, uint32_t x_slot,
+                             uint32_t slots_per_x, int zero_dropped,
+                             uint32_t groups, ds41_launch_steps steps,
+                             ds41_read_meter meter) {
+  ds41_steps_wait(steps);
+  plan = ds41_settled(plan);
+  constexpr uint32_t kBlocks = kDownK / 256;
+  constexpr uint32_t kThreads = kWave * kGroupDownWaves;
+  using Row = SharedRow<kType, kBlocks>;
+  constexpr uint32_t kRowBytes = Row::kBytes;
+  constexpr uint32_t kBytes = kGroupDownRows * kRowBytes;
+  constexpr int kCols = 8;
+  __shared__ uint4 rows[(kBytes / kLine + 2) * (kLine / 16)];
+  __shared__ float4 xs[kDownK / 4];
+  const uint32_t t = threadIdx.x % 8;
+  GroupTiles tiles(plan, groups, m / kGroupDownRows, meter);
+  for (; tiles.more(); tiles.next()) {
+    const uint32_t tile = tiles.at() / tiles.groups();
+    const int32_t* const g =
+        plan + 1 + tiles.at() % tiles.groups() * kPlanGroup;
+    float* const out = y + tile * kGroupDownRows + threadIdx.x / 8;
+    const int32_t id = g[0];
+    const int cols = min(g[1], kCols);
+    if (id < 0) {
+      if (zero_dropped && t == 0)
+        for (int c = 0; c < cols; ++c)
+          out[(uint64_t)g[2 + c] * m] = 0.0f;
+      continue;
+    }
+    /* Four i of block b's sub-block t at b * 64 + i * 8 + t. */
+    const auto stage = [&](int c) {
+      const auto* const from = reinterpret_cast<const float4*>(
+          x + (uint64_t)((uint32_t)g[2 + c] / slots_per_x) * x_slot);
+#pragma unroll
+      for (uint32_t i = threadIdx.x; i < kDownK / 4; i += kThreads)
+        xs[i] = from[i / 64 * 64 + i % 8 * 8 + i / 8 % 8];
+    };
+    stage(0);
+    Row row(rows, threadIdx.x / 8 * kRowBytes +
+                      ShareLines<kThreads, kBytes>(
+                          (kTable ? table_row(w_table, id)
+                                  : w + (uint64_t)id * expert_bytes) +
+                              (uint64_t)tile * kBytes,
+                          rows));
+    for (int c = 0; c < cols; ++c) {
+      if (c) {
+        __syncthreads();
+        stage(c);
+      }
+      __syncthreads();
+      if (!c)
+        row.Start(t);
+      float acc = 0.0f;
+      for (uint32_t b = 0; b < kBlocks; ++b)
+        acc = AddSharedBlock<8>(acc, row.Block(b, t), xs + b * 64 + t);
+#pragma unroll
+      for (int o = 4; o > 0; o >>= 1)
+        acc += ds41_xor_lane(acc, o);
+      if (t == 0)
+        out[(uint64_t)g[2 + c] * m] = acc;
+    }
+    __syncthreads();  // the next tile takes the rows' and activations' place
+  }
+}
+
 /* It for an MXFP4 plan of up to 8 tokens; false for other shapes. */
 template<int kType>
 bool launch_group_pair(const void* w, const void* w_up,
@@ -1930,6 +2005,41 @@ bool launch_group_pair(const void* w, const void* w_up,
         static_cast<const uint8_t*>(w), static_cast<const uint8_t*>(w_up),
         table, table_up, route_w, limit, x, y, m, plan, expert_bytes, x_slot,
         slots_per_x, zero_dropped, groups,
+        ds41_launch_steps{after ? after->done : nullptr,
+                          after ? after->count : 0, nullptr},
+        meter);
+  return true;
+}
+
+template<int kType>
+bool launch_group_down(const void* w, const void* w_up,
+                       const void* const* w_table,
+                       const void* const* /*w_up_table*/,
+                       const float* /*route_w*/, float /*limit*/,
+                       uint64_t expert_bytes, const int32_t* plan,
+                       uint32_t groups, uint32_t cols, const float* x,
+                       uint32_t x_slot, uint32_t slots_per_x, float* y,
+                       uint32_t m, uint32_t k, int zero_dropped,
+                       bool /*unordered*/, const ds41_v41_ticket* after) {
+  if (w_up || cols > 8 || k != kDownK || m % kGroupDownRows != 0)
+    return false;
+  const auto* table = reinterpret_cast<const uint8_t* const*>(w_table);
+  const uint32_t tiles = m / kGroupDownRows;
+  const dim3 blocks(std::min(groups, kLaunchGroups) * tiles);
+  const ds41_read_meter meter = ds41_meter_launch(
+      (uint64_t)groups * tiles,
+      (uint64_t)kGroupDownRows * RowReader<kType>::Bytes(kDownK / 256));
+  const auto start = [&](auto kernel, auto... args) {
+    if (after)
+      (void)ds41_launch_unordered(kernel, blocks, dim3(kWave * kGroupDownWaves),
+                                  args...);
+    else
+      kernel<<<blocks, kWave * kGroupDownWaves>>>(args...);
+  };
+  start(table ? expert_group_down_kernel<kType, true>
+              : expert_group_down_kernel<kType, false>,
+        static_cast<const uint8_t*>(w), table, x, y, m, plan, expert_bytes,
+        x_slot, slots_per_x, zero_dropped, groups,
         ds41_launch_steps{after ? after->done : nullptr,
                           after ? after->count : 0, nullptr},
         meter);
@@ -2721,14 +2831,17 @@ int grouped_impl(int type, const void* w, const void* w_up,
     if (cols == 1)
       return 0;
   }
-  const auto pair = [&](auto launch_pair) {
-    return launch_pair(w, w_up, w_table, w_up_table, route_w, limit,
-                       expert_bytes, plan, slots, cols, x, x_slot, slots_per_x,
-                       y, m, k, zero_dropped, unordered, after);
+  const auto shared = [&](auto launch_shared) {
+    return launch_shared(w, w_up, w_table, w_up_table, route_w, limit,
+                         expert_bytes, plan, slots, cols, x, x_slot,
+                         slots_per_x, y, m, k, zero_dropped, unordered, after);
   };
-  if (type == 39 ? pair(launch_group_pair<39>)
+  const auto mxfp4 = [&]<int kType>() {
+    return shared(launch_group_pair<kType>) || shared(launch_group_down<kType>);
+  };
+  if (type == 39 ? mxfp4.template operator()<39>()
                  : type == DS41_V41_MXFP4_ROWS &&
-                       pair(launch_group_pair<DS41_V41_MXFP4_ROWS>)) {
+                       mxfp4.template operator()<DS41_V41_MXFP4_ROWS>()) {
     const hipError_t err = hipGetLastError();
     if (err != hipSuccess)
       fprintf(stderr, "ds41: grouped expert gemv launch failed: %s\n",

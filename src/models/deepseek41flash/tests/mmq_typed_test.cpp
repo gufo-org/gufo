@@ -1706,7 +1706,9 @@ bool PackedRowsCase(int M, int K, int n, std::mt19937& rng) {
     const auto a = Host(y[0][way], n_out), b = Host(y[1][way], n_out);
     const bool same =
         std::memcmp(a.data(), b.data(), n_out * sizeof(float)) == 0 &&
-        std::any_of(a.begin(), a.end(), [](float v) { return v != 0.0f; });
+        std::any_of(a.begin(), a.end(), [](float v) { return v != 0.0f; }) &&
+        /* The grouped launch gives each slot the ungrouped one's values. */
+        (way != 1 || a == Host(y[0][0], n_out));
     ways += same ? " exact" : " DIFF";
     ok = same;
   }
