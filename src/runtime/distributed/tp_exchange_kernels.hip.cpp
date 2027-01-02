@@ -253,6 +253,30 @@ __device__ __forceinline__ std::uint32_t LanePlace(const LaneFrames& lanes,
          m % kFrame;
 }
 
+// The floats of a Vector of a summed row: `own` and the kExchangeAddRows rows
+// from `add`, `stride` floats apart, in turn. All load before the first add.
+template<typename Vector>
+__device__ __forceinline__ Vector SumAt(const float* own, const float* add,
+                                        std::uint32_t stride) {
+#pragma clang fp reassociate(off)
+  Vector sum = *reinterpret_cast<const Vector*>(own);
+  Vector v[kExchangeAddRows];
+#pragma unroll
+  for (std::uint32_t r = 0; r < kExchangeAddRows; ++r) {
+    v[r] = *reinterpret_cast<const Vector*>(add + static_cast<std::size_t>(r) *
+                                                      stride);
+  }
+#pragma unroll
+  for (std::uint32_t r = 0; r < kExchangeAddRows; ++r) {
+    sum += v[r];
+  }
+  return sum;
+}
+
+// With kAdd, the region is a sum (ExchangeColumnsJob::add). Each thread adds
+// the floats it sends, and again those it stores: a launch that only adds them
+// for this one costs more.
+template<bool kAdd>
 __global__ void __launch_bounds__(kExchangeThreads)
     ExchangeColumnsKernel(ExchangeColumnsJob job) {
   constexpr std::uint32_t kStored = 1U << 16U;
@@ -272,10 +296,37 @@ __global__ void __launch_bounds__(kExchangeThreads)
     seen = __hip_atomic_load(job.arrived, __ATOMIC_RELAXED,
                              __HIP_MEMORY_SCOPE_SYSTEM);
   }
-  const std::uint32_t floats = 4 * job.vectors;
   const float* const own = reinterpret_cast<const float*>(job.own);
+  const std::uint32_t own_cols =
+      4 * (job.rank == 0 ? job.blocks[0].cols0 : job.blocks[0].cols1);
+  // The peer reads only this rank's floats; a sum has nothing past them.
+  const std::uint32_t floats =
+      kAdd ? job.blocks[0].rows * own_cols : 4 * job.vectors;
+  // The rows that join float `i` of the one block's row `row`.
+  const auto added = [&](std::uint32_t row, std::uint32_t i) {
+    return job.add +
+           static_cast<std::size_t>(row) * kExchangeAddRows * own_cols + i;
+  };
   const auto load = [&](std::uint32_t m) {
     const std::uint32_t at = 3 * m;
+    if constexpr (kAdd) {
+      const std::uint32_t row = at / own_cols, i = at - row * own_cols;
+      if (i + 2 < own_cols) {
+        return at < floats ? SumAt<float3>(own + at, added(row, i), own_cols)
+                           : float3{0.0f, 0.0f, 0.0f};
+      }
+      // The vector goes on in the next row, or past the last.
+      float out[3];
+#pragma unroll
+      for (std::uint32_t k = 0; k < 3; ++k) {
+        const std::uint32_t to = at + k, r = to / own_cols;
+        out[k] =
+            to < floats
+                ? SumAt<float>(own + to, added(r, to - r * own_cols), own_cols)
+                : 0.0f;
+      }
+      return float3{out[0], out[1], out[2]};
+    }
     return at + 2 < floats ? *reinterpret_cast<const float3*>(own + at)
            : at < floats
                ? float3{own[at], at + 1 < floats ? own[at + 1] : 0.0f, 0.0f}
@@ -320,8 +371,15 @@ __global__ void __launch_bounds__(kExchangeThreads)
     const float4* const own = job.own + (rank0 ? block.offset0 : block.offset1);
     for (std::uint32_t i = first; i < block.rows * cols; i += stride) {
       const std::uint32_t row = i / cols;
-      block.out[row * line + (rank0 ? 0 : block.cols0) + (i - row * cols)] =
-          own[i];
+      const std::uint32_t column = i - row * cols;
+      float4 mine;
+      if constexpr (kAdd) {
+        mine = SumAt<float4>(reinterpret_cast<const float*>(own + i),
+                             added(row, 4 * column), own_cols);
+      } else {
+        mine = own[i];
+      }
+      block.out[row * line + (rank0 ? 0 : block.cols0) + column] = mine;
     }
     theirs = max(theirs, (rank0 ? block.offset1 : block.offset0) +
                              block.rows * (line - cols));
@@ -455,9 +513,10 @@ void ExchangeColumns(const ExchangeColumnsJob& job, hipStream_t stream) {
   constexpr std::uint32_t kBlockVectors = (64U << 10U) / sizeof(float4);
   const auto vectors = static_cast<std::uint32_t>(
       MarkedBytes(std::max(job.vectors, 1U)) / sizeof(float4));
-  hipLaunchKernelGGL(ExchangeColumnsKernel,
-                     dim3((vectors + kBlockVectors - 1) / kBlockVectors),
-                     dim3(kExchangeThreads), 0, stream, job);
+  const dim3 blocks((vectors + kBlockVectors - 1) / kBlockVectors);
+  hipLaunchKernelGGL(job.add != nullptr ? ExchangeColumnsKernel<true>
+                                        : ExchangeColumnsKernel<false>,
+                     blocks, dim3(kExchangeThreads), 0, stream, job);
 }
 
 void GatherColumns(const void* own, const void* peer, void* out,

@@ -119,6 +119,8 @@ bool PlanExchangeColumns(const void* own, std::span<const GatherBlock> blocks,
 
 }  // namespace
 
+static_assert(kGatherAddRows == kExchangeAddRows);
+
 bool QueueGather(TpCommunicator& communicator, const void* own,
                  std::span<const GatherBlock> blocks, hipStream_t stream,
                  std::string* error, GatherStep* step) {
@@ -144,6 +146,14 @@ bool QueueGather(TpCommunicator& communicator, const void* own,
   const bool columns =
       PlanExchangeColumns(own, blocks, bytes, rank, &job) &&
       MarkedBytes(job.vectors) <= communicator.MaxPartialBytes();
+  if (step != nullptr && step->add != nullptr &&
+      (!columns || blocks.size() != 1 || blocks[0].cols0 == 0 ||
+       blocks[0].cols1 == 0 || blocks[0].element_bytes != sizeof(float))) {
+    if (error != nullptr) {
+      *error = "TP gather of sums does not fit one launch";
+    }
+    return false;
+  }
   if (!communicator.QueuePartial(columns ? MarkedBytes(job.vectors) : bytes,
                                  &queued, error)) {
     return false;
@@ -162,6 +172,7 @@ bool QueueGather(TpCommunicator& communicator, const void* own,
     job.lanes = SplitLanes(queued.length, queued.lanes);
     if (step != nullptr) {
       job.done = step->done;
+      job.add = step->add;
       step->counted = step->done != nullptr;
     }
     ExchangeColumns(job, stream);

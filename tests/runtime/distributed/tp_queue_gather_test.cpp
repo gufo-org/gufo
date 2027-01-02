@@ -8,6 +8,7 @@
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -243,6 +244,75 @@ int QueueGatherCase(Loopback* shared, const std::vector<Case>& cases) {
       }
     }
   }
+  return 0;
+}
+
+// A gather that takes its sums itself: every float is the one that adding the
+// rows in turn gives, in rows that end anywhere in a message's vectors of
+// three.
+int SumGatherCase(Loopback* shared, std::size_t rows, std::size_t cols0,
+                  std::size_t cols1) {
+  constexpr std::size_t kAdd = gufo::distributed::kGatherAddRows;
+  const std::size_t full = cols0 + cols1;
+  std::vector<float> expected(rows * full);
+  std::vector<float> own[2], add[2];
+  std::uint32_t state = 7;
+  const auto next = [&state] {  // magnitudes whose sums depend on the order
+    state = state * 1664525U + 1013904223U;
+    return std::ldexp(static_cast<float>(state >> 8U) / 8388608.0F - 1.0F,
+                      static_cast<int>(state % 13U) - 6);
+  };
+  for (std::uint32_t rank = 0; rank < 2; ++rank) {
+    const std::size_t cols = rank == 0 ? cols0 : cols1;
+    own[rank].resize(rows * cols);
+    add[rank].resize(rows * cols * kAdd);
+    std::ranges::generate(own[rank], next);
+    std::ranges::generate(add[rank], next);
+    for (std::size_t row = 0; row < rows; ++row) {
+      for (std::size_t i = 0; i < cols; ++i) {
+        float sum = own[rank][row * cols + i];
+        for (std::size_t r = 0; r < kAdd; ++r) {
+          sum += add[rank][(row * kAdd + r) * cols + i];
+        }
+        expected[row * full + (rank == 0 ? 0 : cols0) + i] = sum;
+      }
+    }
+  }
+  std::vector<std::uint8_t> bytes(expected.size() * sizeof(float));
+  std::memcpy(bytes.data(), expected.data(), bytes.size());
+  for (std::uint32_t checked = 0; checked < 2; ++checked) {
+    LoopbackRank ranks[2] = {LoopbackRank(shared, 0), LoopbackRank(shared, 1)};
+    for (std::uint32_t step = 0; step < 2; ++step) {
+      const std::uint32_t rank = step == 0 ? 1 - checked : checked;
+      void *in = nullptr, *more = nullptr, *out = nullptr;
+      CHECK_HIP(hipMalloc(&in, own[rank].size() * sizeof(float)));
+      CHECK_HIP(hipMalloc(&more, add[rank].size() * sizeof(float)));
+      CHECK_HIP(hipMalloc(&out, bytes.size()));
+      CHECK_HIP(hipMemcpy(in, own[rank].data(),
+                          own[rank].size() * sizeof(float),
+                          hipMemcpyHostToDevice));
+      CHECK_HIP(hipMemcpy(more, add[rank].data(),
+                          add[rank].size() * sizeof(float),
+                          hipMemcpyHostToDevice));
+      const GatherBlock block{
+          .out = out, .rows = rows, .cols0 = cols0, .cols1 = cols1};
+      gufo::distributed::GatherStep sums{.add = static_cast<float*>(more)};
+      std::string error;
+      if (!gufo::distributed::QueueGather(ranks[rank], in, {&block, 1}, nullptr,
+                                          &error, &sums)) {
+        std::fprintf(stderr, "QueueGather of sums: %s\n", error.c_str());
+        return 1;
+      }
+      CHECK_HIP(hipDeviceSynchronize());
+      if (rank == checked && Check("SumGather", rank, out, bytes) != 0) {
+        return 1;
+      }
+      CHECK_HIP(hipFree(in));
+      CHECK_HIP(hipFree(more));
+      CHECK_HIP(hipFree(out));
+    }
+  }
+  ++shared->exchanges;  // the windows hold the marks of each rank's one
   return 0;
 }
 
@@ -520,6 +590,12 @@ int Run() {
       QueueGatherCase(&shared, {{6, 4096, 4096, 4}, {6, 2560, 2560, 4}}) != 0 ||
       QueueGatherCase(&shared, {{1, 64768, 64512, 4}}) != 0 ||
       QueueGatherCase(&shared, {{2, 70000, 70000, 4}}) != 0) {
+    return 1;
+  }
+  if (SumGatherCase(&shared, 1, 2560, 2560) != 0 ||
+      SumGatherCase(&shared, 8, 2688, 2432) != 0 ||
+      SumGatherCase(&shared, 3, 2556, 2564) != 0 ||
+      SumGatherCase(&shared, 5, 4, 12) != 0) {
     return 1;
   }
   // Decode's exchanges, for one row and several, and a rank without columns.

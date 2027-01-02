@@ -81,7 +81,12 @@ struct ExchangeColumnsJob {
   LaneFrames lanes{};  ///< the frames of `send` and `peer`
   /// A device counter that gains a step once the rows are stored, or null.
   std::uint32_t* done{nullptr};
+  /// For a region of one block of floats, or null: kExchangeAddRows rows that
+  /// join each of its rows in turn on the way out. Float i of row t is
+  /// own[t][i] + add[t][0][i] + add[t][1][i] + ...
+  const float* add{nullptr};
 };
+inline constexpr std::uint32_t kExchangeAddRows = 6;
 /// The bytes of the message for a region of `vectors`.
 [[nodiscard]] constexpr std::size_t MarkedBytes(std::size_t vectors) noexcept {
   return (vectors * 4 + 2) / 3 * 16;

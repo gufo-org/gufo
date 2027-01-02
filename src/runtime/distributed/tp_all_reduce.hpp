@@ -67,8 +67,12 @@ struct GatherBlock {
 /// CheckQueued reports a failed exchange. With `step`, a gather that takes a
 /// single launch adds one to the device counter `step->done` once the rows are
 /// stored, so a launch without the stream's barrier can wait for them alone.
+/// With `step->add` the region is a sum that the gather takes itself
+/// (ExchangeColumnsJob::add): it fails for one that a single launch cannot.
+inline constexpr std::size_t kGatherAddRows = 6;  ///< of a sum
 struct GatherStep {
   std::uint32_t* done{nullptr};
+  const float* add{nullptr};
   bool counted{false};  ///< set when the gather will add its step
 };
 [[nodiscard]] bool QueueGather(TpCommunicator& communicator, const void* own,

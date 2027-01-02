@@ -839,10 +839,11 @@ void* tp_own(const ds41_decoder* d) {
  * instead of for the exchange's launch to retire, or null. */
 bool tp_queue(ds41_decoder* d, const void* own,
               std::span<const gufo::distributed::GatherBlock> blocks,
-              const ds41_v41_ticket** arrived = nullptr) {
+              const ds41_v41_ticket** arrived = nullptr,
+              const float* add = nullptr) {
   ds41_tp* tp = d->engine->tp;
   gufo::distributed::GatherStep step{
-      .done = arrived && !d->lora ? d->route_ticket.done : nullptr};
+      .done = arrived && !d->lora ? d->route_ticket.done : nullptr, .add = add};
   if (!gufo::distributed::QueueGather(*tp->communicator, own, blocks, nullptr,
                                       &tp->error, &step))
     return false;
@@ -2651,6 +2652,14 @@ int shared_down_rank(const ds41_decoder* d, uint32_t n) {
              : -1;
 }
 
+/* A TP2 rank's output rows of the shared expert. In a decode pass the exchange
+ * of the FFN's output adds the routed rows to them and joins both ranks' sums
+ * in sd; they wait in the buffer of the gate rows, which the SwiGLU has taken.
+ */
+float* shared_output(const ds41_decoder* d, uint32_t n) {
+  return d->engine->tp && n <= kDecodeRows ? d->sg : d->sd;
+}
+
 /* The shared expert's columns that lead a TP2 decode pass's exchange of the
  * SwiGLU rows, of each rank: its SwiGLU rows, or the output rows that the rank
  * with the whole down projection computed for the other. */
@@ -2747,8 +2756,8 @@ bool shared_moe(ds41_decoder* d, const ds41_layer_weights* l, uint32_t n,
     if (own->type != peer->type ||
         ds41_v41_gemv_pair(
             (int)own->type, dev(d, peer), static_cast<float*>(tp_own(d)),
-            (uint32_t)peer->dim[1], dev(d, own), d->sd, (uint32_t)own->dim[1],
-            sm, m, gemv_slices(own->type, kDim, m), n))
+            (uint32_t)peer->dim[1], dev(d, own), shared_output(d, n),
+            (uint32_t)own->dim[1], sm, m, gemv_slices(own->type, kDim, m), n))
       return false;
   }
   if ((beside && !beside()) || (!mix_in_exchange(d, n) && !start_mix(d, after)))
@@ -2758,9 +2767,10 @@ bool shared_moe(ds41_decoder* d, const ds41_layer_weights* l, uint32_t n,
   if (tp && !tp_gather(d, sm, d->sm, n, DS41_N_FF_EXP, tp->rows.shared,
                        sizeof(float)))
     return false;
-  return linear(d, l->ffn_down_shexp, d->sm, d->sd, n) &&
+  float* const out = shared_output(d, n);
+  return linear(d, l->ffn_down_shexp, d->sm, out, n) &&
          lora_add(d, (uint32_t)(l - d->engine->weights->layer),
-                  DS41_LORA_FFN_DOWN_SHEXP, d->sm, false, d->sd, n);
+                  DS41_LORA_FFN_DOWN_SHEXP, d->sm, false, out, n);
 }
 
 /* The shared expert's SwiGLU of rows [first, first + count) of a TP2 prefill
@@ -3176,6 +3186,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   float* mid =
       tp ? reinterpret_cast<float*>(static_cast<char*>(tp_own(d)) + mid_offset)
          : d->mid6;
+  float* const shared_out = shared_output(d, n);
   /* Small batches take gate, up and SwiGLU in one pass when gate and up share
    * a type (the IQ2 types too: the pair runs as fast as two mmvq launches;
    * MXFP4's is 5% slower, but the streamed store's read overlap needs it). */
@@ -3806,7 +3817,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
     const SharedColumns shared = shared_columns(d, n);
     /* The rows of a waiting mix follow the others. */
     const gufo::distributed::GatherBlock all[3] = {
-        {.out = whole < 0 || whole == (int)tp->rank ? d->sm : d->sd,
+        {.out = whole < 0 || whole == (int)tp->rank ? d->sm : shared_out,
          .rows = n,
          .cols0 = shared.cols[0],
          .cols1 = shared.cols[1],
@@ -3836,8 +3847,9 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
       return false;
     if (whole >= 0)
       mids_ready = arrived;
-    else if (!linear(d, l->ffn_down_shexp, d->sm, d->sd, n, arrived) ||
-             !lora_add(d, il, DS41_LORA_FFN_DOWN_SHEXP, d->sm, false, d->sd, n))
+    else if (!linear(d, l->ffn_down_shexp, d->sm, shared_out, n, arrived) ||
+             !lora_add(d, il, DS41_LORA_FFN_DOWN_SHEXP, d->sm, false,
+                       shared_out, n))
       return false;
   }
   /* Each (token, slot) row multiplies its own expert's down projection
@@ -3890,7 +3902,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
                         nullptr);
       else
         plan.AddSum(site, f16_down ? static_cast<const void*>(mid16) : d->mid6,
-                    f16_down, d->sd, n, (uint32_t)used, d->route_ids, nullptr);
+                    f16_down, shared_out, n, (uint32_t)used, d->route_ids,
+                    nullptr);
     });
   };
   if (tp && !overlap && !add_down_exps_lora())
@@ -3954,11 +3967,21 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   }
   if (tp) {
     const ds41_v41_ticket* arrived = nullptr;
-    if (ds41_v41_slot_sum(d->down6, d->sd, DS41_N_EXPERT_USED,
-                          static_cast<float*>(tp_own(d)), dim_out, n) ||
-        !tp_gather(d, tp_own(d), d->sd, n, kDim, tp->rows.down, sizeof(float),
-                   &arrived))
+    if (shared_out != d->sd) {
+      static_assert(DS41_N_EXPERT_USED == gufo::distributed::kGatherAddRows);
+      const gufo::distributed::GatherBlock sums{.out = d->sd,
+                                                .rows = n,
+                                                .cols0 = tp->rows.down,
+                                                .cols1 = kDim - tp->rows.down,
+                                                .element_bytes = sizeof(float)};
+      if (!tp_queue(d, shared_out, {&sums, 1}, &arrived, d->down6))
+        return false;
+    } else if (ds41_v41_slot_sum(d->down6, d->sd, DS41_N_EXPERT_USED,
+                                 static_cast<float*>(tp_own(d)), dim_out, n) ||
+               !tp_gather(d, tp_own(d), d->sd, n, kDim, tp->rows.down,
+                          sizeof(float), &arrived)) {
       return false;
+    }
     /* The next layer's input projections, unless its Engram rows come first. */
     if (il + 1 < DS41_N_LAYER && ds41_layer_engram_slot(il + 1) < 0 &&
         !fill_exchange(d, arrived, n,
@@ -4239,7 +4262,9 @@ std::shared_ptr<SharedActivations> make_activations(
         {&a.u6, cap * routed, kFfn},
         {&a.mid6, cap * routed, kFfn},
         {&a.down6, cap * DS41_N_EXPERT_USED * kDim, kFfn},
-        {&a.sg, cap * DS41_N_FF_EXP, kFfn},
+        // Also a decode pass's shared_output.
+        {&a.sg, std::max(cap * DS41_N_FF_EXP, (uint64_t)kDecodeRows * kDim),
+         kFfn},
         {&a.su, cap * DS41_N_FF_EXP, kFfn},
         {&a.sm, cap * DS41_N_FF_EXP, kFfn},
         {&a.sd, cap * kDim, kFfn},
