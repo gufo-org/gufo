@@ -353,7 +353,7 @@ impl Scheduled {
                 Event::Piece(piece) => {
                     piece_ends.push(piece_ends.last().copied().unwrap_or(0) + piece.text.len());
                     let logprobs = piece_logprobs(piece.logprobs, &self.request.lane);
-                    listener.piece(&piece.text, logprobs.as_deref())
+                    listener.piece_with_held(&piece.text, logprobs.as_deref(), piece.held)
                 }
                 Event::End(_) => true,
             };
