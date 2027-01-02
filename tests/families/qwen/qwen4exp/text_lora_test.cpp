@@ -1239,10 +1239,13 @@ private:
   }
 };
 
-void CheckLoraRefusal(q::Model& model, std::string_view reason) {
-  Require(!model.SupportsTextLora(), "unexpected text LoRA capability");
+// Without a file, the model takes no text LoRA at all.
+void CheckLoraRefusal(q::Model& model, std::string_view reason,
+                      const std::filesystem::path& file = {}) {
+  Require(model.SupportsTextLora() == !file.empty(),
+          "unexpected text LoRA capability");
   try {
-    (void)model.RegisterLora("unused.gguf");
+    (void)model.RegisterLora(file.empty() ? "unused.gguf" : file.string());
   } catch (const std::invalid_argument& e) {
     Require(std::string_view(e.what()).find(reason) != std::string_view::npos,
             e.what());
@@ -2044,14 +2047,7 @@ void CheckMarkedAdapter(q::Model& m, std::span<const Site> sites,
     factors.push_back({s.name + ".lora_b", {1, s.outputs}});
   }
   test_fixture::WriteTextLora(path, std::move(metadata), factors);
-  std::string refusal;
-  try {
-    (void)m.RegisterLora(path.string());
-  } catch (const std::invalid_argument& e) {
-    refusal = e.what();
-  }
-  Require(refusal.find("prism.hadamard.version") != std::string::npos,
-          "Hadamard-marked adapter registered: " + refusal);
+  CheckLoraRefusal(m, "prism.hadamard.version", path);
   std::cout << "Hadamard-marked adapter refused\n";
 }
 
@@ -2391,7 +2387,10 @@ void CheckOptedInStages(const std::string& base, const std::string& mtp,
   }
 
   stock.reset();
-  CheckPacked(*m, Select(Register(*m, std::array{all_sites}, std::array{1.F})));
+  CheckLoraRefusal(*m, "ffn_down_exps.weight has no declared site", all_sites);
+  const std::array dense{dir / "fixture-dense.gguf"};
+  WriteDenseFixture("qwen4exp", sites, dense[0], 4101);
+  CheckPacked(*m, Select(Register(*m, dense, std::array{1.F})));
 
   using Fault = OptedInStages::Fault;
   for (const auto& [fault, reason] :
@@ -2696,6 +2695,8 @@ void CheckDraftLanes(q::Model& m, const Selection& selected, bool cancel,
       "Repeat after me: the quick brown fox jumps over the lazy dog. The "
       "quick brown fox",
       "Alphabet: a b c d e f g h"};
+  if (m.config().MatchGeometry() == q::kFlashNextGeometry)
+    std::swap(prompts[0], prompts[2]);  // its alphabet lane drafts nothing
   // An MTP batch drafts one width for every lane, below the least budget.
   const std::array<std::size_t, 3> budget{mtp ? 3U : 1U, 8, 8};
   struct Cohort {
