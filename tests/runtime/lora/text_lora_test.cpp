@@ -190,6 +190,32 @@ int main(int argc, char** argv) {
     assert(good.pairs[i].a == f32.pairs[i].a &&
            good.pairs[i].b == f32.pairs[i].b);
   assert(good.fingerprint != f32.fingerprint);
+  {
+    std::vector<FactorFixture> rank1{{"dense.lora_a", {3, 1}},
+                                     {"dense.lora_b", {1, 5}}};
+    write(meta, rank1);
+    const auto full = read();
+    rank1[0].dims = {3};
+    write(meta, rank1);
+    const auto dropped = read();
+    assert(dropped.pairs.size() == 1 && dropped.pairs[0].rank == 1);
+    assert(dropped.pairs[0].a == full.pairs[0].a &&
+           dropped.pairs[0].b == full.pairs[0].b);
+    using Dims = std::vector<std::uint64_t>;
+    auto refuse = [&](std::string site, Dims a, Dims b, std::string_view why) {
+      write(meta, std::vector<FactorFixture>{{site + ".lora_a", a},
+                                             {site + ".lora_b", b}});
+      reject(why);
+    };
+    refuse("dense", {4}, {1, 5}, "dense.lora_a dimensions");
+    refuse("dense", {5}, {1, 3}, "dense.lora_a dimensions");
+    refuse("dense", {3}, {1, 4}, "dense.lora_b dimensions");
+    refuse("dense", {3}, {2, 5}, "dense.lora_b dimensions");
+    refuse("dense", {3}, {5}, "dense.lora_b dimensions");
+    refuse("expert", {7}, {1, 5, 3}, "expert.lora_a dimensions");
+    refuse("expert", {7, 1}, {1, 5, 3}, "expert.lora_a dimensions");
+    refuse("embed", {19}, {1, 7}, "embed.lora_a dimensions");
+  }
   auto corrupt = [&](auto change, std::string_view why) {
     auto f = factors;
     change(f);
