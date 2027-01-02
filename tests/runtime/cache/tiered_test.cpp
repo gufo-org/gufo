@@ -14,6 +14,7 @@
 
 #include "src/runtime/cache/retention.hpp"
 #include "tests/runtime/cache/corrupt_file.hpp"
+#include "tests/runtime/cache/prefix_index_fixture.hpp"
 #include "tests/runtime/cache/tiered_fixture.hpp"
 
 namespace {
@@ -853,6 +854,42 @@ void RecordPressureDropsUnusedFrontierBeforeRetry() {
   assert(f.index.CachedPrefixTokens(
              {f.adapter.CompatibilityIdentity(), retry->Tokens(),
               InputIdentity(retry->Boundary())}) == retry->Boundary());
+}
+void StaleLastCopyOnDiskGivesWay() {
+  // With a full record table an optional copy spares a waiting conversation's
+  // last RAM checkpoint only while that is its only copy. One that is also on
+  // disk leaves, rather than a busy conversation's old turn that may not be.
+  constexpr std::size_t kLimit = 16;
+  for (const bool on_disk : {false, true}) {
+    TieredFixture f;
+    f.index.Register({1}, kIndexComponents);
+    RetentionPolicy policy(f.ledger, f.index, nullptr, kLimit);
+    f.Append(40, 36);
+    auto idle = f.Capture();
+    assert(policy.Admit({f.tokens, f.adapter.CompatibilityIdentity(), {}},
+                        [&] { return idle; }));
+    if (on_disk) {
+      const auto description = f.Publish(*idle);
+      const auto lookup = f.index.Lookup(f.Query());
+      f.index.AttachDurable(lookup.selected->entry, description);
+    }
+    const std::weak_ptr<const Checkpoint> ram = idle;
+    idle.reset();
+    std::vector<Token> tokens;
+    for (std::size_t i = 0; i < 4 * kLimit; ++i) {
+      tokens.push_back(2);
+      RetentionRequest request{tokens, {1}, {}};
+      request.stable = tokens.size();
+      const auto capture = [&] { return IndexCheckpoint(f.ledger, tokens); };
+      assert(policy.Admit(request, capture));
+      tokens.push_back(3);
+      request.tokens = tokens;
+      request.purpose = RetentionPurpose::kRetry;
+      (void)policy.Admit(request, capture);
+    }
+    assert(ram.expired() == on_disk);
+    assert(f.index.CachedPrefixTokens(f.Query()) == 40);
+  }
 }
 void MixedSourcesAndCompatibility() {
   TieredFixture f;
@@ -2819,6 +2856,7 @@ int main(int argc, char** argv) {
   DiskEvictionNeedsNoLedgerHeadroom();
   RecordPressureDropsUnusedFrontierBeforeRetry();
   MixedSourcesAndCompatibility();
+  StaleLastCopyOnDiskGivesWay();
   PublicationCorruptionQuarantinesImmediately();
   RepublishedQuarantineCannotRehabilitateOldRAM();
   InvalidUnusedRAMComponentStillSelectsMixed();

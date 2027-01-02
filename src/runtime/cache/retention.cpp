@@ -678,6 +678,44 @@ std::size_t RetentionPolicy::Victim(const RetentionRequest& r,
       target = i;
     }
   }
+  // An optional copy saves one turn's tail, a stale last copy its
+  // conversation's whole prefill (#2788). Unless the last copy is also on disk,
+  // take the least recently used covered turn instead, if its conversation
+  // keeps a shallower boundary and its two newest covered turns, as under byte
+  // pressure.
+  if (record_pressure && target != limit_ && !eligible(target) &&
+      priority(target) == 3 && !index_.IsDurable(records_[target].entry)) {
+    std::size_t spare = limit_;
+    for (std::size_t i = 0; i < limit_; ++i) {
+      const auto& e = records_[i];
+      // Rank 2 already excludes live forks. `forked` also outlives a retry
+      // copy the next prompt diverged from; skipping those records would take
+      // the newest turns and keep the oldest.
+      if (i == source || !e.checkpoint ||
+          e.purpose != RetentionPurpose::kContinuation || priority(i) != 2 ||
+          (spare != limit_ && e.last_used >= records_[spare].last_used) ||
+          Persisting(i) ||
+          std::ranges::find(r.protected_checkpoints, e.checkpoint->Id()) !=
+              r.protected_checkpoints.end())
+        continue;
+      bool rooted = false;
+      std::array<std::uint64_t, 3> turns{};
+      std::size_t count = 0;
+      for (std::size_t j = 0; j < limit_; ++j) {
+        const auto& peer = records_[j];
+        rooted |= peer.below[i];
+        if (count < turns.size() && e.below[j] && Continuation(peer.purpose) &&
+            peer.turn > e.turn &&
+            std::find(turns.begin(), turns.begin() + count, peer.turn) ==
+                turns.begin() + count)
+          turns[count++] = peer.turn;
+      }
+      if (rooted && count == turns.size())
+        spare = i;
+    }
+    if (spare != limit_)
+      return spare;
+  }
   // A disk-only capture supersedes the RAM records its tokens extend that
   // already have a disk copy: the next turn restores the deeper disk
   // checkpoint, and any other prompt that reaches one of them still

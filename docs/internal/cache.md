@@ -325,8 +325,15 @@ conversation starts from.
 
 Under entry pressure, an edited branch can first replace its incompatible
 tail, preserving earlier shared checkpoints. Optional history/retry copies
-are skipped rather than removing another prefix family's last useful copy.
-Retry copies cannot displace earlier history or stable boundaries either.
+are skipped rather than removing another prefix family's last useful copy,
+unless no request used that family during the last 128 admissions. Even then
+an optional copy first takes the least recently used covered turn of any
+conversation that keeps a shallower boundary and two newer covered turns, so a
+busy conversation gives up old turns before an idle one loses its only
+checkpoint. The idle checkpoint leaves only when no such turn remains, or when
+it is also on disk.
+Otherwise retry copies cannot displace earlier history or stable boundaries
+either.
 An unchanged retry then restores the stable boundary and prefills only the
 assistant opening, such as `<|im_start|>assistant\n<think>\n`, again. If
 the prompt ends with a text-only user turn after a tool result or another user
