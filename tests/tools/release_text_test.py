@@ -171,6 +171,14 @@ class TwoMachinesTest(unittest.TestCase):
 
     def setUp(self):
         self.old, self.new = newest_pair("deepseek-v4.1-flash")
+        # The pair's card may have no several-user results; these tests need some.
+        for document in (self.old, self.new):
+            for suite in document["suites"]:
+                if suite["id"] in ("multi-ar-tp2", "multi-drafter-tp2") and not any(
+                        r["params"]["concurrency"] == 8 for r in suite["results"]):
+                    suite["results"] += [{**r, "params": {**r["params"], "concurrency": 8},
+                                          "metrics": copy.deepcopy(r["metrics"])}
+                                         for r in suite["results"] if r["params"]["concurrency"] == 1]
 
     def faster(self, document, factor=lambda depth: 1.2):
         """Speed up every result of two machines."""
