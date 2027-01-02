@@ -2,11 +2,11 @@
 #define GUFO_CACHE_RETENTION_HPP_
 
 #include <array>
-#include <bitset>
 #include <functional>
 #include <limits>
 #include <optional>
 #include <stop_token>
+#include <vector>
 
 #include "src/runtime/cache/adapter.hpp"
 #include "src/runtime/cache/prefix_index.hpp"
@@ -162,15 +162,17 @@ struct RetentionRequest {
 // fork that two continuations extended directly outlives those leaves.
 class RetentionPolicy {
 public:
-  static constexpr std::size_t kRecordLimit = 128;
+  static constexpr std::size_t kDefaultRecordLimit = 128;
+  static constexpr std::size_t kRecordLimit = 512;
   using Capture = std::function<std::shared_ptr<const Checkpoint>()>;
   RetentionPolicy(ResourceLedger&, PrefixIndex&, RetentionEventSink* = nullptr,
-                  std::size_t record_limit = kRecordLimit);
+                  std::size_t record_limit = kDefaultRecordLimit);
   ~RetentionPolicy();
   RetentionPolicy(const RetentionPolicy&) = delete;
   RetentionPolicy& operator=(const RetentionPolicy&) = delete;
   RetentionPolicy(RetentionPolicy&&) = delete;
   RetentionPolicy& operator=(RetentionPolicy&&) = delete;
+  [[nodiscard]] std::size_t RecordLimit() const noexcept { return limit_; }
   // Capture uses ledger reservations BEFORE allocating/copying and completes
   // every transfer before return. ResourceExhausted permits rank-eligible
   // eviction and a retry; factory must be safe to retry at this SAME execution
@@ -218,11 +220,33 @@ private:
       reused = true;
       reused_bytes = bytes;
     }
-    // Retained records extending this one, by slot.
-    std::bitset<kRecordLimit> below;
   };
+  bool Below(std::size_t row, std::size_t col) const noexcept {
+    return (below_[row * below_words_ + (col >> 6)] &
+            (std::uint64_t{1} << (col & 63))) != 0;
+  }
+  bool BelowAny(std::size_t row) const noexcept {
+    const std::size_t base = row * below_words_;
+    for (std::size_t w = 0; w < below_words_; ++w)
+      if (below_[base + w] != 0)
+        return true;
+    return false;
+  }
+  void BelowSet(std::size_t row, std::size_t col) noexcept {
+    below_[row * below_words_ + (col >> 6)] |= std::uint64_t{1} << (col & 63);
+  }
+  void BelowReset(std::size_t row, std::size_t col) noexcept {
+    below_[row * below_words_ + (col >> 6)] &=
+        ~(std::uint64_t{1} << (col & 63));
+  }
+  void BelowClearRow(std::size_t row) noexcept {
+    const std::size_t base = row * below_words_;
+    for (std::size_t w = 0; w < below_words_; ++w)
+      below_[base + w] = 0;
+  }
   std::size_t Find(CheckpointId) const;
   bool Branch(std::size_t) const;
+  bool ConversationStem(std::size_t) const;
   std::uint32_t Priority(std::size_t, const RetentionRequest* = nullptr) const;
   bool Related(std::size_t, std::size_t) const;
   void Relate(std::size_t);
@@ -243,7 +267,9 @@ private:
   RetentionEventSink* sink_;
   std::function<void(std::shared_ptr<const Checkpoint>)> demote_;
   ResourceCharge metadata_;
-  std::array<Record, kRecordLimit> records_;
+  std::vector<Record> records_;
+  std::size_t below_words_{};
+  std::vector<std::uint64_t> below_;
   std::size_t limit_, size_{};
   std::uint64_t clock_{}, sequence_{};
   // Unique payload bytes admitted so far; measures budget turnover.

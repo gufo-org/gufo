@@ -1124,7 +1124,7 @@ TEST_CASE("StockChargesMeetAFixedBudget") {
   // stock charges grew.
   constexpr std::uint64_t kCharged = 4'190'871;
   const auto stock = runner->ledger->Snapshot().ram_bytes;
-  assert(stock == 69'563 || stock == 69'503);
+  assert(stock == 64'555 || stock == 64'495);
   pressure = runner->ledger
                  ->Reserve(cache::ResourceCategory::kMetadata, kCharged - stock)
                  .Convert();

@@ -713,7 +713,12 @@ struct ComponentTextCache::Impl {
             ledger, ram, count)),
         identity(OnThisDevice(*resources->adapter)),
         index(ledger),
-        retention(ledger, index, &events),
+        retention(ledger, index, &events,
+                  std::clamp<std::size_t>(
+                      ram_on ? (ram / (std::size_t{16} << 20))
+                             : cache::RetentionPolicy::kDefaultRecordLimit,
+                      cache::RetentionPolicy::kDefaultRecordLimit,
+                      cache::RetentionPolicy::kRecordLimit)),
         ram_enabled(ram_on) {
     metadata = ledger.Reserve(cache::ResourceCategory::kMetadata, sizeof(Impl))
                    .Convert();
@@ -1264,8 +1269,10 @@ struct ComponentTextCache::Impl {
     Logger::Info(
         "cache",
         "schema=component-cache-v1 event=configured sessions=" +
-            std::to_string(count) + " snapshot_entries=128 capacity_bytes=" +
-            std::to_string(budget) + " staging_capacity_bytes=" +
+            std::to_string(count) +
+            " snapshot_entries=" + std::to_string(retention.RecordLimit()) +
+            " capacity_bytes=" + std::to_string(budget) +
+            " staging_capacity_bytes=" +
             std::to_string(ledger.Limits().staging_bytes) +
             " automatic_bytes=" + std::to_string(automatic_bytes) +
             " max_bytes=" + std::to_string(max_bytes) +
