@@ -193,6 +193,8 @@ _deepseek41flash_test(text_contract "cpu;tools"
   LINK_LIBRARIES gufo_deepseek41flash)
 _deepseek41flash_test(tp_plan "cpu;tp"
   LINK_LIBRARIES gufo_deepseek41flash)
+_deepseek41flash_test(prefill_plan "cpu"
+  LINK_LIBRARIES gufo_deepseek41flash)
 _deepseek41flash_test(prompt_lookup "cpu"
   LINK_LIBRARIES gufo_deepseek41flash)
 _deepseek41flash_test(tp_dspark "cpu;tp"

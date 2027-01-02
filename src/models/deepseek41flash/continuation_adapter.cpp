@@ -384,14 +384,15 @@ std::vector<Rows> ContinuationAdapter::PlanPrefill(const cache::Slot& slot,
     throw std::invalid_argument("invalid DeepSeek V4.1 prefill plan");
   // Session::Sync evaluates in decoder batches from the frontier, or in wide
   // ones for a long streamed prompt (WidePrefill); this plan assumes the
-  // runner maps them.
+  // runner maps them. None ends among the rows that the decoder layers replay:
+  // a checkpoint planned there would divide them.
   const Rows batch =
       std::max<Rows>(ds41_decoder_prefill_width(
                          ds41_session_decoder(state.Native()), end - first),
                      1);
   std::vector<Rows> result;
   while (first < end) {
-    first += std::min(end - first, batch);
+    first = ds41_prefill_pass_end(first, first + batch, end, end);
     result.push_back(first);
   }
   return result;

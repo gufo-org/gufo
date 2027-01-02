@@ -1604,9 +1604,10 @@ bool store_compressed(ds41_decoder* d, uint32_t il, uint32_t r0, uint32_t rows,
                             rows * kHeadDim, 16, 1) == 0;
 }
 
-/* The views of a with every per-row buffer advanced by r rows. */
+/* The views of a with every per-row buffer advanced by r rows; `q` values of a
+ * row of q and o (q_dim), as a TP2 rank packs those of its heads. */
 Activations rows_view(const Activations& a, uint64_t mask_words,
-                      uint32_t experts, uint64_t r) {
+                      uint32_t experts, uint64_t q, uint64_t r) {
   const uint64_t hd = (uint64_t)kHc * kDim;
   const uint64_t routed = (uint64_t)DS41_N_EXPERT_USED * DS41_N_FF_EXP;
   Activations v = a;
@@ -1622,7 +1623,7 @@ Activations rows_view(const Activations& a, uint64_t mask_words,
   for (float** p : {&v.qa, &v.qr})
     *p += r * DS41_N_LORA_Q;
   for (float** p : {&v.q, &v.o})
-    *p += r * kQDim;
+    *p += r * q;
   for (float** p : {&v.kv, &v.kvn, &v.ckv, &v.cscore, &v.craw, &v.latent})
     *p += r * kHeadDim;
   for (float** p : {&v.ik, &v.ikn})
@@ -2084,7 +2085,7 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
   /* While the inputs cross the link, which leaves the GPU and DRAM idle: the
    * experts that the read-ahead takes for this layer (ReadOn::add_layer).
    * Beside the attention, the guess of several tokens held up o_a. */
-  if (const uint32_t guesses = joint ? 0 : route_guesses(d, n)) {
+  if (const uint32_t guesses = route_guesses(d, n)) {
     const ds41_engine* e = d->engine;
     const uint32_t experts = e->weights->n_expert;
     const uint64_t sketch = ds41_v41_route_sketch_bytes(experts, kDim);
@@ -5264,6 +5265,20 @@ bool whole_logits(ds41_decoder* d) {
 
 /* Evaluates n tokens; the decoder layers run the positions from keep_from
  * on (bounded replay; 0 runs every row), whose windows start there. */
+/* Whether an evaluation that went `ok` so far did, once the stream drained: a
+ * TP2 rank's queued exchanges have then all run. */
+bool check_exchanges(ds41_tp* tp, bool ok) {
+  if (!tp)
+    return ok;
+  if (!ok)
+    (void)hipDeviceSynchronize();
+  const bool queued = tp->communicator->CheckQueued(&tp->error);
+  if ((!ok || !queued) && !tp->error.empty())
+    fprintf(stderr, "ds41: TP exchange failed: %s\n", tp->error.c_str());
+  tp->error.clear();
+  return ok && queued;
+}
+
 int eval_rows(ds41_decoder* d, const int* tokens, uint32_t n,
               uint32_t keep_from, float* logits, uint32_t logit_rows,
               ds41_decoder_layer_fn layer_fn, void* ctx) {
@@ -5543,17 +5558,7 @@ int eval_rows(ds41_decoder* d, const int* tokens, uint32_t n,
   }
   ok = ok && ((logit_rows && (logits || d->argmax_out || d->lora)) ||
               hipDeviceSynchronize() == hipSuccess);
-  /* A TP2 rank's queued exchanges have all run once the stream drained. */
-  if (ds41_tp* tp = d->engine->tp) {
-    if (!ok)
-      (void)hipDeviceSynchronize();
-    const bool queued = tp->communicator->CheckQueued(&tp->error);
-    if ((!ok || !queued) && !tp->error.empty())
-      fprintf(stderr, "ds41: TP exchange failed: %s\n", tp->error.c_str());
-    ok = ok && queued;
-    tp->error.clear();
-  }
-  if (!ok) {
+  if (!check_exchanges(d->engine->tp, ok)) {
     /* The device state is partial; callers reset or reload before reuse. */
     d->engram_history.resize(history);
     d->pos = pos0;
@@ -5703,12 +5708,11 @@ int ds41_decoder_eval_joint(ds41_decoder* const* ds, const int* const* tokens,
                 DS41_DECODER_MAX_JOINT <= kMinCapacity &&
                 DS41_DECODER_MAX_JOINT <= kLogitRows &&
                 DS41_DECODER_MAX_JOINT <= DS41_V41_ATTN_SPLIT_MAX_TOKENS);
-  /* A TP2 rank evaluates one session at a time. */
-  if (!ds || !tokens || !ns || count == 0 || !ds[0] || ds[0]->engine->tp)
+  if (!ds || !tokens || !ns || count == 0 || !ds[0])
     return 1;
   ds41_decoder* lead = ds[0];
-  if (lead)
-    lead->lora_nonfinite = false;
+  ds41_tp* tp = lead->engine->tp;
+  lead->lora_nonfinite = false;
   uint32_t total = 0;
   for (uint32_t i = 0; i < count; i++) {
     ds41_decoder* d = ds[i];
@@ -5799,8 +5803,8 @@ int ds41_decoder_eval_joint(ds41_decoder* const* ds, const int* const* tokens,
    */
   for (uint32_t i = 0; i < count; i++) {
     ds41_decoder* d = ds[i];
-    static_cast<Activations&>(*d) =
-        rows_view(d->shared->views, d->mask_words, n_expert(d), first[i]);
+    static_cast<Activations&>(*d) = rows_view(d->shared->views, d->mask_words,
+                                              n_expert(d), q_dim(d), first[i]);
     d->decode_rows = DS41_DECODER_MAX_JOINT;
     d->spec_pos0 = d->pos;
     d->spec_eval = true;
@@ -5808,6 +5812,18 @@ int ds41_decoder_eval_joint(ds41_decoder* const* ds, const int* const* tokens,
     d->feature_rows = 0;
     d->image_runs.clear();
   }
+  /* A session without draws needs its logits, and takes argmaxes. */
+  bool select = argmax && draws && !logits;
+  ds41_v41_draws all{};
+  for (uint32_t i = 0; i < count && argmax && draws; i++) {
+    select = select && draws[i];
+    for (uint32_t t = 0; t < ns[i] && draws[i]; t++) {
+      all.temperature[first[i] + t] = draws[i]->temperature[t];
+      all.key[first[i] + t] = draws[i]->key[t];
+    }
+  }
+  /* The last layer reads ahead what the head reads (read_on). */
+  lead->draws = select ? &all : nullptr;
   const Joint joint{ds, ns, count};
   const int prev = 0;
   bool mixed = false;  // the previous block made this layer's attention mixes
@@ -5831,29 +5847,26 @@ int ds41_decoder_eval_joint(ds41_decoder* const* ds, const int* const* tokens,
                      next_layer(lead, il, false));
   }
 
-  /* Final mix and norm, the vocabulary projection, and each session's rows.
-   * A session without draws needs its logits, and takes argmaxes. */
+  lead->draws = nullptr;
+  /* From here on this thread only launches and waits for the launches. */
+  const auto wait = ds41_gpu_wait(tp);
+
+  /* Final mix and norm, the vocabulary projection, and each session's rows. */
   if (ok)
     ok = ds41_v41_hc_collapse_norm(lead->h, lead->pre[prev],
                                    f32(lead, w->output_norm), lead->xn, kHc,
                                    kDim, DS41_RMS_EPS, total) == 0;
-  bool select = argmax && draws && !logits;
-  ds41_v41_draws all{};
-  for (uint32_t i = 0; i < count && argmax && draws; i++) {
-    select = select && draws[i];
-    for (uint32_t t = 0; t < ns[i] && draws[i]; t++) {
-      all.temperature[first[i] + t] = draws[i]->temperature[t];
-      all.key[first[i] + t] = draws[i]->key[t];
-    }
-  }
   if (ok && !select)
-    ok = linear(lead, w->output, lead->xn, lead->logits, total);
+    ok = project(lead, lead->xn, lead->logits, total);
   int32_t ids[DS41_DECODER_MAX_JOINT];
   if (ok && argmax) {
     ok = ensure_row_argmax(lead) &&
          (select ? head_select(lead, all, total)
                  : ds41_v41_draw_rows(lead->logits, DS41_N_VOCAB, total, &all,
                                       lead->row_argmax) == 0) &&
+         (!tp || !reads_on(lead, total) ||
+          (lead->follower.count ? ds41_v41_read_on(&lead->follower) == 0
+                                : read_on_pass(lead, lead->pos + ns[0]))) &&
          lora_queue_check(lead, total,
                           reinterpret_cast<uint32_t*>(lead->row_argmax));
   } else if (ok) {
@@ -5869,8 +5882,7 @@ int ds41_decoder_eval_joint(ds41_decoder* const* ds, const int* const* tokens,
       copied_any = true;
     }
   if (ok && argmax) {
-    ok = hipMemcpy(ids, lead->row_argmax, total * sizeof(int32_t),
-                   hipMemcpyDeviceToHost) == hipSuccess;
+    ok = read_selections(lead, total, ids);
     if (ok && lead->lora &&
         std::any_of(ids, ids + total, [](int32_t id) { return id < 0; })) {
       lead->lora_nonfinite = true;
@@ -5884,6 +5896,7 @@ int ds41_decoder_eval_joint(ds41_decoder* const* ds, const int* const* tokens,
       memcpy(argmax[i], ids + first[i], ns[i] * sizeof(int32_t));
   ok = ok && (copied_any || argmax || lead->lora ||
               hipDeviceSynchronize() == hipSuccess);
+  ok = check_exchanges(tp, ok);
   const uint64_t gen = ok ? ++lead->shared->logits_gen : 0;
   for (uint32_t i = 0; i < count; i++) {
     ds41_decoder* d = ds[i];

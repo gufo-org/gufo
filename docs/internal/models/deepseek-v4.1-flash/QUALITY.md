@@ -83,6 +83,15 @@ Measured on ISTA-DASLab's `IQ1_M` build during development.
   verification rows bit-identical to serial decode at widths 8, 12 and 16,
   also on 3K and 18.5K histories, and two joint sessions keep 168 of 168 rows
   bit-identical to their isolated evaluations.
+- **Prompt passes.** A reply does not depend on how its prompt was divided
+  ([where a pass ends](ROCM.md#prefill)). `--split-check LEN:W,W,...` reads one
+  prompt in the given passes and compares the logits and four decode steps with
+  the first division's, bit for bit. On January 2, 2027, with `UD-IQ2_XXS` and
+  `UD-Q2_K_XL`, 13 random divisions that obey the rule were identical; last
+  passes of 2 to 15 rows all differed, and those of 16, 17, 18, 24, 32, 33, 64,
+  140 and 141 did not. `deepseek41flash.prefill_plan` checks the rule. Over
+  HTTP, replies and log probabilities are the same alone, beside other requests
+  and from a cached prefix.
 - **Token selection.** `deepseek41flash.head_screen` checks the sketch's bound
   on every row and the selected token against the whole head, greedy and
   drawn by key. A request sampled by temperature alone gives the same text for
@@ -129,6 +138,16 @@ gate. Measured December 15-16, 2026 with `UD-Q2_K_XL`, greedy:
   had the text and the log probabilities of the 192 GiB host alone, eight greedy
   and one seeded. With DSpark, eight more replies drawn at temperature 1 had the
   text they have without it.
+- **Several sessions.** On January 2, 2027, on the unequal pair, two to eight
+  users at once got the text and log probabilities each gets alone, greedy and
+  seeded (temperature 1, and 0.8 with top-p 0.9), with and without DSpark. The
+  functional suites of this model pass with `--sessions 4`, `batch` included,
+  except two that a pair does not pass without this change either. `cache-edits`
+  finds no checkpoint to resume from, since a pair reads its prompts in one
+  pass. `prefill-scheduling` needs a short request's first token before the last
+  progress report of an 8,850-token prompt: with DSpark that held in 3 of 6
+  runs before and in none of 6 now, without it in none of 3 on either build. The
+  token itself comes as early (848 ms, and 827 ms beside 20,000 tokens).
 - **Tests.** `distributed_tp_queue_gather_test` runs both ranks in one process
   over a loopback and checks queued multi-block gathers and two started
   gathers in flight byte for byte; `mmq_typed` checks the routed kernel at both

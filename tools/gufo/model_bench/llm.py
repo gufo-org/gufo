@@ -989,9 +989,12 @@ def run_multi(session: Session, table: TableSpec, display_table: TableSpec | Non
                     result["promptPreparation"] = "concurrent preparation" if prefill_first else "cold prompts"
                 report["modelBench"] = {"table": table.id, "target": session.target, "mode": mode,
                                         "measuredOn": dt.datetime.now(dt.timezone.utc).date().isoformat()}
+                from .render import WALL_RATE, _serving_rate
+
+                if target not in ("gufo", "reference"):  # a pair's tables, its one host included
+                    report["modelBench"]["rate"] = WALL_RATE
                 store.save_report(cfg, table, target, mode, report, patch_id=session.patch_id)
                 combined = store.legacy_artifact(cfg, table, target, mode)
-                from .render import _serving_rate
 
                 rate = _serving_rate(report, users)
                 formatted = f"{rate:.2f}" if rate is not None else "unavailable"
