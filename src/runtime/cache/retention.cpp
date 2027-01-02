@@ -688,7 +688,10 @@ std::size_t RetentionPolicy::Victim(const RetentionRequest& r,
     std::size_t spare = limit_;
     for (std::size_t i = 0; i < limit_; ++i) {
       const auto& e = records_[i];
-      if (i == source || !e.checkpoint || e.forked ||
+      // Rank 2 already excludes live forks. `forked` also outlives a retry
+      // copy the next prompt diverged from; skipping those records would take
+      // the newest turns and keep the oldest.
+      if (i == source || !e.checkpoint ||
           e.purpose != RetentionPurpose::kContinuation || priority(i) != 2 ||
           (spare != limit_ && e.last_used >= records_[spare].last_used) ||
           Persisting(i) ||

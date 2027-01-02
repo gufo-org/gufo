@@ -1731,13 +1731,19 @@ struct BusyBesideIdle {
     f.Add(idle);
     f.Add(single);
   }
-  void Turn() {
+  // With `diverges`, the next prompt leaves the retry copy inside its framing,
+  // as when a client drops the reasoning.
+  void Turn(bool diverges = false) {
     busy = reply;
     busy.push_back(2);
     f.Add(busy);
     reply = busy;
     reply.push_back(3);
     Offer(reply, RetentionPurpose::kRetry, false);
+    if (diverges) {
+      reply.back() = 6;
+      return;
+    }
     reply.push_back(4);
     Offer(reply, RetentionPurpose::kContinuation, true);
   }
@@ -1779,6 +1785,24 @@ void IdleLastCopyOutlivesOldCoveredTurns() {
   for (std::size_t i = 0; i < 4 * BusyBesideIdle::kLimit; ++i) {
     b.Turn();
     assert(b.AllCached());
+  }
+}
+void DivergingRepliesKeepIdleAndRecentTurns() {
+  // While a retry copy is retained, a prompt that diverges from it marks the
+  // turn they share as forked. Such turns must still give way, oldest first:
+  // otherwise the idle conversation or the busy one's recent turns leave.
+  BusyBesideIdle b;
+  std::vector<std::vector<Token>> prompts;
+  for (std::size_t i = 0; i < 4 * BusyBesideIdle::kLimit; ++i) {
+    b.Turn(true);
+    prompts.push_back(b.busy);
+    assert(b.AllCached());
+  }
+  for (std::size_t back = 1; back <= 6; ++back) {
+    auto edited = prompts[prompts.size() - 1 - back];
+    const auto boundary = edited.size();
+    edited.push_back(9);
+    assert(b.f.Cached(edited) == boundary);
   }
 }
 void RecentCoveredTurnsSurviveOlderHistory() {
@@ -1922,5 +1946,6 @@ int main() {
   RecordTurnoverAdmitsOptionalCopies();
   RecordPressureKeepsAJustFinishedTurn();
   IdleLastCopyOutlivesOldCoveredTurns();
+  DivergingRepliesKeepIdleAndRecentTurns();
   DiskCaptureKeepsPrefixesWithoutDiskCopy();
 }
