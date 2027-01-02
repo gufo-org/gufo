@@ -156,7 +156,7 @@ public:
                      std::string(kind == Kind::kExpert ? "expert" : "weight") +
                      " type"));
     }
-    if (info->dimensions != ne) {
+    if (!ShapeMatches(info->dimensions, ne)) {
       return Fail(name + " has shape " + ShapeText(info->dimensions) +
                   ", expected " + ShapeText(ne));
     }
@@ -306,6 +306,14 @@ bool BindLoop(Binder& b, const Inkling2Config& c,
 }
 
 }  // namespace
+
+bool ShapeMatches(std::span<const std::uint64_t> actual,
+                  std::span<const std::uint64_t> expected) {
+  while (actual.size() > expected.size() && actual.back() == 1) {
+    actual = actual.subspan(0, actual.size() - 1);
+  }
+  return std::ranges::equal(actual, expected);
+}
 
 std::optional<Inkling2Weights> Inkling2Weights::Bind(
     const core::GgufReader& reader, std::string* why) {

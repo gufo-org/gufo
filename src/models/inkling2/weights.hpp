@@ -1,11 +1,13 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <cstring>
 #include <functional>
 #include <gufo/ext/gguf_reader.hpp>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -115,6 +117,11 @@ struct Inkling2Weights {
 void ForEachTensor(
     const Inkling2Weights& weights,
     const std::function<void(const std::string&, const TensorRef&)>& fn);
+
+/// True when `actual` equals `expected` after dropping trailing dimensions of
+/// 1 while `actual` has more dimensions than `expected`.
+[[nodiscard]] bool ShapeMatches(std::span<const std::uint64_t> actual,
+                                std::span<const std::uint64_t> expected);
 
 /// Multi-line human summary: layout, tensors and bytes per type, expert types.
 [[nodiscard]] std::string Summarize(const Inkling2Weights& weights);
