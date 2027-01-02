@@ -399,4 +399,59 @@ int qwen4exp_mmq_q5_K_moe_raw(
     int M, int K, int n_tokens, int n_experts, int n_expert_used,
     hipStream_t stream);
 
+// Two-stage MALL-resident MTP draft-head shortlist over a sketched output head
+// (mtp_shortlist.hip.cpp): builds a 1-bit prefix split into a contiguous
+// 1,024-dim lead and a row-major remainder from head_sketch_, shortlists top
+// candidates, rescores them plus each session's draft table directly from the
+// target head (planar Q6_K, planar Q8_0, or BF16), and emits greedy token +
+// calibrated softmax confidence and/or top-64 candidates for up to 8 sessions.
+enum {
+  QWEN4EXP_MMQ_MTP_MAX_TOKENS = 8,
+  QWEN4EXP_MMQ_MTP_BUCKETS = 128,
+  QWEN4EXP_MMQ_MTP_PER_BUCKET = 4,
+  QWEN4EXP_MMQ_MTP_SHORTLIST =
+      QWEN4EXP_MMQ_MTP_BUCKETS * QWEN4EXP_MMQ_MTP_PER_BUCKET,
+  QWEN4EXP_MMQ_MTP_CANDIDATES = 64,
+};
+
+enum {
+  QWEN4EXP_MMQ_MTP_HEAD_Q8_0P = 0,
+  QWEN4EXP_MMQ_MTP_HEAD_Q6_KP = 1,
+  QWEN4EXP_MMQ_MTP_HEAD_BF16 = 2,
+};
+
+typedef struct {
+  const int32_t* table_ids;
+  int table_rows;
+  const float* ext_logits;
+  const int32_t* ext_ids;
+  int ext_rows;
+  int32_t* token_out;
+  uint32_t* cand_ids_out;
+  float* cand_logits_out;
+  size_t* cand_size_out;
+} qwen4exp_mmq_mtp_session;
+
+typedef struct {
+  qwen4exp_mmq_mtp_session seq[QWEN4EXP_MMQ_MTP_MAX_TOKENS];
+  int count;
+} qwen4exp_mmq_mtp_batch;
+
+size_t qwen4exp_mmq_mtp_draft_table_bytes(int prefix, int K);
+size_t qwen4exp_mmq_mtp_draft_lead_bytes(int prefix, int K);
+int qwen4exp_mmq_mtp_draft_table_build(const void* head_sketch, int head_rows,
+                                       int prefix, int K, void* table,
+                                       hipStream_t stream);
+size_t qwen4exp_mmq_mtp_shortlist_scratch_bytes(int table_cap);
+int qwen4exp_mmq_mtp_shortlist_score(
+    const void* head_sketch, const void* draft_table, const void* head,
+    int head_fmt, int head_rows, int prefix, int K, const float* X_f32,
+    const void* X_q8, int N, const qwen4exp_mmq_mtp_batch* batch, void* scratch,
+    int table_cap, uint32_t* ext_max_words, uint32_t ext_max_mask,
+    hipStream_t stream);
+int qwen4exp_mmq_mtp_shortlist_finish(int N, int prefix,
+                                      const qwen4exp_mmq_mtp_batch* batch,
+                                      void* scratch, int table_cap,
+                                      hipStream_t stream);
+
 }

@@ -2866,12 +2866,21 @@ bool Executor::MtpHead(const DeviceMixer& head, const float* res, bool token,
 bool Executor::DefaultMtpHead(const DeviceMixer& head, const float* res,
                               bool token, bool candidates, const Session* draft,
                               std::string* error_msg) const {
+  if (!HcMix(head, res, false, s_.mixed, nullptr, 1, error_msg))
+    return false;
+  if (draft != nullptr && MtpShortlistReady()) {
+    const MtpShortlistItem item{
+        .session = draft,
+        .token_out = token ? mtp_token_host_ : nullptr,
+        .cand_out = candidates ? mtp_candidates_host_ : nullptr};
+    return MtpShortlistBatch(s_.mixed, std::span{&item, 1}, s_.logits,
+                             model_->output().rows, error_msg);
+  }
   const std::uint32_t prefix = model_->draft_output().rows;
   const std::uint32_t rows = draft != nullptr
                                  ? prefix + draft->mtp_.draft_table_rows
                                  : model_->output().rows;
-  if (!HcMix(head, res, false, s_.mixed, nullptr, 1, error_msg) ||
-      !(draft != nullptr
+  if (!(draft != nullptr
             ? DraftLogits(*draft, s_.mixed, s_.logits, error_msg)
             : Dense(model_->output(), s_.mixed, s_.logits, 1, error_msg))) {
     return false;

@@ -232,8 +232,10 @@ public:
                                    : output_;
   }
   /// The leading output() rows the MTP draft head scores (see
-  /// draft_vocab.hpp): a Q4_K copy of a Q8_0 head, else those rows in
-  /// place; empty when the draft projects the full vocabulary.
+  /// draft_vocab.hpp): a Q4_K copy of a Q8_0 head when the MTP shortlist is
+  /// inactive, else a view of output() (which may be planar Q8_0p when
+  /// mtp_draft_table() is present); empty when the draft projects the full
+  /// vocabulary.
   const DeviceTensor& draft_output() const noexcept { return draft_output_; }
   /// A two-bit sketch of a Q4_K draft_output() (SketchQ4K, 2.25 bits per
   /// weight) and the device counters its greedy draft heads use; null
@@ -303,7 +305,10 @@ public:
   /// draws.
   [[nodiscard]] bool SetDraftVocab(
       std::uint32_t prefix_rows, std::vector<std::int32_t> specials,
-      std::vector<std::vector<std::int32_t>> extension, std::string* error_msg);
+      std::vector<std::vector<std::int32_t>> extension, std::string* error_msg,
+      bool skip_prefix_copy = false);
+  /// Whether PrepareHead(planar) will build head_sketch_ for target_head().
+  [[nodiscard]] bool HeadSketchEligible(bool planar) const noexcept;
   /// The target_head() can become planar: a Q8_0 one
   /// (qwen4exp_mmq_q8_0p_convert) that the executor projects through the
   /// Q8_0 routes, whose scales leave the layout its codes; or a Q6_K one
@@ -325,6 +330,11 @@ public:
   }
   /// Whether it has one; for a planned model, whether the load will write it.
   [[nodiscard]] bool has_head_sketch() const noexcept { return head_sketched_; }
+  /// Two-stage 1-bit prefix table built from head_sketch_ for MTP drafting;
+  /// null when unused.
+  [[nodiscard]] const void* mtp_draft_table() const noexcept {
+    return mtp_draft_table_;
+  }
   const DeviceMixer& hc_head() const noexcept { return hc_head_; }
   const std::vector<DeviceLayer>& layers() const noexcept { return layers_; }
   [[nodiscard]] bool has_mtp() const noexcept { return has_mtp_; }
@@ -386,6 +396,7 @@ private:
   [[nodiscard]] bool AddHeadSketch(std::string* error_msg);
   void* head_sketch_{nullptr};
   bool head_sketched_{false};
+  void* mtp_draft_table_{nullptr};
   DeviceTensor draft_source_;
   std::size_t draft_source_bytes_{0};
   std::vector<std::int32_t> draft_specials_;
