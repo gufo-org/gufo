@@ -98,6 +98,23 @@ With a reserve set, the automatic budget is the RAM available at load minus
 the reserve, without the 32 GiB cap. When other processes later push available
 RAM below the reserve, the cache gives memory back until it recovers.
 
+Every prompt may keep checkpoints, and on some models each one holds a large
+fixed state however short the prompt is: about 120 MB on Qwen3.8 Flash-Next.
+When many unrelated short requests share a server with long conversations,
+their checkpoints can push the conversations' out. `--cache-min-tokens` stops
+shorter prompts from keeping any:
+
+```sh
+gufo serve llm --model "$MODEL" --cache-min-tokens 4096
+```
+
+A prompt below the limit still reuses existing checkpoints, and its session
+still continues it on the next turn while nothing else takes that session. It
+leaves no checkpoint in RAM or on disk, so short requests that share a system
+prompt prefill it each time unless a longer prompt kept it. The default, `0`,
+sets no limit. To make the same choice for single requests, use
+[`cache_capture`](#per-request-controls), which also drops the live state.
+
 In a container with a memory limit, the cache is budgeted against the room
 under the limit, and session state against the GPU memory it uses, unless
 the kernel charges GPU memory to the container.

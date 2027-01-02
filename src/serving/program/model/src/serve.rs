@@ -149,6 +149,8 @@ pub struct GufoCliServeLlm {
     pub cache_disk_directory: GufoCliBytes,
     /// `--cache-ram-reserve-bytes`: RAM left to the OS and other processes.
     pub cache_ram_reserve_bytes: GufoCliUnsigned,
+    /// `--cache-min-tokens`: shorter prompts keep no checkpoint.
+    pub cache_min_tokens: GufoCliUnsigned,
     pub cache_disk_bytes: GufoCliUnsigned,
     pub cache_disk_staging_bytes: GufoCliUnsigned,
     /// `--cache-disk-max-age`, already checked, in seconds.

@@ -199,6 +199,9 @@ struct TextRunnerRamCacheOptions {
   static constexpr std::size_t kAutomaticMaxBytes = std::size_t{32} << 30;
   std::size_t capacity_bytes{0};
   bool enabled{true};
+  /// Prompts shorter than this keep no checkpoint, in RAM or on disk; they
+  /// still reuse retained ones and their session's live state. 0 keeps all.
+  std::size_t min_prompt_tokens{0};
 };
 
 [[nodiscard]] std::optional<TextRunnerRamCacheOptions> ParseRamCacheOption(

@@ -864,5 +864,70 @@ TEST_CASE("ReusedConversationOutlivesOneUseRequests") {
   conversation.push_back(9);
   assert(turn(conversation) == 16);
 }
+TEST_CASE("ShortPromptsDoNotDisplaceAConversation") {
+  // Backing holds three private states and one session serves everything, so
+  // a conversation's next turn needs its checkpoint. Enough unrelated short
+  // prompts evict it, unless prompts of their length keep no checkpoint.
+  for (const std::size_t min_tokens : {0U, 16U}) {
+    auto runner = std::make_shared<Runner>();
+    runner->private_blocks = 3;
+    TextRunnerPool pool(
+        runner, 1, {},
+        {.capacity_bytes = 1 << 22, .min_prompt_tokens = min_tokens});
+    const auto turn = [&](const std::vector<TextRunnerToken>& prompt) {
+      auto request = pool.Acquire(prompt);
+      const auto cached = request.cached_prompt_tokens();
+      Finish(request);
+      (void)Generate(request);
+      (void)request.Commit();
+      return cached;
+    };
+    std::vector<TextRunnerToken> conversation(16, 7);
+    assert(turn(conversation) == 0);
+    for (TextRunnerToken other = 100; other < 106; ++other)
+      assert(turn(std::vector<TextRunnerToken>(12, other)) == 0);
+    conversation.resize(20, 8);
+    const auto cached = turn(conversation);
+    assert(cached == (min_tokens ? 16 : 0));
+  }
+}
+TEST_CASE("PromptsBelowTheMinimumKeepOnlyTheirLiveState") {
+  // The stable boundary at 35 plans a checkpoint. A prompt below the minimum
+  // skips it, in RAM and on disk, and prefills in one pass; its session still
+  // continues it. A prompt of exactly the minimum keeps its checkpoints.
+  std::vector<TextRunnerToken> prompt(40);
+  std::iota(prompt.begin(), prompt.end(), 10);
+  auto branch = prompt;
+  branch.back() = 999;
+  for (const bool below : {true, false}) {
+    const TemporaryDirectory temp("gufo-component-min-prompt-test");
+    const TextRunnerDiskCacheOptions disk{.directory = temp.path().string(),
+                                          .capacity_bytes = 1 << 20,
+                                          .min_checkpoint_step_tokens = 1};
+    {
+      auto runner = std::make_shared<Runner>();
+      TextRunnerPool pool(runner, 1, disk,
+                          {.capacity_bytes = 1 << 22,
+                           .min_prompt_tokens = prompt.size() + below});
+      auto request = pool.Acquire(prompt, {}, {}, {}, true, 35);
+      assert(request.keeps_checkpoints() == !below);
+      Finish(request);
+      assert(runner->pass_ends == (below ? std::vector<std::size_t>{40}
+                                         : std::vector<std::size_t>{35, 40}));
+      auto next = prompt;
+      next.push_back(Generate(request));
+      const auto commit = request.Commit();
+      assert(!below ||
+             (commit.snapshot_bytes == 0 && commit.disk_queued_bytes == 0));
+      assert(pool.CachedPrefixTokens(branch, nullptr) == (below ? 0 : 35));
+      next.push_back(5);
+      auto continued = pool.Acquire(next);
+      assert(continued.cached_prompt_tokens() == prompt.size() + 1);
+      assert(continued.cache_restore_bytes() == 0);
+      continued.Invalidate();
+    }
+    assert(below == (ManagedBytes(temp.path()) == 0));
+  }
+}
 
 }  // namespace

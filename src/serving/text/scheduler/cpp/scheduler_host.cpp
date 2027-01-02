@@ -161,6 +161,7 @@ std::int32_t SharedTokens(void* lane, void* resident,
   return Status(self.failure, [&] {
     // Another selection's checkpoint is no prefix of this prompt's.
     if (!other.cache_capture || !other.runner_request ||
+        !other.runner_request.keeps_checkpoints() ||
         other.runner_request.prefill_complete() ||
         other.lora.Selection() != self.lora.Selection())
       return;

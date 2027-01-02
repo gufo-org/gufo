@@ -1884,6 +1884,8 @@ struct ComponentTextCache::Lease::Impl {
   bool persist{true};
   // False skips all RAM, disk, and live-frontier retention for this lease.
   bool capture{true};
+  // False keeps no RAM or disk checkpoint, only the live frontier.
+  bool checkpoints{true};
   bool generated_frontier{false};
   cache::CheckpointId source{};
   std::array<cache::CheckpointId, cache::RetentionPolicy::kRecordLimit>
@@ -3444,6 +3446,14 @@ bool ComponentTextCache::Lease::restored_from_disk() const noexcept {
 bool ComponentTextCache::Lease::capturing() const noexcept {
   return impl_->capture;
 }
+void ComponentTextCache::Lease::DisableCheckpoints() noexcept {
+  impl_->checkpoints = false;
+  // A disk restore may have asked for backing for its first capture.
+  impl_->SettleCapture();
+}
+bool ComponentTextCache::Lease::keeps_checkpoints() const noexcept {
+  return impl_->capture && impl_->checkpoints;
+}
 ContinuationLookup ComponentTextCache::Lease::lookup() const noexcept {
   return impl_->lookup_result;
 }
@@ -3458,7 +3468,7 @@ bool ComponentTextCache::Lease::HasSnapshotFor(
 bool ComponentTextCache::Lease::TryReserveSnapshot(
     std::size_t bytes, std::size_t boundary, bool preserve,
     SnapshotPurpose purpose, std::span<const ContinuationToken> tokens) {
-  if (!impl_->capture)
+  if (!keeps_checkpoints())
     return false;
   // Grids stay in RAM, except the one this lease persists.
   const bool ram_only =
@@ -3868,7 +3878,7 @@ std::size_t ComponentTextCache::Lease::Commit(
   // an idle task must never race their execution or a new slot admission.
   bool async_frontier = false;
   const bool capture_frontier =
-      live.size() > impl_->prompt.size() &&
+      impl_->checkpoints && live.size() > impl_->prompt.size() &&
       (impl_->cache->ram_enabled || (impl_->persist && impl_->cache->queue));
   // Clear admission's barrier even if commit bookkeeping fails before launch.
   struct FrontierBarrier {
@@ -4060,7 +4070,8 @@ std::vector<ComponentTextCache::Lease::PlannedCapture>
 ComponentTextCache::Lease::PlannedCaptures(
     std::size_t stable, std::span<const std::size_t> branch_points) const {
   // Off with no disk cache, or a read-only lease, keeps no checkpoint.
-  if (!impl_->capture || (!impl_->cache->ram_enabled && !impl_->cache->queue))
+  if (!keeps_checkpoints() ||
+      (!impl_->cache->ram_enabled && !impl_->cache->queue))
     return {};
   const auto& adapter = *impl_->cache->resources->adapter;
   // Checkpoints closer than a window share their window rows, so this bound

@@ -399,6 +399,8 @@ typedef struct GufoCliServeLlm {
   GufoCliUnsigned cache_ram_bytes;
   GufoCliBytes cache_disk_directory;
   GufoCliUnsigned cache_ram_reserve_bytes;
+  /* --cache-min-tokens: shorter prompts keep no checkpoint. */
+  GufoCliUnsigned cache_min_tokens;
   GufoCliUnsigned cache_disk_bytes;
   GufoCliUnsigned cache_disk_staging_bytes;
   /* --cache-disk-max-age, already checked, in seconds. */
