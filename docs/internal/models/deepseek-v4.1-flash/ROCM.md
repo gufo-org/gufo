@@ -152,7 +152,8 @@ the kernel paces itself by it. `ReadOn` in `v41_decode.cpp` lists those
 matvecs in launch order: a counted matvec that is missing from the list, or out
 of place, puts the kernel off its position for the rest of the layer. The list
 goes on with the experts that the layer's input suggests, before the router
-has chosen (`ds41_v41_guess_routes`). The drafter keeps a list of its own, and
+has chosen (`ds41_v41_guess_routes`, which a pair runs while that input crosses
+the link). The drafter keeps a list of its own, and
 the end of each pass reads ahead for the next one: a verification for the
 drafter's first stage, the drafter for the verification's first layer.
 The read-ahead's launch can share the matvecs' hardware queue, ahead of them.
