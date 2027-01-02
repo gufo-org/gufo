@@ -81,6 +81,11 @@ void LoraDiff(float* weight, const float* diff, std::size_t count, float scale,
 // ComfyUI DoRA on the output axis; norms are of `weight` before this update.
 void LoraDora(float* weight, const float* delta, const float* magnitude,
               int rows, int cols, float strength, hipStream_t stream);
+// Per-block FP64 partial sums of |current[i] - reference[i]| and |reference[i]|
+// stored as [block * 2 + 0] and [block * 2 + 1].
+void RelativeL1Partials(const std::uint16_t* current,
+                        const std::uint16_t* reference, double* partials,
+                        std::size_t count, int blocks, hipStream_t stream);
 
 struct Matrix {
   std::shared_ptr<void> owner;
@@ -157,6 +162,8 @@ public:
   Matrix GatedLinear(const Matrix& x, const std::string& gate,
                      const std::string& up);
   Matrix Add(const Matrix& a, const Matrix& b);
+  Matrix Subtract(const Matrix& a, const Matrix& b);
+  float RelativeL1Distance(const Matrix& current, const Matrix& reference);
   Matrix ModulationFactors(const Matrix& mod, bool gates);
   /// Packed LayerNorm(x) * mod for one row of modulation factors.
   Matrix NormalizeModulate(const Matrix& x, const Matrix& mod, int part);

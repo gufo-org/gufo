@@ -52,6 +52,19 @@ struct Observer {
 };
 
 void ValidateRequest(const Request& request);
+/// Opt-in First-Block Cache (FBCache): when `threshold > 0`, runs transformer
+/// block 0 on intermediate steps and skips blocks 1-31 whenever the relative L1
+/// change in block 0's residual stays below `threshold`, reusing the cached
+/// residual of blocks 1-31. Disabled (`threshold == 0`) by default so the
+/// qualified BF16 path remains byte-identical.
+struct StepCacheConfig {
+  float threshold{0.0F};
+  int warmup_steps{1};
+  int cooldown_steps{1};
+  int max_consecutive_skips{0};
+  bool Enabled() const { return threshold > 0.0F; }
+};
+void ValidateStepCache(const StepCacheConfig& config);
 /// True CFG (`negative + scale * (positive - negative)`, Diffusers
 /// `true_cfg_scale`) runs above 1. An omitted scale is 1 (unguided), as the
 /// Qwen-Image-2.1 pipeline's default: a negative prompt alone has no effect.
@@ -104,7 +117,8 @@ struct SamplingConfig {
 
 class Model {
 public:
-  explicit Model(const std::filesystem::path& root);
+  explicit Model(const std::filesystem::path& root,
+                 StepCacheConfig step_cache = {});
   ~Model();
   Model(const Model&) = delete;
   Model& operator=(const Model&) = delete;

@@ -246,3 +246,32 @@ The dump writes every patched tensor as FP32 (several GB for large adapters);
 `--tensor SUBSTRING` limits it to matching tensors, including unpatched ones,
 which the reference requires to equal the checkpoint. `lora_reference.py
 --derive-strip OUT` copies a file without its full replacement weights.
+
+## First-Block Cache
+
+Opt-in step caching (`--cache-threshold` > 0) trades exact multi-step
+trajectory fidelity for throughput on the 40-step base checkpoint; it is
+disabled by default (`0`). With the flag omitted, `1024×1024` 40-step output
+is bit-for-bit identical to untouched `v0.46.0` (SHA-256 verified, infinite
+PSNR, SSIM `1.0000`).
+
+Compared against the untouched 40-step BF16 baseline on Strix Halo (`gfx1151`,
+Linux `7.0.0-56-generic`, ROCm 10.1.0, 2027-01-01):
+
+| Case (40 steps unless noted) | `t=0.05` PSNR / SSIM | `t=0.08` PSNR / SSIM | `t=0.12` PSNR / SSIM | `t=0.16` PSNR / SSIM |
+| --- | ---: | ---: | ---: | ---: |
+| Watercolor owl, 1024² | 36.50 dB / 0.9909 | 20.71 dB / 0.9158 | 18.69 dB / 0.8602 | 19.08 dB / 0.8468 |
+| Watchmaker portrait, 1024² | — | 33.69 dB / 0.9760 | — | — |
+| Tokyo neon typography, 1024² | 37.30 dB / 0.9893 | 23.25 dB / 0.8565 | 22.98 dB / 0.8429 | 21.36 dB / 0.8307 |
+| Brutalist library, 1664×928 | — | 21.49 dB / 0.8259 | — | — |
+| Steampunk isometric, 1024², CFG 3.0 | 25.82 dB / 0.9807 | 15.69 dB / 0.8082 | 14.75 dB / 0.7503 | 13.78 dB / 0.7041 |
+| Edit, 1 reference (kintsugi bowl), 1024² | 51.75 dB / 0.9968 | 45.43 dB / 0.9925 | 38.90 dB / 0.9924 | 38.59 dB / 0.9917 |
+| Masked inpainting, 1024², strength 1 | — | 36.05 dB / 0.9941 | — | — |
+| Espresso machine, 1024², 20 steps | — | 44.30 dB / 0.9958 | — | — |
+
+On visual review, `0.05` preserves fine line art, typography, portraits and
+edits with negligible difference; `0.08` keeps portraits, edits, inpainting
+and typography sharp at ~2.1× speedup with slight softening on dense high-frequency
+CFG line art; `0.12` and `0.16` remain very usable for rapid iteration and
+1-reference editing (`38.6–38.9 dB` / SSIM `0.992`), with softer neon glow and
+ink linework on complex generation prompts. The full `[0, 1]` range stays open.

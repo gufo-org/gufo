@@ -283,3 +283,28 @@ Turbo requests of 1024×1024 and 8 steps on Windows, set up as
 | Adapter → none | 14.53 | 16.71 |
 | None → rank 16 | 14.48 | 16.87 |
 | First request after a start, rank 16 | 17.78 | 20.29 |
+
+## First-Block Cache
+
+Measured on Strix Halo (`gfx1151`, Ryzen AI Max+ 395, Radeon 8060S, 128 GiB
+LPDDR5X-8000 UMA, Linux `7.0.0-56-generic`, ROCm 10.1.0, `gufo serve image`,
+warm weights, 2027-01-01) on the base `qwen-image-2.1` checkpoint with opt-in
+`--cache-threshold` (default `0`, disabled):
+
+| Task | Size | Steps | Baseline (s) | `t=0.05` (s / ×) | `t=0.08` (s / ×) | `t=0.12` (s / ×) | `t=0.16` (s / ×) | Peak GPU (GiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Generation (owl) | 1024² | 40 | 72.06 | 50.29 (1.43×) | 35.90 (2.01×) | 25.52 (2.82×) | 20.29 (3.55×) | 32.50 |
+| Generation (portrait) | 1024² | 40 | 73.12 | — | 34.83 (2.10×) | — | — | 32.50 |
+| Generation (typography) | 1024² | 40 | 73.44 | 54.55 (1.35×) | 34.94 (2.10×) | 26.22 (2.80×) | 20.91 (3.51×) | 32.51 |
+| Generation (wide) | 1664×928 | 40 | 115.89 | — | 54.95 (2.11×) | — | — | 34.12 |
+| Generation (CFG 3.0) | 1024² | 40 | 147.52 | 105.21 (1.40×) | 65.97 (2.24×) | 51.77 (2.85×) | 41.23 (3.58×) | 34.13 |
+| Edit, 1 reference | 1024² | 40 | 88.93 | 61.93 (1.44×) | 41.69 (2.13×) | 31.60 (2.81×) | 27.63 (3.22×) | 36.33 |
+| Masked inpainting | 1024² | 40 | 74.15 | — | 33.45 (2.22×) | — | — | 36.54 |
+| Generation (20-step) | 1024² | 20 | 37.44 | — | 30.27 (1.24×) | — | — | 34.08 |
+
+With bounded consecutive skips (`--cache-threshold=0.10 --cache-max-skips=2`),
+40-step times are 30.90 s (2.33×, owl), 31.54 s (2.33×, typography), 64.33 s
+(2.29×, CFG 3.0) and 39.70 s (2.24×, 1-ref edit). Peak GPU memory is unchanged
+(`0.00 GiB` delta across all tested modes); cache buffers (64 MiB per branch at
+1024²) are released before VAE decoding. Quality metrics are in
+[QUALITY.md](QUALITY.md#first-block-cache).

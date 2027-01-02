@@ -50,6 +50,7 @@ curl --fail-with-body http://127.0.0.1:8080/v1/images/edits \
 | `strength` | 0.01 to 1 (the default). Below 1, as Diffusers' image to image, only the last `steps` × `strength` steps run, from the noised start image. With `size` `auto`, the output keeps the start image's size, rounded to multiples of 32. |
 | `image` | Start image of a JSON generation: base64 PNG or JPEG, or a `data:` URL. URLs are not fetched. |
 | `mask` | Edits only: a PNG the size of the first image. Gufo resizes it to the output size and repaints every 16 × 16 block holding a pixel with alpha below 128; the rest is kept, at any `strength` (at 1 from pure noise). A mask that repaints no block is refused. Describe the whole new image; upload the image twice to also keep it as a reference. |
+| `--cache-threshold` | Server flag (0 to 1, default 0 off) enabling opt-in First-Block Cache on multi-step base runs (`--cache-max-skips` 0–100 caps consecutive skips); try `0.05` (~1.4×), `0.08` (~2.1×), or `0.12`–`0.16` (~2.8–3.5×). See [benchmarks](../internal/models/qwen-image-2.1/BENCHMARKS.md#first-block-cache) and [quality](../internal/models/qwen-image-2.1/QUALITY.md#first-block-cache). |
 
 Output is base64 PNG; URL output, streaming and `input_fidelity` aren't
 supported and unknown fields are ignored. Pass `seed`, `steps`, `negative_prompt`,

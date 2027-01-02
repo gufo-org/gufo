@@ -17,7 +17,8 @@ int main(int argc, char** argv) {
                  "[SIZE] [STEPS] [IMAGE|-] [--trajectory] [--seed N] [--width "
                  "N] [--height N] [--image IMAGE ...] [--lora NAME=PATH]... "
                  "[--lora-default NAME:SCALE]... [--negative TEXT] "
-                 "[--guidance-scale X] [--init IMAGE --strength S] [--mask IMAGE]\n";
+                 "[--guidance-scale X] [--init IMAGE --strength S] [--mask IMAGE] "
+                 "[--cache-threshold X] [--cache-max-skips N]\n";
     return 2;
   }
   try {
@@ -31,6 +32,7 @@ int main(int argc, char** argv) {
     if (argc > 6 && std::string_view(argv[6]) != "-")
       request.images.push_back(DecodeImage(gufo::core::ReadImageFile(argv[6])));
     bool trajectory = false;
+    StepCacheConfig step_cache;
     std::vector<std::pair<std::string, std::string>> loras;
     std::map<std::string, float, std::less<>> scales;
     const auto split = [](std::string_view value) {
@@ -93,11 +95,16 @@ int main(int argc, char** argv) {
         const std::string name(value.substr(0, separator));
         if (!scales.emplace(name, scale).second)
           throw std::invalid_argument("duplicate --lora-default name: " + name);
+      } else if (option == "--cache-threshold" && i + 1 < argc) {
+        step_cache.threshold = std::stof(argv[++i]);
+      } else if (option == "--cache-max-skips" && i + 1 < argc) {
+        step_cache.max_consecutive_skips = std::stoi(argv[++i]);
       } else {
         throw std::invalid_argument("unknown probe option");
       }
     }
-    Model model(argv[1]);
+    ValidateStepCache(step_cache);
+    Model model(argv[1], step_cache);
     for (const auto& [name, path] : loras) {
       const auto info = model.AddLora(name, path);
       std::cout << "lora " << name << " format=" << info.format

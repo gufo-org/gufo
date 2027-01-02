@@ -823,11 +823,23 @@ private:
   Matrix factors_, limits_, queries_;
 };
 
+/// Per-branch state for First-Block Cache (FBCache). Kept local to one request
+/// so seeded replay stays independent of prior requests.
+struct StepCacheState {
+  StepCacheConfig config;
+  Matrix prev_first_residual;
+  Matrix cached_tail_residual;
+  int consecutive_skips{0};
+  int skipped_steps{0};
+  int computed_steps{0};
+};
+
 /// `prefill` fills the condition caches of every block right before their use.
 Matrix Denoise(Runtime& rt, const DiffusionContext& context,
                const Matrix& latent, const StepModulation& modulation, int step,
                const CancellationCheck& cancelled, const Observer& observer,
-               Prefill* prefill) {
+               Prefill* prefill, StepCacheState* cache = nullptr,
+               int run_steps = 0) {
   const auto name = "dit." + std::to_string(step);
   const auto factors = modulation.factors.Slice(0, 1);
   const auto output = modulation.output.Slice(0, 1);
@@ -838,7 +850,7 @@ Matrix Denoise(Runtime& rt, const DiffusionContext& context,
   const auto rope = context.rope.Slice(context.rows, latent.rows);
   const auto queries = rt.NewPacked(latent.rows, 4096);
   const auto keys = rt.NewPacked(latent.rows, 8192);
-  for (int layer = 0; layer < 32; ++layer) {
+  const auto run_block = [&](int layer) {
     Cancel(cancelled);
     if (prefill)
       prefill->Block(layer);
@@ -855,7 +867,49 @@ Matrix Denoise(Runtime& rt, const DiffusionContext& context,
                     rt.HeadAttention(queries, 0, latent.rows, spans), factors,
                     layer == 31 ? output : factors);
     rt.Observe(observer, name + ".block." + std::to_string(layer), x.values);
+  };
+  const bool use_cache =
+      cache != nullptr && cache->config.Enabled() &&
+      run_steps > cache->config.warmup_steps + cache->config.cooldown_steps;
+  if (!use_cache) {
+    for (int layer = 0; layer < 32; ++layer)
+      run_block(layer);
+    const auto velocity = rt.Linear(x.input, "transformer.proj_out");
+    rt.Observe(observer, name + ".output", velocity);
+    return velocity;
   }
+  const Matrix input_hidden = x.values;
+  run_block(0);
+  const Matrix after_block0 = x.values;
+  const Matrix first_residual = rt.Subtract(after_block0, input_hidden);
+  const bool in_window = step >= cache->config.warmup_steps &&
+                         step < run_steps - cache->config.cooldown_steps;
+  const bool under_cap =
+      cache->config.max_consecutive_skips == 0 ||
+      cache->consecutive_skips < cache->config.max_consecutive_skips;
+  if (in_window && under_cap && !prefill && cache->prev_first_residual.data &&
+      cache->cached_tail_residual.data) {
+    const float rel_l1 =
+        rt.RelativeL1Distance(first_residual, cache->prev_first_residual);
+    if (rel_l1 < cache->config.threshold) {
+      ++cache->skipped_steps;
+      ++cache->consecutive_skips;
+      const auto skipped_final =
+          rt.Add(after_block0, cache->cached_tail_residual);
+      const auto final_input = rt.NormalizeModulate(skipped_final, output, 0);
+      const auto velocity = rt.Linear(final_input, "transformer.proj_out");
+      rt.Observe(observer, name + ".output", velocity);
+      return velocity;
+    }
+  }
+  for (int layer = 1; layer < 32; ++layer)
+    run_block(layer);
+  if (step < run_steps - cache->config.cooldown_steps) {
+    cache->prev_first_residual = first_residual;
+    cache->cached_tail_residual = rt.Subtract(x.values, after_block0);
+  }
+  cache->consecutive_skips = 0;
+  ++cache->computed_steps;
   const auto velocity = rt.Linear(x.input, "transformer.proj_out");
   rt.Observe(observer, name + ".output", velocity);
   return velocity;
@@ -910,6 +964,7 @@ struct Model::Impl {
   };
   Weights weights;
   Tokenizer tokenizer;
+  StepCacheConfig step_cache;
   // The runtime's adapter terms point into these patches.
   std::map<std::string, LoraAdapter, std::less<>> loras;
   // By adapter name; fixed before serving.
@@ -935,8 +990,11 @@ struct Model::Impl {
   std::jthread keeper{[this](const std::stop_token& stop) { KeepAwake(stop); }};
   void KeepAwake(const std::stop_token& stop);
 #endif
-  explicit Impl(const std::filesystem::path& root)
-      : weights(root), tokenizer(root), runtime(AnnounceNeed(weights)) {}
+  explicit Impl(const std::filesystem::path& root, StepCacheConfig cache)
+      : weights(root),
+        tokenizer(root),
+        step_cache(cache),
+        runtime(AnnounceNeed(weights)) {}
   double SelectLoras(const std::vector<Lora>& requested);
   SamplingConfig Sampling(const std::vector<Lora>& requested) const;
 };
@@ -1009,8 +1067,9 @@ double Model::Impl::SelectLoras(const std::vector<Lora>& requested) {
   return Milliseconds(start);
 }
 
-Model::Model(const std::filesystem::path& root)
-    : impl_(std::make_unique<Impl>(root)) {}
+Model::Model(const std::filesystem::path& root, StepCacheConfig step_cache)
+    : impl_((ValidateStepCache(step_cache),
+             std::make_unique<Impl>(root, step_cache))) {}
 Model::~Model() = default;
 
 const SamplingConfig& Model::sampling() const {
@@ -1245,18 +1304,29 @@ Result Model::Generate(const Request& request,
       }
       report("prefilled");
     }
+    std::optional<StepCacheState> pos_cache, neg_cache;
+    if (impl_->step_cache.Enabled()) {
+      pos_cache.emplace();
+      pos_cache->config = impl_->step_cache;
+      if (guided) {
+        neg_cache.emplace();
+        neg_cache->config = impl_->step_cache;
+      }
+    }
     for (int step = 0; step < run_steps; ++step) {
       if (large)
         GuardMemory(step);
       if (step)
         modulation = Modulation(rt, sigmas[step]);
       auto velocity = Denoise(rt, *context, latent, modulation, step, cancelled,
-                              observer, prefill ? &*prefill : nullptr);
+                              observer, prefill ? &*prefill : nullptr,
+                              pos_cache ? &*pos_cache : nullptr, run_steps);
       prefill.reset();
       if (guided) {
         const auto negative = Denoise(
             rt, *negative_context, latent, modulation, step, cancelled,
-            negative_observer, negative_prefill ? &*negative_prefill : nullptr);
+            negative_observer, negative_prefill ? &*negative_prefill : nullptr,
+            neg_cache ? &*neg_cache : nullptr, run_steps);
         negative_prefill.reset();
         velocity = rt.Guidance(velocity, negative, guidance);
         rt.Observe(observer, "dit." + std::to_string(step) + ".guided",
@@ -1279,6 +1349,20 @@ Result Model::Generate(const Request& request,
       }
     }
     rt.Synchronize();
+    if (pos_cache) {
+      const int skipped =
+          pos_cache->skipped_steps + (neg_cache ? neg_cache->skipped_steps : 0);
+      const int computed = pos_cache->computed_steps +
+                           (neg_cache ? neg_cache->computed_steps : 0);
+      Log("event=step_cache threshold=" +
+          std::to_string(impl_->step_cache.threshold) + " max_skips=" +
+          std::to_string(impl_->step_cache.max_consecutive_skips) +
+          " skipped_steps=" + std::to_string(skipped) +
+          " computed_steps=" + std::to_string(computed) +
+          " total_passes=" + std::to_string(skipped + computed));
+      pos_cache.reset();
+      neg_cache.reset();
+    }
     result.metrics.denoise_ms = Milliseconds(denoise_start);
     // The DiT temporaries are done; give the VAE decoder their memory. The
     // condition caches stay when it has plenty.
