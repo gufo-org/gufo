@@ -4,9 +4,13 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <gufo/ext/experimental/ggml_dequant.hpp>
 #include <gufo/ext/experimental/hip_utils.hpp>
+#include <gufo/ext/experimental/host_allocations.hpp>
+#include <gufo/ext/experimental/weight_upload.hpp>
 #include <gufo/ext/mapped_prefetch.hpp>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -79,9 +83,12 @@ void ReadMatrixRow(const models::QwenTensorRef& tensor, std::size_t row,
 /// The drafter's own device memory. With `counter`, tensors keep their shapes
 /// and nothing is allocated or read.
 struct DeviceWeights {
-  std::vector<void*> allocations;
+  std::vector<void*> allocations{};
   std::size_t packed_bytes{0};
   CountingSink* counter{nullptr};
+  std::unique_ptr<WeightUpload> upload{};
+  HostAllocations host{};
+  std::byte* staging{nullptr};
 
   void* Take(std::size_t bytes) {
     packed_bytes += bytes;
@@ -90,16 +97,35 @@ struct DeviceWeights {
     allocations.push_back(detail::AllocateDevice(bytes));
     return allocations.back();
   }
-};
 
-void CopyToDevice(void* destination, const void* source, std::size_t bytes) {
-  const auto error =
-      hipMemcpy(destination, source, bytes, hipMemcpyHostToDevice);
-  if (error != hipSuccess) {
-    throw std::runtime_error(std::string("DFlash hipMemcpy failed: ") +
-                             hipGetErrorString(error));
+  // A large pageable hipMemcpy can leave the source registered with the GPU.
+  // Stage converted data and in-memory GGUFs in one reusable host buffer.
+  void CopyStaged(void* destination, const void* source, std::size_t bytes) {
+    if (!bytes)
+      return;
+    if (!staging)
+      HIP_CHECK(
+          host.Allocate(&staging, kPackChunkBytes, hipHostMallocNonCoherent));
+    auto* dst = static_cast<std::byte*>(destination);
+    const auto* src = static_cast<const std::byte*>(source);
+    while (bytes) {
+      const auto count = std::min(bytes, kPackChunkBytes);
+      std::memcpy(staging, src, count);
+      HIP_CHECK(hipMemcpy(dst, staging, count, hipMemcpyHostToDevice));
+      src += count;
+      dst += count;
+      bytes -= count;
+    }
   }
-}
+
+  void CopyMapped(void* destination, const void* source, std::size_t bytes) {
+    if (!upload)
+      return CopyStaged(destination, source, bytes);
+    std::string error;
+    if (!upload->CopyMapped(source, bytes, destination, &error))
+      throw std::runtime_error("DFlash weight read failed: " + error);
+  }
+};
 
 models::QwenTensorRef CopyVectorF32(const models::QwenTensorRef& source,
                                     std::size_t elements,
@@ -114,7 +140,7 @@ models::QwenTensorRef CopyVectorF32(const models::QwenTensorRef& source,
     for (std::size_t index = 0; index < elements; ++index) {
       host[index] = source.Get(index);
     }
-    CopyToDevice(device, host.data(), bytes);
+    weights.CopyStaged(device, host.data(), bytes);
   }
   return {
       .data = device,
@@ -135,7 +161,7 @@ models::QwenTensorRef PackMatrixBf16(const models::QwenTensorRef& source,
 
   if (source.type == core::GgmlType::kBF16 || weights.counter != nullptr) {
     if (weights.counter == nullptr)
-      CopyToDevice(device, source.data, total_bytes);
+      weights.CopyMapped(device, source.data, total_bytes);
     return {.data = device,
             .type = core::GgmlType::kBF16,
             .num_elements = total_elements};
@@ -156,9 +182,10 @@ models::QwenTensorRef PackMatrixBf16(const models::QwenTensorRef& source,
     for (std::size_t index = 0; index < chunk_elements; ++index) {
       bf16_rows[index] = FloatToBfloat16Bits(float_rows[index]);
     }
-    CopyToDevice(static_cast<std::uint8_t*>(device) +
-                     (start * columns * sizeof(std::uint16_t)),
-                 bf16_rows.data(), chunk_elements * sizeof(std::uint16_t));
+    weights.CopyStaged(static_cast<std::uint8_t*>(device) +
+                           (start * columns * sizeof(std::uint16_t)),
+                       bf16_rows.data(),
+                       chunk_elements * sizeof(std::uint16_t));
   }
 
   return {
@@ -187,7 +214,7 @@ models::QwenTensorRef PackBlockMatrix(const models::QwenTensorRef& source,
   const std::size_t total_bytes = rows * row_bytes;
   void* device = weights.Take(total_bytes);
   if (weights.counter == nullptr)
-    CopyToDevice(device, source.data, total_bytes);
+    weights.CopyMapped(device, source.data, total_bytes);
   return {
       .data = device,
       .type = source.type,
@@ -376,12 +403,27 @@ std::shared_ptr<const QwenDFlashGpuModel> QwenDFlashGpuModel::Create(
   DeviceWeights device{.counter = counter};
   try {
     speculative::QwenDFlashWeights weights = *raw_weights;
+    // Read native matrices from their shards without prefaulting the draft.
+    // As in the target loader, fall back to staging if no uploader is
+    // available.
+    std::string upload_error;
     if (counter == nullptr)
-      for (const auto& region : dflash_reader->GetMappedRegions())
-        core::PrefaultMappedRange(region.data, region.size);
-
-    // Pack all private DFlash matrices and vectors into GPU device memory
+      device.upload =
+          WeightUpload::Create(dflash_reader->GetMappedRegions(), &upload_error,
+                               WeightUpload::Staging::kSmall);
     PackDFlashWeights(weights, device);
+    if (device.upload && !device.upload->Finish(&upload_error))
+      throw std::runtime_error("DFlash weight upload failed: " + upload_error);
+
+    // Conversion still reads the source pages on the CPU. With all copies
+    // complete, drop only our private, file-backed view from the working set.
+    // OpenMemory buffers belong to the caller and may contain dirty pages.
+    if (!counter && dflash_reader.use_count() == 1) {
+      for (const auto& region : dflash_reader->GetMappedRegions()) {
+        if (region.file_descriptor != platform::kInvalidFile)
+          platform::ReleaseMappedPages(region.data, region.size);
+      }
+    }
 
     // Unconditionally bind GPU device pointers from the target model for tied
     // weights
@@ -398,6 +440,8 @@ std::shared_ptr<const QwenDFlashGpuModel> QwenDFlashGpuModel::Create(
         std::move(dflash_reader), std::move(target_model), std::move(weights),
         std::move(device.allocations), device.packed_bytes));
   } catch (const std::exception& ex) {
+    // Join any reads and copies still in flight before freeing destinations.
+    device.upload.reset();
     for (void* ptr : device.allocations) {
       if (ptr != nullptr)
         (void)hipFree(ptr);
