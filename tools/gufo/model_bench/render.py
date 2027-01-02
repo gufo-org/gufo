@@ -299,8 +299,15 @@ def _row_values(config: BenchConfig, table: TableSpec) -> dict[str, dict[str, st
     return values
 
 
+WALL_RATE = "wall"
+
+
 def _serving_rate(report: dict[str, Any] | None, users: int) -> float | None:
-    """Mean of the summed individual decode rates in each measured cohort."""
+    """Mean of the summed individual decode rates in each measured cohort; for a pair's tables
+    (`modelBench.rate` is `wall`) the cohorts' output tokens over their wall time.
+
+    A session's decode timer leaves out the time it waits for the others, so sessions that take
+    turns would sum to a multiple of what the server delivers."""
     if report is None:
         return None
     stored = report.get(store.VALUES_KEY)
@@ -315,6 +322,9 @@ def _serving_rate(report: dict[str, Any] | None, users: int) -> float | None:
         return None
     if sum(round_.get("sampleCount", 0) for round_ in rounds) != len(samples):
         return None
+    if report.get("modelBench", {}).get("rate") == WALL_RATE:
+        overall = result.get("aggregate", {}).get("output_tokens_per_second", {}).get("overall")
+        return overall if overall is not None and math.isfinite(overall) and overall > 0 else None
     logged = result.get("loggedDecodeTimers")
     if logged:
         durations = logged.get("durations_ms", [])

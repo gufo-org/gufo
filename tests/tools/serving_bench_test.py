@@ -1061,6 +1061,13 @@ rate_report = {"results": {"c2": {
 }}}
 check(_serving_rate(rate_report, 2) == 50,
       "model tables average the sum of individual decode rates per group")
+rate_report["modelBench"] = {"rate": "wall"}
+check(_serving_rate(rate_report, 2) == 1,
+      "a pair's tables divide the cohorts' tokens by their wall time")
+rate_report["results"]["c2"]["aggregate"]["output_tokens_per_second"]["overall"] = None
+check(_serving_rate(rate_report, 2) is None,
+      "a missing wall time must not fall back to summed decode rates")
+del rate_report["modelBench"]
 rate_report["results"]["c2"]["samples"][0]["decode_tokens_per_second"] = None
 check(_serving_rate(rate_report, 2) is None,
       "missing decode timings must not fall back to whole-request throughput")

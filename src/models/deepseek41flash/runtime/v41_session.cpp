@@ -537,8 +537,9 @@ int ds41_session_sync(ds41_session* s, const ds41_tokens* prompt,
     const size_t width =
         i == start ? ds41_decoder_first_batch(s->decoder, prompt->v + i, n - i)
                    : batch;
-    const uint32_t count = (uint32_t)std::min(width, n - i);
-    const size_t next = i + count;
+    const size_t next =
+        (size_t)ds41_prefill_pass_end(i, i + width, n, replay_end);
+    const uint32_t count = (uint32_t)(next - i);
     const bool last = next == n;
     ds41_decoder_set_lookahead(
         s->decoder, last ? after : prompt->v + next,
@@ -892,6 +893,9 @@ struct Cycle {
   bool shared = false;
   int block[ds41_session::kVerifyRows] = {};
   uint32_t first = 0, copied = 0, tail = 0, m = 0;
+  /* The rows the cycle may verify, as far as both ranks of a TP2 pair know
+   * before the drafting one shares its block (share_tp_block). */
+  uint32_t most = 0;
   size_t copy_start = 0;
   bool plain = false;        // the drafter's policy chose a plain step
   bool speculative = false;  // the block's rows wait on the device until commit
@@ -1071,12 +1075,13 @@ int prepare(Cycle& c, char* error, size_t capacity) {
   /* Without a copy, the drafter (if any) proposes the block: c.tail rows,
    * drafted with the batch's other cycles (finish_draft). */
   c.tail = c.copied;
-  if (c.copied == 0 && !c.took_over && s->dspark) {
-    /* Sampled proposals keep their own width: the draws a block consumes
-     * depend on it, and seeded outputs must not depend on the batch. */
-    const uint32_t limit =
-        std::min({(uint32_t)DS41_DSPARK_BLOCK, item.max_draft_tokens, room,
-                  c.stochastic ? UINT32_MAX : c.cap});
+  /* Sampled proposals keep their own width: the draws a block consumes
+   * depend on it, and seeded outputs must not depend on the batch. */
+  const uint32_t limit =
+      std::min({(uint32_t)DS41_DSPARK_BLOCK, item.max_draft_tokens, room,
+                c.stochastic ? UINT32_MAX : c.cap});
+  const bool drafts = c.copied == 0 && !c.took_over;
+  if (drafts && s->dspark) {
     c.learned = !c.stochastic && ds41_dspark_has_confidence(s->engine->dspark);
     c.tail = c.stochastic ? limit
              : c.learned  ? (learned_drafts(s) ? limit : 0)
@@ -1087,6 +1092,8 @@ int prepare(Cycle& c, char* error, size_t capacity) {
     c.draft = c.tail != 0;
   }
   c.m = c.tail + 1;
+  c.most =
+      drafts && s->engine->tp && (s->dspark || s->tp_dspark) ? limit + 1 : c.m;
   if (!c.draft)
     c.t1 = std::chrono::steady_clock::now();
   return 0;
@@ -1660,7 +1667,7 @@ int ds41_sessions_dspark_step_batch(const ds41_session_dspark_batch_item* items,
     if (prepare(c, error, capacity) != 0)
       return 1;
     if (!c.done)
-      taken += c.m;
+      taken += c.most;
   }
   /* One drafter pass for the drafting cycles (their full widths count
    * against the later cycles' shares above). */

@@ -517,7 +517,10 @@ when prompt, cache state, sampling, speculation, and timed scope match.
 
 Model tables report the **sum of individual request decode rates** in each
 concurrent group, averaged across measured groups. Prefill and queue time
-remain in the latency diagnostics. Pending measurements are **TODO**;
+remain in the latency diagnostics. The tables of a TP2 pair divide the group's
+output tokens by its wall time instead: a request's decode time leaves out the
+time it waits for the others, so sessions that take turns would add up to
+several times the real speed. Pending measurements are **TODO**;
 comparisons prevented by missing reference features are **N/A**, with a reason.
 Whole-request throughput is not a substitute for decode timings.
 

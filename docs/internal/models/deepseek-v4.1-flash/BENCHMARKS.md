@@ -194,9 +194,12 @@ Against the December 19 tables (`f87cc9d2`), no row is slower:
 - one user, AR: prefill 22-44% and decode 22-69% higher, most at 1,000,000
   tokens;
 - one user, DSpark: prefill 10-45% higher; decode 0-66% higher on mixed text
-  (unchanged at 12,288 tokens) and 6-116% higher on repetitive text;
-- two to eight users: 16-26% higher with AR, and with DSpark 26-30% higher on
-  mixed and 17-22% higher on repetitive text.
+  (unchanged at 12,288 tokens) and 6-116% higher on repetitive text.
+
+The rows for two to eight users read TODO. They had summed each session's own
+decode speed while the sessions took turns, which gave up to eight times what
+the pair delivered. [Several users](#several-users-on-an-unequal-pair) has totals
+over wall time for the current code, on other hosts and weights.
 
 The one-host columns read TODO: one host streaming the `UD-Q2_K_XL` experts was
 not measured with this harness, and the December 16 one-host rows above used a
@@ -249,10 +252,10 @@ for one host with `UD-IQ2_XXS` in
 | DS4.1 Flash UD-Q2_K_XL AR<br>Users | Gufo AR (tok/s) | Gufo RDMA AR (tok/s) | Gain |
 | ---: | ---: | ---: | ---: |
 | 1 | TODO | 32.75 | TODO |
-| 2 | TODO | 65.85 | TODO |
-| 4 | TODO | 131.93 | TODO |
-| 6 | TODO | 197.90 | TODO |
-| 8 | TODO | 246.24 | TODO |
+| 2 | TODO | TODO | TODO |
+| 4 | TODO | TODO | TODO |
+| 6 | TODO | TODO | TODO |
+| 8 | TODO | TODO | TODO |
 <!-- /bench -->
 
 ![Multiple users, autoregressive, one host and RDMA](artifacts/charts/multi-ar-tp2.svg)
@@ -263,10 +266,10 @@ for one host with `UD-IQ2_XXS` in
 | DS4.1 Flash UD-Q2_K_XL DSpark<br>Users | Gufo mixed (tok/s) | Gufo RDMA mixed (tok/s) | Gain | Gufo repetitive (tok/s) | Gufo RDMA repetitive (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 1 | TODO | 42.89 | TODO | TODO | 115.97 | TODO |
-| 2 | TODO | 85.55 | TODO | TODO | 235.07 | TODO |
-| 4 | TODO | 173.12 | TODO | TODO | 470.70 | TODO |
-| 6 | TODO | 260.78 | TODO | TODO | 700.62 | TODO |
-| 8 | TODO | 345.42 | TODO | TODO | 927.76 | TODO |
+| 2 | TODO | TODO | TODO | TODO | TODO | TODO |
+| 4 | TODO | TODO | TODO | TODO | TODO | TODO |
+| 6 | TODO | TODO | TODO | TODO | TODO | TODO |
+| 8 | TODO | TODO | TODO | TODO | TODO | TODO |
 <!-- /bench -->
 
 ![Multiple users, DSpark, one host and RDMA](artifacts/charts/multi-drafter-tp2.svg)
@@ -299,6 +302,23 @@ digests cached. On December 27, at the default context of 1,048,576 tokens with
 DSpark, the 128 GiB host holds 15,110 of its 15,360 experts and streams the
 rest. The pair is then ready after 108 s and decodes as fast (code 51-53, story
 40-41 tok/s over 400 tokens).
+
+### Several users on an unequal pair
+
+Measured January 2, 2027 on the two hosts above with `UD-Q4_K_XL` and the
+model-bench harness: `--context 4096`, a session per user, 2,048-token prompts
+prefilled before the timed part, 128 output tokens, greedy, thinking off. Values
+are all users' output tokens over the wall time, in tok/s, from three rounds
+after a discarded one. "Before" is `3d062063`, whose sessions took turns. Every
+reply equals the one a single user gets without a drafter.
+
+| Users | AR, before | AR | DSpark mixed, before | DSpark mixed | DSpark repetitive, before | DSpark repetitive |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 39.26 | 39.38 | 52.84 | 52.76 | 109.66 | 109.54 |
+| 2 | 39.28 | 64.44 | 53.09 | 75.64 | 110.27 | 134.93 |
+| 4 | 39.27 | 92.98 | 52.94 | 107.71 | 110.59 | 158.40 |
+| 6 | 39.30 | 106.12 | 52.59 | 109.79 | 110.56 | 144.88 |
+| 8 | 39.28 | 113.28 | 52.74 | 127.87 | 110.67 | 161.59 |
 
 ## Text LoRA overhead
 

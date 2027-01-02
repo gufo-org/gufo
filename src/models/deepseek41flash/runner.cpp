@@ -73,6 +73,8 @@ constexpr std::uint64_t kWidePrefillMarginBytes = std::uint64_t{512} << 20;
 // restore batch leases at most this many. Gufo's default of 64 holds about
 // 0.4 GiB more GPU memory, which streamed builds lose from the expert cache.
 constexpr std::size_t kBatchTransferStreams = 16;
+// Sessions of one decode pass.
+constexpr std::size_t kMaxDecodeWidth = 8;
 
 // The RAM cache's host limit. The host keeps a fixed reserve above it, which
 // resident IQ1_M with the drafter and vision does not leave (about 4 GiB free
@@ -666,10 +668,9 @@ public:
                 .incremental_prefill = true,
                 .final_token_advance_required = false,
                 .incremental_text_is_exact = true,
-                // A TP2 pair decodes one session at a time.
                 .multi_token_decode = true,
-                .batched_multi_token_decode = !tp(),
-                .batched_multi_token_decode_max_width = tp() ? 1u : 8u,
+                .batched_multi_token_decode = true,
+                .batched_multi_token_decode_max_width = kMaxDecodeWidth,
                 .prefix_reuse = true,
                 // A pass split at a checkpoint decodes the experts' weights
                 // again, and reads the uncached ones again; it keeps the
@@ -687,7 +688,7 @@ public:
                                           : std::min(model_->PrefillBatch(),
                                                      DS41_SHARED_PREFILL_BATCH),
                        .max_layer_groups = 1u,
-                       .max_yield_decode_width = tp() ? 1u : 8u},
+                       .max_yield_decode_width = kMaxDecodeWidth},
     };
   }
 
@@ -725,7 +726,7 @@ public:
             .physical_width = 1,
         },
     };
-    for (std::size_t width = 2; width <= (tp() ? 1 : 8); ++width) {
+    for (std::size_t width = 2; width <= kMaxDecodeWidth; ++width) {
       plans.push_back({
           .kind = TextExecutionPlanKind::kBatched,
           .physical_width = width,
@@ -949,10 +950,13 @@ public:
           wide.End(session);
       }
     } end_on_throw{*wide_, deepseek.session()};
-    const std::size_t consumed =
-        std::min<std::size_t>({max_input_tokens, prompt.size() - offset,
-                               deepseek.session().PrefillCapacity()});
-    const std::size_t next_position = offset + consumed;
+    // The reply must not depend on where the budget ends this step.
+    const std::size_t next_position = ds41_prefill_pass_end(
+        offset,
+        offset + std::min<std::size_t>(max_input_tokens,
+                                       deepseek.session().PrefillCapacity()),
+        prompt.size(), whole_end);
+    const std::size_t consumed = next_position - offset;
     const auto prefix = DeepSeekEngineTokens(prompt.first(next_position));
     // The embeddings of the image rows this step evaluates; attention is
     // causal, so a step may end inside an image.
@@ -1144,16 +1148,8 @@ public:
           .logprobs = std::move(logprobs),
       });
     }
-    // A TP2 pair takes a request's last token in a step of its own
-    // (TpMirroredRunner::DecodeStep), and rank 0 alone then selects: the
-    // cycle's unevaluated last token evaluates here, on both ranks, and the
-    // position counts it, since rank 1's advance only adds the advanced
-    // token to it.
-    if (tp() && !step.stop && max_tokens - emitted.size() == 1) {
-      if (!deepseek.session().EvaluatePending(&error))
-        ThrowEvaluationError(deepseek.session(), "DSpark decode", error);
-      deepseek.set_position(deepseek.session().Position());
-    }
+    if (!step.stop)
+      EvaluateBeforeLastToken(deepseek, max_tokens - emitted.size());
     const auto stats_after = deepseek.session().DsparkStatistics();
     step.draft_rounds = stats_after.steps - stats_before.steps;
     step.draft_tokens =
@@ -1168,7 +1164,7 @@ public:
 
   [[nodiscard]] std::vector<TextDecodeStep> DecodeBatch(
       std::span<const TextRunnerDecode> decodes) const override {
-    if (decodes.size() < 2 || decodes.size() > 8) {
+    if (decodes.size() < 2 || decodes.size() > kMaxDecodeWidth) {
       return TextModelRunner::DecodeBatch(decodes);
     }
     if (std::any_of(decodes.begin(), decodes.end(), [&](const auto& item) {
@@ -1282,12 +1278,18 @@ public:
       step.lookup_accepted_tokens =
           stats_after.lookup_accepted - stats_before[index].lookup_accepted;
     }
+    // After every member's tokens: an evaluation replaces the batch's logits.
+    for (std::size_t index = 0; index < decodes.size(); ++index) {
+      if (!steps[index].stop && !steps[index].failure)
+        EvaluateBeforeLastToken(
+            *states[index], decodes[index].max_tokens - emitted[index].size());
+    }
     return steps;
   }
 
   void AdvanceBatch(
       std::span<const TextRunnerAdvance> advances) const override {
-    // A TP2 rank evaluates one session at a time (ds41_decoder_eval_joint).
+    // The single tokens of a pair's sessions, whose ranks run each alone.
     if (tp()) {
       TextModelRunner::AdvanceBatch(advances);
       return;
@@ -1351,8 +1353,10 @@ public:
   // cycle.
   [[nodiscard]] std::optional<std::uint32_t> PlanDecodeStep(
       TextRunnerState&, std::size_t max_tokens, const sampling::SamplerState&,
-      std::size_t) const override {
-    if (max_tokens < 2)
+      std::size_t occupancy) const override {
+    // The ranks agree on a step's rows themselves (share_tp_block), so a plan
+    // only says that they can. A batch also takes a member's last token.
+    if (max_tokens < 2 && occupancy < 2)
       return std::nullopt;
     return 1u;
   }
@@ -1360,6 +1364,11 @@ public:
       TextRunnerState& state, std::size_t max_tokens,
       sampling::SamplerState& sampler, std::uint32_t) const override {
     return DecodeStep(state, max_tokens, sampler);
+  }
+  [[nodiscard]] std::vector<TextDecodeStep> DecodeBatchPlanned(
+      std::span<const TextRunnerDecode> decodes, std::optional<std::uint32_t>,
+      std::span<const std::uint32_t>) const override {
+    return DecodeBatch(decodes);
   }
 
   [[nodiscard]] std::string TpModelIdentity() const override {
@@ -1422,6 +1431,21 @@ private:
     if (logits.empty())
       throw std::runtime_error("DeepSeek token selection failed: " + error);
     return sampling::CollectLogprobs(logits, token, sampler.config().logprobs);
+  }
+
+  // A TP2 pair takes a request's last token in a step of its own
+  // (TpMirroredRunner::DecodeStep), and rank 0 alone then selects: the
+  // cycle's unevaluated last token evaluates here, on both ranks, and the
+  // position counts it, since rank 1's advance only adds the advanced token to
+  // it. `left`: the tokens the request may still take.
+  void EvaluateBeforeLastToken(DeepSeekTextRunnerState& deepseek,
+                               std::size_t left) const {
+    if (!tp() || left != 1)
+      return;
+    std::string error;
+    if (!deepseek.session().EvaluatePending(&error))
+      ThrowEvaluationError(deepseek.session(), "DSpark decode", error);
+    deepseek.set_position(deepseek.session().Position());
   }
 
   [[nodiscard]] bool tp() const noexcept {
@@ -1767,7 +1791,7 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
                     " prefill_batch=" + std::to_string(model->PrefillBatch()) +
                     " prefill_exchange=2";
       if (use_dspark)
-        tp_identity += " dspark_exchange=2";
+        tp_identity += " dspark_exchange=3";
       // Each rank encodes a request's images itself.
       if (vision)
         tp_identity += " vision=" + vision->identity();

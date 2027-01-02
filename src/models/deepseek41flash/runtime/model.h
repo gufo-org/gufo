@@ -1,6 +1,7 @@
 #ifndef GUFO_MODELS_DEEPSEEK_V41_FLASH_RUNTIME_MODEL_H_
 #define GUFO_MODELS_DEEPSEEK_V41_FLASH_RUNTIME_MODEL_H_
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <gufo/ext/text.hpp>
@@ -427,6 +428,31 @@ int ds41_decoder_eval(ds41_decoder* decoder, const int* tokens, uint32_t n,
 int ds41_decoder_eval_prompt(ds41_decoder* decoder, const int* tokens,
                              uint32_t n, uint32_t prompt_end, float* logits,
                              uint32_t logit_rows);
+/* The fewest rows that take a prompt pass's batched kernels in every layer.
+ * Fewer take a decode step's in some, which round otherwise. */
+inline constexpr uint32_t DS41_MIN_PASS_ROWS = 16;
+/* Where a pass of a prompt from `begin` ends that could reach `end`, when the
+ * next passes stop at `stop` (a checkpoint, or the prompt's end) on the way to
+ * `prompt_end` (0: every decoder row runs). Budgets, other requests and read
+ * times move `end`, and the reply must not depend on them: a pass that does not
+ * reach `stop` ends earlier rather than leave it fewer than DS41_MIN_PASS_ROWS
+ * rows, and never divides the rows that the decoder layers replay. It takes no
+ * more passes. */
+constexpr uint64_t ds41_prefill_pass_end(uint64_t begin, uint64_t end,
+                                         uint64_t stop, uint64_t prompt_end) {
+  if (end >= stop)
+    return stop;
+  uint64_t last = stop > DS41_MIN_PASS_ROWS ? stop - DS41_MIN_PASS_ROWS : 0;
+  if (prompt_end != 0)
+    last = std::min<uint64_t>(last, prompt_end > DS41_DECODER_REPLAY_ROWS
+                                        ? prompt_end - DS41_DECODER_REPLAY_ROWS
+                                        : 0);
+  /* An even position, which the cache can capture inside a pass: as a pass end
+   * of its own it would divide some runs and not others. */
+  last -= last % 2;
+  /* A budget this small has to end the pass somewhere. */
+  return end > last && last >= begin + DS41_MIN_PASS_ROWS ? last : end;
+}
 /* In-pass captures. An evaluation that passes or ends at one of these
  * ascending positions keeps the encoder layers' window rings aside as an
  * evaluation ending there would leave them; they stay set, and held, until

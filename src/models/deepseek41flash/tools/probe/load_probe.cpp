@@ -115,6 +115,87 @@ ds41_decoder* Prefill(ds41_engine* engine, const std::vector<int>& prompt,
   return d;
 }
 
+/* --split-check LEN:W,W,...[/LEN:W,W,...]: reads a prompt of LEN pseudo-random
+ * tokens in passes of these widths (the last one takes the rest), as the
+ * session reads prompts, then `steps` tokens more. Each split's logits are
+ * compared bit for bit with those of the first split of the same length. */
+int SplitProbe(ds41_engine* engine, const char* spec, uint32_t context) {
+  constexpr uint32_t kSteps = 4;
+  const std::size_t vocab = (std::size_t)ds41_engine_vocab_size(engine);
+  uint32_t reference_len = 0;
+  std::vector<std::vector<float>> reference;
+  int differing = 0;
+  for (const char* p = spec; *p;) {
+    char* end = nullptr;
+    const auto len = (uint32_t)std::strtoul(p, &end, 10);
+    std::vector<uint32_t> widths;
+    while (*end == ':' || *end == ',')
+      widths.push_back((uint32_t)std::strtoul(end + 1, &end, 10));
+    p = *end == '/' ? end + 1 : end;
+    if (len == 0 || (*end != 0 && *end != '/'))
+      return 2;
+    std::vector<int> prompt(len);
+    uint32_t state = len;
+    for (int& token : prompt) {
+      state = state * 1664525u + 1013904223u;
+      token = 1000 + (int)((state >> 8) % 60000);
+    }
+    ds41_decoder* d =
+        ds41_decoder_create(engine, std::max(context, len + kSteps + 1));
+    if (!d)
+      return 1;
+    std::vector<std::vector<float>> rows(1 + kSteps, std::vector<float>(vocab));
+    std::string taken;
+    const auto begin = std::chrono::steady_clock::now();
+    for (uint32_t at = 0, i = 0; at < len; ++i) {
+      uint32_t n = std::min(len - at, ds41_decoder_batch_capacity(d));
+      if (i < widths.size() && widths[i])
+        n = std::min(n, widths[i]);
+      const bool kept = at + n + DS41_DECODER_REPLAY_ROWS > len;
+      if (ds41_decoder_eval_prompt(d, prompt.data() + at, n, len,
+                                   rows[0].data(), kept ? 1 : 0) != 0)
+        return 1;
+      at += n;
+      taken += (taken.empty() ? "" : "+") + std::to_string(n);
+    }
+    const double seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - begin)
+            .count();
+    for (uint32_t step = 0; step < kSteps; ++step) {
+      const int token = Argmax(rows[step].data(), vocab);
+      if (ds41_decoder_step(d, token, rows[step + 1].data(), nullptr,
+                            nullptr) != 0)
+        return 1;
+    }
+    ds41_decoder_destroy(d);
+    if (len != reference_len) {
+      reference_len = len;
+      reference = rows;
+      std::printf("%u tokens: %s in %.2f s is the reference\n", len,
+                  taken.c_str(), seconds);
+      continue;
+    }
+    std::string result = "same";
+    for (uint32_t r = 0; r < rows.size(); ++r) {
+      if (std::memcmp(rows[r].data(), reference[r].data(),
+                      vocab * sizeof(float)) == 0)
+        continue;
+      float most = 0;
+      for (std::size_t v = 0; v < vocab; ++v)
+        most = std::max(most, std::fabs(rows[r][v] - reference[r][v]));
+      result = "DIFFERS from row " + std::to_string(r) + ", by up to " +
+               std::to_string(most);
+      ++differing;
+      break;
+    }
+    std::printf("%u tokens: %s in %.2f s %s\n", len, taken.c_str(), seconds,
+                result.c_str());
+    std::fflush(stdout);
+  }
+  std::printf("%d splits differ\n", differing);
+  return differing ? 1 : 0;
+}
+
 /* --joint-check N: N sessions (prefixes of the prompt) run speculative
  * cycles of 1 to 6 rows each, as one joint evaluation and each on its own
  * decoder; every row's logits must match bit for bit. The timings compare
@@ -754,6 +835,7 @@ int main(int argc, char** argv) {
   int joint_check = 0;
   int joint_cycles = 24;
   uint32_t joint_rows = DS41_DECODER_MAX_JOINT;
+  const char* split_check = nullptr;
   const char* dspark = nullptr;
   int dspark_generate = 0;
   const char* dspark_dump = nullptr;
@@ -784,6 +866,9 @@ int main(int argc, char** argv) {
       out_dir = argv[++i];
     } else if (std::strcmp(argv[i], "--spec-check") == 0 && i + 1 < argc) {
       spec_check = std::atoi(argv[++i]);
+      upload = true;
+    } else if (std::strcmp(argv[i], "--split-check") == 0 && i + 1 < argc) {
+      split_check = argv[++i];
       upload = true;
     } else if (std::strcmp(argv[i], "--joint-check") == 0 && i + 1 < argc) {
       joint_check = std::atoi(argv[++i]);
@@ -840,6 +925,7 @@ int main(int argc, char** argv) {
         "[--out DIR]] [--replay-check ROWS] [--exact-prefill] "
         "[--stream-experts [--expert-cache-bytes N]] "
         "[--spec-check CYCLES [--spec-width W] | --spec-bench N | "
+        "--split-check LEN:WIDTH,...[/LEN:WIDTH,...] | "
         "--joint-check SESSIONS [--joint-cycles N] [--joint-rows N] | "
         "--dspark FILE "
         "--dspark-generate N [--dspark-sweep] | --dspark FILE --dspark-dump "
@@ -895,6 +981,8 @@ int main(int argc, char** argv) {
       ds41_tokens_free(&tokens);
     }
   }
+  if (split_check)
+    return SplitProbe(engine, split_check, context);
   if (decode && replay_check) {
     std::vector<int> ids;
     for (const char* p = decode; *p;) {

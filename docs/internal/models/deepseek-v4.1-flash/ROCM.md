@@ -217,7 +217,18 @@ the FFN's close expands it again in registers before adding its own update.
 On a fresh 20K-token document, routed FP16 kernels take about half of the
 time, dense FP16 projections a fifth, and expert read stalls, attention and
 the HC state passes the rest. The FP16 kernels sum in weight-row order, so
-batched logits don't depend on the batch size.
+batched logits don't depend on the batch size, from 16 rows on.
+
+**Where a pass ends.** A pass of fewer than 16 rows runs some layers on a decode
+step's kernels, which round otherwise. Where a pass ends depends on the other
+requests and on read times, so `ds41_prefill_pass_end` keeps the reply from
+depending on it: a pass that stops short of a checkpoint or of the prompt's end
+leaves at least 16 rows before it, and never divides the 140 rows that the
+decoder layers replay. It moves a pass's end by up to 140 tokens and takes no
+more passes. The cache plans its checkpoints from the same ends
+(`ContinuationAdapter::PlanPrefill`), so none of its own choice falls among
+those rows either. A stretch that is itself shorter, such as the last three tokens
+after the server's checkpoint, is the same pass whatever runs beside it.
 
 ## TP2 pair
 
@@ -286,6 +297,13 @@ rows also runs the whole shared down projection, before the mid exchange
 (`ds41_tp::shared_down_rank`). The other rank gets its half of those output rows
 in place of the shared SwiGLU rows. Holding the matrices whole takes 0.25 GB
 of `Q8_0` more on that rank; without room for them each rank keeps its half.
+
+**Several sessions.** A pair verifies up to eight sessions, 16 rows, in one pass
+like one host (`ds41_decoder_eval_joint`), with and without a drafter: rank 0
+sends one instruction for the batch, and each exchange carries all its rows.
+Each rank caps a session's copied rows by what both know of the others, not by
+how many drafts the rank with the drafter kept (`Cycle::most`). A request's last
+token may still take a step of its own.
 
 Prefill runs 8,192-row passes (the RAM cache's grid
 checkpoints keep to their ends and halves) and overlaps each gather with the
@@ -414,7 +432,7 @@ oracle ([QUALITY.md](QUALITY.md)).
 | `dspark_reference.py`, `vision_reference.py` | Oracles for one DSpark draft and the vision encoder |
 | `engram_split.py` | Sets the shard position an Engram table records |
 | `pack_expert_tails.py`, `expert_histogram.py` | The two expert-store sidecars above |
-| `ds41_load_probe` | Memory plan; teacher-forced logits (`--decode IDS [--batch] --out DIR`); `--spec-check`, `--joint-check`, `--replay-check`, `--dspark-dump` |
+| `ds41_load_probe` | Memory plan; teacher-forced logits (`--decode IDS [--batch] --out DIR`); `--spec-check`, `--joint-check`, `--replay-check`, `--split-check`, `--dspark-dump` |
 | `ds41_f16_bench`, `ds41_gemv_bench`, `ds41_vision_probe` | Batched (FP16) and single-token kernel benchmarks; vision encoder dumps |
 
 The oracle needs PyTorch; Gufo's development shell has it, built for an older
