@@ -142,16 +142,36 @@ std::unique_ptr<NgramTable> NgramTable::Open(
     platform::PlatformFile file, std::uint64_t file_offset, std::uint64_t rows,
     std::uint32_t row_dim, core::GgmlType type, std::string* error_msg,
     bool resident) {
-  const bool blocked = type == core::GgmlType::kIQ4_NL ||
-                       type == core::GgmlType::kQ8_0 ||
-                       type == core::GgmlType::kQ5_0;
-  const std::size_t block = blocked ? 32 : 1;
-  const std::size_t block_bytes = type == core::GgmlType::kIQ4_NL ? 18
-                                  : type == core::GgmlType::kQ8_0 ? 34
-                                  : type == core::GgmlType::kQ5_0 ? 22
-                                                                  : 2;
-  if ((!blocked && type != core::GgmlType::kBF16) || row_dim == 0 ||
-      row_dim % block != 0) {
+  // Storage geometry per accepted format: weights per block and bytes per
+  // block. The legacy quants pack 32 weights per block; the K-quants pack
+  // 256-weight superblocks. A zero block marks a format with no geometry.
+  std::size_t block = 0;
+  std::size_t block_bytes = 0;
+  switch (type) {
+    case core::GgmlType::kIQ4_NL:
+      block = 32;
+      block_bytes = 18;
+      break;
+    case core::GgmlType::kQ8_0:
+      block = 32;
+      block_bytes = 34;
+      break;
+    case core::GgmlType::kQ4_K:
+      block = 256;
+      block_bytes = 144;
+      break;
+    case core::GgmlType::kQ5_0:
+      block = 32;
+      block_bytes = 22;
+      break;
+    case core::GgmlType::kBF16:
+      block = 1;
+      block_bytes = 2;
+      break;
+    default:
+      break;
+  }
+  if (block == 0 || row_dim == 0 || row_dim % block != 0) {
     if (error_msg != nullptr) {
       *error_msg = "unsupported n-gram table format";
     }
@@ -387,6 +407,8 @@ void NgramTable::DecodeRow(const std::uint8_t* src, float* dst,
     gufo::quant::DequantizeIQ4_NL(src, dst, row_dim_);
   } else if (type_ == core::GgmlType::kQ8_0) {
     gufo::quant::DequantizeQ8_0(src, dst, row_dim_);
+  } else if (type_ == core::GgmlType::kQ4_K) {
+    gufo::quant::DequantizeQ4_K(src, dst, row_dim_);
   } else if (type_ == core::GgmlType::kQ5_0) {
     gufo::quant::DequantizeQ5_0(src, dst, row_dim_);
   } else {
