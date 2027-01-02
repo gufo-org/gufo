@@ -9,6 +9,8 @@
 # configuration that drops any of these fails the build; CTest repeats it
 # against the configured executables.
 
+cmake_minimum_required(VERSION 3.21)
+
 foreach(var FFMPEG FFPROBE WORK_DIR)
   if(NOT DEFINED ${var})
     message(FATAL_ERROR "check_ffmpeg: ${var} is not set")
@@ -51,6 +53,10 @@ function(listed_names kind out_var)
     elseif(table AND line MATCHES "^ *[^ ]+ +([^ ]+)")
       string(REPLACE "," ";" row "${CMAKE_MATCH_1}")
       list(APPEND names ${row})
+    elseif(kind STREQUAL "filters" AND line MATCHES "^ *[^ ]+ +([^ ]+) +[^ ]+->[^ ]+")
+      # FFmpeg 6.1 omits the separator. Only filter rows have an I/O column
+      # such as V->V, so the legend cannot contribute a name.
+      list(APPEND names "${CMAKE_MATCH_1}")
     endif()
   endforeach()
   set(${out_var} "${names}" PARENT_SCOPE)
