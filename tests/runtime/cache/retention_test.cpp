@@ -1716,6 +1716,71 @@ void RecordTurnoverAdmitsOptionalCopies() {
     assert(f.policy.Size() == 4);
   }
 }
+// One busy conversation with many retained turns beside two that wait for their
+// next turn (#2788). Each busy turn publishes its prompt boundary, then offers
+// the optional full-prompt retry copy and generated frontier. The next turn
+// extends the reply.
+struct BusyBesideIdle {
+  static constexpr std::size_t kLimit = 16;
+  Fixture f{kLimit};
+  // The last prompt boundary, and that prompt with its reply.
+  std::vector<Token> busy, reply{1, 1};
+  const std::vector<Token> idle{7, 7, 7, 7}, single{5, 5, 5};
+  BusyBesideIdle() {
+    f.Add({7, 7});
+    f.Add(idle);
+    f.Add(single);
+  }
+  void Turn() {
+    busy = reply;
+    busy.push_back(2);
+    f.Add(busy);
+    reply = busy;
+    reply.push_back(3);
+    Offer(reply, RetentionPurpose::kRetry, false);
+    reply.push_back(4);
+    Offer(reply, RetentionPurpose::kContinuation, true);
+  }
+  void Offer(const std::vector<Token>& tokens, RetentionPurpose purpose,
+             bool optional_frontier) {
+    RetentionRequest request{tokens, {1}, {}, purpose};
+    request.stable = busy.size();
+    request.optional_frontier = optional_frontier;
+    (void)f.policy.Admit(request,
+                         [&] { return IndexCheckpoint(f.ledger, tokens); });
+  }
+  // Every conversation continues past its last retained boundary.
+  bool AllCached() {
+    for (auto next : {busy, idle, single}) {
+      const auto boundary = next.size();
+      next.push_back(9);
+      if (f.Cached(next) != boundary)
+        return false;
+    }
+    return true;
+  }
+};
+void RecordPressureKeepsAJustFinishedTurn() {
+  // A full table takes the oldest covered turns. The finished turn keeps its
+  // prompt boundary, whatever happens to its optional copies.
+  BusyBesideIdle b;
+  while (b.f.policy.Size() < BusyBesideIdle::kLimit)
+    b.Turn();
+  for (int i = 0; i < 4; ++i) {
+    b.Turn();
+    assert(b.AllCached());
+  }
+}
+void IdleLastCopyOutlivesOldCoveredTurns() {
+  // Each optional copy is worth one turn's tail. It never costs a waiting
+  // conversation its only checkpoint while another one holds old turns that
+  // deeper checkpoints cover.
+  BusyBesideIdle b;
+  for (std::size_t i = 0; i < 4 * BusyBesideIdle::kLimit; ++i) {
+    b.Turn();
+    assert(b.AllCached());
+  }
+}
 void RecentCoveredTurnsSurviveOlderHistory() {
   PressureFixture f;
   const auto whole = Conversation(1, 32);
@@ -1855,5 +1920,7 @@ int main() {
   ShortWindowCheckpointsAreCheap();
   PinDuringCaptureRefusesRecord();
   RecordTurnoverAdmitsOptionalCopies();
+  RecordPressureKeepsAJustFinishedTurn();
+  IdleLastCopyOutlivesOldCoveredTurns();
   DiskCaptureKeepsPrefixesWithoutDiskCopy();
 }
