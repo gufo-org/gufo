@@ -33,14 +33,14 @@ fn nearest(value: f64) -> i32 {
 
 /// The OpenAI start image's side on the grid, at least 32.
 pub fn grid(side: i32) -> i32 {
-    (nearest(f64::from(side) / 32.0) * 32).max(32)
+    nearest(f64::from(side) / 32.0).saturating_mul(32).max(32)
 }
 
 /// About a megapixel at the ratio of the last reference image.
 pub fn reference(width: i32, height: i32) -> (i32, i32) {
     let ratio = f64::from(width) / f64::from(height);
     let w = (1024.0 * 1024.0 * ratio).sqrt();
-    (nearest(w / 32.0) * 32, nearest(w / ratio / 32.0) * 32)
+    (nearest(w / 32.0).saturating_mul(32), nearest(w / ratio / 32.0).saturating_mul(32))
 }
 
 /// sdapi `InitCanvas`: the init image's canvas on the grid, scaled down to
@@ -64,5 +64,5 @@ pub fn init_canvas(width: i32, height: i32) -> (i32, i32) {
 /// sdapi: the missing side for one given `side`, keeping the init image's
 /// `from`:`to` aspect ratio.
 pub fn other(side: i32, from: i32, to: i32) -> i32 {
-    (nearest(f64::from(side) * f64::from(to) / f64::from(from) / 32.0) * 32).max(32)
+    nearest(f64::from(side) * f64::from(to) / f64::from(from) / 32.0).saturating_mul(32).max(32)
 }
