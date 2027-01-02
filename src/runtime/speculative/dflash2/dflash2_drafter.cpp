@@ -16,6 +16,7 @@
 #include "src/runtime/hip/weight_upload.hpp"
 #include "src/runtime/speculative/dflash2/dflash2_drafter_kernels.hpp"
 #include "src/runtime/speculative/dflash2/dflash2_drafter_q8.hpp"
+#include "src/runtime/speculative/dflash2/dflash2_popsieve.hpp"
 
 namespace gufo::speculative {
 namespace {
@@ -32,7 +33,7 @@ using core::GgmlType;
 using core::GgufReader;
 using core::GgufTensorInfo;
 
-/// A weight matrix: Q8_0 (q8::Gemv8's int8 WMMA GEMV) or a K-quant of the
+/// A weight matrix: Q8_0 (q8::Gemv8NQ's int8 WMMA GEMV) or a K-quant of the
 /// Q4_K_M recipe (Q4_K, Q6_K: d2::GemvK). Activations are F16, quantized to
 /// int8 per 32 values by the GEMVs.
 struct Mat {
@@ -110,15 +111,17 @@ private:
   ::gufo::hip::CountingSink* counter = nullptr;
   std::unique_ptr<::gufo::hip::WeightUpload> upload;
   std::size_t total = 0;
-  // The target head's rows the drafter scores: the text vocabulary rounded up
-  // to 16. A draft-only Q2_K copy of them (head2, made at load) shortlists
-  // d2::kShortlist rows per draft row; their exact logits come from the
-  // target's Q8_0 rows.
+  // PopSieve Hadamard 1-bit index of the target's Q8_0 head (built at load):
+  // shortlists `stage1_count` chunk-strided candidates per draft row across
+  // all batch sizes (1..64), which are then rescored directly with the
+  // target's exact Q8_0 rows.
   int head_rows = 0;
-  void* head2 = nullptr;
-  static constexpr int kShortlistRows = 32;  // head rows of the Q2_K path
+  int stage1_count = 0;
+  void* pop_head_buf = nullptr;
+  void* pop_scratch = nullptr;
+  d2::PopSieveHead pop_head{};
   _Float16* hc16 = nullptr;  // the head's rows, compacted: [S * B][E]
-  float *cand_v = nullptr, *cand_x = nullptr;
+  float* cand_x = nullptr;
   int* cand_i = nullptr;
 
   struct Layer {
@@ -131,12 +134,11 @@ private:
   const float *enc_norm = nullptr, *out_norm = nullptr;
 
   // block scratch: kSessions blocks of B rows
-  float *x, *h, *q, *k, *v, *y, *g, *u, *coef, *hid, *logits, *wsa, *tk_ws,
-      *tk_vals, *mask, *d_conf;
+  float *x, *h, *q, *k, *v, *y, *g, *u, *coef, *hid, *wsa, *tk_vals, *mask,
+      *d_conf;
   int *tk_ids, *d_anchor, *d_pos, *d_tok;
   _Float16 *h16, *a16, *o16;
-  float* xs;    // per-32 activation sums of the Q4_K GEMV
-  float* xs16;  // per-16 activation sums of the Q2_K GEMV
+  float* xs;  // per-32 activation sums of the Q4_K GEMV
   // the selector's codebook rows of every block row's candidates and of the
   // anchors, F32
   float *succ_f, *pred_f, *panc_f;
@@ -242,7 +244,7 @@ private:
           d2::q8::Gemv8NQ(s, cnt, p, mm, k, yy, rows, qa8, qs8);
         } else {
           d2::GemvK(s, static_cast<int>(type), cnt, p, mm, k, x16, yy, rows, qa,
-                    qs, xs, xs16, kquant);
+                    qs, xs, kquant);
           kquant = true;
         }
       }
@@ -289,6 +291,8 @@ void ShapeImpl<S>::Load(std::unique_ptr<GgufReader> r_,
   counter = sink;
   const GgufReader& r = *reader;
   target = t;
+  if (t.vocab < d2::kTopK)
+    throw std::runtime_error("dflash2: target vocab smaller than top-k");
   head_rows = (t.vocab + 15) / 16 * 16;
   {
     const auto* emb = r.FindTensor("selector_predecessor.weight");
@@ -352,16 +356,16 @@ void ShapeImpl<S>::Load(std::unique_ptr<GgufReader> r_,
   u = Alloc<float>(R * S::FF);
   coef = Alloc<float>(R * S::ConvCoef);
   hid = Alloc<float>(R * d2::kRank);
-  logits = Alloc<float>(R * static_cast<std::size_t>(head_rows));
-  head2 = Alloc<char>(static_cast<std::size_t>(head_rows) * (kE / 256) * 84);
+  stage1_count = d2::PopSieveStage1Count(t.vocab);
+  pop_head_buf = Alloc<char>(d2::PopSieveHeadBytes(t.vocab, kE));
+  pop_scratch = Alloc<char>(d2::PopSieveScratchBytes(kE));
   if (counter == nullptr)
-    d2::Q8ToQ2K(nullptr, t.output, head_rows, kE, head2);
-  cand_v = Alloc<float>(R * d2::kShortlist);
-  cand_x = Alloc<float>(R * d2::kShortlist);
-  cand_i = Alloc<int>(R * d2::kShortlist);
+    pop_head =
+        d2::BuildPopSieveHead<S>(nullptr, t.output, t.vocab, pop_head_buf);
+  cand_x = Alloc<float>(R * static_cast<std::size_t>(stage1_count));
+  cand_i = Alloc<int>(R * static_cast<std::size_t>(stage1_count));
   wsa = Alloc<float>(static_cast<std::size_t>(S::H) * d2::kAttnSplits * B *
                      (d2::kHead + 2));
-  tk_ws = Alloc<float>(d2::TopKWorkspace(static_cast<int>(R), head_rows));
   tk_vals = Alloc<float>(R * d2::kTopK);
   tk_ids = Alloc<int>(R * d2::kTopK);
   mask = Alloc<float>(kE);
@@ -375,7 +379,6 @@ void ShapeImpl<S>::Load(std::unique_ptr<GgufReader> r_,
   qs8 = Alloc<float>(64 * (kMaxK / 32));
   qs = Alloc<float>(64 * (kMaxK / 32));
   xs = Alloc<float>(64 * (kMaxK / 32));
-  xs16 = Alloc<float>(64 * (kMaxK / 16));
   f16 = Alloc<_Float16>(static_cast<std::size_t>(kInjectRows) * S::Feat);
   c16 = Alloc<_Float16>(static_cast<std::size_t>(kInjectRows) * kE);
   c = Alloc<float>(static_cast<std::size_t>(kInjectRows) * kE);
@@ -683,10 +686,10 @@ void ShapeImpl<S>::ProposeBatch(hipStream_t s, std::span<Request> req) {
   // The head and the selector read only the rows proposals come from:
   // proposal j of session g comes from block row j + 1, so session g needs
   // rows 1..n_g of its block (compacted, session after session; one session's
-  // rows are already contiguous). Up to kShortlistRows rows: a shortlist from
-  // the Q2_K copy, its exact Q8_0 logits, the best 16. More rows make the
-  // 2-bit GEMV compute bound (64 rows: 4.2 ms against 2.7 for the Q8_0 head),
-  // so they take the Q8_0 head's top 16 directly.
+  // rows are already contiguous). For every batch size (1..64), PopSieve
+  // produces `stage1_count` chunk-strided candidates per row (bit-identical
+  // across batch sizes), Rescore evaluates exact Q8_0 logits on those
+  // candidates, and Top16OfList selects the 16 best for the selector walk.
   int off[kSessions] = {};
   int hrows = 0;
   for (int gi = 0; gi < ns; ++gi) {
@@ -704,23 +707,11 @@ void ShapeImpl<S>::ProposeBatch(hipStream_t s, std::span<Request> req) {
               "head rows");
     hh = hc16;
   }
-  if (hrows <= kShortlistRows) {
-    const void* wh = head2;
-    float* yl = logits;
-    d2::GemvK(s, static_cast<int>(GgmlType::kQ2_K), 1, &wh, &head_rows, kE, hh,
-              &yl, hrows, qa, qs, xs, xs16);
-    d2::TopK(s, logits, head_rows, target.vocab, hrows, tk_ws, cand_v, cand_i,
-             d2::kShortlist);
-    d2::Rescore<S>(s, target.output, hh, cand_i, hrows, cand_x);
-    d2::Top16OfList(s, cand_x, cand_i, hrows, tk_vals, tk_ids);
-  } else {
-    d2::q8::Gemv8(s, target.output, head_rows, kE, hh, logits, hrows, qa, qs);
-    d2::TopK(s, logits, head_rows, target.vocab, hrows, tk_ws, tk_vals, tk_ids);
-  }
-  // the selector's K-quant GEMV reads the Q2_K head's int8 copy of the rows
-  // (the Q8_0 head path quantizes them in its own format)
-  Gemv(s, sel_hidden, d2::kRank, kE, hh, hid, hrows,
-       hrows <= kShortlistRows && AllK({&sel_hidden}));
+  d2::PopSieveShortlist<S>(s, pop_head, hh, hrows, pop_scratch, cand_i);
+  d2::Rescore<S>(s, target.output, hh, cand_i, hrows, cand_x, stage1_count,
+                 target.vocab);
+  d2::Top16OfList(s, cand_x, cand_i, hrows, tk_vals, tk_ids, stage1_count);
+  Gemv(s, sel_hidden, d2::kRank, kE, hh, hid, hrows, false);
   // the codebook rows the walk reads, dequantized: every candidate's
   // successor and predecessor rows and the anchors' predecessor rows
   d2::q8::EmbedRows(s, scb.type, scb.w, d2::kRank, tk_ids, hrows * d2::kTopK,

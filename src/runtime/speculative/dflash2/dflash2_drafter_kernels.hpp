@@ -1,7 +1,7 @@
 // Kernels of the DFlash2 drafter (dflash2_drafter.hpp). The shape-dependent
 // kernels are templates of a drafter Shape, instantiated for the shapes in
-// dflash2_drafter_shape.hpp; the GEMVs, top-k and the selector take runtime
-// sizes.
+// dflash2_drafter_shape.hpp; the GEMVs, shortlist rescoring/top-16 and the
+// selector take runtime sizes.
 #pragma once
 
 #include <hip/hip_runtime.h>
@@ -13,8 +13,7 @@
 
 namespace gufo::speculative::dflash2 {
 
-inline constexpr int kHead = 128, kTopK = 16, kRank = 256,
-                     kShortlist = 64;  // head rows rescored exactly per row
+inline constexpr int kHead = 128, kTopK = 16, kRank = 256;
 
 /// A producer's int8 copy of its output for the next K-quant GemvK (the
 /// tiles, scales and block sums k_quant_act writes from the same F16 values;
@@ -120,22 +119,16 @@ inline int AttnSplits(int nkeys) {
 template<class S>
 void Attn(hipStream_t s, const AttnArgs& a);
 
-/// Top `kout` (16 or kShortlist) (value, id) of each of `rows` rows of
-/// `ld`-strided logits over columns [0, n), largest first (ties: lower id).
-/// ws: TopKWorkspace(rows, n) floats.
-void TopK(hipStream_t s, const float* logits, int ld, int n, int rows,
-          float* ws, float* vals, int* ids, int kout = kTopK);
-inline std::size_t TopKWorkspace(int rows, int n) {
-  return static_cast<std::size_t>(rows) * ((n + 31) / 32);
-}
-/// out[r][c] = Q8_0 head row ids[r][c] . h[r] (F16 [rows][E]), c <
-/// kShortlist.
+/// out[r][c] = Q8_0 head row ids[r][c] . h[r] (F16 [rows][E]), c < per_row.
+/// Invalid or out-of-range IDs (< 0, or >= vocab when vocab >= 0) write -inf.
 template<class S>
 void Rescore(hipStream_t s, const void* head, const _Float16* h, const int* ids,
-             int rows, float* out);
-/// The 16 best (value, id) of each row's kShortlist pairs.
+             int rows, float* out, int per_row, int vocab = -1);
+/// The 16 best (value, id) of each row's `per_row` pairs. Invalid entries
+/// (id < 0 or NaN value) are ignored; if fewer than 16 valid entries exist,
+/// remaining slots receive (-inf, 0x7fffffff).
 void Top16OfList(hipStream_t s, const float* v, const int* id, int rows,
-                 float* vals, int* ids);
+                 float* vals, int* ids, int per_row);
 
 /// The candidate path walk of one block per session: for proposal j (0..n-1),
 /// score[c] = cap * tanh((vals[j][c] + <P[pred] * hid[j], S[ids[j][c]]>) /
@@ -171,21 +164,14 @@ void Select(hipStream_t s, float cap, const SelectBatch& b);
 
 inline constexpr int kMaxGemvMats = 12;
 /// y[i][r][m] = W_i[m] . x[r] for n (<= kMaxGemvMats) matrices of one K-quant
-/// type (ggml 10: Q2_K in Q8ToQ2K's tiled layout, 12: Q4_K, 14: Q6_K) and one
-/// input: x F16 [nrows (1..64)][k] (k % 256 == 0, m % 16 == 0) quantized to
-/// int8 per 32 values (qa: nrows padded to 16 x k bytes, qs and xs: as many
-/// floats / 32, xs16 twice that), int8 WMMA products. `quantized`: qa, qs and
-/// xs already hold x (a GemvK of the same input just before, or a producer's
-/// KqOut; Q2_K also needs its xs16).
+/// type (ggml 12: Q4_K, 14: Q6_K) and one input: x F16 [nrows (1..64)][k]
+/// (k % 256 == 0, m % 16 == 0) quantized to int8 per 32 values (qa: nrows
+/// padded to 16 x k bytes, qs and xs: as many floats / 32), int8 WMMA
+/// products. `quantized`: qa, qs and xs already hold x (a GemvK of the same
+/// input just before, or a producer's KqOut).
 void GemvK(hipStream_t s, int type, int n, const void* const* w, const int* m,
            int k, const _Float16* x, float* const* y, int nrows, void* qa,
-           float* qs, float* xs, float* xs16, bool quantized = false);
-
-/// Requantizes Q8_0 rows [rows][k] to Q2_K (k % 256 == 0, rows % 16 == 0; 84
-/// bytes per 256), plain rounding: a draft-only copy that only ranks
-/// candidates. Tiled per 16 rows and superblock (1344 bytes): the 2-bit bytes
-/// [half][row][32], the scale bytes [half][row][8], then d, dmin [row].
-void Q8ToQ2K(hipStream_t s, const void* src, int rows, int k, void* dst);
+           float* qs, float* xs, bool quantized = false);
 
 /// dst[i] = float(src[i]), i < n.
 void ToFloat(hipStream_t s, const _Float16* src, std::size_t n, float* dst);

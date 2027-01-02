@@ -1,6 +1,5 @@
-// The DFlash2 drafter's int8 WMMA GEMVs (d2::GemvK: Q4_K, Q6_K, Q2_K) against
-// a CPU decode of each format, its draft-only Q8_0 -> Q2_K head copy against
-// the Q8_0 rows, and its block attention of every shape against a CPU
+// The DFlash2 drafter's int8 WMMA GEMVs (d2::GemvK: Q4_K, Q6_K) against a CPU
+// decode of each format, and its block attention of every shape against a CPU
 // softmax. No model: random blocks, activations and caches.
 //
 //   dflash2_kernels_test
@@ -58,10 +57,10 @@ void F2H(float f, std::uint8_t* p) {
 }
 
 int BlockBytes(int type) {
-  return type == 12 ? 144 : type == 14 ? 210 : type == 10 ? 84 : 34;
+  return type == 12 ? 144 : 210;
 }
 
-// ggml's dequantization of one 256-value block (Q8_0: 32 values).
+// ggml's dequantization of one 256-value block.
 void Decode(int type, const std::uint8_t* b, float* y) {
   if (type == 12) {  // Q4_K
     const float d = H2F(b), dmin = H2F(b + 2);
@@ -81,7 +80,7 @@ void Decode(int type, const std::uint8_t* b, float* y) {
         y[32 * j + l] = d * sc * ((j % 2) ? byte >> 4 : byte & 15) - dmin * m;
       }
     }
-  } else if (type == 14) {  // Q6_K
+  } else {  // Q6_K
     const std::uint8_t* ql = b;
     const std::uint8_t* qh = b + 128;
     const auto* sc = reinterpret_cast<const std::int8_t*>(b + 192);
@@ -101,75 +100,33 @@ void Decode(int type, const std::uint8_t* b, float* y) {
         y[128 * n + l + 64] = d * sc[8 * n + is + 4] * q3;
         y[128 * n + l + 96] = d * sc[8 * n + is + 6] * q4;
       }
-  } else if (type == 10) {  // Q2_K
-    const std::uint8_t* sc = b;
-    const std::uint8_t* q = b + 16;
-    const float d = H2F(b + 80), dmin = H2F(b + 82);
-    for (int v = 0; v < 256; ++v) {
-      const int n = v / 128, j = (v % 128) / 32, l = v % 32, g = v / 16;
-      const int qv = (q[32 * n + l] >> (2 * j)) & 3;
-      y[v] = d * (sc[g] & 15) * qv - dmin * (sc[g] >> 4);
-    }
-  } else {  // Q8_0
-    const float d = H2F(b);
-    for (int i = 0; i < 32; ++i)
-      y[i] = d * static_cast<std::int8_t>(b[2 + i]);
   }
 }
 
 std::vector<std::uint8_t> RandomBlocks(int type, int m, int k,
                                        std::mt19937& rng) {
-  const int bb = BlockBytes(type), per = type == 8 ? 32 : 256;
-  std::vector<std::uint8_t> w(static_cast<std::size_t>(m) * (k / per) * bb);
+  const int bb = BlockBytes(type);
+  std::vector<std::uint8_t> w(static_cast<std::size_t>(m) * (k / 256) * bb);
   for (auto& x : w)
     x = static_cast<std::uint8_t>(rng());
   std::uniform_real_distribution<float> scale(0.002f, 0.02f);
   for (std::size_t o = 0; o < w.size(); o += bb) {
-    if (type == 12 || type == 10) {
-      const int at = type == 12 ? 0 : 80;
-      F2H(scale(rng), &w[o + at]);
-      F2H(scale(rng), &w[o + at + 2]);
+    if (type == 12) {
+      F2H(scale(rng), &w[o]);
+      F2H(scale(rng), &w[o + 2]);
     } else {
-      F2H(scale(rng), &w[o + (type == 14 ? 208 : 0)]);
+      F2H(scale(rng), &w[o + 208]);
     }
   }
   return w;
 }
 
-// Row-major Q2_K blocks <-> the drafter's tiled head layout (d2::Q8ToQ2K).
-std::vector<std::uint8_t> TileQ2K(const std::vector<std::uint8_t>& w, int m,
-                                  int k, bool untile) {
-  const int nsb = k / 256;
-  std::vector<std::uint8_t> o(w.size());
-  for (int r = 0; r < m; ++r)
-    for (int sb = 0; sb < nsb; ++sb) {
-      const std::size_t row = (static_cast<std::size_t>(r) * nsb + sb) * 84;
-      const std::size_t tile =
-          (static_cast<std::size_t>(r / 16) * nsb + sb) * 16 * 84;
-      const int rr = r % 16;
-      auto map = [&](int at) -> std::size_t {  // offset in the tile
-        if (at < 16)
-          return 1024 + (at / 8) * 128 + rr * 8 + at % 8;
-        if (at < 80)
-          return ((at - 16) / 32) * 512 + rr * 32 + (at - 16) % 32;
-        return 1280 + rr * 4 + (at - 80);
-      };
-      for (int at = 0; at < 84; ++at) {
-        if (untile)
-          o[row + at] = w[tile + map(at)];
-        else
-          o[tile + map(at)] = w[row + at];
-      }
-    }
-  return o;
-}
-
 std::vector<float> Dequant(int type, const std::vector<std::uint8_t>& w, int m,
                            int k) {
-  const int bb = BlockBytes(type), per = type == 8 ? 32 : 256;
+  const int bb = BlockBytes(type);
   std::vector<float> y(static_cast<std::size_t>(m) * k);
-  for (std::size_t b = 0; b < y.size() / per; ++b)
-    Decode(type, &w[b * bb], &y[b * per]);
+  for (std::size_t b = 0; b < y.size() / 256; ++b)
+    Decode(type, &w[b * bb], &y[b * 256]);
   return y;
 }
 
@@ -184,12 +141,11 @@ double RelErr(const std::vector<float>& a, const std::vector<double>& ref) {
 
 struct Scratch {
   void* qa;
-  float *qs, *xs, *xs16;
+  float *qs, *xs;
   Scratch() {
     Hip(hipMalloc(&qa, 64 * 9216));
     Hip(hipMalloc(reinterpret_cast<void**>(&qs), 64 * 9216 / 32 * 4));
     Hip(hipMalloc(reinterpret_cast<void**>(&xs), 64 * 9216 / 32 * 4));
-    Hip(hipMalloc(reinterpret_cast<void**>(&xs16), 64 * 9216 / 16 * 4));
   }
 };
 
@@ -220,13 +176,8 @@ double CheckGemv(int type, int m, int k, int rows, std::mt19937& rng,
   Hip(hipMalloc(reinterpret_cast<void**>(&dy), ref.size() * 4));
   Hip(hipMemcpy(dw, w.data(), w.size(), hipMemcpyHostToDevice));
   Hip(hipMemcpy(dx, x.data(), x.size() * 2, hipMemcpyHostToDevice));
-  if (type == 10) {
-    const auto tiled = TileQ2K(w, m, k, false);
-    Hip(hipMemcpy(dw, tiled.data(), w.size(), hipMemcpyHostToDevice));
-  }
   const void* wp = dw;
-  d2::GemvK(nullptr, type, 1, &wp, &m, k, dx, &dy, rows, sc.qa, sc.qs, sc.xs,
-            sc.xs16);
+  d2::GemvK(nullptr, type, 1, &wp, &m, k, dx, &dy, rows, sc.qa, sc.qs, sc.xs);
   std::vector<float> y(ref.size());
   Hip(hipMemcpy(y.data(), dy, y.size() * 4, hipMemcpyDeviceToHost));
   (void)hipFree(dw);
@@ -350,50 +301,6 @@ double CheckAttn(int pos, int first, int cap, int window, std::mt19937& rng,
                   static_cast<void*>(ws), static_cast<void*>(dpos)})
     (void)hipFree(p);
   return err;
-}
-
-// d2::TopK (16 and kShortlist) of random rows against a CPU sort (larger
-// first, then lower id; values rounded to 1/64 for ties). Returns the
-// mismatches.
-int CheckTopK(int rows, int n, std::mt19937& rng) {
-  std::normal_distribution<float> nd(0.f, 1.f);
-  std::vector<float> x(static_cast<std::size_t>(rows) * n);
-  for (auto& v : x)
-    v = std::round(nd(rng) * 64.f) / 64.f;  // ties
-  float *dx, *ws, *vals;
-  int* ids;
-  Hip(hipMalloc(reinterpret_cast<void**>(&dx), x.size() * 4));
-  Hip(hipMalloc(reinterpret_cast<void**>(&ws),
-                d2::TopKWorkspace(rows, n) * sizeof(float)));
-  Hip(hipMalloc(reinterpret_cast<void**>(&vals),
-                static_cast<std::size_t>(rows) * d2::kShortlist * 4));
-  Hip(hipMalloc(reinterpret_cast<void**>(&ids),
-                static_cast<std::size_t>(rows) * d2::kShortlist * 4));
-  Hip(hipMemcpy(dx, x.data(), x.size() * 4, hipMemcpyHostToDevice));
-  int bad = 0;
-  for (const int kout : {d2::kTopK, d2::kShortlist}) {
-    d2::TopK(nullptr, dx, n, n, rows, ws, vals, ids, kout);
-    std::vector<float> v(static_cast<std::size_t>(rows) * kout);
-    std::vector<int> id(v.size());
-    Hip(hipMemcpy(v.data(), vals, v.size() * 4, hipMemcpyDeviceToHost));
-    Hip(hipMemcpy(id.data(), ids, id.size() * 4, hipMemcpyDeviceToHost));
-    for (int r = 0; r < rows; ++r) {
-      std::vector<int> o(static_cast<std::size_t>(n));
-      for (int i = 0; i < n; ++i)
-        o[i] = i;
-      const float* xr = &x[static_cast<std::size_t>(r) * n];
-      std::partial_sort(o.begin(), o.begin() + kout, o.end(),
-                        [&](int a, int b) {
-                          return xr[a] > xr[b] || (xr[a] == xr[b] && a < b);
-                        });
-      for (int k = 0; k < kout; ++k)
-        bad += id[r * kout + k] != o[k] || v[r * kout + k] != xr[o[k]];
-    }
-  }
-  for (void* p : {static_cast<void*>(dx), static_cast<void*>(ws),
-                  static_cast<void*>(vals), static_cast<void*>(ids)})
-    (void)hipFree(p);
-  return bad;
 }
 
 // Dflash2Drafter::Admit and RingFirst: the host bookkeeping of a ring with
@@ -631,7 +538,7 @@ int main() {
   struct Shape {
     int m, k;
   } shapes[] = {{576, 2304}, {2304, 6912}, {1024, 2304}, {208, 2304}};
-  for (const int type : {12, 14, 10})
+  for (const int type : {12, 14})
     for (const auto& s : shapes)
       for (const int rows : {1, 8, 40}) {
         const double e = CheckGemv(type, s.m, s.k, rows, rng, sc);
@@ -641,39 +548,6 @@ int main() {
                 e);
       }
 
-  // The Q2_K head copy: its own decode matches the GEMV, and it stays close
-  // enough to the Q8_0 rows to rank candidates (plain rounding of 2-bit
-  // values: about a third of each row's norm).
-  {
-    const int m = 256, k = 2304;
-    std::normal_distribution<float> nd(0.f, 1.f);
-    std::vector<std::uint8_t> q8(static_cast<std::size_t>(m) * (k / 32) * 34);
-    for (std::size_t o = 0; o < q8.size(); o += 34) {
-      F2H(0.01f, &q8[o]);
-      for (int i = 0; i < 32; ++i)
-        q8[o + 2 + i] = static_cast<std::uint8_t>(static_cast<std::int8_t>(
-            std::max(-127.f, std::min(127.f, std::round(40.f * nd(rng))))));
-    }
-    void *d8, *d2k;
-    Hip(hipMalloc(&d8, q8.size()));
-    Hip(hipMalloc(&d2k, static_cast<std::size_t>(m) * (k / 256) * 84));
-    Hip(hipMemcpy(d8, q8.data(), q8.size(), hipMemcpyHostToDevice));
-    d2::Q8ToQ2K(nullptr, d8, m, k, d2k);
-    std::vector<std::uint8_t> q2(static_cast<std::size_t>(m) * (k / 256) * 84);
-    Hip(hipMemcpy(q2.data(), d2k, q2.size(), hipMemcpyDeviceToHost));
-    const auto a = Dequant(8, q8, m, k),
-               b = Dequant(10, TileQ2K(q2, m, k, true), m, k);
-    double num = 0, den = 0;
-    for (std::size_t i = 0; i < a.size(); ++i) {
-      num += (a[i] - b[i]) * (a[i] - b[i]);
-      den += a[i] * a[i];
-    }
-    const double e = std::sqrt(num / den);
-    std::printf("q8 -> q2_k head copy: rel err %.3f\n", e);
-    REQUIRE(e < 0.45, "q2_k copy rel err %.3f", e);
-    (void)hipFree(d8);
-    (void)hipFree(d2k);
-  }
   // attention: short context, a ring wrap, the full window, a late first row
   struct At {
     int pos, first, cap;
@@ -728,11 +602,6 @@ int main() {
                 t.n, t.cap, t.pinned, t.sink, bad, 16 * d2::Shape2048x16::Q);
     REQUIRE(bad == 0, "ring store n %d sink %d/%d: %d differ", t.n, t.pinned,
             t.sink, bad);
-  }
-  for (const int rows : {1, 8, 24}) {
-    const int bad = CheckTopK(rows, 200058, rng);
-    std::printf("topk rows %d: %d mismatches\n", rows, bad);
-    REQUIRE(bad == 0, "topk rows %d: %d mismatches", rows, bad);
   }
   std::printf(g_fail ? "FAILED (%d)\n" : "ALL PASS\n", g_fail);
   return g_fail ? 1 : 0;

@@ -654,12 +654,14 @@ if (ENGINE_ENABLE_HIP)
     src/runtime/speculative/dflash2/dflash2_drafter.cpp
     src/runtime/speculative/dflash2/dflash2_drafter_kernels.hip
     src/runtime/speculative/dflash2/dflash2_drafter_q8.hip
+    src/runtime/speculative/dflash2/dflash2_popsieve.hip
   )
   # The DFlash2 drafter's kernels (experimental/dflash2_drafter.hpp) keep the
   # -O3 they had as Inkling 2 Mini's own.
   set_property(SOURCE
     src/runtime/speculative/dflash2/dflash2_drafter_kernels.hip
     src/runtime/speculative/dflash2/dflash2_drafter_q8.hip
+    src/runtime/speculative/dflash2/dflash2_popsieve.hip
     APPEND PROPERTY COMPILE_OPTIONS
     "${GUFO_CLANG_OPTION}-O3;-Wno-unused-command-line-argument")
   target_compile_definitions(gufo_core PUBLIC ENGINE_ENABLE_HIP=1)

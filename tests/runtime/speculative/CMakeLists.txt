@@ -17,3 +17,8 @@ add_executable(dflash2_kernels_test dflash2_kernels_test.cpp)
 target_link_libraries(dflash2_kernels_test PRIVATE gufo_core)
 add_test(NAME dflash2_kernels_test COMMAND dflash2_kernels_test)
 set_tests_properties(dflash2_kernels_test PROPERTIES LABELS "hip;gpu;rdna35;core-gpu")
+
+add_executable(dflash2_popsieve_test dflash2_popsieve_test.cpp)
+target_link_libraries(dflash2_popsieve_test PRIVATE gufo_core)
+add_test(NAME dflash2_popsieve_test COMMAND dflash2_popsieve_test)
+set_tests_properties(dflash2_popsieve_test PROPERTIES LABELS "hip;gpu;rdna35;core-gpu")
