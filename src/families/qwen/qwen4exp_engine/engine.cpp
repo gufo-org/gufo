@@ -714,10 +714,7 @@ void Session::ResetDraftPolicy() {
   lookup_.BeginRequest();
   view_lookup_.BeginRequest();
   ResetThinkCloseCache();
-  copy_rows_ = 0;
-  copy_streak_ = 0;
-  copy_trust_ = 1.0F;
-  copied_ = false;
+  ResetCopies();
   // Sampled widths learn within the request only: a seeded request replays
   // the same widths, and so the same text, whatever ran before it.
   ResetSampledDraftPolicy();
@@ -1152,10 +1149,7 @@ bool Session::SyncImpl(
   lookup_.BeginRequest();
   view_lookup_.BeginRequest();
   ResetThinkCloseCache();
-  copy_rows_ = 0;
-  copy_streak_ = 0;
-  copy_trust_ = 1.0F;
-  copied_ = false;
+  ResetCopies();
   ResetSampledDraftPolicy();
   if (!valid_)
     Reset();
@@ -1261,6 +1255,8 @@ struct Session::PendingDecode {
   std::uint32_t policy_concurrency{0};
   /// A copy-only cycle here may verify more than max_speculative() rows.
   bool wide{false};
+  /// The chain is verified as a prompt pass (Executor::ReadCopies).
+  bool read{false};
   /// DFlash2 proposes this cycle's drafts (D2Append); their positions'
   /// top-candidate probabilities feed the acceptance calibration.
   bool d2{false};
@@ -2054,10 +2050,13 @@ bool Session::PrepareDecode(const DecodeRequest& request,
                   (gpu_greedy || (sampled && sampler.config().seed < 0 &&
                                   rocm::Executor::CanCompactWideVerification(
                                       sampler, exec.max_copy_rows())));
+  // Long copies are read as a prompt is, unless a batch decodes beside them.
+  const std::uint32_t read_rows =
+      pending->wide && occupancy <= 1 ? PrepareCopyRead(sampler) : 0;
   const std::size_t wide_rows =
       pending->wide
           ? level_rows(std::min<std::size_t>(
-                {max_tokens, room, exec.max_copy_rows(),
+                {max_tokens, room, std::max(read_rows, exec.max_copy_rows()),
                  std::max<std::size_t>(copy_rows_, exec.max_speculative())}))
           : 0;
   if (wide_rows > pending->lookup_cap)
@@ -2071,6 +2070,7 @@ bool Session::PrepareDecode(const DecodeRequest& request,
   pending->copying = copied_ && trusted;
   if (AppendLookup(*pending, stop_at_eos, 3, sampled && !trusted,
                    d2 && !trusted)) {
+    pending->read = read_rows != 0 && pending->chain.size() > kCopyReadFrom;
     return defer_head || d2 || DraftCatchUp(anchor, false, error_msg);
   }
   pending->lookup_cap = std::min(pending->lookup_cap, cap);
@@ -2252,6 +2252,10 @@ bool Session::FinishDecode(const DecodeRequest& request,
                  std::span(chain).subspan(1), error_msg, next)) {
     return false;
   }
+  const auto screened_row = [&](std::uint32_t i) {
+    return pending.read ? exec.ReadCopiedRow(i)
+                        : exec.ReadScreenedRow(pending.batch_offset + i);
+  };
   std::uint32_t keep = 1;
   std::optional<std::int32_t> correction;
   std::optional<std::int32_t> stop_token;
@@ -2303,10 +2307,9 @@ bool Session::FinishDecode(const DecodeRequest& request,
         walk.Accept(static_cast<sampling::TokenId>(chain[i]));
       if (screened) {
         const auto index = static_cast<std::uint32_t>(i);
-        if (auto distribution = DecideScreened(
-                ScreenedDistribution, walk,
-                exec.ReadScreenedRow(pending.batch_offset + index),
-                pending.screened_pass, index))
+        if (auto distribution =
+                DecideScreened(ScreenedDistribution, walk, screened_row(index),
+                               pending.screened_pass, index))
           return distribution;
         const auto row = full_row(index);
         return row ? std::optional(walk.Distribution(*row)) : std::nullopt;
@@ -2354,9 +2357,8 @@ bool Session::FinishDecode(const DecodeRequest& request,
   while (!sampled && keep < k) {
     if (screened) {
       const auto draw = sampler.SaveDrawState();
-      auto token = DrawScreened(
-          sampler, exec.ReadScreenedRow(pending.batch_offset + keep - 1),
-          pending.screened_pass, keep - 1);
+      auto token = DrawScreened(sampler, screened_row(keep - 1),
+                                pending.screened_pass, keep - 1);
       if (!token) {
         const auto row = full_row(keep - 1);
         if (!row)
@@ -2433,11 +2435,17 @@ bool Session::FinishDecode(const DecodeRequest& request,
           std::span<const float>(raw).subspan((keep - 1) * vocab, vocab),
           *stop_token, sampler.config().logprobs);
   }
-  D2Commit(false, base, keep, pending.batch_offset);
   float* row =
       gpu_verification && !cpu_rows && !screened ? MutableLogits() : nullptr;
-  if (!exec.Rollback(*session_, keep, error_msg, shared ? nullptr : row))
-    return false;
+  if (pending.read) {
+    if (!exec.KeepCopies(*session_, keep, error_msg))
+      return false;
+    D2Commit(true, base, keep);
+  } else {
+    D2Commit(false, base, keep, pending.batch_offset);
+    if (!exec.Rollback(*session_, keep, error_msg, shared ? nullptr : row))
+      return false;
+  }
   if (shared && row)
     logits_ = {row + (keep - 1) * vocab, vocab};
   // Both greedy paths choose the first finite maximum.
@@ -2470,10 +2478,15 @@ bool Session::FinishDecode(const DecodeRequest& request,
     std::copy_n(verify_logits_.data() + (keep - 1) * vocab, vocab,
                 MutableLogits());
   }
-  KeepScreenedRow(pending.screened_pass, keep - 1, pending.batch_offset);
-  // A drafterless session's base follows its last row, as one-token steps
-  // leave it.
-  hidden_base_ = MtpEnabled() || D2Enabled() ? base : base + keep - 1;
+  if (!pending.read) {
+    KeepScreenedRow(pending.screened_pass, keep - 1, pending.batch_offset);
+    // A drafterless session's base follows its last row, as one-token steps
+    // leave it.
+    hidden_base_ = MtpEnabled() || D2Enabled() ? base : base + keep - 1;
+  } else {
+    KeepCopiedRow(pending.screened_pass, keep - 1);
+    hidden_base_ = base + keep - std::min(keep, exec.max_speculative());
+  }
   tokens_.insert(tokens_.end(), chain.begin(), chain.begin() + keep);
   result->tokens.assign(chain.begin(), chain.begin() + keep);
   stats_.cycles += 1;
@@ -2499,19 +2512,9 @@ bool Session::FinishDecode(const DecodeRequest& request,
                     0.3F * static_cast<float>(keep - 1 - mtp_accepted) /
                         static_cast<float>(pending.lookup);
     // Only a copy-only cycle that may verify wide sets the width
-    // (PrepareDecode): two whole copies in a row at the current width
-    // double it, and any rejected copy returns it to the ordinary width.
-    if (mtp_drafts == 0 && pending.wide) {
-      const auto width = std::max(copy_rows_, exec.max_speculative());
-      if (keep < k) {
-        copy_rows_ = exec.max_speculative();
-        copy_streak_ = 0;
-      } else if (k >= width && ++copy_streak_ >= 2) {
-        copy_rows_ = std::min(
-            2 * width, std::max(exec.max_copy_rows(), exec.max_speculative()));
-        copy_streak_ = 0;
-      }
-    }
+    // (PrepareDecode).
+    if (mtp_drafts == 0 && pending.wide)
+      ObserveCopyWidth(k, keep, sampler);
   }
   for (std::uint32_t i = 0; pending.backoff && i < keep; ++i)
     draft_length_.ObserveArToken();
@@ -2588,7 +2591,11 @@ bool Session::DecodeStep(std::size_t max_tokens,
   auto& exec = *model_->executor_;
   if (D2Enabled())
     exec.ClearDflashFeatures(false);
-  if (pending.chain.size() > exec.max_verify()) {
+  if (pending.read) {
+    if (!ReadCopyChain(sampler, pending.chain, error_msg))
+      return false;
+    pending.screened_pass = exec.ScreenedPass(*session_);
+  } else if (pending.chain.size() > exec.max_verify()) {
     // A wide copy (PrepareDecode).
     if (!pending.gpu_verification)
       verify_logits_.resize(std::max(

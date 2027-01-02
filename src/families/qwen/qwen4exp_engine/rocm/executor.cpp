@@ -2156,9 +2156,20 @@ std::size_t Executor::SessionBytes(core::SessionMode mode,
          RollbackBytes(rollback_depth);
 }
 
-std::size_t Executor::DeferredScratchBytes() const {
+std::size_t Executor::MutableBytes() const {
   const auto& c = config();
   const auto& heads = model_->trunk_heads();
+  const auto linear = c.num_layers - c.num_layers / c.full_attention_interval;
+  const auto conv =
+      std::size_t{c.ssm_conv_kernel - 1} * heads.SsmConvChannels();
+  const auto state = std::size_t{heads.ssm_v} * heads.ssm_dim * heads.ssm_dim;
+  const auto ple =
+      c.ple_layer >= 0 ? std::size_t{c.PleConvHistory()} * c.HcDim() : 0;
+  return (linear * (conv + state) + ple) * sizeof(float);
+}
+
+std::size_t Executor::DeferredScratchBytes() const {
+  const auto& c = config();
   std::size_t bytes = batch_logits_ == nullptr
                           ? BatchLogitRows() * c.vocab_size * sizeof(float)
                           : 0;
@@ -2179,13 +2190,7 @@ std::size_t Executor::DeferredScratchBytes() const {
     const auto size = BatchAttentionSize();
     bytes += 2 * size.table + size.partials + size.lists + size.counts;
   }
-  const auto linear = c.num_layers - c.num_layers / c.full_attention_interval;
-  const auto conv =
-      std::size_t{c.ssm_conv_kernel - 1} * heads.SsmConvChannels();
-  const auto state = std::size_t{heads.ssm_v} * heads.ssm_dim * heads.ssm_dim;
-  const auto ple =
-      c.ple_layer >= 0 ? std::size_t{c.PleConvHistory()} * c.HcDim() : 0;
-  const auto mutable_bytes = (linear * (conv + state) + ple) * sizeof(float);
+  const auto mutable_bytes = MutableBytes();
   // Slot 0 holds a pass's first in-pass checkpoint. A pass with more takes
   // the others only while it runs (ReleasePassCheckpointStorage).
   if (!checkpoint_storage_[0]) {
@@ -2199,6 +2204,8 @@ std::size_t Executor::DeferredScratchBytes() const {
   if (wide_segments > 1 + wide_segments_.size())
     bytes += (wide_segments - 1 - wide_segments_.size()) * WideSegmentFloats() *
              sizeof(float);
+  if (!copy_read_)
+    bytes += CopyReadBytes();
   // Committed spare blocks for captures, whether or not they exist yet.
   return bytes + SnapshotAllocator::SpareBytes(mutable_bytes);
 }

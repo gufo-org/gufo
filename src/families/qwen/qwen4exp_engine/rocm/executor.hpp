@@ -297,6 +297,8 @@ private:
   /// that pass's number (Executor::ScreenedPass).
   void* screen_inputs_{nullptr};
   std::uint64_t screen_pass_{0};
+  /// The copy read whose rows are being decided (Executor::ReadCopies), or 0.
+  std::uint64_t read_pass_{0};
   MtpState mtp_;
   Control* control_{nullptr};
   std::uint32_t blocks_{0};  ///< host shadow of Control::blocks
@@ -782,9 +784,44 @@ public:
                ? std::min({kWideRows, options_.max_batch, copy_rows_cap_})
                : 0;
   }
+  /// Most tokens of one copy read (ReadCopies). A pass of this size spends
+  /// three quarters of its time on its rows, so a longer one gains little,
+  /// and the rows kept for KeepCopies take memory.
+  static constexpr std::uint32_t kReadRows = 512;
+  /// Rows ReadCopies may take for `session`, or 0 where it cannot run: it
+  /// needs DFlash2, the screened head and MayReadCopies.
+  [[nodiscard]] std::uint32_t max_read_rows(const Session& session) const;
+  [[nodiscard]] std::uint32_t max_read_rows() const noexcept;
+  /// No adapter or second host, and the whole shared scratch is free: between
+  /// two layers of another session's prompt only kHookParkedRows of it are
+  /// parked, and that prompt's drafter features stay in place.
+  [[nodiscard]] bool MayReadCopies(const Session& session) const;
+  /// Memory of copy reads, which all sessions share.
+  [[nodiscard]] std::size_t CopyReadBytes() const;
+  /// Takes that memory right before the first read; false, and no reads from
+  /// then on, when there is none to spare.
+  [[nodiscard]] bool ReserveCopyRead(Session& session) const;
+  /// Reads `tokens` (the anchor and copied proposals) as one prompt pass and
+  /// scores every row's `plan` selection (ReadCopiedRow; ScreenedPass names
+  /// the pass). A prompt pass shares every layer's weights among its rows,
+  /// where ForwardWide repeats the work of a decode pass for each row. The
+  /// session then stands after all of them; KeepCopies cuts it back.
+  [[nodiscard]] bool ReadCopies(Session& session,
+                                std::span<const std::int32_t> tokens,
+                                const ScreenPlan& plan,
+                                std::string* error_msg) const;
+  [[nodiscard]] ScreenedRow ReadCopiedRow(std::uint32_t row) const;
+  /// Leaves the session after the first `keep` tokens of its last copy read,
+  /// whose last row becomes row 0 of the same ScreenedPass. Only the
+  /// recurrences run again, over the input rows that pass kept.
+  [[nodiscard]] bool KeepCopies(Session& session, std::uint32_t keep,
+                                std::string* error_msg) const;
   /// Caps max_copy_rows() before any session is created, so the wide
   /// rollback rows fit beside the configured sessions.
   void LimitCopyRows(std::uint32_t rows) noexcept { copy_rows_cap_ = rows; }
+  /// Caps a copy read (ReadCopies), before any session is created; 0: none.
+  /// DeferredScratchBytes counts its buffers, which the first one allocates.
+  void LimitReadRows(std::uint32_t rows) noexcept { read_rows_cap_ = rows; }
   /// Caps the pinned frontier rows of each session, before any is created.
   /// Zero keeps the frontier in ordinary host memory.
   void LimitFrontierRows(std::uint32_t rows) noexcept {
@@ -1137,6 +1174,33 @@ private:
   mutable std::array<std::size_t, kScreenRows> screen_used_{};
   mutable std::array<std::shared_ptr<const sampling::TokenBitmask>, kScreenRows>
       screen_allowed_;
+  /// ReadCopies: the recurrent state, histories and position before the pass,
+  /// its selections and kept rows (as the screen's, for kReadRows rows).
+  /// Allocated with the first one.
+  struct CopyRead;
+  mutable std::shared_ptr<CopyRead> copy_read_;
+  /// A screened row from the entries a launch kept, and how many of them the
+  /// host has to clear before the next one.
+  static ScreenedRow KeptRow(const qwen4exp_mmq_screen_entry* kept,
+                             std::size_t* written);
+  bool MoveReadState(Session& session, bool save, std::string* error) const;
+  /// Floats of every recurrent layer's state and history.
+  [[nodiscard]] std::size_t RecurrentFloats(const Session& session) const;
+  [[nodiscard]] std::size_t ReadRowBytes(const Session& session) const;
+  /// Where a copy read keeps layer `il`'s input rows, or past the last layer
+  /// the PLE rows.
+  [[nodiscard]] float* ReadInputRows(const Session& session,
+                                     std::size_t il) const;
+  bool KeepReadRows(const Session& session, std::size_t il, const float* rows,
+                    std::uint32_t n, std::string* error) const;
+  /// Notes where the session stands before a copy read.
+  bool StartCopyRead(Session& session, std::span<const std::int32_t> tokens,
+                     std::string* error) const;
+  bool ScreenCopies(const HiddenRows& rows, std::string* error) const;
+  /// The head input of a row of the session's undecided copy read, or null.
+  [[nodiscard]] const void* ReadInput(const Session& session,
+                                      std::uint64_t pass,
+                                      std::uint32_t row) const;
   /// Host and device views of ReadAllowedRow's tokens and logits.
   struct ScreenList;
   ScreenList* screen_list_host_{nullptr};
@@ -2066,6 +2130,7 @@ private:
   /// Rows of the pending wide verification, or 0.
   mutable std::uint32_t wide_rows_{0};
   std::uint32_t copy_rows_cap_{kWideRows};
+  mutable std::uint32_t read_rows_cap_{kReadRows};
   std::uint32_t frontier_rows_cap_{kMaxFrontierRows};
   /// DFlash2 feature rows (Options::dflash2_layers): decode, verification
   /// and batched passes (at most kWideRows rows), and prompt passes (their
@@ -2092,6 +2157,8 @@ private:
   mutable std::vector<std::vector<sampling::LogitCandidate>> wide_candidates_;
   bool EnsureWideSegments(std::uint32_t segments, std::string* error) const;
   [[nodiscard]] std::size_t WideSegmentFloats() const;
+  /// A session's recurrent states, convolution and PLE histories.
+  [[nodiscard]] std::size_t MutableBytes() const;
   bool ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
                         std::string* error) const;
   mutable const float* selected_logits_{nullptr};
@@ -2150,6 +2217,7 @@ private:
   mutable std::uint32_t counts_tokens_{0};
   /// The pass returns its hidden rows (Forward).
   mutable bool hidden_pass_{false};
+  mutable bool reading_copies_{false};
 
   std::int32_t* tiles_host_{nullptr};           ///< routed tile map staging
   std::size_t tiles_host_capacity_{0};          ///< entries of tiles_host_
@@ -2270,7 +2338,8 @@ private:
   mutable PendingCombine pending_combine_;
   mutable std::vector<std::uint32_t> hook_layers_;
   mutable std::function<void()> hook_;
-  mutable void* hook_park_{nullptr};  ///< parked rows; allocated on first use
+  mutable void* hook_park_{nullptr};    ///< parked rows; allocated on first use
+  mutable bool between_layers_{false};  ///< RunLayerHook runs the hook
   /// This pass reads its n-gram rows at its start rather than from a
   /// previous pass's prefetch.
   mutable bool ple_cold_{false};

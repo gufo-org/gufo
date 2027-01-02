@@ -612,6 +612,42 @@ void CheckBlockFrequencies(const qfn::MtpSurvival* survival) {
           "the survival fit never varied the chain length");
 }
 
+// A sampled copy is as long as a copy read (Executor::kReadRows), not only as
+// the drafters' blocks.
+void CheckLongCopy() {
+  constexpr std::size_t vocab = 4;
+  constexpr std::size_t length = 511;
+  sampling::SamplingConfig config;
+  config.temperature = 1.0F;
+  config.top_k = 1;
+  config.seed = 11;
+  for (const std::size_t wrong :
+       {length, std::size_t{0}, std::size_t{64}, std::size_t{300}}) {
+    sampling::SamplerState sampler(config);
+    std::vector<qfn::MtpProposal> proposals(length);
+    for (std::size_t i = 0; i < length; ++i) {
+      auto& proposal = proposals[i];
+      proposal.size = 1;
+      proposal.ids[0] = proposal.token =
+          static_cast<sampling::TokenId>(i % vocab);
+      proposal.probabilities[0] = proposal.probability = 1;
+    }
+    std::size_t rows = 0;
+    const auto verified = qfn::VerifyMtpBlock(
+        vocab, std::span<const qfn::MtpProposal>(proposals), sampler,
+        [&](std::size_t i) {
+          ++rows;
+          std::array<float, vocab> logits{};
+          logits[(i + (i == wrong ? 1 : 0)) % vocab] = 9;
+          return std::optional(sampler.Distribution(logits));
+        });
+    Require(verified && verified->accepted == wrong &&
+                rows == std::min(wrong + 1, length) &&
+                verified->residual.has_value() == (wrong < length),
+            "a long sampled copy was not kept up to its first wrong token");
+  }
+}
+
 void CheckVerificationBoundaries() {
   const std::array<float, 3> logits{0, -1, -2};
   const std::array<sampling::TokenId, 3> history{1, 1, 2};
@@ -664,6 +700,7 @@ void CheckVerificationBoundaries() {
 int main() {
   try {
     CheckVerificationBoundaries();
+    CheckLongCopy();
     CheckLengthController();
     CheckBatchBackoffRecovery();
     CheckOccupancyOverride();

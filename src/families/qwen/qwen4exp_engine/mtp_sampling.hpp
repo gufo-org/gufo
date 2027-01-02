@@ -238,12 +238,11 @@ template<typename Target>
 inline std::optional<BlockVerification> VerifyMtpBlock(
     std::size_t vocab, std::span<const MtpProposal> proposals,
     sampling::SamplerState& sampler, Target&& target) {
-  constexpr std::size_t kMax = 64;
   const std::size_t gamma = proposals.size();
-  if (gamma == 0 || gamma > kMax)
+  if (gamma == 0)
     throw std::invalid_argument("invalid MTP block length");
-  std::array<std::optional<sampling::SamplingDistribution>, kMax> rows;
-  std::array<double, kMax + 1> weight{};  // p_i, p_0 = 1
+  std::vector<std::optional<sampling::SamplingDistribution>> rows(gamma);
+  std::vector<double> weight(gamma + 1);  // p_i, p_0 = 1
   weight[0] = 1;
   std::size_t tau = 0;
   std::size_t evaluated = 0;

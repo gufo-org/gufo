@@ -218,24 +218,32 @@ bool Executor::ScreenedHead(std::uint32_t rows, float* bounds,
   return false;
 }
 
-ScreenedRow Executor::ReadScreenedRow(std::uint32_t row) const {
+/// One kept row; `written` receives how many entries the host has to clear.
+ScreenedRow Executor::KeptRow(const qwen4exp_mmq_screen_entry* kept,
+                              std::size_t* written) {
   ScreenedRow result;
-  if (row >= screen_used_.size())
-    return result;
-  const auto* kept = screen_kept_host_ + row * kKeptEntries;
   if (kept[0].row == kNoRow)
     return result;
   std::size_t used = 1;
   while (used < kKeptEntries && kept[used].row != kNoRow)
     ++used;
-  screen_used_[row] = used;
+  *written = used;
   result.threshold = kept[0].value;
-  result.allowed = screen_allowed_[row];
   result.complete = used < kKeptEntries;
   result.entries.reserve(used - 1);
   for (std::size_t i = 1; i < used; ++i)
     result.entries.push_back({kept[i].row, kept[i].value});
   SortEntries(result.entries);
+  return result;
+}
+
+ScreenedRow Executor::ReadScreenedRow(std::uint32_t row) const {
+  if (row >= screen_used_.size())
+    return {};
+  auto result =
+      KeptRow(screen_kept_host_ + row * kKeptEntries, &screen_used_[row]);
+  if (result.complete || !result.entries.empty())
+    result.allowed = screen_allowed_[row];
   return result;
 }
 
@@ -258,6 +266,8 @@ bool Executor::ScreenedHeadRow(const void* input, float* out,
 
 const void* Executor::ScreenedInput(const Session& session, std::uint64_t pass,
                                     std::uint32_t row) const {
+  if (const auto* read = ReadInput(session, pass, row))
+    return read;
   if (pass == 0 || session.screen_pass_ != pass || row >= kScreenRows ||
       session.screen_inputs_ == nullptr || screen_row_ == nullptr)
     return nullptr;

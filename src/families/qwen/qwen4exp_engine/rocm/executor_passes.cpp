@@ -163,7 +163,8 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
   const bool speculative =
       mode == ForwardMode::kVerify || mode == ForwardMode::kVerifyShared;
   PrefillPhase phase(mode == ForwardMode::kPrefill);
-  hidden_pass_ = hidden != nullptr;
+  // A copy read goes on from its rows: they take a prompt's arithmetic.
+  hidden_pass_ = hidden != nullptr && !reading_copies_;
   selected_logits_ = nullptr;
   wide_rows_ = 0;
   DropReadyQ8();
@@ -643,6 +644,11 @@ bool Executor::RunLayerHook(Session& session, std::string* error_msg) const {
     // outside any pass; prefill routes would also grow arenas a graph
     // capture forbids.
     PrefillPhase decode_phase(false);
+    struct Between {
+      bool& on;
+      ~Between() { on = false; }
+    } between{between_layers_};
+    between_layers_ = true;
     hook();
   }
   hook_ = std::move(hook);
@@ -840,6 +846,8 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
                                 il + 1 == c.num_layers && n_logits == 1 &&
                                 checkpoints.empty() && hidden == nullptr;
     if (l.linear) {
+      if (reading_copies_ && !KeepReadRows(session, il, s_.mixed, n, error_msg))
+        return false;
       GdnCheckpoint capture;
       for (const auto* checkpoint : checkpoints) {
         capture.state[capture.count] = checkpoint->state->linear_[il].state;
@@ -1069,10 +1077,11 @@ bool Executor::MixerInput(const DeviceLayer& l, std::uint32_t il,
                           std::string* error_msg) const {
   // Both stacked SSM projections consume the same F16 input. Avoid writing
   // unused F32/Q8 copies when the wide mixer can supply that input directly.
-  // A layer whose mixed read is a drafter feature keeps its F32 copy.
+  // A layer whose mixed read is a drafter feature keeps its F32 copy, and so
+  // does a copy read, which keeps these rows (KeepReadRows).
   const bool half_only =
       WideProjections(rows) && rows <= options_.max_batch && l.linear &&
-      !(options_.dflash2_mixed && DflashLayer(il)) &&
+      !(options_.dflash2_mixed && DflashLayer(il)) && !reading_copies_ &&
       DenseF16Route(l.ssm_in, rows) &&
       l.ssm_alpha_beta.type == GgmlType::kF16 &&
       l.ssm_alpha_beta.cols == l.ssm_in.cols && !HasMixerInputLora(l);

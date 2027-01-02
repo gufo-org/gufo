@@ -1250,6 +1250,9 @@ bool Executor::Ple(const DeviceLayer& l, Session& session, std::uint32_t n,
     RmsNormRows(s_.ple_gated, l.ple_norm_conv.f32(), s_.ple_norm, n, hc_dim,
                 c.hc_count, c.rms_eps, stream_);
   }
+  if (reading_copies_ &&
+      !KeepReadRows(session, session.linear_.size(), s_.ple_norm, n, error_msg))
+    return false;
   for (const auto* checkpoint : checkpoints)
     HistoryPrefix(s_.ple_norm, hc_dim, session.ple_history_,
                   checkpoint->state->ple_history_, checkpoint->tokens, hc_dim,
