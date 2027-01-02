@@ -2,11 +2,14 @@
 
 #include <hip/hip_runtime.h>
 
+#include <cstdlib>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
 
 #include "src/runtime/distributed/rdma_communicator.hpp"
+#include "src/runtime/distributed/striped_communicator.hpp"
 
 namespace gufo::distributed {
 namespace {
@@ -57,16 +60,60 @@ std::shared_ptr<TpCommunicator> CreatePairCommunicator(
   auto transport = std::make_shared<Transport>();
   transport->bootstrap = std::make_shared<PairBootstrap>(pair.bootstrap);
   std::string transport_error;
-  transport->communicator =
-      CreateRdmaCommunicator({.rank = pair.rank,
-                              .hip_device = device,
-                              .rdma_device = pair.rdma_device,
-                              .rdma_port = pair.rdma_port,
-                              .gid_index = pair.gid_index},
-                             *transport->bootstrap, &transport_error);
-  if (transport->communicator == nullptr) {
-    return fail("TP=2 communicator: " + transport_error);
+  // Multi-rail (env-gated): GUFO_TP_RDMA_RAILS="dev[:gid],dev[:gid],..."
+  // stripes exchange n over rail n %% count (the neuhaus/gufo multi-rail
+  // experiment adapted to this communicator).
+  std::vector<RdmaCommunicatorConfig> rail_configs;
+  if (const char* rails_env = std::getenv("GUFO_TP_RDMA_RAILS");
+      rails_env != nullptr && *rails_env != '\0') {
+    const std::string text(rails_env);
+    std::size_t start = 0;
+    while (start <= text.size()) {
+      const std::size_t comma = text.find(',', start);
+      const std::string item =
+          text.substr(start, comma == std::string::npos ? std::string::npos
+                                                        : comma - start);
+      if (!item.empty()) {
+        std::string rail_device = item;
+        std::optional<std::uint32_t> rail_gid = pair.gid_index;
+        const std::size_t colon = item.rfind(':');
+        if (colon != std::string::npos) {
+          rail_device = item.substr(0, colon);
+          rail_gid = static_cast<std::uint32_t>(
+              std::strtoul(item.c_str() + colon + 1, nullptr, 10));
+        }
+        rail_configs.push_back(
+            RdmaCommunicatorConfig{.rank = pair.rank,
+                                   .hip_device = device,
+                                   .rdma_device = rail_device,
+                                   .rdma_port = pair.rdma_port,
+                                   .gid_index = rail_gid});
+      }
+      if (comma == std::string::npos)
+        break;
+      start = comma + 1;
+    }
   }
+  if (rail_configs.empty()) {
+    rail_configs.push_back(
+        RdmaCommunicatorConfig{.rank = pair.rank,
+                               .hip_device = device,
+                               .rdma_device = pair.rdma_device,
+                               .rdma_port = pair.rdma_port,
+                               .gid_index = pair.gid_index});
+  }
+  std::vector<std::shared_ptr<TpCommunicator>> rails;
+  rails.reserve(rail_configs.size());
+  for (std::size_t i = 0; i < rail_configs.size(); ++i) {
+    auto rail = CreateRdmaCommunicator(rail_configs[i], *transport->bootstrap,
+                                       &transport_error);
+    if (rail == nullptr) {
+      return fail("TP=2 communicator rail " + std::to_string(i) + ": " +
+                  transport_error);
+    }
+    rails.push_back(std::move(rail));
+  }
+  transport->communicator = CreateStripedCommunicator(std::move(rails));
   TpCommunicator* communicator = transport->communicator.get();
   return {std::move(transport), communicator};
 }
