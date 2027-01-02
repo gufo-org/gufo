@@ -538,8 +538,6 @@ T* Take(hip::BufferSink& sink, std::size_t count, const char* what) {
 }
 
 constexpr std::size_t kScreenInputBytes = Config::kEmbd * sizeof(float);
-constexpr auto kSignWords =
-    static_cast<std::size_t>(Config::kVocab) * (hipk::kSignDims / 32);
 
 /// The down matrix of a relu2 FFN, which decode reads by columns; null in a
 /// block without one.
@@ -932,8 +930,6 @@ Engine::~Engine() {
   decode_scratch_.reset();
   for (void* p :
        {static_cast<void*>(mtp_hidden_), static_cast<void*>(draft_hidden_),
-        static_cast<void*>(sign_bits_), static_cast<void*>(sign_scale_),
-        static_cast<void*>(sign_dims_), static_cast<void*>(sign_spread_),
         static_cast<void*>(sl_ids_), static_cast<void*>(sl_logits_),
         static_cast<void*>(logs_), static_cast<void*>(cp_state_),
         static_cast<void*>(cp_conv_), static_cast<void*>(cp_logits_),
@@ -1137,10 +1133,8 @@ std::unique_ptr<Engine> Engine::Load(
     e->TakeBuffers(sink, stream);
     e->device_bytes_ += sink.bytes();
     e->pinned_bytes_ += sink.host_bytes();
-    if (e->mtp_loaded_)
-      e->BuildSignHead();
-    // Greedy and min-p rows (decode, batched decode, verification) screen
-    // the head with its sketch.
+    // Greedy/min-p verification and MTP draft shortlist screen the head with
+    // its Hadamard sketch.
     e->BuildScreenHead();
     e->host_out_->wait_gave_up = 0;
     e->waits_.gave_up = &e->host_dev_->wait_gave_up;
@@ -1221,10 +1215,6 @@ void Engine::TakeBuffers(hip::BufferSink& sink, bool stream,
     mtp_hidden_ =
         Take<float>(sink, static_cast<std::size_t>(kMaxVerifyRows) * C::kEmbd,
                     "MTP hidden");
-    sign_bits_ = Take<std::uint32_t>(sink, kSignWords, "sign head");
-    sign_scale_ = Take<float>(sink, C::kVocab, "sign head");
-    sign_dims_ = Take<std::int32_t>(sink, hipk::kSignDims, "sign head");
-    sign_spread_ = Take<float>(sink, hipk::kSignDims, "sign head");
     // Lane i of a batched draft at i (the single-session draft: lane 0).
     constexpr std::size_t kLanesShortlist =
         std::size_t{kMaxVerifyBatch} * kShortlist;
@@ -1233,8 +1223,7 @@ void Engine::TakeBuffers(hip::BufferSink& sink, bool stream,
     constexpr std::size_t kDraftHidden =
         std::size_t{kMaxVerifyRows} * kMaxVerifyBatch * C::kEmbd;
     draft_hidden_ = Take<float>(sink, kDraftHidden, "MTP hidden");
-    mtp_bytes_ +=
-        kSignWords * 4 + C::kVocab * 4 + kLanesShortlist * 8 + kDraftHidden * 4;
+    mtp_bytes_ += kLanesShortlist * 8 + kDraftHidden * 4;
   }
   {
     const int n = static_cast<int>(C::kVocab), k = static_cast<int>(C::kEmbd);
@@ -1421,53 +1410,6 @@ Engine::Need Engine::Count(std::size_t weights, std::size_t mtp_weights,
                            (counter.mtp_loaded_ ? 0 : kScreenInputBytes),
           .session_growth_bytes = growth,
           .streamed = stream};
-}
-
-void Engine::BuildSignHead() {
-  using C = Config;
-  // Drafts rank the vocabulary with the signs of the output head's strongest
-  // columns (1 bit a weight) and rescore the best kShortlist rows in Q8; every
-  // draft is still verified against the whole Q8 head.
-  // Each column's energy and then its sum, over every 16th row.
-  std::vector<float> energy(std::size_t{2} * C::kEmbd);
-  hipk::ColumnEnergy(stream_, output_, mtp_hidden_, mtp_hidden_ + C::kEmbd);
-  Check(
-      hipMemcpyAsync(energy.data(), mtp_hidden_, energy.size() * sizeof(float),
-                     hipMemcpyDeviceToHost, stream_),
-      "sign head");
-  Check(hipStreamSynchronize(stream_), "sign head");
-  std::vector<std::int32_t> dims(C::kEmbd);
-  std::iota(dims.begin(), dims.end(), 0);
-  std::stable_sort(dims.begin(), dims.end(),
-                   [&](int a, int b) { return energy[a] > energy[b]; });
-  dims.resize(hipk::kSignDims);
-  std::sort(dims.begin(), dims.begin() + hipk::kSignLead);
-  std::sort(dims.begin() + hipk::kSignLead, dims.end());
-  Check(hipMemcpyAsync(sign_dims_, dims.data(),
-                       dims.size() * sizeof(std::int32_t),
-                       hipMemcpyHostToDevice, stream_),
-        "sign head");
-  Check(hipStreamSynchronize(stream_), "sign head");
-  std::vector<float> spread;
-  for (const std::int32_t c : dims) {
-    constexpr float kSampled = static_cast<float>(C::kVocab) / 16.0F;
-    const float square = energy[static_cast<std::size_t>(c)] / kSampled;
-    const float mean =
-        energy[static_cast<std::size_t>(c) + C::kEmbd] / kSampled;
-    // Not zero for a constant column.
-    const float var = std::max(square - mean * mean, square / 1024.0F);
-    spread.push_back(var > 0.0F ? std::sqrt(var) : 1.0F);
-  }
-  Check(
-      hipMemcpyAsync(sign_spread_, spread.data(), spread.size() * sizeof(float),
-                     hipMemcpyHostToDevice, stream_),
-      "sign head");
-  Check(hipStreamSynchronize(stream_), "sign head");
-  hipk::BuildSignMatrix(stream_, output_, sign_dims_, sign_spread_, sign_bits_,
-                        sign_scale_);
-  sign_head_ = {sign_bits_, sign_scale_, sign_dims_, sign_spread_,
-                static_cast<int>(C::kVocab)};
-  Check(hipStreamSynchronize(stream_), "sign head");
 }
 
 void Engine::BuildScreenHead() {
@@ -4164,15 +4106,23 @@ void Engine::MtpDraft(Session& s, std::int32_t token, int step) {
   MtpRows(s, sc, nullptr, h, 1, mpos, hid, false, token);
   if (step == 0)
     s.mtp_rows_ = s.pos_;
-  hipk::SignScoresChunkTop(stream_, sign_head_, hid,
-                           kShortlist / hipk::ChunkCount(C::kVocab), sl_ids_);
-  hipk::GatherGemvQ8(stream_, output_, sl_ids_, kShortlist, hid, sl_logits_);
+  if (screen_head_.prefix != nullptr) {
+    hipk::ScreenDraftShortlist(stream_, screen_head_, hid, C::kEmbd, 1,
+                               kShortlist, screen_scratch_, sl_ids_,
+                               kShortlist);
+    hipk::GatherGemvQ8(stream_, output_, sl_ids_, kShortlist, hid, sl_logits_);
+  } else {
+    hipk::GemvQ8(stream_, output_, hid, C::kEmbd, batch_logits_, C::kVocab, 1,
+                 hipk::Epilogue::kStore);
+    hipk::TopRow(stream_, batch_logits_, C::kVocab, kMaxDraftTop, sl_ids_,
+                 sl_logits_);
+  }
 }
 
 Engine::DraftPick Engine::MtpDraftGreedy(Session& s, std::int32_t token,
                                          int step) {
   MtpDraft(s, token, step);
-  hipk::ShortlistPick(stream_, sl_logits_, sl_ids_, kShortlist,
+  hipk::ShortlistPick(stream_, sl_logits_, sl_ids_, DraftShortlistCount(),
                       &host_dev_->pick_token, &host_dev_->pick_prob);
   PrefetchNext(true);
   Synchronize("draft pick");
@@ -4184,11 +4134,12 @@ void Engine::MtpDraftTop(Session& s, std::int32_t token, int step, int k,
   if (k < 1 || k > kMaxDraftTop)
     throw std::logic_error("nemochonk: draft top count out of range");
   MtpDraft(s, token, step);
-  // Positions in the shortlist (ascending ids within each chunk; ties: the
-  // lower position), then their ids.
-  if (!hipk::TopRowMapSmall(stream_, sl_logits_, kShortlist, k, sl_ids_,
+  const int m = DraftShortlistCount();
+  // Positions in the shortlist (chunk-strided best per chunk; ties: lower
+  // position), then their ids.
+  if (!hipk::TopRowMapSmall(stream_, sl_logits_, m, k, sl_ids_,
                             host_dev_->top_ids, host_dev_->top_vals)) {
-    hipk::TopRow(stream_, sl_logits_, kShortlist, k, host_dev_->top_ids,
+    hipk::TopRow(stream_, sl_logits_, m, k, host_dev_->top_ids,
                  host_dev_->top_vals);
     hipk::MapIds(stream_, sl_ids_, host_dev_->top_ids, k);
   }
@@ -4311,14 +4262,20 @@ void Engine::MtpDraftBatch(std::span<Session* const> sessions,
   if (step == 0)
     for (int r = 0; r < n; ++r)
       sessions[r]->mtp_rows_ = sessions[r]->pos_;
-  for (int r = 0; r < n; r += hipk::kSignMaxLanes)
-    hipk::SignScoresChunkTopLanes(
-        st, sign_head_, hid + static_cast<std::size_t>(r) * ld, C::kEmbd,
-        std::min(n - r, hipk::kSignMaxLanes),
-        kShortlist / hipk::ChunkCount(C::kVocab),
-        sl_ids_ + static_cast<std::size_t>(r) * kShortlist, kShortlist);
-  hipk::GatherGemvQ8Lanes(st, output_, sl_ids_, kShortlist, hid, C::kEmbd, n,
-                          sl_logits_);
+  if (screen_head_.prefix != nullptr) {
+    hipk::ScreenDraftShortlist(st, screen_head_, hid, C::kEmbd, n, kShortlist,
+                               screen_scratch_, sl_ids_, kShortlist);
+    hipk::GatherGemvQ8Lanes(st, output_, sl_ids_, kShortlist, hid, C::kEmbd, n,
+                            sl_logits_);
+  } else {
+    hipk::GemvQ8(st, output_, hid, C::kEmbd, batch_logits_, C::kVocab, n,
+                 hipk::Epilogue::kStore);
+    for (int r = 0; r < n; ++r)
+      hipk::TopRow(st, batch_logits_ + static_cast<std::size_t>(r) * C::kVocab,
+                   C::kVocab, kMaxDraftTop,
+                   sl_ids_ + static_cast<std::size_t>(r) * kMaxDraftTop,
+                   sl_logits_ + static_cast<std::size_t>(r) * kMaxDraftTop);
+  }
 }
 
 void Engine::MtpDraftGreedyBatch(std::span<Session* const> sessions,
@@ -4349,24 +4306,26 @@ void Engine::MtpDraftLanes(std::span<Session* const> sessions,
   if (top && (ids == nullptr || logits == nullptr))
     throw std::logic_error("nemochonk: draft top without outputs");
   MtpDraftBatch(sessions, tokens, step);
+  const int m = DraftShortlistCount();
   if (greedy)
-    hipk::ShortlistPickLanes(stream_, sl_logits_, sl_ids_, kShortlist, n,
+    hipk::ShortlistPickLanes(stream_, sl_logits_, sl_ids_, m, n,
                              host_dev_->lane_pick, host_dev_->lane_prob);
-  // Positions in each shortlist (ascending ids within each chunk; ties: the
-  // lower position), then their ids, as MtpDraftTop. Every lane's best
-  // max(top_k) in one launch, best first: a lane reads as many as it asked.
-  if (top && !hipk::TopRowMapSmall(
-                 stream_, sl_logits_, kShortlist,
-                 *std::max_element(top_k.begin(), top_k.end()), sl_ids_,
-                 host_dev_->lane_ids, host_dev_->lane_vals, n, kMaxDraftTop))
+  // Positions in each shortlist (chunk-strided best per chunk; ties: lower
+  // position), then their ids, as MtpDraftTop.
+  // Every lane's best max(top_k) in one launch, best first: a lane reads as
+  // many as it asked.
+  if (top &&
+      !hipk::TopRowMapSmall(
+          stream_, sl_logits_, m, *std::max_element(top_k.begin(), top_k.end()),
+          sl_ids_, host_dev_->lane_ids, host_dev_->lane_vals, n, kMaxDraftTop))
     for (int r = 0; r < n; ++r) {
       const int k = top_k[static_cast<std::size_t>(r)];
       if (k == 0)
         continue;
-      const std::size_t sl = static_cast<std::size_t>(r) * kShortlist;
+      const std::size_t sl = static_cast<std::size_t>(r) * m;
       const std::size_t t = static_cast<std::size_t>(r) * kMaxDraftTop;
-      hipk::TopRow(stream_, sl_logits_ + sl, kShortlist, k,
-                   host_dev_->lane_ids + t, host_dev_->lane_vals + t);
+      hipk::TopRow(stream_, sl_logits_ + sl, m, k, host_dev_->lane_ids + t,
+                   host_dev_->lane_vals + t);
       hipk::MapIds(stream_, sl_ids_ + sl, host_dev_->lane_ids + t, k);
     }
   Synchronize("draft pick");
